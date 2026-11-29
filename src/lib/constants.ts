@@ -9,3 +9,15 @@ export const ROLES: Record<string, UserRole> = {
 };
 
 export const API_BASE = 'http://localhost:3001';
+
+export const BLS_OFFICIAL_SUBJECTS: readonly string[] = [
+  'Al-Quran',
+  'English',
+  'Urdu',
+  'Mathematics',
+  'Science',
+  'Computer',
+  'Islamiat',
+  'Social Studies',
+  'History',
+];

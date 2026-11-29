@@ -1,109 +1,25 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { Homework, Submission } from '@/types';
 import { getHomeworkByClass, getSubmissionsByStudent } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
 import {
-  BookOpen, Calendar, CheckCircle, Clock, AlertTriangle,
-  LayoutGrid, LayoutList, GripVertical, Sparkles
+  BookOpen, Calendar, CheckCircle2, Clock, 
+  AlertTriangle, LayoutGrid, Table as TableIcon, 
+  ArrowRight, FileText, Check, Search 
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
-import { Card } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { DataTable, Column } from '@/components/common/DataTable';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
 
-type HwWithStatus = Homework & { submission?: Submission; isOverdue: boolean };
-
-function getStatusBadge(hw: HwWithStatus) {
-  if (hw.submission?.status === 'checked')  return { label: 'Graded', icon: CheckCircle, cls: 'bg-emerald-500 text-white shadow-emerald-500/20' };
-  if (hw.submission?.status === 'returned') return { label: 'Returned', icon: AlertTriangle, cls: 'bg-rose-500 text-white shadow-rose-500/20' };
-  if (hw.submission?.status === 'pending')  return { label: 'Submitted', icon: Clock, cls: 'bg-blue-500 text-white shadow-blue-500/20' };
-  if (hw.isOverdue)                         return { label: 'Overdue', icon: AlertTriangle, cls: 'bg-rose-600 text-white animate-pulse' };
-  return { label: 'To Do', icon: Clock, cls: 'bg-amber-400 text-white shadow-amber-400/20' };
-}
-
-function HomeworkCard({ hw, onClick, draggable }: { hw: HwWithStatus; onClick: () => void; draggable?: boolean }) {
-  const badge = getStatusBadge(hw);
-  const Icon = badge.icon;
-  return (
-    <div
-      onClick={onClick}
-      draggable={draggable}
-      className={cn(
-        "group relative border-2 rounded-[2rem] p-6 cursor-pointer transition-all hover:scale-[1.02] hover:shadow-2xl bg-white dark:bg-slate-900",
-        hw.isOverdue && !hw.submission ? "border-rose-100" : "border-slate-50",
-        "hover:border-purple-200"
-      )}
-    >
-      <div className="flex justify-between items-start mb-6">
-        <span className={cn("inline-flex items-center gap-2 text-[10px] px-4 py-1.5 rounded-full font-black uppercase tracking-widest shadow-lg", badge.cls)}>
-          <Icon className="h-3 w-3" /> {badge.label}
-        </span>
-        {hw.submission?.status === 'checked' && (
-          <div className="text-right">
-             <span className="font-black text-slate-900 dark:text-white text-lg italic tracking-tighter">
-               {hw.submission.marks}
-             </span>
-             <span className="text-[10px] text-slate-300 font-black uppercase tracking-widest italic ml-1">/ {hw.totalMarks}</span>
-          </div>
-        )}
-      </div>
-      
-      <h3 className="font-black text-slate-900 dark:text-white text-xl mb-2 line-clamp-2 italic tracking-tight group-hover:text-purple-600 transition-colors uppercase leading-tight">
-        {hw.title}
-      </h3>
-      <p className="text-xs text-slate-400 font-bold uppercase tracking-widest mb-6 italic">
-        {hw.subject} • {hw.teacherName}
-      </p>
-
-      <div className={cn("flex items-center text-[10px] font-black uppercase tracking-widest pt-5 border-t border-slate-50 dark:border-slate-800 italic space-x-2",
-        hw.isOverdue && !hw.submission ? 'text-rose-600' : 'text-slate-400')}>
-        <Calendar className="h-3.5 w-3.5" />
-        <span>Due: {new Date(hw.dueDate).toLocaleDateString()}</span>
-      </div>
-    </div>
-  );
-}
-
-function KanbanColumn({ title, color, items, onCardClick }: {
-  title: string; color: string; items: HwWithStatus[]; onCardClick: (id: string) => void;
-}) {
-  const [dragOver, setDragOver] = useState(false);
-  return (
-    <div
-      onDragOver={e => { e.preventDefault(); setDragOver(true); }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={e => { e.preventDefault(); setDragOver(false); }}
-      className={cn(
-        "flex flex-col rounded-2xl border-2 transition-all min-h-[500px]",
-        dragOver
-          ? "border-purple-400 bg-purple-50/10"
-          : "border-slate-100 bg-slate-50/30 dark:bg-slate-950/20 dark:border-slate-800"
-      )}
-    >
-      <div className="p-8 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
-        <div className="flex items-center gap-3">
-          <div className={cn("w-3 h-3 rounded-full shadow-lg", color)} />
-          <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-[0.2em] italic">{title}</h3>
-        </div>
-        <span className="bg-slate-900 text-white text-[10px] px-3 py-1 rounded-full font-black tracking-widest">{items.length}</span>
-      </div>
-      <div className="p-6 flex flex-col gap-6 flex-1 max-h-[700px] overflow-y-auto custom-scrollbar">
-        {items.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-slate-300 dark:text-slate-600 space-y-4">
-            <Sparkles className="h-10 w-10 opacity-20" />
-            <p className="text-[10px] font-black uppercase tracking-widest italic text-center">Protocol Empty</p>
-          </div>
-        ) : (
-          items.map(hw => (
-            <div key={hw.id} draggable className="group/drag relative">
-              <GripVertical className="absolute -left-2 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-300 dark:text-slate-700 opacity-0 group-hover/drag:opacity-100 transition-opacity cursor-grab" />
-              <HomeworkCard hw={hw} onClick={() => onCardClick(hw.id)} draggable />
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  );
+interface HomeworkWithStatus extends Homework {
+  submission?: Submission;
+  isOverdue: boolean;
+  statusLabel: 'pending' | 'submitted' | 'checked' | 'returned' | 'overdue';
 }
 
 export function StudentHomeworkList() {
@@ -112,151 +28,431 @@ export function StudentHomeworkList() {
   const [homeworks, setHomeworks] = useState<Homework[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [view, setView] = useState<'list' | 'kanban'>('kanban');
-  const [activeTab, setActiveTab] = useState<'pending' | 'submitted' | 'checked'>('pending');
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'submitted' | 'checked'>('all');
 
   const fetchData = useCallback(async () => {
-    if (!user || user.role !== 'student' || !user.classId) return;
+    if (!user) return;
+    if (user.role === 'student' && !user.classId) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
       const [h, s] = await Promise.all([
-        getHomeworkByClass(user.classId),
-        getSubmissionsByStudent(user.id)
+        getHomeworkByClass(user.classId || ''),
+        getSubmissionsByStudent(user.id),
       ]);
-      setHomeworks(h);
+      setHomeworks(
+        h.filter(
+          (hw) =>
+            !hw.approvalStatus ||
+            hw.approvalStatus === 'approved' ||
+            hw.publishedToParents === true
+        )
+      );
       setSubmissions(s);
-    } catch (err) {
-      console.error(err);
+    } catch {
+      // Ignore
     } finally {
       setIsLoading(false);
     }
   }, [user]);
 
-  useEffect(() => { 
-    fetchData(); 
+  useEffect(() => {
+    fetchData();
   }, [fetchData]);
 
   useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
   useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center py-24 animate-pulse">
-      <div className="w-8 h-8 border-4 border-purple-500 border-t-transparent rounded-full animate-spin" />
-    </div>
+  const enrichedHomeworks: HomeworkWithStatus[] = useMemo(() => {
+    return homeworks
+      .map((hw) => {
+        const sub = submissions.find((s) => s.homeworkId === hw.id);
+        const isOverdue = new Date(hw.dueDate).getTime() < new Date().setHours(0, 0, 0, 0);
+        let statusLabel: HomeworkWithStatus['statusLabel'] = 'pending';
+        if (sub?.status === 'checked') statusLabel = 'checked';
+        else if (sub?.status === 'returned') statusLabel = 'returned';
+        else if (sub?.status === 'pending') statusLabel = 'submitted';
+        else if (isOverdue) statusLabel = 'overdue';
+
+        return { ...hw, submission: sub, isOverdue, statusLabel };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [homeworks, submissions]);
+
+  // Tab counts
+  const pending = useMemo(
+    () => enrichedHomeworks.filter((h) => h.statusLabel === 'pending' || h.statusLabel === 'overdue'),
+    [enrichedHomeworks]
+  );
+  const submitted = useMemo(
+    () => enrichedHomeworks.filter((h) => h.statusLabel === 'submitted'),
+    [enrichedHomeworks]
+  );
+  const checked = useMemo(
+    () => enrichedHomeworks.filter((h) => h.statusLabel === 'checked' || h.statusLabel === 'returned'),
+    [enrichedHomeworks]
   );
 
-  const hwsWithStatus: HwWithStatus[] = homeworks.map(hw => {
-    const sub = submissions.find(s => s.homeworkId === hw.id);
-    const isOverdue = new Date(hw.dueDate).getTime() < new Date().setHours(0,0,0,0);
-    return { ...hw, submission: sub, isOverdue };
-  });
+  const displayedList = useMemo(() => {
+    if (activeTab === 'pending') return pending;
+    if (activeTab === 'submitted') return submitted;
+    if (activeTab === 'checked') return checked;
+    return enrichedHomeworks;
+  }, [activeTab, pending, submitted, checked, enrichedHomeworks]);
 
-  const pending   = hwsWithStatus.filter(h => h.status === 'active' && !h.submission).sort((a,b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
-  const submitted = hwsWithStatus.filter(h => h.submission?.status === 'pending');
-  const checked   = hwsWithStatus.filter(h => h.submission && (h.submission.status === 'checked' || h.submission.status === 'returned'));
-
-  const tabs = [
-    { id: 'pending' as const, label: 'Execution', count: pending.length, color: 'text-amber-500 border-amber-500', badgeCls: 'bg-amber-500 text-white' },
-    { id: 'submitted' as const, label: 'Deployment', count: submitted.length, color: 'text-blue-500 border-blue-500', badgeCls: 'bg-blue-500 text-white' },
-    { id: 'checked' as const, label: 'Certification', count: checked.length, color: 'text-emerald-500 border-emerald-500', badgeCls: 'bg-emerald-500 text-white' },
+  const columns: Column<HomeworkWithStatus>[] = [
+    {
+      header: 'Homework Title & Subject',
+      accessorKey: 'title',
+      sortable: true,
+      cell: (row) => (
+        <div className="max-w-md">
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 inline-block mb-1">
+            {row.subject}
+          </span>
+          <div className="font-bold text-slate-900 dark:text-white text-xs">{row.title}</div>
+          <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{row.description}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'Teacher',
+      accessorKey: 'teacherName',
+      sortable: true,
+      cell: (row) => (
+        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+          {row.teacherName}
+        </span>
+      ),
+    },
+    {
+      header: 'Deadline',
+      accessorKey: 'dueDate',
+      sortable: true,
+      cell: (row) => (
+        <div className={cn('text-xs font-medium', row.isOverdue && !row.submission ? 'text-rose-600 font-bold' : 'text-slate-600 dark:text-slate-300')}>
+          <div className="flex items-center gap-1 font-mono">
+            <Calendar className="h-3 w-3" /> {new Date(row.dueDate).toLocaleDateString()}
+          </div>
+          {row.isOverdue && !row.submission && (
+            <span className="text-[10px] uppercase font-bold text-rose-600">Expired</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Status & Marks',
+      accessorKey: 'statusLabel',
+      cell: (row) => {
+        if (row.submission?.status === 'checked') {
+          return (
+            <div>
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                Graded
+              </span>
+              <div className="text-xs font-bold text-slate-900 dark:text-white font-mono mt-1">
+                {row.submission.marks} / {row.totalMarks} Marks
+              </div>
+            </div>
+          );
+        }
+        if (row.submission?.status === 'returned') {
+          return (
+            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+              Needs Revision
+            </span>
+          );
+        }
+        if (row.submission?.status === 'pending') {
+          return (
+            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+              Submitted
+            </span>
+          );
+        }
+        if (row.isOverdue) {
+          return (
+            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+              Overdue
+            </span>
+          );
+        }
+        return (
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+            Pending
+          </span>
+        );
+      },
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (row) => (
+        <Button
+          size="sm"
+          onClick={() => navigate(`/student/homework/${row.id}`)}
+          className={cn(
+            'h-8 px-3 rounded-lg font-semibold text-xs shadow-xs',
+            row.submission
+              ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
+              : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+          )}
+        >
+          {row.submission ? 'View Submission' : 'Submit Assignment'}
+        </Button>
+      ),
+    },
   ];
 
-  const currentList = activeTab === 'pending' ? pending : activeTab === 'submitted' ? submitted : checked;
-
-  const kanbanColumns = [
-    { title: 'Protocol Base', color: 'bg-amber-400', items: pending },
-    { title: 'Validation', color: 'bg-blue-500', items: submitted },
-    { title: 'Certified', color: 'bg-emerald-500', items: checked },
-  ];
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20">
-      {/* Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-8 shadow-sm">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
+    <div className="space-y-6 pb-16">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4">
+          <ModuleSpotSvg topic="homework" className="hidden sm:block" />
           <div>
-            <div className="flex items-center gap-3 mb-2">
-              <span className="px-3 py-1 bg-purple-100 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400 text-[10px] font-black uppercase tracking-widest rounded-full border border-purple-500/20">
-                Mission Ledger
-              </span>
-            </div>
-            <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight italic">
-              Academic Hub.
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              My Homework & Tasks
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 mt-1 font-medium italic">
-              Tracking, executing, and validating institutional assignments.
+            <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+              View assigned classroom tasks, submit answer documents, and review evaluation feedback.
             </p>
           </div>
-          
-          {/* View Toggle */}
-          <div className="flex p-2 gap-2 bg-slate-50 dark:bg-slate-800 rounded-[1.8rem] border border-slate-100 dark:border-slate-700 shadow-inner">
-            <button
-              onClick={() => setView('list')}
-              className={cn("flex items-center gap-2.5 px-6 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all italic",
-                view === 'list'
-                  ? "bg-slate-900 text-white shadow-xl shadow-slate-900/20"
-                  : "text-slate-400 hover:text-slate-900 dark:hover:text-white")}
-            >
-              <LayoutList className="h-4 w-4" /> Terminal
-            </button>
-            <button
-              onClick={() => setView('kanban')}
-              className={cn("flex items-center gap-2.5 px-6 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all italic",
-                view === 'kanban'
-                  ? "bg-slate-900 text-white shadow-xl shadow-slate-900/20"
-                  : "text-slate-400 hover:text-slate-900 dark:hover:text-white")}
-            >
-              <LayoutGrid className="h-4 w-4" /> Operations
-            </button>
-          </div>
+        </div>
+
+        {/* View Mode Switcher */}
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <button
+            onClick={() => setViewMode('grid')}
+            className={cn(
+              'p-1.5 rounded-lg transition-all',
+              viewMode === 'grid'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                : 'text-slate-400 hover:text-slate-600'
+            )}
+            title="Grid View"
+          >
+            <LayoutGrid className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() => setViewMode('table')}
+            className={cn(
+              'p-1.5 rounded-lg transition-all',
+              viewMode === 'table'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                : 'text-slate-400 hover:text-slate-600'
+            )}
+            title="Table View"
+          >
+            <TableIcon className="h-4 w-4" />
+          </button>
         </div>
       </div>
 
-      {/* ─── KANBAN BOARD (Operations) ─── */}
-      {view === 'kanban' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {kanbanColumns.map(col => (
-            <KanbanColumn key={col.title} title={col.title} color={col.color} items={col.items} onCardClick={id => navigate(`/student/homework/${id}`)} />
-          ))}
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Tasks</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{homeworks.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Assigned lessons</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">To Do / Pending</p>
+          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{pending.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Awaiting submission</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-blue-600 dark:text-blue-400 uppercase tracking-wider">Submitted</p>
+          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{submitted.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Under evaluation</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Graded Tasks</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{checked.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Checked & returned</p>
+        </div>
+      </div>
+
+      {/* Status Filter Tabs (For Grid View) */}
+      {viewMode === 'grid' && (
+        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+          <button
+            onClick={() => setActiveTab('all')}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              activeTab === 'all'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            )}
+          >
+            All Tasks ({enrichedHomeworks.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('pending')}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              activeTab === 'pending'
+                ? 'bg-rose-600 text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            )}
+          >
+            Pending ({pending.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('submitted')}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              activeTab === 'submitted'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            )}
+          >
+            Submitted ({submitted.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('checked')}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              activeTab === 'checked'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            )}
+          >
+            Graded ({checked.length})
+          </button>
         </div>
       )}
 
-      {/* ─── LIST VIEW (Terminal) ─── */}
-      {view === 'list' && (
-        <Card className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-none border-none overflow-hidden animate-in fade-in duration-500">
-          <div className="flex border-b border-slate-50 dark:border-slate-800 overflow-x-auto bg-slate-50/50 dark:bg-slate-800/50 px-4">
-            {tabs.map(tab => (
-              <button key={tab.id}
-                className={cn("px-8 py-6 text-[10px] font-black uppercase tracking-[0.2em] italic flex items-center gap-3 border-b-[3px] transition-all whitespace-nowrap",
-                  activeTab === tab.id
-                    ? `${tab.color} bg-white dark:bg-slate-900`
-                    : "border-transparent text-slate-400 hover:text-slate-900 hover:bg-white/50"
-                )}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                {tab.label}
-                <span className={cn("px-3 py-1 rounded-full text-[10px] font-black tracking-widest shadow-sm", activeTab === tab.id ? tab.badgeCls : 'bg-slate-200 dark:bg-slate-700 text-slate-500')}>
-                  {tab.count}
-                </span>
-              </button>
-            ))}
-          </div>
+      {/* Grid View */}
+      {viewMode === 'grid' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {displayedList.length === 0 ? (
+            <EmptyState
+              topic="homework"
+              icon={BookOpen}
+              title="No Homework in this Filter"
+              description="There are currently no homework tasks matching this status."
+              className="col-span-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800"
+              action={
+                activeTab !== 'all' && enrichedHomeworks.length > 0 ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setActiveTab('all')}
+                    className="rounded-xl text-xs font-semibold"
+                  >
+                    Show All Tasks
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            displayedList.map((hw) => {
+              return (
+                <div
+                  key={hw.id}
+                  onClick={() => navigate(`/student/homework/${hw.id}`)}
+                  className={cn(
+                    'bg-white dark:bg-slate-900 rounded-2xl border p-5 shadow-sm transition-all flex flex-col justify-between cursor-pointer group',
+                    hw.isOverdue && !hw.submission
+                      ? 'border-rose-200 dark:border-rose-900/40 hover:border-rose-400'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-indigo-500/40'
+                  )}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-3">
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        {hw.subject}
+                      </span>
 
-          <div className="p-10">
-            {currentList.length === 0 ? (
-              <div className="text-center py-24 border-2 border-dashed border-slate-100 dark:border-slate-800 rounded-2xl flex flex-col items-center justify-center">
-                <div className="w-20 h-20 rounded-3xl bg-slate-50 dark:bg-slate-800 flex items-center justify-center mb-6 opacity-30">
-                  <BookOpen className="h-10 w-10 text-slate-400" />
+                      {hw.submission?.status === 'checked' ? (
+                        <div className="text-right font-mono">
+                          <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            {hw.submission.marks} / {hw.totalMarks}
+                          </span>
+                        </div>
+                      ) : hw.submission?.status === 'returned' ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                          Needs Revision
+                        </span>
+                      ) : hw.submission?.status === 'pending' ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                          Submitted
+                        </span>
+                      ) : hw.isOverdue ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                          Overdue
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                          To Do
+                        </span>
+                      )}
+                    </div>
+
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 transition-colors line-clamp-1">
+                      {hw.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed">
+                      {hw.description}
+                    </p>
+
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs space-y-1">
+                      <div className="flex justify-between items-center text-slate-500">
+                        <span>Teacher:</span>
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">{hw.teacherName}</span>
+                      </div>
+                      <div className="flex justify-between items-center text-slate-500">
+                        <span>Deadline:</span>
+                        <span className={cn('font-mono text-[11px]', hw.isOverdue && !hw.submission ? 'text-rose-600 font-bold' : 'text-slate-600 dark:text-slate-400')}>
+                          {new Date(hw.dueDate).toLocaleDateString()}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
+                      {hw.submission ? 'View Feedback' : 'Submit Homework'} <ArrowRight className="h-3 w-3" />
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono">Max: {hw.totalMarks || 10} Marks</span>
+                  </div>
                 </div>
-                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 italic">No Active Missions in this Sector.</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-8">
-                {currentList.map(hw => <HomeworkCard key={hw.id} hw={hw} onClick={() => navigate(`/student/homework/${hw.id}`)} />)}
-              </div>
-            )}
-          </div>
-        </Card>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* Table View */}
+      {viewMode === 'table' && (
+        <DataTable
+          data={enrichedHomeworks}
+          columns={columns}
+          searchPlaceholder="Search homework by title, subject, or teacher..."
+          searchKeys={['title', 'subject', 'teacherName', 'description']}
+          exportFilename="student_homework_tasks"
+          pageSize={10}
+        />
       )}
     </div>
   );

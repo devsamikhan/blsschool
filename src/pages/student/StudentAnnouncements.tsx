@@ -1,31 +1,62 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Announcement } from '../../types';
 import { getAllAnnouncements } from '../../lib/api';
-import { Megaphone, AlertTriangle, Calendar, FileText, Sparkles } from 'lucide-react';
+import { 
+  Megaphone, AlertTriangle, Calendar, FileText, 
+  Search, Users, Bell, Sparkles, BookOpen 
+} from 'lucide-react';
 import { EVENTS, useEventListener } from '../../lib/events';
-import { Card } from '../../components/ui/card';
 import { cn } from '../../lib/utils';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
+
+const TYPE_CONFIG = {
+  general: { label: 'General Notice', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800' },
+  event: { label: 'Campus Event', color: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' },
+  exam: { label: 'Examination Info', color: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border-purple-200 dark:border-purple-800' },
+  urgent: { label: 'Urgent Alert', color: 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800' },
+};
 
 export function StudentAnnouncements() {
   const { user } = useAuth();
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedType, setSelectedType] = useState('ALL');
 
   const fetchData = useCallback(async () => {
-    if (!user || user.role !== 'student' || !user.classId) return;
+    if (!user || user.role !== 'student') {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
       const allAnnouncements = await getAllAnnouncements();
-      const relevant = allAnnouncements.filter(ann => 
-        ann.targetRoles.includes('all') || 
-        ann.targetRoles.includes('student') ||
-        ann.targetClasses.includes(user.classId!)
-      ).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      
+      const now = Date.now();
+      const relevant = allAnnouncements
+        .filter((ann) => {
+          if (ann.isActive === false) return false;
+          if (ann.expiresAt) {
+            const expTime = new Date(ann.expiresAt).getTime();
+            if (!Number.isNaN(expTime) && expTime < now) return false;
+          }
+          const roles = ann.targetRoles || [];
+          const classes = ann.targetClasses || [];
+          const roleAllowed =
+            roles.length === 0 || roles.includes('all') || roles.includes('student');
+          if (classes.length > 0 && !classes.includes('all')) {
+            return Boolean(user.classId) && classes.includes(user.classId!) && roleAllowed;
+          }
+          return roles.includes('all') || roles.includes('student') || classes.includes('all');
+        })
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
       setAnnouncements(relevant);
-    } catch (error) {
-      console.error('Failed to load announcements', error);
+    } catch {
+      // Ignore
     } finally {
       setIsLoading(false);
     }
@@ -37,99 +68,207 @@ export function StudentAnnouncements() {
 
   useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, fetchData);
 
+  // Metrics
+  const eventsCount = useMemo(() => announcements.filter((a) => a.type === 'event').length, [announcements]);
+  const examCount = useMemo(() => announcements.filter((a) => a.type === 'exam').length, [announcements]);
+  const urgentCount = useMemo(() => announcements.filter((a) => a.type === 'urgent').length, [announcements]);
+
+  const filteredAnnouncements = useMemo(() => {
+    return announcements.filter((a) => {
+      const matchesSearch =
+        (a.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (a.message || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (a.createdByName || '').toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesType = selectedType === 'ALL' || a.type === selectedType;
+      return matchesSearch && matchesType;
+    });
+  }, [announcements, searchQuery, selectedType]);
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20">
-      {/* Cinematic Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-8 shadow-sm">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
+    <div className="space-y-6 pb-16">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4">
+          <ModuleSpotSvg topic="announcements" className="hidden sm:block" />
           <div>
-            <div className="flex items-center gap-3 mb-2">
-              <span className="px-3 py-1 bg-indigo-100 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[10px] font-black uppercase tracking-widest rounded-full border border-indigo-500/20">
-                Institutional Intel
-              </span>
-            </div>
-            <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight italic">
-              Notice Board.
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              School Notices & Circulars
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 mt-1 font-medium italic">
-              Reviewing the latest global and academic dispatches.
+            <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+              Important circulars, exam schedules, campus activities, and official notices.
             </p>
           </div>
         </div>
+
+        <div className="flex items-center gap-2">
+          <span className="px-3 py-1 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 text-xs font-semibold rounded-xl border border-indigo-200 dark:border-indigo-800 flex items-center gap-1.5">
+            <Bell className="h-3.5 w-3.5" /> Official Bulletin
+          </span>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 max-w-4xl">
-        {isLoading ? (
-          <div className="flex items-center justify-center py-24 animate-pulse">
-            <div className="w-8 h-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-          </div>
-        ) : announcements.length === 0 ? (
-          <Card className="text-center py-24 bg-white/50 border-2 border-dashed border-slate-100 rounded-3xl shadow-none dark:border-slate-800">
-             <Megaphone className="h-16 w-16 text-slate-200 mx-auto mb-6 opacity-40" />
-             <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest italic">Signal Clear: No Active Broadcasts.</h3>
-          </Card>
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Notices</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{announcements.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Active circulars</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Campus Events</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{eventsCount}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Upcoming activities</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-purple-600 dark:text-purple-400 uppercase tracking-wider">Exam Schedules</p>
+          <h3 className="text-2xl font-bold text-purple-600 dark:text-purple-400 mt-1">{examCount}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Assessment schedules</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Urgent Alerts</p>
+          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">High priority notices</p>
+        </div>
+      </div>
+
+      {/* Filter & Search Toolbar */}
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search circulars by headline, keywords, or author..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full h-10 pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white"
+          />
+        </div>
+
+        <select
+          value={selectedType}
+          onChange={(e) => setSelectedType(e.target.value)}
+          className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white sm:w-48"
+        >
+          <option value="ALL">All Categories</option>
+          <option value="general">General Notice</option>
+          <option value="event">Campus Event</option>
+          <option value="exam">Examination Info</option>
+          <option value="urgent">Urgent Alert</option>
+        </select>
+      </div>
+
+      {/* Bulletin Feed */}
+      <div className="space-y-4">
+        {filteredAnnouncements.length === 0 ? (
+          <EmptyState
+            topic="announcements"
+            icon={Megaphone}
+            title="No Notices Found"
+            description="There are currently no active circulars matching your search or category filter."
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800"
+            action={
+              searchQuery || selectedType !== 'ALL' ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedType('ALL');
+                  }}
+                  className="rounded-xl text-xs font-semibold"
+                >
+                  Clear Filters
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
-          announcements.map((ann) => {
+          filteredAnnouncements.map((ann) => {
             const isUrgent = ann.type === 'urgent';
+            const typeConfig = TYPE_CONFIG[ann.type] || TYPE_CONFIG.general;
+
             return (
-              <Card key={ann.id} className={cn(
-                "group relative bg-white dark:bg-slate-900 rounded-2xl border-2 transition-all hover:scale-[1.01] hover:shadow-2xl overflow-hidden p-8",
-                isUrgent ? 'border-rose-100 bg-rose-50/20' : 'border-slate-50 hover:border-indigo-100'
-              )}>
-                {isUrgent && (
-                  <div className="absolute top-0 right-0 p-8 opacity-5 group-hover:opacity-10 transition-opacity">
-                    <AlertTriangle className="w-24 h-24 text-rose-600" />
-                  </div>
+              <div
+                key={ann.id}
+                className={cn(
+                  'bg-white dark:bg-slate-900 rounded-2xl border p-5 shadow-sm transition-all relative overflow-hidden',
+                  isUrgent
+                    ? 'border-rose-200 dark:border-rose-900/40 bg-rose-50/10'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-indigo-500/40'
                 )}
-                
-                <div className="flex flex-col md:flex-row items-start gap-8 relative z-10">
-                  <div className={cn(
-                    "p-5 rounded-3xl shadow-lg transition-transform group-hover:rotate-6",
-                    isUrgent ? 'bg-rose-500 text-white shadow-rose-500/20' : 'bg-slate-900 text-white'
-                  )}>
-                    {isUrgent ? <AlertTriangle className="h-8 w-8" /> : ann.type === 'event' ? <Calendar className="h-8 w-8" /> : <FileText className="h-8 w-8" />}
+              >
+                {isUrgent && <div className="absolute top-0 left-0 bottom-0 w-1.5 bg-rose-500" />}
+
+                <div className="flex items-start gap-3">
+                  <div
+                    className={cn(
+                      'h-10 w-10 rounded-xl flex items-center justify-center shrink-0 border font-bold',
+                      isUrgent
+                        ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 border-rose-200 dark:border-rose-800'
+                        : 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 border-indigo-200 dark:border-indigo-800'
+                    )}
+                  >
+                    {isUrgent ? <AlertTriangle className="h-5 w-5" /> : <Megaphone className="h-5 w-5" />}
                   </div>
-                  
+
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-3 mb-4">
-                      <span className={cn(
-                        "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest",
-                        isUrgent ? 'bg-rose-100 text-rose-600' : 'bg-slate-100 text-slate-600'
-                      )}>
-                        {ann.type} Protocol
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', typeConfig.color)}>
+                        {typeConfig.label}
                       </span>
-                      {isUrgent && <span className="flex items-center gap-1.5 text-rose-600 text-[10px] font-black uppercase tracking-widest animate-pulse"><ShieldAlert className="h-3 w-3"/> Urgent Dispatch</span>}
                     </div>
-                    
-                    <h3 className="text-2xl font-black text-slate-900 dark:text-white italic tracking-tight group-hover:text-indigo-600 transition-colors mb-2">{ann.title}</h3>
-                    
-                    <div className="flex items-center gap-4 text-[10px] text-slate-400 font-black uppercase tracking-widest italic mt-1 pb-6 border-b border-slate-50 dark:border-slate-800/50">
-                      <span className="text-slate-900 dark:text-slate-200">{ann.createdByName}</span>
-                      <span className="text-slate-200 dark:text-slate-700">|</span>
-                      <Calendar className="h-3 w-3" /> {new Date(ann.createdAt).toLocaleDateString()}
+
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                      {ann.title}
+                    </h3>
+                    <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-1 font-mono">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {ann.createdByName || 'School Office'}
+                      </span>
+                      <span>&bull;</span>
+                      <span className="flex items-center gap-1">
+                        <Calendar className="h-3 w-3" /> {new Date(ann.createdAt).toLocaleDateString()}
+                      </span>
                     </div>
-                    
-                    <div className="text-base text-slate-600 dark:text-slate-400 font-medium leading-relaxed italic mt-6 whitespace-pre-wrap">
+
+                    <div className="mt-3 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
                       {ann.message}
                     </div>
 
-                    <div className="mt-8 flex justify-end opacity-0 group-hover:opacity-100 transition-opacity">
-                       <span className="text-[10px] font-black text-slate-300 uppercase tracking-[0.3em] flex items-center gap-2 italic">
-                         Verified Protocol <Sparkles className="h-3 w-3" />
-                       </span>
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase text-slate-400">Target Audience:</span>
+                      {(ann.targetRoles || []).map((r) => (
+                        <span
+                          key={r}
+                          className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] rounded-md font-semibold capitalize border border-slate-200 dark:border-slate-700"
+                        >
+                          {r}s
+                        </span>
+                      ))}
                     </div>
                   </div>
                 </div>
-              </Card>
+              </div>
             );
           })
         )}
       </div>
     </div>
   );
-}
-
-// Simple Helper for local context
-function ShieldAlert({ className }: { className?: string }) {
-  return <AlertTriangle className={className} />;
 }

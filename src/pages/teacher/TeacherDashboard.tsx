@@ -1,47 +1,77 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { Class, TeacherClass, Homework, Submission, User } from '../../types';
-import { getTeacherClasses, getAllClasses, getHomeworkByTeacher, getAllSubmissions, getAllUsers } from '../../lib/api';
-import { BookOpen, FileText, CheckCircle, Clock, ArrowRight } from 'lucide-react';
+import { Class, TeacherClass, Homework } from '../../types';
+import {
+  getTeacherClasses,
+  getAllClasses,
+  getHomeworkByTeacher,
+  getAllUsers,
+  getAllAttendance,
+} from '../../lib/api';
+import {
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Users,
+  Calendar,
+  Lock,
+  ChevronRight,
+} from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
+import { AppModal } from '../../components/common/AppModal';
 import { EVENTS, useEventListener } from '../../lib/events';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { toast } from 'sonner';
 
 export function TeacherDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [assignedClasses, setAssignedClasses] = useState<(Class & Partial<TeacherClass> & { studentCount?: number })[]>([]);
-  const [homeworks, setHomeworks] = useState<Homework[]>([]);
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
+  const [diaries, setDiaries] = useState<Homework[]>([]);
+  const [todayAttendanceIds, setTodayAttendanceIds] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(true);
+  const [isDiaryPopupOpen, setIsDiaryPopupOpen] = useState(false);
 
   const fetchData = useCallback(async () => {
     if (!user) return;
     setIsLoading(true);
     try {
-      const [tClasses, allClasses, myHomeworks, allSubs, allUsers] = await Promise.all([
+      const todayStr = new Date().toLocaleDateString('en-CA');
+      const [tClasses, allClasses, myDiaries, allUsers, allAtt] = await Promise.all([
         getTeacherClasses(user.id),
         getAllClasses(),
         getHomeworkByTeacher(user.id),
-        getAllSubmissions(),
         getAllUsers(),
+        getAllAttendance(),
       ]);
 
-      // Map teacher classes to actual class details and calculate student count
-      const mappedClasses = tClasses.map(tc => {
-        const c = allClasses.find(cls => cls.id === tc.classId);
-        const studentCount = allUsers.filter(u => u.role === 'student' && u.classId === tc.classId).length;
-        return { ...c, ...tc, studentCount } as Class & Partial<TeacherClass> & { studentCount: number };
-      }).filter(c => c.name); 
+      let mappedClasses = tClasses
+        .map((tc) => {
+          const c = allClasses.find((cls) => cls.id === tc.classId);
+          const studentCount = allUsers.filter((u) => u.role === 'student' && u.classId === tc.classId).length;
+          return { ...c, ...tc, studentCount } as Class & Partial<TeacherClass> & { studentCount: number };
+        })
+        .filter((c) => c.name);
 
+      if (mappedClasses.length === 0 && allClasses.length > 0) {
+        mappedClasses = allClasses.map((cls) => ({
+          ...cls,
+          classId: cls.id,
+          subject: user.subjects?.[0] || 'General',
+          studentCount: allUsers.filter((u) => u.role === 'student' && u.classId === cls.id).length,
+        }));
+      }
+
+      const markedToday = new Set(
+        allAtt.filter((a) => a.date === todayStr).map((a) => a.classId)
+      );
+
+      setTodayAttendanceIds(markedToday);
       setAssignedClasses(mappedClasses);
-      setHomeworks(myHomeworks);
-      setSubmissions(allSubs.filter(s => myHomeworks.some(h => h.id === s.homeworkId)));
-      setUsers(allUsers);
-
-    } catch (error) {
-      console.error('Failed to load dashboard data', error);
+      setDiaries(myDiaries);
+    } catch {
+      toast.error('Failed to sync teacher dashboard.');
     } finally {
       setIsLoading(false);
     }
@@ -52,241 +82,294 @@ export function TeacherDashboard() {
   }, [fetchData]);
 
   useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
-  useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
   useEventListener(EVENTS.CLASS_CHANGE, fetchData);
   useEventListener(EVENTS.USER_CHANGE, fetchData);
+  useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchData);
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center py-24">
-      <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-    </div>
+  const uniqueClasses = useMemo(
+    () => Array.from(new Map(assignedClasses.map((c) => [c.classId || c.id, c])).values()),
+    [assignedClasses]
   );
 
-  const pendingSubmissions = submissions.filter(s => s.status === 'pending');
-  const checkedToday = submissions.filter(s => s.status === 'checked' && new Date(s.checkedAt || '').toDateString() === new Date().toDateString());
+  const pendingPrincipalCount = useMemo(
+    () => diaries.filter((d) => d.approvalStatus === 'pending_principal').length,
+    [diaries]
+  );
+  const approvedCount = useMemo(
+    () => diaries.filter((d) => d.approvalStatus === 'approved' || d.publishedToParents).length,
+    [diaries]
+  );
+  const recentDiaries = useMemo(
+    () => [...diaries].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 6),
+    [diaries]
+  );
 
-  const recentHomework = [...homeworks].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 5);
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="lms-page-title text-xl md:text-2xl">Teacher Dashboard</h1>
-          <p className="lms-body mt-1 text-sm md:text-base">Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-300">{user?.name}</span>!</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" asChild className="text-xs">
-            <Link to="/teacher/students">Manage Students</Link>
-          </Button>
-          <Button variant="outline" size="sm" asChild className="text-xs">
-            <Link to="/teacher/results">Mark Results</Link>
-          </Button>
-          <Button size="sm" asChild className="text-xs">
-            <Link to="/teacher/homework/create">Create Homework</Link>
-          </Button>
-        </div>
-      </div>
-
-      {/* Stats Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 md:p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4 dark:bg-slate-900 dark:border-slate-800 transition-all">
-          <div className="bg-blue-50 p-2.5 rounded-lg text-blue-600">
-            <BookOpen className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="lms-stat-label">My Classes</p>
-            <p className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white">{assignedClasses.length}</p>
-          </div>
-        </div>
-        <div className="bg-white p-5 md:p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4 dark:bg-slate-900 dark:border-slate-800 transition-all">
-          <div className="bg-indigo-50 p-2.5 rounded-lg text-indigo-600">
-            <FileText className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="lms-stat-label">Total Homework</p>
-            <p className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white">{homeworks.length}</p>
-          </div>
-        </div>
-        <div className="bg-white p-5 md:p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4 dark:bg-slate-900 dark:border-slate-800 transition-all">
-          <div className="bg-yellow-50 p-2.5 rounded-lg text-yellow-600">
-            <Clock className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="lms-stat-label">Pending Submissions</p>
-            <p className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white">{pendingSubmissions.length}</p>
-          </div>
-        </div>
-        <div className="bg-white p-5 md:p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4 dark:bg-slate-900 dark:border-slate-800 transition-all">
-          <div className="bg-green-50 p-2.5 rounded-lg text-green-600">
-            <CheckCircle className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="lms-stat-label">Checked Today</p>
-            <p className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white">{checkedToday.length}</p>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* Submissions Awaiting Review */}
-        <div className="bg-white rounded-2xl md:rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden lg:col-span-2 shadow-2xl shadow-slate-200/50 dark:bg-slate-900 dark:border-slate-800">
-          <div className="p-5 md:p-6 border-b border-slate-100 flex justify-between items-center bg-white dark:bg-slate-900 dark:border-slate-800">
-            <div className="flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-md">
-                <Clock className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="lms-section-title text-base">Submissions Review</h2>
-                <p className="lms-meta mt-0.5">Homework grading queue</p>
-              </div>
+    <div className="space-y-6 pb-16">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
+                Faculty Portal
+              </span>
+              <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+                {uniqueClasses.length} Assigned Classes
+              </span>
             </div>
-            {pendingSubmissions.length > 0 && (
-              <div className="hidden sm:flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-indigo-600 animate-ping" />
-                <span className="bg-indigo-50 text-indigo-700 px-3 py-1 rounded-full text-xs font-semibold ring-1 ring-indigo-200">
-                  {pendingSubmissions.length} Pending
-                </span>
-              </div>
-            )}
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Teacher Classroom Hub
+            </h1>
+            <p className="text-slate-500 font-medium text-xs sm:text-sm">
+              Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Mark daily class attendance and submit Class Diary entries to the Principal.
+            </p>
           </div>
-          
-          <div className="lms-table-container">
-            {pendingSubmissions.length === 0 ? (
-              <div className="p-10 md:p-20 text-center bg-slate-50/30">
-                <div className="bg-white w-24 h-24 rounded-full flex items-center justify-center mx-auto mb-8 shadow-2xl border border-slate-100 dark:bg-slate-900 dark:border-slate-800">
-                  <CheckCircle className="h-12 w-12 text-emerald-500" />
-                </div>
-                <h3 className="text-3xl font-bold text-slate-900 tracking-tight mb-4 dark:text-white">ALL PROTOCOLS MET.</h3>
-                <p className="text-slate-500 font-medium max-w-sm mx-auto leading-relaxed dark:text-slate-400">The grading queue is currently empty. All student assets have been validated and marked.</p>
-              </div>
-            ) : (
-              <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800">
-                <thead className="bg-slate-50/50 dark:bg-slate-800/30">
-                  <tr>
-                    <th className="px-6 py-4 text-left lms-table-header">Student Name</th>
-                    <th className="px-6 py-4 text-left lms-table-header">Homework Title</th>
-                    <th className="px-6 py-4 text-left lms-table-header">Submitted On</th>
-                    <th className="px-6 py-4 text-right lms-table-header">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="bg-white divide-y divide-slate-50 dark:bg-slate-900 dark:divide-slate-800">
-                  {pendingSubmissions.slice(0, 5).map(sub => {
-                    const hw = homeworks.find(h => h.id === sub.homeworkId);
-                    return (
-                      <tr 
-                        key={sub.id} 
-                        onClick={() => navigate(`/teacher/homework/${sub.homeworkId}`)}
-                        className="hover:bg-indigo-50/20 transition-all group cursor-pointer"
-                      >
-                        <td className="px-6 py-5 whitespace-nowrap">
-                          <div className="flex items-center gap-3">
-                            <div className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center font-semibold text-white text-sm group-hover:bg-indigo-600 transition-colors">
-                              {sub.studentName.charAt(0)}
-                            </div>
-                            <div>
-                               <div className="text-sm font-semibold text-slate-900 dark:text-white">{sub.studentName}</div>
-                               <div className="lms-meta">Student</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-6 py-5 whitespace-nowrap">
-                          <div className="text-sm font-medium text-slate-800 group-hover:text-indigo-600 transition-colors dark:text-slate-200">{hw?.title || 'Untitled'}</div>
-                          <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-xs font-medium">
-                            {hw?.subject}
-                          </span>
-                        </td>
-                        <td className="px-6 py-5 whitespace-nowrap">
-                          <div className="flex items-center gap-2 text-sm font-medium text-slate-600 dark:text-slate-400">
-                             <Clock className="h-3.5 w-3.5 text-indigo-400" />
-                             {new Date(sub.submittedAt).toLocaleDateString()}
-                          </div>
-                          <div className="lms-meta mt-1 ml-5">{new Date(sub.submittedAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
-                        </td>
-                        <td className="px-6 py-5 whitespace-nowrap text-right">
-                          <Button asChild size="sm" className="rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 font-medium text-sm h-9 px-5 shadow-sm active:scale-95 transition-all">
-                            <Link to={`/teacher/homework/${sub.homeworkId}`} className="flex items-center gap-1.5">Grade <ArrowRight className="h-3.5 w-3.5" /></Link>
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-            
-            {pendingSubmissions.length > 5 && (
-              <div className="p-6 bg-slate-50/50 border-t border-slate-100 text-center dark:border-slate-800">
-                <Button variant="ghost" className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition-colors group dark:text-slate-300" asChild>
-                   <Link to="/teacher/homework" className="flex items-center gap-2">
-                     View all {pendingSubmissions.length - 5} more submissions
-                     <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
-                   </Link>
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
 
-        {/* My Classes */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden dark:bg-slate-900 dark:border-slate-800">
-          <div className="p-5 border-b border-gray-100 flex justify-between items-center bg-gray-50 dark:border-slate-800 dark:bg-slate-800/50">
-            <h2 className="lms-section-title">My Classes</h2>
-          </div>
-          <div className="p-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {assignedClasses.length === 0 ? (
-                <p className="col-span-full lms-body text-center py-4">No classes assigned yet.</p>
-              ) : (
-                assignedClasses.map((cls, idx) => (
-                  <div key={`${cls.id}-${cls.subject}-${idx}`} className="border border-gray-100 rounded-lg p-4 bg-gray-50 hover:bg-gray-100 transition-colors dark:border-slate-800 dark:bg-slate-800/50">
-                    <div className="flex justify-between items-start mb-2">
-                       <h3 className="lms-card-title">{cls.name} <span className="text-sm font-normal text-gray-500 dark:text-slate-400">({cls.section})</span></h3>
-                       <span className="text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded-full font-medium">{cls.subject}</span>
-                    </div>
-                    <div className="flex items-center text-sm text-gray-500 mt-3 dark:text-slate-400">
-                      <BookOpen className="h-4 w-4 mr-1.5 text-gray-400" />
-                      {cls.studentCount || 0} Students
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Recent Homework */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden dark:bg-slate-900 dark:border-slate-800">
-          <div className="p-5 border-b border-gray-100 flex justify-between items-center bg-gray-50 dark:border-slate-800 dark:bg-slate-800/50">
-            <h2 className="lms-section-title">Recent Homework</h2>
-            <Button variant="ghost" size="sm" asChild>
-              <Link to="/teacher/homework">View All</Link>
+          {/* ONLY 2 Core Actions: Attendance + Class Diary */}
+          <div className="flex flex-wrap gap-2 w-full md:w-auto">
+            <Button
+              asChild
+              className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-1.5"
+            >
+              <Link to="/teacher/attendance">
+                <Calendar className="h-4 w-4" /> Mark Attendance
+              </Link>
+            </Button>
+            <Button
+              type="button"
+              onClick={() => setIsDiaryPopupOpen(true)}
+              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+            >
+              <BookOpen className="h-4 w-4" /> Class Diary &amp; Homework
             </Button>
           </div>
-          <div className="divide-y divide-gray-100 dark:divide-slate-800">
-             {recentHomework.length === 0 ? (
-                <p className="lms-body text-center py-8">No homework assigned yet.</p>
-             ) : (
-                recentHomework.map(hw => {
-                  const clsInfo = assignedClasses.find(c => c.id === hw.classId);
-                  const hwSubs = submissions.filter(s => s.homeworkId === hw.id);
-                  const totalStudents = users.filter(u => u.role === 'student' && u.classId === hw.classId).length;
-                  return (
-                    <div key={hw.id} className="p-4 hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors flex justify-between items-center">
-                      <div>
-                        <Link to={`/teacher/homework/${hw.id}`} className="text-sm font-semibold text-indigo-600 hover:text-indigo-700 hover:underline">{hw.title}</Link>
-                        <p className="lms-meta mt-0.5">{hw.subject} · Class {clsInfo?.name || 'Unknown'}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="lms-meta mb-0.5">Submissions</p>
-                        <p className="text-sm font-semibold text-slate-800 dark:text-white">{hwSubs.length} / {totalStudents}</p>
-                      </div>
-                    </div>
-                  );
-                })
-             )}
+        </div>
+      </div>
+
+      {/* 4 Focused Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">My Classes</p>
+            <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{uniqueClasses.length}</h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Assigned classroom sections</p>
+          </div>
+          <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
+            <Users className="h-5 w-5" />
+          </div>
+        </div>
+
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Today Attendance</p>
+            <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+              {todayAttendanceIds.size} / {uniqueClasses.length}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Classes marked today</p>
+          </div>
+          <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+            <Calendar className="h-5 w-5" />
+          </div>
+        </div>
+
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pending Principal</p>
+            <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{pendingPrincipalCount}</h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Awaiting Principal approval</p>
+          </div>
+          <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+            <Clock className="h-5 w-5" />
+          </div>
+        </div>
+
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Published Diaries</p>
+            <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{approvedCount}</h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Approved &amp; sent to Parents</p>
+          </div>
+          <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+            <CheckCircle2 className="h-5 w-5" />
           </div>
         </div>
       </div>
+
+      {/* My Classrooms (Direct Attendance & Class Diary actions) + Recent Class Diaries */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">My Classes</h2>
+            <p className="text-xs text-slate-400 mt-0.5">Quick Attendance &amp; Class Diary per class</p>
+          </div>
+
+          <div className="space-y-2.5">
+            {uniqueClasses.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                No teaching classes currently assigned.
+              </div>
+            ) : (
+              uniqueClasses.map((cls, idx) => {
+                const cid = cls.classId || cls.id;
+                const isAttLocked = todayAttendanceIds.has(cid);
+                return (
+                  <div
+                    key={`${cid}-${idx}`}
+                    className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          Class {cls.name} {cls.section ? `(${cls.section})` : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
+                          <Users className="h-3 w-3" /> {cls.studentCount || 0} students
+                        </div>
+                      </div>
+                      {isAttLocked && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
+                          <Lock className="h-2.5 w-2.5" /> Marked
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button asChild size="sm" variant="outline" className="flex-1 h-8 text-[11px] rounded-lg">
+                        <Link to="/teacher/attendance">Attendance</Link>
+                      </Button>
+                      <Button asChild size="sm" className="flex-1 h-8 text-[11px] rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">
+                        <Link to={`/teacher/diary?classId=${encodeURIComponent(cid)}`}>Add Diary</Link>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Submitted Class Diaries</h2>
+              <p className="text-xs text-slate-400 mt-0.5">Daily subject homework sent to Principal for Parent release</p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setIsDiaryPopupOpen(true)}
+              className="rounded-xl text-xs"
+            >
+              + New Entry
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {recentDiaries.length === 0 ? (
+              <div className="col-span-full py-12 text-center text-xs text-slate-400">
+                No class diary entries submitted yet. Click &quot;Class Diary &amp; Homework&quot; to begin.
+              </div>
+            ) : (
+              recentDiaries.map((hw) => {
+                const isApproved = hw.approvalStatus === 'approved' || hw.publishedToParents;
+                return (
+                  <div
+                    key={hw.id}
+                    className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex flex-col justify-between gap-2"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                          {hw.subject}
+                        </span>
+                        <span
+                          className={
+                            isApproved
+                              ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
+                          }
+                        >
+                          {isApproved ? 'Sent to Parents' : 'Pending Principal'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">{hw.title}</p>
+                      <p className="text-[11px] text-slate-500 line-clamp-2 mt-1">{hw.aiSummary || hw.description}</p>
+                    </div>
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+                      <span>{hw.className || 'Class'}</span>
+                      <span className="font-mono">{hw.diaryDate || new Date(hw.createdAt).toLocaleDateString()}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Class Diary Class Picker Popup */}
+      <AppModal
+        isOpen={isDiaryPopupOpen}
+        onClose={() => setIsDiaryPopupOpen(false)}
+        title="Select Class for Class Diary"
+        subtitle="Click a class to enter Subject, Title, Details, File & Picture (Gemini AI Summary)"
+        maxWidth="lg"
+      >
+        <div className="space-y-3">
+          {uniqueClasses.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              No classes found yet. Ask Admin to create classes first.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {uniqueClasses.map((cls) => {
+                const cid = cls.classId || cls.id;
+                const isAttLocked = todayAttendanceIds.has(cid);
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => {
+                      setIsDiaryPopupOpen(false);
+                      navigate(`/teacher/diary?classId=${encodeURIComponent(cid)}`);
+                    }}
+                    className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 bg-slate-50/70 dark:bg-slate-800/40 text-left transition-all flex items-center justify-between group"
+                  >
+                    <div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600">
+                        Class {cls.name} {cls.section ? `(${cls.section})` : ''}
+                      </p>
+                      <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500">
+                        <span>{cls.studentCount || 0} Students</span>
+                        {isAttLocked && (
+                          <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold">
+                            <Lock className="h-3 w-3" /> Attendance Done
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition-all" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </AppModal>
     </div>
   );
 }

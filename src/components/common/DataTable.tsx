@@ -1,0 +1,274 @@
+import React, { useState, useMemo } from 'react';
+import { Search, Download, ChevronLeft, ChevronRight, ArrowUpDown, Filter } from 'lucide-react';
+import { Button } from '../ui/button';
+import { toast } from 'sonner';
+import { cn } from '../../lib/utils';
+
+export interface Column<T> {
+  header: string;
+  accessorKey?: keyof T;
+  cell?: (row: T) => React.ReactNode;
+  sortable?: boolean;
+  className?: string;
+}
+
+interface DataTableProps<T> {
+  data: T[];
+  columns: Column<T>[];
+  searchPlaceholder?: string;
+  searchKeys?: (keyof T)[];
+  filters?: {
+    key: keyof T;
+    label: string;
+    options: { label: string; value: string }[];
+  }[];
+  exportFilename?: string;
+  pageSize?: number;
+  onRowClick?: (row: T) => void;
+  actionButton?: React.ReactNode;
+}
+
+export function DataTable<T extends Record<string, any>>({
+  data,
+  columns,
+  searchPlaceholder = 'Search records...',
+  searchKeys = [],
+  filters = [],
+  exportFilename = 'records_export',
+  pageSize = 10,
+  onRowClick,
+  actionButton
+}: DataTableProps<T>) {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [activeFilters, setActiveFilters] = useState<Record<string, string>>({});
+  const [sortKey, setSortKey] = useState<keyof T | null>(null);
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [currentPage, setCurrentPage] = useState(1);
+
+  // Filter & Search Logic
+  const filteredData = useMemo(() => {
+    return data.filter((item) => {
+      // 1. Search term match
+      if (searchTerm.trim() !== '') {
+        const term = searchTerm.toLowerCase();
+        const matchesSearch = searchKeys.length > 0
+          ? searchKeys.some((key) => String(item[key] || '').toLowerCase().includes(term))
+          : Object.values(item).some((val) => String(val || '').toLowerCase().includes(term));
+
+        if (!matchesSearch) return false;
+      }
+
+      // 2. Active filter dropdowns match
+      for (const [key, filterVal] of Object.entries(activeFilters)) {
+        if (filterVal && filterVal !== 'all' && String(item[key]) !== filterVal) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [data, searchTerm, searchKeys, activeFilters]);
+
+  // Sort Logic
+  const sortedData = useMemo(() => {
+    if (!sortKey) return filteredData;
+    return [...filteredData].sort((a, b) => {
+      const valA = a[sortKey];
+      const valB = b[sortKey];
+      if (valA === valB) return 0;
+      if (valA === undefined || valA === null) return 1;
+      if (valB === undefined || valB === null) return -1;
+      
+      const comparison = String(valA).localeCompare(String(valB), undefined, { numeric: true });
+      return sortOrder === 'asc' ? comparison : -comparison;
+    });
+  }, [filteredData, sortKey, sortOrder]);
+
+  // Pagination Logic
+  const totalPages = Math.max(1, Math.ceil(sortedData.length / pageSize));
+  const paginatedData = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return sortedData.slice(start, start + pageSize);
+  }, [sortedData, currentPage, pageSize]);
+
+  const handleSort = (key?: keyof T) => {
+    if (!key) return;
+    if (sortKey === key) {
+      setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortOrder('asc');
+    }
+  };
+
+  const handleExportCSV = () => {
+    if (sortedData.length === 0) {
+      toast.error('No records available to export');
+      return;
+    }
+    const headers = columns.map((c) => c.header).join(',');
+    const rows = sortedData.map((row) =>
+      columns.map((c) => {
+        const val = c.accessorKey ? row[c.accessorKey] : '';
+        return typeof val === 'object'
+          ? `"${JSON.stringify(val).replace(/"/g, '""')}"`
+          : `"${String(val ?? '').replace(/"/g, '""')}"`;
+      }).join(',')
+    ).join('\n');
+
+    const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(headers + '\n' + rows);
+    const link = document.createElement('a');
+    link.setAttribute('href', csvContent);
+    link.setAttribute('download', `${exportFilename}_${Date.now()}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast.success(`${exportFilename}.csv downloaded successfully!`);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Search, Filters, and Export Toolbar */}
+      <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="flex flex-1 flex-wrap items-center gap-3">
+          {/* Search Input */}
+          <div className="relative flex-1 min-w-[240px]">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              placeholder={searchPlaceholder}
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setCurrentPage(1);
+              }}
+              className="w-full pl-10 pr-4 h-10 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+            />
+          </div>
+
+          {/* Filter Dropdowns */}
+          {filters.map((f) => (
+            <div key={String(f.key)} className="min-w-[140px]">
+              <select
+                value={activeFilters[String(f.key)] || 'all'}
+                onChange={(e) => {
+                  setActiveFilters((prev) => ({ ...prev, [String(f.key)]: e.target.value }));
+                  setCurrentPage(1);
+                }}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+              >
+                <option value="all">{f.label}: All</option>
+                {f.options.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+
+        {/* Export and Action Buttons */}
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={handleExportCSV}
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+          >
+            <Download className="h-4 w-4 mr-1.5 text-slate-500" /> Export CSV
+          </Button>
+          {actionButton}
+        </div>
+      </div>
+
+      {/* Table Container */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-slate-500 uppercase tracking-wider font-semibold">
+              <tr>
+                {columns.map((col, index) => (
+                  <th
+                    key={index}
+                    onClick={() => col.sortable && handleSort(col.accessorKey)}
+                    className={cn(
+                      'px-5 py-3.5 select-none',
+                      col.sortable ? 'cursor-pointer hover:text-slate-900 dark:hover:text-white' : '',
+                      col.className
+                    )}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>{col.header}</span>
+                      {col.sortable && (
+                        <ArrowUpDown className="h-3 w-3 text-slate-400" />
+                      )}
+                    </div>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+              {paginatedData.length === 0 ? (
+                <tr>
+                  <td colSpan={columns.length} className="px-5 py-12 text-center text-slate-400">
+                    No matching records found.
+                  </td>
+                </tr>
+              ) : (
+                paginatedData.map((row, rIdx) => (
+                  <tr
+                    key={rIdx}
+                    onClick={() => onRowClick && onRowClick(row)}
+                    className={cn(
+                      'transition-colors',
+                      onRowClick ? 'cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40' : 'hover:bg-slate-50/40 dark:hover:bg-slate-800/20'
+                    )}
+                  >
+                    {columns.map((col, cIdx) => (
+                      <td key={cIdx} className={cn('px-5 py-3.5 text-slate-700 dark:text-slate-200', col.className)}>
+                        {col.cell ? col.cell(row) : col.accessorKey ? String(row[col.accessorKey] ?? '') : null}
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination Bar */}
+        <div className="flex items-center justify-between px-5 py-3 bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-200 dark:border-slate-800">
+          <span className="text-xs text-slate-500">
+            Showing <span className="font-semibold text-slate-700 dark:text-slate-200">{sortedData.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}</span> to{' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200">{Math.min(currentPage * pageSize, sortedData.length)}</span> of{' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200">{sortedData.length}</span> entries
+          </span>
+
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={currentPage === 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              className="h-8 w-8 p-0 rounded-lg border-slate-200 dark:border-slate-700"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="text-xs font-semibold px-2 text-slate-600 dark:text-slate-300">
+              Page {currentPage} of {totalPages}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={currentPage === totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              className="h-8 w-8 p-0 rounded-lg border-slate-200 dark:border-slate-700"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

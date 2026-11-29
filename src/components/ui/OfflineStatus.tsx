@@ -33,7 +33,7 @@ export function OfflineStatus() {
              </div>
              <div className="space-y-0.5">
                <p className="font-bold text-sm leading-none uppercase tracking-widest">Offline Mode</p>
-               <p className="text-[10px] font-medium text-rose-400/80">Connection lost, but the dashboard is still interactive.</p>
+               <p className="text-[10px] font-medium text-rose-400/80">Connection lost. Changes are saved locally and queued for Supabase auto-sync.</p>
              </div>
              <div className="flex -space-x-1 ml-2">
                 <div className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-ping" />

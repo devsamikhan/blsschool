@@ -1,40 +1,55 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Announcement, Class, UserRole } from '../../types';
-import { getAllAnnouncements, createAnnouncement, deleteAnnouncement, getAllClasses } from '../../lib/api';
+import { 
+  getAllAnnouncements, createAnnouncement, deleteAnnouncement, getAllClasses 
+} from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
-import { Input } from '../../components/ui/input';
-import { Label } from '../../components/ui/label';
-import { Textarea } from '../../components/ui/textarea';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
-import { Megaphone, Plus, Trash2, Calendar, AlertTriangle, Users, Inbox, ShieldCheck, CheckCircle2, Search, X } from 'lucide-react';
+import { 
+  Megaphone, Plus, Trash2, Calendar, AlertTriangle, 
+  Users, ShieldCheck, CheckCircle2, Search, Bell, Sparkles, Filter 
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
+import { AppModal } from '@/components/common/AppModal';
+
+const TYPE_OPTIONS = [
+  { label: 'General Notice', value: 'general', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800' },
+  { label: 'Upcoming Event', value: 'event', color: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' },
+  { label: 'Examination Info', value: 'exam', color: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800' },
+  { label: 'Urgent Alert', value: 'urgent', color: 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800' },
+];
 
 export function PrincipalAnnouncements() {
   const { user } = useAuth();
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [activeTab, setActiveTab] = useState<'view' | 'create'>('view');
   const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [filterType, setFilterType] = useState('all');
 
-  // Form State
+  // Modal State
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
   const [type, setType] = useState<'general' | 'event' | 'exam' | 'urgent'>('general');
   const [targetRoles, setTargetRoles] = useState<string[]>(['all']);
   const [targetClasses, setTargetClasses] = useState<string[]>([]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
     try {
       const [allAnnouncements, allClassRecords] = await Promise.all([
         getAllAnnouncements(),
-        getAllClasses()
+        getAllClasses(),
       ]);
-      setAnnouncements(allAnnouncements.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
+      setAnnouncements(
+        allAnnouncements.sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        )
+      );
       setClasses(allClassRecords);
     } catch (error) {
       toast.error('Failed to load announcements');
@@ -49,12 +64,21 @@ export function PrincipalAnnouncements() {
 
   useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, fetchData);
 
+  const openCreateModal = () => {
+    setTitle('');
+    setMessage('');
+    setType('general');
+    setTargetRoles(['all']);
+    setTargetClasses([]);
+    setIsModalOpen(true);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
 
     if (targetRoles.length === 0 && targetClasses.length === 0) {
-      toast.error('Select at least one target audience');
+      toast.error('Please select at least one target audience.');
       return;
     }
 
@@ -72,221 +96,366 @@ export function PrincipalAnnouncements() {
         createdByRole: user.role,
         isActive: true,
         createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
       };
 
       await createAnnouncement(newAnnouncement);
-      toast.success('Announcement published successfully');
-      
-      // Reset
-      setTitle('');
-      setMessage('');
-      setType('general');
-      setTargetRoles(['all']);
-      setTargetClasses([]);
-      setActiveTab('view');
+      toast.success('Official announcement published successfully.');
+      setIsModalOpen(false);
+      fetchData();
     } catch (error) {
-       toast.error('Failed to publish');
+      toast.error('Failed to publish announcement.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    if (window.confirm('Are you sure you want to delete this announcement? This action is permanent.')) {
-      try {
-         await deleteAnnouncement(id);
-         toast.success('Announcement deleted');
-      } catch (error) {
-         toast.error('Failed to delete');
-      }
+    if (!confirm('Are you sure you want to delete this announcement? This action cannot be undone.')) return;
+    try {
+      await deleteAnnouncement(id);
+      toast.success('Announcement removed.');
+      fetchData();
+    } catch (error) {
+      toast.error('Failed to delete announcement.');
     }
   };
 
   const toggleRole = (role: string) => {
-    if (targetRoles.includes(role)) {
-      setTargetRoles(targetRoles.filter(r => r !== role));
+    if (role === 'all') {
+      setTargetRoles(['all']);
+      return;
+    }
+    const clean = targetRoles.filter((r) => r !== 'all');
+    if (clean.includes(role)) {
+      const next = clean.filter((r) => r !== role);
+      setTargetRoles(next.length === 0 ? ['all'] : next);
     } else {
-      setTargetRoles([...targetRoles, role]);
+      setTargetRoles([...clean, role]);
     }
   };
 
+  const filteredAnnouncements = useMemo(() => {
+    return announcements.filter((ann) => {
+      const matchesSearch =
+        ann.title.toLowerCase().includes(search.toLowerCase()) ||
+        ann.message.toLowerCase().includes(search.toLowerCase()) ||
+        (ann.createdByName || '').toLowerCase().includes(search.toLowerCase());
+      const matchesType = filterType === 'all' || ann.type === filterType;
+      return matchesSearch && matchesType;
+    });
+  }, [announcements, search, filterType]);
+
+  const urgentCount = useMemo(() => announcements.filter((a) => a.type === 'urgent').length, [announcements]);
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <div className="space-y-6 pb-12">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="lms-page-title">Institutional Announcements</h1>
-          <p className="lms-body mt-1">Review and manage all institutional updates and status alerts.</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Institutional Announcements
+          </h1>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+            Broadcast official school circulars, examination alerts, and event updates.
+          </p>
         </div>
-        <Button 
-          variant={activeTab === 'create' ? 'outline' : 'default'}
-          onClick={() => setActiveTab(activeTab === 'create' ? 'view' : 'create')} 
-          className="flex items-center gap-2 rounded-xl h-11 px-6 shadow-lg shadow-blue-500/10"
+
+        <Button
+          onClick={openCreateModal}
+          className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
         >
-          {activeTab === 'create' ? <Inbox className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-          {activeTab === 'create' ? 'View Registry' : 'New Announcement'}
+          <Plus className="h-4 w-4" /> Create Announcement
         </Button>
       </div>
 
-      {activeTab === 'view' ? (
-        <div className="space-y-6">
-          {isLoading ? (
-            <div className="grid grid-cols-1 gap-6">
-              {[1,2,3].map(i => <div key={i} className="h-40 bg-slate-100 dark:bg-slate-800 animate-pulse rounded-3xl" />)}
-            </div>
-          ) : announcements.length === 0 ? (
-            <div className="py-16 text-center bg-white dark:bg-slate-900 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-800">
-               <div className="w-16 h-16 bg-slate-50 dark:bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-4">
-                 <Megaphone className="h-8 w-8 text-slate-400" />
-               </div>
-               <h3 className="text-lg font-bold text-slate-900 dark:text-white">No active announcements</h3>
-               <p className="lms-body max-w-sm mx-auto mt-1">Check back later or create a new announcement.</p>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              {announcements.map((ann) => {
-                const isMine = ann.createdBy === user?.id;
-                const isUrgent = ann.type === 'urgent';
-                return (
-                  <div key={ann.id} className={cn(
-                    "group bg-white dark:bg-slate-900 rounded-2xl border p-6 md:p-8 relative transition-all shadow-sm",
-                    isUrgent ? 'border-rose-200 dark:border-rose-900/50' : 'border-slate-200 dark:border-slate-800'
-                  )}>
-                    {isUrgent && <div className="absolute top-0 left-12 px-4 py-1 bg-rose-500 text-white text-[10px] font-bold uppercase tracking-widest rounded-b-xl shadow-lg">Urgent</div>}
-                    
-                    <div className="flex flex-col md:flex-row justify-between gap-6">
-                      <div className="flex gap-6">
-                        <div className={cn(
-                          "h-16 w-16 rounded-3xl flex items-center justify-center shrink-0 shadow-lg",
-                          isUrgent ? 'bg-rose-500 text-white shadow-rose-500/20' : 'bg-emerald-600 text-white shadow-emerald-500/20'
-                        )}>
-                          {isUrgent ? <AlertTriangle className="h-8 w-8" /> : ann.type === 'event' ? <Calendar className="h-8 w-8" /> : <Inbox className="h-8 w-8" />}
-                        </div>
-                        <div>
-                          <h3 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight leading-none mb-2 group-hover:text-emerald-600 transition-colors">
-                            {ann.title}
-                          </h3>
-                          <div className="flex items-center gap-4">
-                            <span className="flex items-center gap-1.5 lms-meta"><ShieldCheck className="h-3 w-3" /> {ann.createdByName}</span>
-                            <span className="lms-meta">&bull;</span>
-                            <span className="flex items-center gap-1.5 lms-meta"><Calendar className="h-3 w-3" /> {new Date(ann.createdAt).toLocaleDateString()}</span>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex gap-2 items-start shrink-0">
-                        {isMine && (
-                          <button onClick={() => handleDelete(ann.id)} className="p-3 text-slate-300 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 rounded-2xl transition-all border border-transparent hover:border-rose-100">
-                            <Trash2 className="h-5 w-5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    
-                    <div className="mt-8 text-base text-slate-600 dark:text-slate-400 whitespace-pre-wrap leading-relaxed font-medium pl-0 md:pl-22">
-                      {ann.message}
-                    </div>
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Bulletins</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{announcements.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Published notices</p>
+        </div>
 
-                    <div className="mt-8 pt-8 border-t border-slate-50 dark:border-slate-800/50 flex flex-wrap gap-3">
-                       {ann.targetRoles.map(r => (
-                         <span key={r} className="px-4 py-1.5 bg-slate-50 dark:bg-slate-800 text-slate-600 text-[10px] font-bold uppercase tracking-widest rounded-full border border-slate-100 dark:border-slate-700 dark:text-slate-400">
-                           {r}
-                         </span>
-                       ))}
-                       {ann.targetClasses.length > 0 && (
-                         <span className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 text-[10px] font-bold uppercase tracking-widest rounded-full border border-emerald-100 dark:border-emerald-900/30 flex items-center gap-2">
-                           <Users className="h-3 w-3" /> {ann.targetClasses.length} Classes
-                         </span>
-                       )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Urgent Alerts</p>
+          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">High priority notices</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Events Scheduled</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            {announcements.filter((a) => a.type === 'event').length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">School activities</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Academic Exams</p>
+          <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+            {announcements.filter((a) => a.type === 'exam').length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Exam schedules</p>
+        </div>
+      </div>
+
+      {/* Search & Category Filter Toolbar */}
+      <div className="flex flex-col sm:flex-row gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search announcements by keyword, title, or publisher..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-10 pr-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+          />
+        </div>
+
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
+          {[
+            { label: 'All Notices', value: 'all' },
+            { label: 'General', value: 'general' },
+            { label: 'Events', value: 'event' },
+            { label: 'Exams', value: 'exam' },
+            { label: 'Urgent', value: 'urgent' },
+          ].map((tab) => (
+            <button
+              key={tab.value}
+              onClick={() => setFilterType(tab.value)}
+              className={cn(
+                'px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border',
+                filterType === tab.value
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-300'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Announcements List */}
+      {isLoading ? (
+        <div className="space-y-4">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-32 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 animate-pulse" />
+          ))}
+        </div>
+      ) : filteredAnnouncements.length === 0 ? (
+        <div className="py-16 text-center bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+          <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 rounded-2xl flex items-center justify-center mx-auto mb-3 text-slate-400">
+            <Megaphone className="h-6 w-6" />
+          </div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">No announcements found</h3>
+          <p className="text-xs text-slate-500 mt-1">There are no bulletins matching your current filter criteria.</p>
         </div>
       ) : (
-        <div className="bg-white dark:bg-slate-900 p-8 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800">
-          <form onSubmit={handleSubmit} className="space-y-8">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-               <div className="space-y-4">
-                  <div>
-                    <Label className="form-label">Announcement Title</Label>
-                    <Input required className="form-input" value={title} onChange={e => setTitle(e.target.value)} placeholder="E.g., Winter Break Schedule" />
-                  </div>
+        <div className="space-y-4">
+          {filteredAnnouncements.map((ann) => {
+            const isMine = ann.createdBy === user?.id || user?.role === 'admin' || user?.role === 'principal';
+            const typeConfig = TYPE_OPTIONS.find((t) => t.value === ann.type) || TYPE_OPTIONS[0];
 
-                  <div>
-                    <Label className="form-label">Category</Label>
-                    <Select value={type} onValueChange={(val: 'general' | 'event' | 'exam' | 'urgent') => setType(val)}>
-                      <SelectTrigger className="form-select">
-                        <SelectValue placeholder="Select Category" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="general">General Notice</SelectItem>
-                        <SelectItem value="event">Upcoming Event</SelectItem>
-                        <SelectItem value="exam">Examination Info</SelectItem>
-                        <SelectItem value="urgent" className="text-rose-600">Urgent Alert</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-               </div>
+            return (
+              <div
+                key={ann.id}
+                className={cn(
+                  'bg-white dark:bg-slate-900 rounded-2xl border p-5 sm:p-6 shadow-sm transition-all',
+                  ann.type === 'urgent'
+                    ? 'border-rose-200 dark:border-rose-900/50'
+                    : 'border-slate-200 dark:border-slate-800'
+                )}
+              >
+                <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
+                  <div className="flex items-start gap-3.5">
+                    <div
+                      className={cn(
+                        'h-10 w-10 rounded-xl flex items-center justify-center shrink-0 border font-bold text-xs shadow-xs',
+                        ann.type === 'urgent'
+                          ? 'bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-950/40 dark:border-rose-800'
+                          : ann.type === 'event'
+                          ? 'bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-950/40 dark:border-emerald-800'
+                          : ann.type === 'exam'
+                          ? 'bg-amber-50 text-amber-600 border-amber-200 dark:bg-amber-950/40 dark:border-amber-800'
+                          : 'bg-indigo-50 text-indigo-600 border-indigo-200 dark:bg-indigo-950/40 dark:border-indigo-800'
+                      )}
+                    >
+                      {ann.type === 'urgent' ? (
+                        <AlertTriangle className="h-5 w-5" />
+                      ) : ann.type === 'event' ? (
+                        <Calendar className="h-5 w-5" />
+                      ) : (
+                        <Megaphone className="h-5 w-5" />
+                      )}
+                    </div>
 
-               <div className="space-y-4">
-                  <Label className="form-label">Target Audience</Label>
-                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-                     {['all', 'admin', 'teacher', 'student', 'parent'].map((role) => (
-                       <button
-                         key={role}
-                         type="button"
-                         onClick={() => toggleRole(role as UserRole)}
-                         className={cn(
-                           "px-4 py-2 rounded-xl text-sm font-medium transition-all border flex items-center justify-between capitalize",
-                           targetRoles.includes(role as UserRole) 
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:border-emerald-800" 
-                            : "bg-white dark:bg-slate-900 text-slate-600 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:text-slate-300"
-                         )}
-                       >
-                         {role}
-                         {targetRoles.includes(role as UserRole) && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
-                       </button>
-                     ))}
-                  </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          {ann.title}
+                        </h3>
+                        <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', typeConfig.color)}>
+                          {typeConfig.label}
+                        </span>
+                      </div>
 
-                  <div className="pt-2">
-                    <Label className="form-label">Specific Classes (Optional)</Label>
-                    <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-700 max-h-48 overflow-y-auto space-y-2">
-                        {classes.map(c => (
-                          <label key={c.id} className="flex items-center gap-3 cursor-pointer group">
-                             <input 
-                               type="checkbox" 
-                               checked={targetClasses.includes(c.id)}
-                               onChange={(e) => {
-                                 if (e.target.checked) setTargetClasses([...targetClasses, c.id]);
-                                 else setTargetClasses(targetClasses.filter(id => id !== c.id));
-                               }}
-                               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                             />
-                             <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Class {c.name} - {c.section}</span>
-                          </label>
-                        ))}
+                      <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-1">
+                        <span className="font-medium text-slate-600 dark:text-slate-300">
+                          {ann.createdByName || 'Principal Office'}
+                        </span>
+                        <span>&bull;</span>
+                        <span className="flex items-center gap-1">
+                          <Calendar className="h-3 w-3" />
+                          {new Date(ann.createdAt).toLocaleDateString()}
+                        </span>
+                      </div>
                     </div>
                   </div>
-               </div>
-            </div>
 
-            <div className="pt-2">
-               <Label className="form-label">Message Content</Label>
-               <Textarea required className="form-textarea min-h-[150px]" value={message} onChange={e => setMessage(e.target.value)} placeholder="Type the announcement here..." />
-            </div>
+                  {isMine && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleDelete(ann.id)}
+                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      title="Delete Announcement"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
 
-            <div className="flex justify-end pt-4 border-t border-slate-100 dark:border-slate-800">
-               <Button type="submit" disabled={isSubmitting} className="bg-emerald-600 hover:bg-emerald-700 text-white px-8 rounded-xl h-11">
-                 {isSubmitting ? 'Publishing...' : 'Publish Announcement'}
-                 <Megaphone className="ml-2 h-4 w-4" />
-               </Button>
-            </div>
-          </form>
+                {/* Message Body */}
+                <p className="mt-4 text-xs sm:text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                  {ann.message}
+                </p>
+
+                {/* Target Audience Badges */}
+                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-medium text-slate-400">Audience:</span>
+                  {ann.targetRoles?.map((r) => (
+                    <span
+                      key={r}
+                      className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 capitalize"
+                    >
+                      {r}
+                    </span>
+                  ))}
+                  {ann.targetClasses && ann.targetClasses.length > 0 && (
+                    <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold rounded-md border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
+                      <Users className="h-3 w-3" /> {ann.targetClasses.length} Specific Classes
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
+
+      {/* Create Announcement Modal */}
+      <AppModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title="Publish Official Announcement"
+        subtitle="Broadcast a school notice, event alert, or urgent message."
+        maxWidth="lg"
+      >
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Announcement Title *
+            </label>
+            <input
+              required
+              type="text"
+              placeholder="e.g. Annual Sports Gala 2026 Schedule"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Notice Category *
+              </label>
+              <select
+                value={type}
+                onChange={(e) => setType(e.target.value as any)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="general">General Notice</option>
+                <option value="event">Upcoming Event</option>
+                <option value="exam">Examination Info</option>
+                <option value="urgent">Urgent Alert</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Target Roles
+              </label>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {['all', 'teacher', 'student', 'parent', 'admin'].map((role) => {
+                  const isSelected = targetRoles.includes(role);
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      onClick={() => toggleRole(role)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs font-semibold border capitalize transition-all',
+                        isSelected
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400'
+                      )}
+                    >
+                      {role}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Message Content *
+            </label>
+            <textarea
+              required
+              rows={4}
+              placeholder="Write the complete announcement details here..."
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 resize-none"
+            />
+          </div>
+
+          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSubmitting}
+              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            >
+              <Megaphone className="h-4 w-4" />
+              {isSubmitting ? 'Publishing...' : 'Publish Announcement'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
     </div>
   );
 }

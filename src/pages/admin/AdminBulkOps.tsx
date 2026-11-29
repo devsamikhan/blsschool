@@ -1,243 +1,332 @@
-import { useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import { Upload, Download, FileText, AlertCircle, CheckCircle2, Users, ArrowRight } from 'lucide-react';
+import {
+  Printer,
+  Users,
+  Calendar,
+  BookOpen,
+  CheckCircle2,
+  Landmark,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import { cn } from '@/lib/utils';
-
-type ValidationError = { row: number; field: string; message: string };
-type ParsedUser = { name: string; email: string; role: string; phone?: string };
-
-function parseCSV(text: string): { users: ParsedUser[]; errors: ValidationError[] } {
-  const lines = text.trim().split('\n');
-  const errors: ValidationError[] = [];
-  const users: ParsedUser[] = [];
-  const header = lines[0].toLowerCase().split(',').map(h => h.trim());
-  const requiredCols = ['name', 'email', 'role'];
-
-  if (!requiredCols.every(c => header.includes(c))) {
-    errors.push({ row: 0, field: 'Header', message: `Missing required columns: ${requiredCols.filter(c => !header.includes(c)).join(', ')}` });
-    return { users, errors };
-  }
-
-  for (let i = 1; i < lines.length; i++) {
-    const row = lines[i].split(',').map(v => v.trim());
-    if (row.length < requiredCols.length) continue;
-    const user: ParsedUser = { name: '', email: '', role: '' };
-    
-    header.forEach((col, ci) => {
-      if (col === 'name' || col === 'email' || col === 'role' || col === 'phone') {
-        (user as Record<string, string | undefined>)[col] = row[ci] || '';
-      }
-    });
-
-    if (!user.name) errors.push({ row: i, field: 'name', message: 'Name is required' });
-    if (!user.email || !/\S+@\S+\.\S+/.test(user.email)) errors.push({ row: i, field: 'email', message: 'Valid email required' });
-    if (!['student', 'teacher', 'admin', 'principal', 'accountant'].includes(user.role.toLowerCase())) {
-      errors.push({ row: i, field: 'role', message: `Invalid role: "${user.role}"` });
-    }
-    if (errors.filter(e => e.row === i).length === 0) users.push(user);
-  }
-  return { users, errors };
-}
-
-const SAMPLE_CSV = `name,email,role,phone
-Ahmad Raza,ahmad@bls.edu,student,0300-1234567
-Fatima Malik,fatima@bls.edu,teacher,0300-7654321
-Usman Ali,usman@bls.edu,student,0300-1111111`;
+import {
+  getAllClasses,
+  getAllUsers,
+  getAllFeeRecords,
+} from '@/lib/api';
+import { Class, FeeRecord, User } from '@/types';
+import { EVENTS, useEventListener } from '@/lib/events';
+import { calculateDiscountedFee, calculateMultiMonthArrears } from '@/lib/financeEngine';
+import {
+  BulkChallanStudentInput,
+  openBulk3PartChallanPrintWindow,
+} from '@/lib/pdf/bulkChallanPrinter';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
 
 export function AdminBulkOps() {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [dragActive, setDragActive] = useState(false);
-  const [parsed, setParsed] = useState<ParsedUser[] | null>(null);
-  const [errors, setErrors] = useState<ValidationError[]>([]);
-  const [fileName, setFileName] = useState('');
+  const [classes, setClasses] = useState<Class[]>([]);
+  const [students, setStudents] = useState<User[]>([]);
+  const [fees, setFees] = useState<FeeRecord[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
 
-  const handleFile = useCallback((file: File) => {
-    if (!file.name.endsWith('.csv')) { toast.error('Please upload a .csv file'); return; }
-    setFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const text = e.target?.result as string;
-      const { users, errors } = parseCSV(text);
-      setParsed(users);
-      setErrors(errors);
-    };
-    reader.readAsText(file);
+  const [month, setMonth] = useState(() =>
+    new Date().toLocaleString('en-US', { month: 'long' })
+  );
+  const [year, setYear] = useState(() => String(new Date().getFullYear()));
+  const [dueDayOfMonth, setDueDayOfMonth] = useState(8);
+  const [lateFine, setLateFine] = useState(300);
+  const [includeAnnualAndOther, setIncludeAnnualAndOther] = useState(false);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [allClasses, allUsers, allFees] = await Promise.all([
+        getAllClasses(),
+        getAllUsers(),
+        getAllFeeRecords(),
+      ]);
+      setClasses(allClasses);
+      setStudents(
+        allUsers.filter((u) => u.role === 'student' && u.status === 'active')
+      );
+      setFees(allFees);
+    } catch {
+      toast.error('Failed to load classes and student fee data.');
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault(); setDragActive(false);
-    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useEventListener(EVENTS.CLASS_CHANGE, loadData);
+  useEventListener(EVENTS.USER_CHANGE, loadData);
+  useEventListener(EVENTS.FEE_CHANGE, loadData);
+
+  const monthYearLabel = `${month.trim()} ${year.trim()}`;
+
+  const classCards = useMemo(() => {
+    const targetMonthLower = month.trim().toLowerCase();
+    const targetYearStr = year.trim();
+
+    return classes.map((cls) => {
+      const classStudents = students.filter((s) => s.classId === cls.id);
+      let estimatedTotal = 0;
+
+      const challanItems: BulkChallanStudentInput[] = classStudents.map((stu) => {
+        const stuFees = fees.filter((f) => f.studentId === stu.id && !f.isDeleted);
+        const gross = Number(stu.monthlyFee ?? cls.defaultMonthlyFee ?? 2500) || 0;
+        const disc = calculateDiscountedFee(gross, stu.discountType);
+        const arrears = calculateMultiMonthArrears(
+          stu.admissionDate || stu.createdAt,
+          disc,
+          stuFees
+        ).arrearsAmount;
+
+        // Avoid double-counting if the billing month's monthly challan already has an invoice/payment
+        const currentMonthInvoices = stuFees.filter(
+          (f) =>
+            (f.month || '').trim().toLowerCase().includes(targetMonthLower) &&
+            String(f.year || '').trim() === targetYearStr &&
+            (f.feeType === 'monthly' || !f.feeType)
+        );
+        const currentMonthDue =
+          currentMonthInvoices.length > 0
+            ? currentMonthInvoices.reduce(
+                (sum, inv) =>
+                  sum + Math.max(0, (Number(inv.totalFee) || 0) - (Number(inv.paid) || 0)),
+                0
+              )
+            : disc;
+
+        const annualOther = includeAnnualAndOther
+          ? (Number(stu.annualCharges ?? cls.defaultAnnualCharges ?? 0) || 0) +
+            (Number(stu.otherCharges ?? cls.defaultOtherCharges ?? 0) || 0)
+          : 0;
+        estimatedTotal += currentMonthDue + arrears + annualOther;
+
+        return {
+          student: stu,
+          cls,
+          studentFees: stuFees,
+        };
+      });
+
+      return {
+        cls,
+        studentCount: classStudents.length,
+        estimatedTotal,
+        challanItems,
+      };
+    });
+  }, [classes, students, fees, includeAnnualAndOther, month, year]);
+
+  const allSchoolItems = useMemo(
+    () => classCards.flatMap((c) => c.challanItems),
+    [classCards]
+  );
+
+  const handlePrintClassChallans = (
+    classLabel: string,
+    items: BulkChallanStudentInput[],
+    singleCls?: Class
+  ) => {
+    if (items.length === 0) {
+      toast.error(`No active students enrolled in ${classLabel}.`);
+      return;
+    }
+    const schoolName = localStorage.getItem('bls_school_name') || undefined;
+    const opened = openBulk3PartChallanPrintWindow(items, {
+      monthYear: monthYearLabel,
+      dueDayOfMonth: singleCls?.dueDayOfMonth ?? dueDayOfMonth,
+      lateFine: singleCls?.defaultLateFine ?? lateFine,
+      includeAnnualAndOther,
+      schoolName,
+    });
+    if (opened) {
+      toast.success(
+        `Opened 3-Part Challan batch (${items.length} students) for ${classLabel}!`
+      );
+    } else {
+      toast.error('Please allow popups in your browser to print 3-Part Challans.');
+    }
   };
 
-  const handleImport = () => {
-    if (!parsed || parsed.length === 0) return;
-    toast.success(`Successfully imported ${parsed.length} users.`);
-    setParsed(null); setErrors([]); setFileName('');
-  };
-
-  const downloadSample = () => {
-    const blob = new Blob([SAMPLE_CSV], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = 'bls_users_template.csv'; a.click();
-    URL.revokeObjectURL(url);
-    toast.success('Sample CSV template downloaded.');
-  };
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-12">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-44 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <div className="space-y-6 pb-16">
+      {/* Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div>
-          <h1 className="lms-page-title">Mass Data Management</h1>
-          <p className="lms-body mt-1">Execute bulk data migrations and record imports for the institution.</p>
+          <div className="flex items-center gap-2">
+            <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              BLS Cash Record 3-Part Standard
+            </span>
+            <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+              Landscape A4 • School | Accounts | Parent
+            </span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
+            Bulk Operations — Class Fee Challan Printing
+          </h1>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-0.5">
+            Print 3-Part Fee Challans (with arrears, discounts, 08th due date &amp; late fine) for any class or all school students.
+          </p>
         </div>
+
+        <Button
+          type="button"
+          disabled={allSchoolItems.length === 0}
+          onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
+          className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0"
+        >
+          <Printer className="h-4 w-4" />
+          Print All School Challans ({allSchoolItems.length} Students)
+        </Button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        {/* Import Card */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 md:p-8 space-y-6 shadow-sm">
-          <div className="flex items-center gap-4">
-            <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-xl"><Upload className="w-5 h-5" /></div>
-            <div>
-              <h2 className="text-base md:text-lg font-bold text-slate-900 dark:text-white uppercase tracking-tight">Import Records</h2>
-              <p className="lms-meta text-[10px] md:text-xs">Upload CSV file to bulk create user accounts.</p>
-            </div>
-          </div>
-
-          <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={e => { if (e.target.files?.[0]) handleFile(e.target.files[0]); }} />
-
-          <div
-            onDragOver={e => { e.preventDefault(); setDragActive(true); }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={handleDrop}
-            onClick={() => fileRef.current?.click()}
-            className={cn(
-              "border-2 border-dashed rounded-2xl p-8 md:p-12 text-center cursor-pointer transition-all duration-300",
-              dragActive
-                ? "border-blue-500 bg-blue-50/30 dark:bg-blue-900/10 dark:border-blue-500"
-                : "border-slate-100 dark:border-slate-800 hover:border-blue-200 dark:hover:border-blue-600 hover:bg-slate-50/50 dark:hover:bg-slate-800/50"
-            )}
-          >
-            <FileText className="h-8 md:h-10 w-8 md:w-10 text-slate-300 dark:text-slate-700 mx-auto mb-4" />
-            {fileName ? (
-              <p className="text-sm font-bold text-blue-600 dark:text-blue-400 uppercase tracking-tight break-all">{fileName}</p>
-            ) : (
-              <div className="space-y-1">
-                <p className="text-[10px] md:text-xs font-bold text-slate-400 uppercase tracking-widest leading-tight">Drop CSV or click to select</p>
-                <p className="text-[10px] text-slate-300 uppercase tracking-widest font-mono hidden md:block">Format: name, email, role, phone</p>
-              </div>
-            )}
-          </div>
-
-          {/* Validation Errors */}
-          {errors.length > 0 && (
-            <div className="bg-rose-50 dark:bg-rose-900/10 border border-rose-100 dark:border-rose-800 rounded-xl p-5 md:p-6 space-y-3">
-              <div className="flex items-center gap-2 text-rose-600 text-[10px] font-bold uppercase tracking-widest">
-                <AlertCircle className="w-4 h-4" /> {errors.length} Parsing Errors Found
-              </div>
-              <ul className="space-y-1 border-t border-rose-100 dark:border-rose-800 pt-3">
-                {errors.slice(0, 5).map((e, i) => (
-                  <li key={i} className="text-[10px] text-rose-500 font-bold font-mono uppercase truncate">
-                    Row {e.row}: [{e.field}] {e.message}
-                  </li>
-                ))}
-                {errors.length > 5 && <li className="text-[10px] text-rose-400 font-bold uppercase tracking-widest">+{errors.length - 5} More errors</li>}
-              </ul>
-            </div>
-          )}
-
-          {/* Preview */}
-          {parsed && parsed.length > 0 && (
-            <div className="bg-emerald-50 dark:bg-emerald-900/10 border border-emerald-100 dark:border-emerald-800 rounded-xl p-5 md:p-6">
-              <div className="flex items-center gap-2 text-emerald-600 text-[10px] font-bold uppercase tracking-widest mb-4">
-                <CheckCircle2 className="w-4 h-4" /> {parsed.length} Valid Records Ready
-              </div>
-              <div className="space-y-2 max-h-40 overflow-y-auto pr-2">
-                {parsed.slice(0, 5).map((u, i) => (
-                  <div key={i} className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600 dark:text-slate-400 font-bold border-b border-slate-50 dark:border-slate-800 pb-2">
-                    <span className="font-bold text-slate-900 dark:text-white uppercase tracking-tight">{u.name}</span>
-                    <span className="text-slate-200 hidden sm:inline">|</span>
-                    <span className="truncate max-w-[120px] sm:max-w-none">{u.email}</span>
-                    <span className="ml-auto px-2 py-0.5 bg-emerald-100 dark:bg-emerald-900/30 rounded-lg text-[8px] uppercase tracking-tighter shrink-0">{u.role}</span>
-                  </div>
-                ))}
-                {parsed.length > 5 && <p className="text-[9px] text-emerald-500 font-bold uppercase tracking-widest pt-2">+{parsed.length - 5} More records</p>}
-              </div>
-            </div>
-          )}
-
-          <Button
-            onClick={handleImport}
-            disabled={!parsed || parsed.length === 0}
-            className="w-full h-11 md:h-12 bg-slate-900 text-white rounded-xl font-bold uppercase tracking-widest shadow-lg shadow-slate-900/10 active:scale-[0.98] transition-all disabled:opacity-40 text-xs md:text-sm"
-          >
-            <Users className="w-4 h-4 mr-2" /> Import {parsed ? parsed.length : ''} Users
-          </Button>
+      {/* Challan Batch Settings Strip */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
+        <div>
+          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1 flex items-center gap-1">
+            <Calendar className="h-3.5 w-3.5 text-slate-400" /> Billing Month
+          </label>
+          <input
+            type="text"
+            value={month}
+            onChange={(e) => setMonth(e.target.value)}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+          />
         </div>
+        <div>
+          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+            Billing Year
+          </label>
+          <input
+            type="text"
+            value={year}
+            onChange={(e) => setYear(e.target.value)}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+          />
+        </div>
+        <div>
+          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+            Due Cutoff Day
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={28}
+            value={dueDayOfMonth}
+            onChange={(e) => setDueDayOfMonth(parseInt(e.target.value, 10) || 8)}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+          />
+        </div>
+        <div>
+          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+            Late Fine (Rs)
+          </label>
+          <input
+            type="number"
+            min={0}
+            value={lateFine}
+            onChange={(e) => setLateFine(parseInt(e.target.value, 10) || 0)}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+          />
+        </div>
+        <label className="flex items-center gap-2 h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeAnnualAndOther}
+            onChange={(e) => setIncludeAnnualAndOther(e.target.checked)}
+          />
+          Include Annual / Other
+        </label>
+      </div>
 
-        {/* Export Card */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 md:p-8 space-y-6 shadow-sm flex flex-col justify-between">
-           <div className="space-y-6">
-              <div className="flex items-center gap-4">
-                <div className="p-3 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 rounded-xl"><Download className="w-5 h-5" /></div>
-                <div>
-                  <h2 className="text-base md:text-lg font-bold text-slate-900 dark:text-white uppercase tracking-tight">Export & Templates</h2>
-                  <p className="lms-meta text-[10px] md:text-xs">Download data backups or templates.</p>
-                </div>
-              </div>
+      {/* Every Class with 1-Click Print Challan Button */}
+      {classCards.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
+          <Landmark className="h-10 w-10 text-slate-300 mx-auto mb-3" />
+          <p className="text-sm font-bold text-slate-900 dark:text-white">
+            No Classes Created Yet
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Create classes and admit students to print class-wise 3-Part Fee Challans here.
+          </p>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/40">
+            <div className="flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-emerald-600" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                All School Classes ({classCards.length}) — {monthYearLabel}
+              </h2>
+            </div>
+            <span className="text-xs text-slate-500 font-semibold flex items-center gap-1">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Ready for 3-Part Print
+            </span>
+          </div>
 
-              <div className="space-y-3">
-                <button onClick={downloadSample}
-                  className="w-full flex items-center justify-between p-4 md:p-5 bg-slate-50 dark:bg-slate-800 rounded-2xl hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-all group border border-slate-100 dark:border-slate-700">
-                  <div className="flex items-center gap-3 md:gap-4">
-                    <div className="h-9 w-9 md:h-10 md:w-10 bg-white dark:bg-slate-900 rounded-xl flex items-center justify-center shadow-sm">
-                      <FileText className="w-4 h-4 text-emerald-500" />
-                    </div>
-                    <div className="text-left">
-                      <p className="text-[10px] font-bold text-slate-900 dark:text-white uppercase tracking-widest leading-none">CSV Import Template</p>
-                      <p className="text-[9px] text-slate-400 font-bold uppercase mt-1 italic">Download Template</p>
-                    </div>
-                  </div>
-                  <Download className="w-4 h-4 text-slate-300 group-hover:text-emerald-500 transition-colors" />
-                </button>
-
-                <button onClick={() => toast.info('Export would download all users from the database.')}
-                  className="w-full flex items-center justify-between p-5 bg-slate-50 dark:bg-slate-800 rounded-2xl hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-all group border border-slate-100 dark:border-slate-700">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {classCards.map(({ cls, studentCount, estimatedTotal, challanItems }) => {
+              const clsName = `${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
+              return (
+                <div
+                  key={cls.id}
+                  className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors"
+                >
                   <div className="flex items-center gap-4">
-                    <div className="h-10 w-10 bg-white dark:bg-slate-900 rounded-xl flex items-center justify-center shadow-sm">
-                      <Users className="w-4 h-4 text-blue-500" />
+                    <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-extrabold text-sm border border-emerald-200/80 dark:border-emerald-800">
+                      {cls.name.slice(0, 3).toUpperCase()}
                     </div>
-                    <div className="text-left">
-                      <p className="text-[10px] font-bold text-slate-900 dark:text-white uppercase tracking-widest">Export User Records</p>
-                      <p className="text-[9px] text-slate-400 font-bold uppercase mt-1 italic">Full Registry Export</p>
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                        Class {clsName}
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-0.5">
+                        <span className="inline-flex items-center gap-1 font-semibold">
+                          <Users className="h-3.5 w-3.5 text-indigo-500" /> {studentCount} Active Students
+                        </span>
+                        <span>&bull;</span>
+                        <span>
+                          Est. Payable (incl. Arrears &amp; Discounts):{' '}
+                          <strong className="text-slate-800 dark:text-slate-200">
+                            Rs {estimatedTotal.toLocaleString()}
+                          </strong>
+                        </span>
+                      </div>
                     </div>
                   </div>
-                  <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-blue-500 transition-colors" />
-                </button>
-              </div>
-           </div>
 
-           {/* CSV Format Guide */}
-           <div className="bg-slate-950 rounded-2xl overflow-hidden mt-6 shadow-xl">
-              <div className="bg-white/5 px-6 py-4 flex items-center justify-between">
-                <p className="text-[8px] font-bold text-slate-400 uppercase tracking-widest">Required CSV Header Syntax</p>
-                <div className="flex gap-1">
-                   <div className="w-1.5 h-1.5 rounded-full bg-slate-800" />
-                   <div className="w-1.5 h-1.5 rounded-full bg-slate-800" />
+                  <Button
+                    type="button"
+                    disabled={studentCount === 0}
+                    onClick={() => handlePrintClassChallans(`Class ${clsName}`, challanItems, cls)}
+                    className="h-10 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40"
+                  >
+                    <Printer className="h-4 w-4" /> Print Class Challans ({studentCount})
+                  </Button>
                 </div>
-              </div>
-              <div className="p-6 font-mono text-[9px] flex flex-col gap-2">
-                <div className="text-blue-400 font-bold underline">name,email,role,phone</div>
-                <div className="opacity-40 space-y-1 mt-2">
-                   <p className="text-white">Ahmad Raza,ahmad@bls.edu,student,0300-1234567</p>
-                   <p className="text-white">Fatima Malik,fatima@bls.edu,teacher,0300-7654321</p>
-                </div>
-              </div>
-           </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

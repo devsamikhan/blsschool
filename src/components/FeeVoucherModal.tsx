@@ -1,41 +1,220 @@
-import { FeeRecord } from '@/types';
+import { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
-import { Printer, X, ShieldCheck, Landmark, Receipt } from 'lucide-react';
+import { Printer, X, Landmark, Receipt } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { convertNumberToWords } from '@/lib/financeEngine';
+import { reactiveStore } from '@/lib/reactiveStore';
+import { cn } from '@/lib/utils';
 
 interface FeeVoucherModalProps {
   isOpen: boolean;
   onClose: () => void;
   fee: FeeRecord | null;
+  student?: User | null;
 }
 
-export function FeeVoucherModal({ isOpen, onClose, fee }: FeeVoucherModalProps) {
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherModalProps) {
+  const [printMode, setPrintMode] = useState<'challan3' | 'thermal'>('challan3');
+
+  const resolvedStudent = useMemo(() => {
+    if (!fee) return student || null;
+    if (student && student.id === fee.studentId) return student;
+    const allUsers = reactiveStore.getCollection<User>('users');
+    return allUsers.find((u) => u.id === fee.studentId) || student || null;
+  }, [fee, student]);
+
   if (!fee) return null;
+
+  const baseDisplayFee = Number(fee.baseFee ?? fee.totalFee) || 0;
+  const concessionDisplay = Number(fee.concessionAmount ?? 0) || 0;
+  const appliedLateFine = Number(fee.lateFine ?? 0) || 0;
+  const standardLateFine = appliedLateFine > 0 ? appliedLateFine : 300;
+  const printableAmount = fee.balance > 0 ? fee.balance : fee.totalFee;
+  const payableByDueDate = Math.max(0, printableAmount - appliedLateFine);
+  const payableAfterDueDate = payableByDueDate + standardLateFine;
+  const isAlreadyOverdue =
+    fee.status === 'overdue' ||
+    appliedLateFine > 0 ||
+    (Boolean(fee.dueDate) && new Date(fee.dueDate) < new Date());
+  const primaryPayableAmount =
+    fee.balance > 0 ? (isAlreadyOverdue ? printableAmount : payableByDueDate) : printableAmount;
+  const amountInWords = convertNumberToWords(primaryPayableAmount);
+  const regNoLabel = resolvedStudent?.regNo || resolvedStudent?.schoolId || 'N/A';
+  const fatherLabel = resolvedStudent?.fatherName || 'Guardian';
+  const paymentsList = Array.isArray(fee.payments) ? fee.payments : [];
 
   const handlePrint = () => {
     const printContent = document.getElementById('fee-voucher-print-area');
     if (!printContent) return;
-    
-    // We'll use a cleaner print method that doesn't reload the whole app
+
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    
+
+    const safeTitle = escapeHtml(fee.studentName || 'Student');
+    const baseHref = typeof window !== 'undefined' ? escapeHtml(window.location.origin) : '';
+
+    printWindow.document.open();
     printWindow.document.write(`
+      <!DOCTYPE html>
       <html>
         <head>
-          <title>Fee Voucher - ${fee.studentName}</title>
-          <script src="https://cdn.tailwindcss.com"></script>
+          <meta charset="utf-8" />
+          ${baseHref ? `<base href="${baseHref}/" />` : ''}
+          <title>Fee Voucher - ${safeTitle}</title>
           <style>
+            @page {
+              size: ${printMode === 'thermal' ? '80mm auto' : 'A4 portrait'};
+              margin: ${printMode === 'thermal' ? '4mm' : '10mm'};
+            }
+            * { box-sizing: border-box; }
+            body {
+              margin: 0;
+              padding: ${printMode === 'thermal' ? '8px' : '16px'};
+              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+              color: #0f172a;
+              background: #ffffff;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
             @media print {
               .no-print { display: none !important; }
-              body { margin: 0; padding: 20px; }
+              body { margin: 0; padding: ${printMode === 'thermal' ? '2mm' : '4mm'}; }
             }
-            .voucher-part { border: 2px dashed #e2e8f0; margin-bottom: 30px; page-break-inside: avoid; }
+            .voucher-part {
+              border: 2px dashed #cbd5e1;
+              border-radius: 12px;
+              padding: 20px;
+              margin-bottom: 18px;
+              background: #ffffff;
+              position: relative;
+              page-break-inside: avoid;
+              break-inside: avoid;
+              color: #0f172a;
+            }
+            .thermal-slip {
+              width: 74mm;
+              max-width: 80mm;
+              margin: 0 auto;
+              padding: 14px;
+              background: #ffffff;
+              color: #020617;
+              border: 1px solid #cbd5e1;
+              border-radius: 8px;
+              font-family: "Courier New", Courier, monospace;
+              font-size: 11px;
+              line-height: 1.4;
+            }
+            .flex { display: flex; }
+            .flex-col { flex-direction: column; }
+            .justify-between { justify-content: space-between; }
+            .items-start { align-items: flex-start; }
+            .items-center { align-items: center; }
+            .grid { display: grid; }
+            .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .relative { position: relative; }
+            .absolute { position: absolute; }
+            .top-0 { top: 0; }
+            .right-0 { right: 0; }
+            .gap-0 { gap: 0; }
+            .gap-3 { gap: 12px; }
+            .gap-4 { gap: 16px; }
+            .gap-6 { gap: 24px; }
+            .w-12 { width: 48px; }
+            .h-12 { height: 48px; }
+            .w-full { width: 100%; }
+            .h-full { height: 100%; }
+            .h-px { height: 1px; }
+            .max-w-xs { max-width: 20rem; }
+            .mx-auto { margin-left: auto; margin-right: auto; }
+            .p-2 { padding: 8px; }
+            .p-2\\.5 { padding: 10px; }
+            .p-5 { padding: 16px; }
+            .p-6 { padding: 20px; }
+            .px-4 { padding-left: 16px; padding-right: 16px; }
+            .py-1 { padding-top: 4px; padding-bottom: 4px; }
+            .py-3 { padding-top: 12px; padding-bottom: 12px; }
+            .pt-1 { padding-top: 4px; }
+            .pt-2 { padding-top: 8px; }
+            .pb-2 { padding-bottom: 8px; }
+            .pb-3 { padding-bottom: 12px; }
+            .mb-1 { margin-bottom: 4px; }
+            .mb-4 { margin-bottom: 14px; }
+            .mb-6 { margin-bottom: 18px; }
+            .mt-0\\.5 { margin-top: 2px; }
+            .mt-1 { margin-top: 4px; }
+            .mt-2 { margin-top: 8px; }
+            .mt-4 { margin-top: 16px; }
+            .space-y-1 > * + * { margin-top: 4px; }
+            .space-y-1\\.5 > * + * { margin-top: 6px; }
+            .space-y-3 > * + * { margin-top: 10px; }
+            .rounded-lg { border-radius: 8px; }
+            .rounded-xl { border-radius: 12px; }
+            .rounded-bl-xl { border-bottom-left-radius: 12px; }
+            .border { border: 1px solid #e2e8f0; }
+            .border-2 { border-width: 2px; border-style: solid; }
+            .border-y { border-top: 1px solid #f1f5f9; border-bottom: 1px solid #f1f5f9; }
+            .border-t { border-top: 1px solid #cbd5e1; }
+            .border-b { border-bottom: 1px solid #cbd5e1; }
+            .border-dashed { border-style: dashed !important; }
+            .border-slate-100 { border-color: #f1f5f9; }
+            .border-slate-200 { border-color: #e2e8f0; }
+            .border-slate-300 { border-color: #cbd5e1; }
+            .border-slate-400 { border-color: #94a3b8; }
+            .bg-white { background-color: #ffffff; }
+            .bg-slate-50 { background-color: #f8fafc; }
+            .bg-slate-200 { background-color: #e2e8f0; }
+            .bg-slate-900 { background-color: #0f172a; }
+            .text-white { color: #ffffff; }
+            .text-slate-400 { color: #94a3b8; }
+            .text-slate-500 { color: #64748b; }
+            .text-slate-600 { color: #475569; }
+            .text-slate-700 { color: #334155; }
+            .text-slate-900 { color: #0f172a; }
+            .text-slate-950 { color: #020617; }
+            .text-rose-600 { color: #e11d48; }
+            .text-emerald-600 { color: #059669; }
+            .text-emerald-700 { color: #047857; }
+            .opacity-60 { opacity: 0.65; }
+            .object-contain { object-fit: contain; }
+            .brightness-0.invert { filter: brightness(0) invert(1); }
+            .font-mono { font-family: "Courier New", Courier, monospace; }
+            .font-semibold { font-weight: 600; }
+            .font-bold { font-weight: 700; }
+            .font-black { font-weight: 900; }
+            .uppercase { text-transform: uppercase; }
+            .italic { font-style: italic; }
+            .text-center { text-align: center; }
+            .text-right { text-align: right; }
+            .leading-none { line-height: 1; }
+            .tracking-tighter { letter-spacing: -0.04em; }
+            .tracking-wider { letter-spacing: 0.05em; }
+            .tracking-widest { letter-spacing: 0.1em; }
+            .tracking-\\[0\\.2em\\] { letter-spacing: 0.2em; }
+            .text-\\[8px\\] { font-size: 8px; }
+            .text-\\[9px\\] { font-size: 9px; }
+            .text-\\[10px\\] { font-size: 10px; }
+            .text-xs { font-size: 12px; }
+            .text-sm { font-size: 14px; }
+            .text-base { font-size: 16px; }
+            .text-lg { font-size: 18px; }
+            .text-xl { font-size: 20px; }
+            h4, p { margin: 0; }
           </style>
         </head>
         <body>
           ${printContent.innerHTML}
-          <script>setTimeout(() => { window.print(); window.close(); }, 500);</script>
+          <script>setTimeout(function () { window.print(); window.close(); }, 350);</script>
         </body>
       </html>
     `);
@@ -43,106 +222,283 @@ export function FeeVoucherModal({ isOpen, onClose, fee }: FeeVoucherModalProps) 
   };
 
   const VoucherPart = ({ title }: { title: string }) => (
-    <div className="voucher-part p-6 bg-white rounded-xl border-2 border-dashed border-slate-200 mb-8 relative">
-      <div className="absolute top-0 right-0 bg-slate-900 text-white px-4 py-1 rounded-bl-xl text-[10px] font-black uppercase tracking-widest">{title}</div>
-      
-      <div className="flex justify-between items-start mb-6">
+    <div className="voucher-part p-6 bg-white rounded-xl border-2 border-dashed border-slate-200 mb-6 relative text-slate-900">
+      <div className="absolute top-0 right-0 bg-slate-900 text-white px-4 py-1 rounded-bl-xl text-[10px] font-black uppercase tracking-widest">
+        {title}
+      </div>
+
+      <div className="flex justify-between items-start mb-4">
         <div className="flex items-center gap-3">
           <div className="w-12 h-12 bg-slate-900 rounded-xl flex items-center justify-center p-2">
             <img src="/assets/logo.png" className="w-full h-full object-contain brightness-0 invert" alt="Logo" />
           </div>
           <div>
-            <h4 className="text-xl font-black text-slate-900 tracking-tighter leading-none">BLS School</h4>
-            <p className="text-[8px] text-slate-500 font-bold uppercase tracking-[0.2em] mt-1">Institutional Financial Record</p>
+            <h4 className="text-xl font-black text-slate-900 tracking-tighter leading-none">BLS School System</h4>
+            <p className="text-[9px] text-slate-500 font-bold uppercase tracking-[0.2em] mt-1">
+              Official 3-Part Institutional Challan
+            </p>
           </div>
         </div>
         <div className="text-right">
-           <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mb-2">Voucher No</div>
-           <div className="text-lg font-black text-slate-900 font-mono">#{fee.id.substring(0, 8).toUpperCase()}</div>
+          <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mb-1">
+            Voucher No
+          </div>
+          <div className="text-base font-black text-slate-900 font-mono">
+            {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
+          </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-8 mb-6 border-y border-slate-100 py-4">
+      <div className="grid grid-cols-2 gap-6 mb-4 border-y border-slate-100 py-3">
         <div>
-           <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Student Details</p>
-           <p className="text-sm font-black text-slate-900 uppercase">{fee.studentName}</p>
-           <p className="text-[10px] font-bold text-slate-500 uppercase mt-1">Class: {fee.className} | Month: {fee.month}</p>
+          <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Student &amp; Guardian</p>
+          <p className="text-sm font-black text-slate-900 uppercase">{fee.studentName}</p>
+          <p className="text-[10px] font-bold text-slate-600 mt-0.5">
+            RegNo: <span className="font-mono">{regNoLabel}</span> | S/D/O: {fatherLabel}
+          </p>
+          <p className="text-[10px] font-bold text-slate-500 uppercase mt-0.5">
+            Class: {fee.className} | Cycle: {fee.month} {fee.year}
+          </p>
         </div>
         <div className="text-right">
-           <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Due Date</p>
-           <p className="text-sm font-black text-rose-600 uppercase italic">{new Date(fee.dueDate).toLocaleDateString()}</p>
+          <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Due Date &amp; Cutoff</p>
+          <p className="text-sm font-black text-rose-600 uppercase italic">
+            {fee.dueDate ? new Date(fee.dueDate).toLocaleDateString() : '08th of Month'}
+          </p>
+          <p className="text-[10px] font-bold uppercase text-slate-500 mt-0.5">Status: {fee.status}</p>
+          {fee.status !== 'paid' && (
+            <p className="text-[9px] font-bold text-slate-500 mt-1">
+              After Due Date (+Rs {standardLateFine}): Rs {payableAfterDueDate.toLocaleString()}
+            </p>
+          )}
         </div>
       </div>
 
-      <div className="space-y-2 mb-6">
+      <div className="space-y-1.5 mb-4">
         <div className="flex justify-between text-xs font-bold text-slate-600 uppercase">
-          <span>{fee.feeType} Fee</span>
-          <span>Rs {fee.totalFee.toLocaleString()}</span>
+          <span>Gross {fee.feeType} Fee</span>
+          <span>Rs {baseDisplayFee.toLocaleString()}</span>
         </div>
-        {fee.concessionAmount && (
+        {concessionDisplay > 0 ? (
           <div className="flex justify-between text-xs font-bold text-emerald-600 uppercase">
-            <span>Institutional Concession</span>
-            <span>- Rs {fee.concessionAmount.toLocaleString()}</span>
+            <span>Concession ({fee.concessionType || 'Policy'})</span>
+            <span>- Rs {concessionDisplay.toLocaleString()}</span>
+          </div>
+        ) : null}
+        {appliedLateFine > 0 ? (
+          <div className="flex justify-between text-xs font-bold text-rose-600 uppercase">
+            <span>Applied Late Fee Fine</span>
+            <span>+ Rs {appliedLateFine.toLocaleString()}</span>
+          </div>
+        ) : null}
+        <div className="flex justify-between text-xs font-bold text-emerald-700 uppercase">
+          <span>Paid Till Date</span>
+          <span>Rs {(fee.paid || 0).toLocaleString()}</span>
+        </div>
+        <div className="h-px bg-slate-200 mt-2" />
+        <div className="flex justify-between text-lg font-black text-slate-950 pt-1 uppercase">
+          <span>
+            {fee.balance > 0
+              ? isAlreadyOverdue
+                ? 'Payable Now (Overdue)'
+                : 'Payable By Due Date'
+              : 'Total Settled'}
+          </span>
+          <span>Rs {primaryPayableAmount.toLocaleString()}</span>
+        </div>
+        {fee.balance > 0 && appliedLateFine === 0 && (
+          <div className="flex justify-between text-xs font-bold text-rose-600 uppercase">
+            <span>Payable After Due Date (Incl. Rs {standardLateFine} Fine)</span>
+            <span>Rs {payableAfterDueDate.toLocaleString()}</span>
           </div>
         )}
-        <div className="h-px bg-slate-200 mt-2" />
-        <div className="flex justify-between text-lg font-black text-slate-950 pt-2 uppercase">
-          <span>Net Payable</span>
-          <span>Rs {fee.balance.toLocaleString()}</span>
-        </div>
+        <p className="text-[10px] font-semibold text-slate-500 italic pt-1">
+          In Words: {amountInWords}
+        </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-4 opacity-50">
-        <div className="border-t border-slate-300 mt-8 pt-2 text-center">
-           <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest">Accounts Signature</p>
+      {paymentsList.length > 0 && (
+        <div className="mb-4 p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+          <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider mb-1">
+            Payment Receipt History ({paymentsList.length})
+          </p>
+          <div className="space-y-1">
+            {paymentsList.map((p, idx) => (
+              <div key={p.id || idx} className="flex justify-between text-[10px] font-mono text-slate-700">
+                <span>
+                  {p.receiptNo || 'REC'} &bull; {new Date(p.date).toLocaleDateString()} &bull; {p.method.toUpperCase()}
+                </span>
+                <span className="font-bold">Rs {Number(p.amount).toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
         </div>
-        <div className="border-t border-slate-300 mt-8 pt-2 text-center">
-           <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest">Bank/Cashier Stamp</p>
+      )}
+
+      <div className="grid grid-cols-2 gap-4 opacity-60">
+        <div className="border-t border-slate-300 mt-4 pt-2 text-center">
+          <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest">Accounts Signature</p>
+        </div>
+        <div className="border-t border-slate-300 mt-4 pt-2 text-center">
+          <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest">Bank / Cashier Stamp</p>
         </div>
       </div>
     </div>
   );
 
-  return (
+  const ThermalSlip = () => (
+    <div className="thermal-slip p-5 bg-white text-slate-950 border border-slate-300 rounded-xl max-w-xs mx-auto font-mono text-xs space-y-3">
+      <div className="text-center border-b border-dashed border-slate-400 pb-3">
+        <h4 className="font-bold text-sm uppercase">BLS School System</h4>
+        <p className="text-[10px]">80mm Thermal Payment Receipt</p>
+        <p className="text-[10px] mt-1">
+          Voucher: {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
+        </p>
+      </div>
+      <div className="space-y-1 border-b border-dashed border-slate-400 pb-3">
+        <div className="flex justify-between">
+          <span>Student:</span>
+          <span className="font-bold">{fee.studentName}</span>
+        </div>
+        <div className="flex justify-between">
+          <span>RegNo:</span>
+          <span>{regNoLabel}</span>
+        </div>
+        <div className="flex justify-between">
+          <span>Father:</span>
+          <span>{fatherLabel}</span>
+        </div>
+        <div className="flex justify-between">
+          <span>Class:</span>
+          <span>{fee.className}</span>
+        </div>
+        <div className="flex justify-between">
+          <span>Cycle:</span>
+          <span>{fee.month} {fee.year}</span>
+        </div>
+        <div className="flex justify-between">
+          <span>Mode:</span>
+          <span className="uppercase">{fee.paymentMode || 'cash'}</span>
+        </div>
+      </div>
+      <div className="space-y-1 border-b border-dashed border-slate-400 pb-3">
+        <div className="flex justify-between">
+          <span>Net Billed Fee:</span>
+          <span>Rs {fee.totalFee.toLocaleString()}</span>
+        </div>
+        {appliedLateFine > 0 && (
+          <div className="flex justify-between">
+            <span>Late Fine:</span>
+            <span>Rs {appliedLateFine.toLocaleString()}</span>
+          </div>
+        )}
+        <div className="flex justify-between font-bold">
+          <span>Paid Amount:</span>
+          <span>Rs {(fee.paid || 0).toLocaleString()}</span>
+        </div>
+        <div className="flex justify-between font-bold">
+          <span>Balance Due:</span>
+          <span>Rs {fee.balance.toLocaleString()}</span>
+        </div>
+      </div>
+      {paymentsList.length > 0 && (
+        <div className="space-y-1 border-b border-dashed border-slate-400 pb-2 text-[10px]">
+          <p className="font-bold uppercase">Installments:</p>
+          {paymentsList.map((p, idx) => (
+            <div key={p.id || idx} className="flex justify-between">
+              <span>{p.receiptNo || new Date(p.date).toLocaleDateString()}</span>
+              <span>Rs {Number(p.amount).toLocaleString()}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="text-[10px] text-center space-y-1">
+        <p className="italic">{amountInWords}</p>
+        <p className="pt-2">Printed: {new Date().toLocaleString()}</p>
+        <p className="font-bold">Thank you for your payment!</p>
+      </div>
+    </div>
+  );
+
+  const modalTree = (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-          <motion.div 
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 sm:p-6 overflow-y-auto bg-slate-950/80 backdrop-blur-md">
+          <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
-            className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-8 max-w-4xl w-full shadow-2xl border border-slate-200 dark:border-slate-800 relative overflow-hidden"
+            className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 max-w-4xl w-full max-h-[90vh] overflow-y-auto my-auto shadow-2xl border border-slate-200 dark:border-slate-800 relative"
           >
-            <div className="flex justify-between items-center mb-8">
+            <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
               <div>
-                <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight uppercase italic flex items-center gap-3">
+                <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
                   <Landmark className="h-6 w-6 text-emerald-500" />
-                  Financial Voucher.
+                  Financial Challan &amp; Receipt
                 </h3>
-                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-1">Official Billing Document</p>
+                <p className="text-xs font-semibold text-slate-400 mt-0.5">
+                  Official 3-Part Bank Challan &amp; 80mm POS Thermal Slip
+                </p>
               </div>
-              <button 
-                onClick={onClose}
-                className="w-10 h-10 rounded-full bg-slate-50 dark:bg-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-900 transition-colors"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setPrintMode('challan3')}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                      printMode === 'challan3'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    )}
+                  >
+                    3-Part Challan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintMode('thermal')}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1',
+                      printMode === 'thermal'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    )}
+                  >
+                    <Receipt className="h-3.5 w-3.5" /> 80mm Thermal
+                  </button>
+                </div>
+                <button
+                  onClick={onClose}
+                  className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
-            <div className="max-h-[60vh] overflow-y-auto px-4 scrollbar-hide">
+            <div className="max-h-[58vh] overflow-y-auto px-2 scrollbar-hide">
               <div id="fee-voucher-print-area" className="flex flex-col gap-0">
-                <VoucherPart title="Bank Copy" />
-                <VoucherPart title="School Copy" />
-                <VoucherPart title="Parent Copy" />
+                {printMode === 'challan3' ? (
+                  <>
+                    <VoucherPart title="Bank Copy" />
+                    <VoucherPart title="School Copy" />
+                    <VoucherPart title="Student / Parent Copy" />
+                  </>
+                ) : (
+                  <ThermalSlip />
+                )}
               </div>
             </div>
 
-            <div className="flex gap-4 mt-8 no-print">
-              <Button onClick={handlePrint} className="flex-1 h-14 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black uppercase tracking-widest italic text-sm group shadow-lg">
-                <Printer className="mr-3 h-5 w-5 group-hover:scale-110 transition-transform" />
-                Generate Official Voucher
+            <div className="flex gap-3 mt-6 no-print">
+              <Button
+                onClick={handlePrint}
+                className="flex-1 h-12 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg"
+              >
+                <Printer className="mr-2 h-4 w-4" />
+                Print {printMode === 'challan3' ? '3-Part Official Challan' : '80mm Thermal Slip'}
               </Button>
-              <Button variant="outline" onClick={onClose} className="px-8 h-14 rounded-2xl border-slate-200 font-black uppercase tracking-widest text-xs">
+              <Button variant="outline" onClick={onClose} className="px-6 h-12 rounded-xl font-semibold text-xs">
                 Close
               </Button>
             </div>
@@ -151,4 +507,6 @@ export function FeeVoucherModal({ isOpen, onClose, fee }: FeeVoucherModalProps) 
       )}
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalTree, document.body) : modalTree;
 }

@@ -116,15 +116,41 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => console.log('[Socket] Peer disconnected'));
 });
 
+// ─── HIGH-SPEED IN-MEMORY CACHE ENGINE ───
+const cacheStore = new Map<string, { data: any; expiresAt: number }>();
+const CACHE_TTL_MS = 15000; // 15 seconds fast TTL for live data
+
+const getCached = (key: string) => {
+  const cached = cacheStore.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  cacheStore.delete(key);
+  return null;
+};
+
+const setCached = (key: string, data: any) => {
+  cacheStore.set(key, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+};
+
+const invalidateResourceCache = (resource: string) => {
+  const keysToDel: string[] = [];
+  cacheStore.forEach((_, key) => {
+    if (key.startsWith(`/${resource}`)) keysToDel.push(key);
+  });
+  keysToDel.forEach(k => cacheStore.delete(k));
+};
+
 // Standardized broadcast for Powerful Data Flow
 const broadcastSync = (resource: string, action: string, data?: Record<string, unknown>) => {
+  invalidateResourceCache(resource);
   const payload = { 
     resource, 
     action, 
     id: data?.id,
     timestamp: new Date().toISOString() 
   };
-  console.log(`[Socket] Broadcasting synchronization: ${resource}:${action}`);
+  console.log(`[Socket] Broadcasting synchronization & cache invalidation: ${resource}:${action}`);
   io.emit('data-updated', payload);
 };
 
@@ -286,7 +312,16 @@ app.use(authenticateToken as express.RequestHandler);
 
 // Generic GET all / query
 app.get('/:resource', async (req, res) => {
-  const modelName = modelMap[req.params.resource];
+  const resource = req.params.resource;
+  const cacheKey = req.originalUrl;
+  const cachedData = getCached(cacheKey);
+
+  if (cachedData) {
+    res.setHeader('X-Cache-Hit', 'true');
+    return res.json(cachedData);
+  }
+
+  const modelName = modelMap[resource];
   if (!modelName) return res.status(404).json({ error: 'Resource not found' });
   
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -318,6 +353,9 @@ app.get('/:resource', async (req, res) => {
       }
       return parsed;
     });
+
+    setCached(cacheKey, parsedItems);
+    res.setHeader('X-Cache-Hit', 'false');
     res.json(parsedItems);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });

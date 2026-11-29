@@ -1,34 +1,119 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { User, UserRole, Class } from '@/types';
-import { getAllUsers, getAllClasses } from '@/lib/api';
-import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '@/lib/DataManager';
+import { getAllUsers, getAllClasses, getFeeRecordsByStudent } from '@/lib/api';
+import {
+  createUserWithRelations,
+  updateUserWithRelations,
+  deleteUserWithRelations,
+  generateNextRegNo,
+  generateParentAccessPassword,
+} from '@/lib/DataManager';
+import { DISCOUNT_POLICIES } from '@/lib/financeEngine';
 import { EVENTS, useEventListener } from '@/lib/events';
+import { useActivation } from '@/contexts/ActivationContext';
+import { UserWelcomeSlipModal } from '@/components/admin/UserWelcomeSlipModal';
+import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
+import { QuickAccountGeneratorModal } from '@/components/admin/QuickAccountGeneratorModal';
+import { SchoolLeavingCertificateModal } from '@/components/reports/SchoolLeavingCertificateModal';
 import { Button } from '@/components/ui/button';
-import { Search, Plus, Edit2, Trash2, ShieldAlert, UserPlus, Fingerprint, Sparkles, AlertCircle, ChevronRight, FolderOpen } from 'lucide-react';
+import { 
+  UserPlus, Edit2, Trash2, CheckCircle2, XCircle, 
+  GraduationCap, Users, ShieldAlert, Sparkles, FolderOpen,
+  ChevronDown, ChevronRight, Download, QrCode, Share2, Award, KeyRound, Send,
+  Phone, MessageCircle, RefreshCw
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { Card } from '@/components/ui/card';
-import { Printer } from 'lucide-react';
+import { DataTable, Column } from '@/components/common/DataTable';
+import { AppModal } from '@/components/common/AppModal';
+import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
 
-const ROLES: UserRole[] = ['admin', 'teacher', 'student', 'principal', 'accountant', 'parent'];
-const SUBJECTS = ['Math', 'English', 'Urdu', 'Science', 'Islamiat', 'Computer', 'Social Studies', 'Art'];
+const ROLES: UserRole[] = ['admin', 'principal', 'teacher', 'accountant', 'student', 'parent'];
+const SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
+
+type ViewTab = 'by_class' | 'all' | 'teachers' | 'staff' | 'parents';
 
 export function UserManagement() {
   const [users, setUsers] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<UserRole | 'all'>('all');
-  
+  const [activeTab, setActiveTab] = useState<ViewTab>('by_class');
+  const [expandedClasses, setExpandedClasses] = useState<Record<string, boolean>>({});
+
+  const { generateToken } = useActivation();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
 
+  // Digital Slip Modal State
+  const [slipModalOpen, setSlipModalOpen] = useState(false);
+  const [slipUser, setSlipUser] = useState<User | null>(null);
+  const [slipToken, setSlipToken] = useState<string>('');
+  const [slipPassword, setSlipPassword] = useState<string>('');
+
+  // SLC / Exit Settlement Modal State
+  const [slcStudent, setSlcStudent] = useState<User | null>(null);
+  const [slcPendingBalance, setSlcPendingBalance] = useState<number>(0);
+
+  // BLS-Cash-Record Admission Wizard & Quick PIN Generator Modal States
+  const [isAdmissionWizardOpen, setIsAdmissionWizardOpen] = useState(false);
+  const [isQuickPinModalOpen, setIsQuickPinModalOpen] = useState(false);
+  const [userToShareCredentials, setUserToShareCredentials] = useState<User | null>(null);
+
+  const handleOpenSlc = async (student: User) => {
+    try {
+      const stuFees = await getFeeRecordsByStudent(student.id);
+      const pending = stuFees.reduce((s, f) => s + (Number(f.balance) || 0), 0);
+      setSlcPendingBalance(pending);
+      setSlcStudent(student);
+    } catch {
+      setSlcPendingBalance(0);
+      setSlcStudent(student);
+    }
+  };
+
   // Form State
   const [formData, setFormData] = useState<Partial<User>>({
-    name: '', role: 'student', email: '', phone: '', address: '', classId: '', studentIds: [], subjects: [], status: 'active', password: ''
+    name: '',
+    role: 'student',
+    email: '',
+    phone: '',
+    whatsappPhone: '',
+    address: '',
+    classId: '',
+    regNo: '',
+    parentAccessPassword: '',
+    studentIds: [],
+    subjects: [],
+    status: 'active',
+    password: ''
   });
   const [parentData, setParentData] = useState({ name: '', phone: '', email: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleOpenSlip = async (targetUser: User, pass?: string) => {
+    try {
+      const token = await generateToken({
+        schoolId: targetUser.schoolId || 'BLS-ESAKHEL-01',
+        userId: targetUser.schoolId || targetUser.id,
+        name: targetUser.name,
+        role: targetUser.role,
+        permissions: ['all'],
+        validityDays: 365,
+      });
+      setSlipUser(targetUser);
+      setSlipToken(token);
+      setSlipPassword(
+        pass ||
+          targetUser.parentAccessPassword ||
+          targetUser.pin ||
+          '(Configured Password)'
+      );
+      setSlipModalOpen(true);
+    } catch (e: any) {
+      console.error('[UserManagement] Token Generation Error:', e);
+      toast.error(`Failed to generate provisioning token bundle: ${e?.message || 'Error'}`);
+    }
+  };
 
   const fetchUsers = useCallback(async () => {
     setIsLoading(true);
@@ -36,8 +121,13 @@ export function UserManagement() {
       const [u, c] = await Promise.all([getAllUsers(), getAllClasses()]);
       setUsers(u);
       setClasses(c);
+      // Auto-expand all classes initially
+      const expandMap: Record<string, boolean> = {};
+      c.forEach((cls) => { expandMap[cls.id] = true; });
+      expandMap['unassigned'] = true;
+      setExpandedClasses(expandMap);
     } catch (error) {
-      toast.error('Failed to load users');
+      toast.error('Failed to load user records');
     } finally {
       setIsLoading(false);
     }
@@ -48,16 +138,48 @@ export function UserManagement() {
   }, [fetchUsers]);
 
   useEventListener(EVENTS.USER_CHANGE, fetchUsers);
+  useEventListener(EVENTS.CLASS_CHANGE, fetchUsers);
 
-  const handleOpenModal = (user?: User) => {
+  const toggleClassExpand = (classId: string) => {
+    setExpandedClasses((prev) => ({
+      ...prev,
+      [classId]: !prev[classId],
+    }));
+  };
+
+  const handleOpenModal = (user?: User, defaultRole: UserRole = 'student', defaultClassId: string = '') => {
     if (user) {
       setEditingUser(user);
-      setFormData({ ...user, password: '' });
+      setFormData({
+        ...user,
+        whatsappPhone: user.whatsappPhone || user.phone || '',
+        regNo: user.regNo || '',
+        parentAccessPassword: user.parentAccessPassword || '',
+        password: '',
+      });
     } else {
       setEditingUser(null);
       setParentData({ name: '', phone: '', email: '' });
+      const defaultClassName = defaultClassId
+        ? classes.find((c) => c.id === defaultClassId)?.name
+        : undefined;
       setFormData({
-        name: '', role: 'student', email: '', phone: '', address: '', classId: '', studentIds: [], subjects: [], status: 'active', password: ''
+        name: '',
+        role: defaultRole,
+        email: '',
+        phone: '',
+        whatsappPhone: '',
+        address: '',
+        classId: defaultClassId,
+        regNo: defaultRole === 'student' ? generateNextRegNo(users, defaultClassName) : '',
+        parentAccessPassword:
+          defaultRole === 'student' || defaultRole === 'parent'
+            ? generateParentAccessPassword()
+            : '',
+        studentIds: [],
+        subjects: [],
+        status: 'active',
+        password: ''
       });
     }
     setIsModalOpen(true);
@@ -67,69 +189,125 @@ export function UserManagement() {
     e.preventDefault();
     try {
       setIsSubmitting(true);
+      const resolvedWhatsapp = formData.whatsappPhone?.trim() || formData.phone?.trim() || '';
       if (editingUser) {
         await updateUserWithRelations(editingUser.id, {
           name: formData.name || '',
           subjects: formData.subjects,
           newClassId: formData.classId,
           oldClassId: editingUser.classId,
-          studentIds: formData.studentIds
+          studentIds: formData.studentIds,
+          email: formData.email,
+          phone: formData.phone,
+          whatsappPhone: resolvedWhatsapp,
+          regNo: formData.regNo,
+          parentAccessPassword: formData.parentAccessPassword,
+          password:
+            editingUser.role === 'parent' && formData.parentAccessPassword?.trim()
+              ? formData.parentAccessPassword.trim()
+              : undefined,
+          address: formData.address,
+          fatherName: formData.fatherName,
+          fatherCnic: formData.fatherCnic,
+          bFormNumber: formData.bFormNumber,
+          discountType: formData.discountType,
+          monthlyFee: formData.monthlyFee,
+          documents: formData.documents,
+          designation: formData.designation,
+          cnic: formData.cnic,
+          qualification: formData.qualification,
+          monthlySalary: formData.monthlySalary,
         });
-        toast.success(`User updated successfully.`);
+        toast.success('User updated successfully');
+        setIsModalOpen(false);
+        fetchUsers();
       } else {
+        const customPass = formData.password?.trim() || 'welcome123';
+        const resolvedParentPass =
+          formData.parentAccessPassword?.trim() ||
+          (formData.role === 'student' || formData.role === 'parent'
+            ? generateParentAccessPassword()
+            : undefined);
+        const selectedClsName = formData.classId
+          ? classes.find((c) => c.id === formData.classId)?.name
+          : undefined;
+        const resolvedRegNo =
+          formData.role === 'student'
+            ? formData.regNo?.trim() || generateNextRegNo(users, selectedClsName)
+            : formData.regNo?.trim() || undefined;
+
         const saved = await createUserWithRelations({
           name: formData.name || '',
           role: formData.role || 'student',
-          password: formData.password || 'welcome123',
+          password:
+            formData.role === 'parent' && resolvedParentPass ? resolvedParentPass : customPass,
           classId: formData.classId,
           studentIds: formData.studentIds,
           subjects: formData.subjects,
           email: formData.email,
           phone: formData.phone,
-          address: formData.address
+          whatsappPhone: resolvedWhatsapp,
+          regNo: resolvedRegNo,
+          parentAccessPassword: resolvedParentPass,
+          address: formData.address,
+          fatherName: formData.fatherName,
+          fatherCnic: formData.fatherCnic,
+          bFormNumber: formData.bFormNumber,
+          discountType: formData.discountType,
+          monthlyFee: formData.monthlyFee,
+          documents: formData.documents,
+          designation: formData.designation,
+          cnic: formData.cnic,
+          qualification: formData.qualification,
+          monthlySalary: formData.monthlySalary,
         });
 
         if (formData.role === 'student' && parentData.name) {
-          const parentSaved = await createUserWithRelations({
+          await createUserWithRelations({
             name: `${parentData.name} (Parent of ${saved.name})`,
             role: 'parent',
-            password: 'welcome123',
+            password: resolvedParentPass || 'welcome123',
+            parentAccessPassword: resolvedParentPass,
             phone: parentData.phone,
+            whatsappPhone: parentData.phone,
             email: parentData.email,
-            studentIds: [saved.id]
+            studentIds: [saved.id],
           });
-          toast.success(
-            <div className="flex flex-col gap-1">
-              <span>Student & Parent auto-created!</span>
-              <span className="text-xs font-mono bg-white/20 p-1 rounded">STU: {saved.schoolId} | PAR: {parentSaved.schoolId} | Pwd: welcome123</span>
-            </div>,
-            { duration: 10000 }
-          );
-        } else {
-          toast.success(
-            <div className="flex flex-col gap-1">
-              <span>User created!</span>
-              <span className="text-xs font-mono bg-white/20 p-1 rounded">ID: {saved.schoolId} | Pwd: {formData.password || 'welcome123'}</span>
-            </div>,
-            { duration: 10000 }
-          );
         }
+        
+        setIsModalOpen(false);
+        fetchUsers();
+        toast.success(`User ${saved.name} created! Generating access pass...`);
+
+        // Automatically launch the Digital Welcome Pass with signed QR & Token!
+        const slipPass =
+          formData.role === 'parent' && resolvedParentPass
+            ? resolvedParentPass
+            : customPass;
+        await handleOpenSlip(saved, slipPass);
       }
-      setIsModalOpen(false);
-    } catch (error: unknown) {
+    } catch (error) {
       const err = error as Error;
-      console.error("User Creation Error:", err);
-      toast.error(`Failed to save user: ${err?.message || 'Unknown network/API error.'}`);
+      toast.error(`Failed to save user: ${err?.message || 'Error occurred.'}`);
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this user? All relations will be severed.')) return;
+  const handleDelete = async (id: string, name: string) => {
+    const targetUser = users.find((u) => u.id === id);
+    if (targetUser?.role === 'admin' || targetUser?.schoolId === 'ADM001' || id === 'user-root-admin') {
+      toast.error('Immutable Account Protection', {
+        description: 'The Institutional Root Admin (ADM001) cannot be deleted under any circumstances.',
+      });
+      return;
+    }
+
+    if (!confirm(`Are you sure you want to delete "${name}"? All associated relations will be removed.`)) return;
     try {
       await deleteUserWithRelations(id);
       toast.success('User deleted successfully');
+      fetchUsers();
     } catch (error) {
       toast.error('Failed to delete user');
     }
@@ -143,511 +321,1044 @@ export function UserManagement() {
       toast.success(`User marked as ${newStatus}`);
       fetchUsers();
     } catch (error) {
-      toast.error('Failed to update status');
+      toast.error('Failed to update user status');
     }
   };
 
-  const filteredUsers = users.filter(u => {
-    const matchesSearch = u.name.toLowerCase().includes(search.toLowerCase()) || 
-                          u.schoolId.toLowerCase().includes(search.toLowerCase());
-    const matchesRole = roleFilter === 'all' || u.role === roleFilter;
-    return matchesSearch && matchesRole;
-  });
+  // Student specific Columns
+  const studentColumns: Column<User>[] = [
+    {
+      header: 'Student Name',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (student) => (
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 flex items-center justify-center font-bold text-xs border border-blue-100 dark:border-blue-800">
+            {student.name.charAt(0).toUpperCase()}
+          </div>
+          <div>
+            <div className="font-semibold text-slate-900 dark:text-white text-xs">{student.name}</div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono mt-0.5">
+              {student.regNo && (
+                <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
+                  {student.regNo}
+                </span>
+              )}
+              <span>{student.schoolId}</span>
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Contact / Parent Info',
+      accessorKey: 'email',
+      cell: (student) => (
+        <div className="space-y-0.5">
+          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium">{student.email || '—'}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>Call: <span className="font-mono">{student.phone || '—'}</span></span>
+            {student.whatsappPhone && student.whatsappPhone !== student.phone && (
+              <span className="text-emerald-600 dark:text-emerald-400">
+                WA: <span className="font-mono">{student.whatsappPhone}</span>
+              </span>
+            )}
+          </div>
+          {student.parentAccessPassword && (
+            <div className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400">
+              Parent Pass: {student.parentAccessPassword}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (student) => (
+        <button
+          onClick={() => handleToggleStatus(student)}
+          className={cn(
+            'inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold rounded-md border transition-colors',
+            student.status === 'active'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100'
+          )}
+        >
+          {student.status === 'active' ? (
+            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+          ) : (
+            <XCircle className="h-3 w-3 text-rose-600" />
+          )}
+          <span>{student.status === 'active' ? 'Active' : 'Inactive'}</span>
+        </button>
+      ),
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (student) => (
+        <div className="flex items-center justify-end gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleOpenSlip(student)}
+            className="h-8 px-2 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
+            title="Generate & Share Access Pass / QR"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Pass / QR</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleOpenSlc(student)}
+            className="h-8 w-8 p-0 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+            title="Exit Settlement & School Leaving Certificate (SLC)"
+          >
+            <Award className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleOpenModal(student)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            title="Edit Student"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleDelete(student.id, student.name)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            title="Delete Student"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  // Universal Columns for All / Staff Tabs
+  const universalColumns: Column<User>[] = [
+    {
+      header: 'Member Name',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (user) => (
+        <div className="flex items-center gap-3">
+          <div className="h-9 w-9 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800">
+            {user.name.charAt(0).toUpperCase()}
+          </div>
+          <div>
+            <div className="font-semibold text-slate-900 dark:text-white text-xs">{user.name}</div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono mt-0.5">
+              {user.regNo && (
+                <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
+                  {user.regNo}
+                </span>
+              )}
+              <span>{user.schoolId}</span>
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Role & Assignment',
+      accessorKey: 'role',
+      sortable: true,
+      cell: (user) => {
+        const cls = user.classId ? classes.find((c) => c.id === user.classId) : null;
+        return (
+          <div className="space-y-1">
+            <span
+              className={cn(
+                'px-2 py-0.5 text-[10px] font-semibold rounded-md border capitalize inline-block',
+                user.role === 'admin' && 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-900/20 dark:text-purple-300 dark:border-purple-800',
+                user.role === 'principal' && 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-800',
+                user.role === 'teacher' && 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/20 dark:text-emerald-300 dark:border-emerald-800',
+                user.role === 'student' && 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-300 dark:border-blue-800',
+                user.role === 'accountant' && 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-900/20 dark:text-teal-300 dark:border-teal-800',
+                user.role === 'parent' && 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+              )}
+            >
+              {user.role}
+            </span>
+            {cls && (
+              <p className="text-[11px] text-slate-500 font-medium">
+                {cls.name} ({cls.section})
+              </p>
+            )}
+            {user.role === 'teacher' && user.subjects && user.subjects.length > 0 && (
+              <p className="text-[10px] text-slate-400">
+                Subjects: {user.subjects.join(', ')}
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Contact Info',
+      accessorKey: 'email',
+      cell: (user) => (
+        <div className="space-y-0.5">
+          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium">{user.email || '—'}</div>
+          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>Call: <span className="font-mono">{user.phone || '—'}</span></span>
+            {user.whatsappPhone && user.whatsappPhone !== user.phone && (
+              <span className="text-emerald-600 dark:text-emerald-400">
+                WA: <span className="font-mono">{user.whatsappPhone}</span>
+              </span>
+            )}
+            {user.pin && (
+              <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold">
+                PIN: {user.pin}
+              </span>
+            )}
+            {user.parentAccessPassword && (
+              <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-bold">
+                Pass: {user.parentAccessPassword}
+              </span>
+            )}
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (user) => (
+        <button
+          onClick={() => handleToggleStatus(user)}
+          className={cn(
+            'inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors',
+            user.status === 'active'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100'
+          )}
+        >
+          {user.status === 'active' ? (
+            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+          ) : (
+            <XCircle className="h-3 w-3 text-rose-600" />
+          )}
+          <span>{user.status === 'active' ? 'Active' : 'Inactive'}</span>
+        </button>
+      ),
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (user) => {
+        const isRootMaster =
+          user.id === 'user-root-admin' ||
+          user.schoolId === 'ADM001' ||
+          user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
+        return (
+          <div className="flex items-center justify-end gap-1.5">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handleOpenSlip(user)}
+              className="h-8 px-2 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
+              title="Generate & Share Access Pass / QR"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pass / QR</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setUserToShareCredentials(user);
+                setIsQuickPinModalOpen(true);
+              }}
+              className="h-8 w-8 p-0 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              title="Send PIN / Login Access"
+            >
+              <Send className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handleOpenModal(user)}
+              className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Edit User"
+            >
+              <Edit2 className="h-3.5 w-3.5" />
+            </Button>
+            {isRootMaster ? (
+              <span 
+                className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border border-purple-200 dark:border-purple-800 cursor-not-allowed"
+                title="Root Administrator account is immutable and protected."
+              >
+                🔒 Root Master
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => handleDelete(user.id, user.name)}
+                className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                title="Delete User"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
+
+  const students = useMemo(() => users.filter((u) => u.role === 'student'), [users]);
+  const teachers = useMemo(() => users.filter((u) => u.role === 'teacher'), [users]);
+  const staff = useMemo(() => users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role)), [users]);
+  const parents = useMemo(() => users.filter((u) => u.role === 'parent'), [users]);
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20">
-      <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div>
-            <h1 className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">User Management</h1>
-            <p className="text-slate-500 font-medium mt-1">View and manage all student, teacher, and staff accounts.</p>
-          </div>
-          <Button onClick={() => handleOpenModal()} className="flex items-center gap-2 rounded-xl h-11 px-6 shadow-lg shadow-emerald-500/10">
+    <div className="space-y-6 pb-12">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            User Accounts & Directory
+          </h1>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+            BLS Admission Wizard, 4-Digit PIN Account Generator, class rosters &amp; staff directory.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            onClick={() => setIsAdmissionWizardOpen(true)}
+            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+          >
+            <GraduationCap className="h-4 w-4" /> BLS Student Admission
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setUserToShareCredentials(null);
+              setIsQuickPinModalOpen(true);
+            }}
+            className="h-10 px-4 rounded-xl border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 text-xs font-semibold flex items-center gap-2"
+          >
+            <KeyRound className="h-4 w-4" /> Quick PIN Account
+          </Button>
+          <Button
+            onClick={() => handleOpenModal()}
+            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+          >
             <UserPlus className="h-4 w-4" /> Add User Account
           </Button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-        <div className="md:col-span-2 relative group">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-emerald-500 transition-colors" />
-          <input
-            type="text"
-            placeholder="Search by name, email, or school ID..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="form-input pl-12 h-11"
-          />
-        </div>
-        <select 
-          value={roleFilter} 
-          onChange={(e) => setRoleFilter(e.target.value as UserRole | 'all')}
-          className="form-select h-11 bg-white/50 backdrop-blur-sm shadow-sm border-slate-200/50"
+      {/* Directory Section Navigation Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <button
+          onClick={() => setActiveTab('by_class')}
+          className={cn(
+            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            activeTab === 'by_class'
+              ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+          )}
         >
-          <option value="all">All Roles</option>
-          {ROLES.map(role => <option key={role} value={role} className="capitalize">{role}</option>)}
-        </select>
+          <GraduationCap className="h-4 w-4" />
+          <span>Students by Class ({students.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('all')}
+          className={cn(
+            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            activeTab === 'all'
+              ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+          )}
+        >
+          <Users className="h-4 w-4" />
+          <span>All Users Directory ({users.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('teachers')}
+          className={cn(
+            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            activeTab === 'teachers'
+              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+          )}
+        >
+          <Sparkles className="h-4 w-4" />
+          <span>Teaching Faculty ({teachers.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('staff')}
+          className={cn(
+            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            activeTab === 'staff'
+              ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+          )}
+        >
+          <ShieldAlert className="h-4 w-4" />
+          <span>Management & Staff ({staff.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('parents')}
+          className={cn(
+            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            activeTab === 'parents'
+              ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-700 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+          )}
+        >
+          <Users className="h-4 w-4" />
+          <span>Parents & Guardians ({parents.length})</span>
+        </button>
       </div>
 
-      <div className="space-y-12">
-        {/* Category: Management & Staff */}
-        {filteredUsers.some(u => ['admin', 'principal', 'accountant'].includes(u.role)) && (
-          <UserSection 
-            title="Management & staff" 
-            icon={<ShieldAlert className="h-5 w-5 text-indigo-500" />}
-            subtitle="Administrative accounts for school management and finance."
-            count={filteredUsers.filter(u => ['admin', 'principal', 'accountant'].includes(u.role)).length}
-          >
-            <UserTable 
-              users={filteredUsers.filter(u => ['admin', 'principal', 'accountant'].includes(u.role))}
-              classes={classes}
-              allUsers={users}
-              onEdit={handleOpenModal}
-              onDelete={handleDelete}
-              onToggleStatus={handleToggleStatus}
-            />
-          </UserSection>
-        )}
-
-        {/* Category: Faculty / Teachers */}
-        {filteredUsers.some(u => u.role === 'teacher') && (
-          <UserSection 
-            title="Teaching faculty" 
-            icon={<Sparkles className="h-5 w-5 text-emerald-500" />}
-            subtitle="Academic instructors and subject teachers."
-            count={filteredUsers.filter(u => u.role === 'teacher').length}
-          >
-            <UserTable 
-              users={filteredUsers.filter(u => u.role === 'teacher')}
-              classes={classes}
-              allUsers={users}
-              onEdit={handleOpenModal}
-              onDelete={handleDelete}
-              onToggleStatus={handleToggleStatus}
-            />
-          </UserSection>
-        )}
-
-        {/* Category: Students (By Class Folders) */}
-        {filteredUsers.some(u => u.role === 'student') && (
-          <div className="space-y-6">
-            <div className="flex items-center gap-3 border-l-4 border-indigo-500 pl-4">
-              <FolderOpen className="h-6 w-6 text-indigo-500" />
-              <div>
-                <h2 className="text-xl font-bold text-slate-900 tracking-tight dark:text-white uppercase transition-colors">Academic Student folders</h2>
-                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.2em]">Student records organized by their assigned classes.</p>
-              </div>
+      {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
+      {activeTab === 'by_class' && (
+        <div className="space-y-6">
+          {classes.length === 0 ? (
+            <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <FolderOpen className="h-10 w-10 text-slate-400 mx-auto mb-2" />
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">No classes created yet</p>
+              <p className="text-xs text-slate-400 mt-1">Please create classes in the Class Management module first.</p>
             </div>
+          ) : (
+            classes.map((cls) => {
+              const classStudents = students.filter((s) => s.classId === cls.id);
+              const isExpanded = expandedClasses[cls.id] ?? true;
 
-            <div className="grid grid-cols-1 gap-6">
-              {classes.filter(c => filteredUsers.some(u => u.role === 'student' && u.classId === c.id)).map(cls => (
-                <UserSection 
+              return (
+                <div
                   key={cls.id}
-                  title={`Class ${cls.name} (${cls.section})`}
-                  icon={<div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">{cls.name.charAt(0)}</div>}
-                  count={filteredUsers.filter(u => u.role === 'student' && u.classId === cls.id).length}
-                  isSubSection
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden"
                 >
-                  <UserTable 
-                    users={filteredUsers.filter(u => u.role === 'student' && u.classId === cls.id)}
-                    classes={classes}
-                    allUsers={users}
-                    onEdit={handleOpenModal}
-                    onDelete={handleDelete}
-                    onToggleStatus={handleToggleStatus}
+                  {/* Class Section Header */}
+                  <div
+                    onClick={() => toggleClassExpand(cls.id)}
+                    className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 cursor-pointer select-none bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors border-b border-slate-200 dark:border-slate-800"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-sm shadow-sm">
+                        {cls.name.charAt(0)}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                            {cls.name} <span className="text-slate-400 font-normal">({cls.section})</span>
+                          </h2>
+                          <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800">
+                            {classStudents.length} Students
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Capacity: {classStudents.length} / {cls.maxStudents || 40} students enrolled
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenModal(undefined, 'student', cls.id);
+                        }}
+                        className="h-8 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700"
+                      >
+                        <UserPlus className="h-3.5 w-3.5 mr-1 text-blue-600" /> Add Student to {cls.name}
+                      </Button>
+                      <div className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                        {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Class Students Table */}
+                  {isExpanded && (
+                    <div className="p-4">
+                      {classStudents.length === 0 ? (
+                        <div className="text-center py-8 text-slate-400 text-xs">
+                          No students enrolled in {cls.name} yet. Click "Add Student to {cls.name}" to register.
+                        </div>
+                      ) : (
+                        <DataTable
+                          data={classStudents}
+                          columns={studentColumns}
+                          searchPlaceholder={`Search ${cls.name} students...`}
+                          searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+                          exportFilename={`students_${cls.name.toLowerCase().replace(/\s+/g, '_')}`}
+                          pageSize={8}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+
+          {/* Unassigned Students Section (If Any) */}
+          {students.some((s) => !s.classId) && (
+            <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 rounded-2xl shadow-sm overflow-hidden">
+              <div
+                onClick={() => toggleClassExpand('unassigned')}
+                className="p-5 flex items-center justify-between cursor-pointer select-none bg-amber-50/50 dark:bg-amber-950/20 border-b border-amber-200 dark:border-amber-900/50"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-extrabold text-sm">
+                    ?
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                      Unassigned Students
+                    </h2>
+                    <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
+                      {students.filter((s) => !s.classId).length} students without an assigned class
+                    </p>
+                  </div>
+                </div>
+                <div className="p-1 text-slate-400">
+                  {expandedClasses['unassigned'] ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+                </div>
+              </div>
+
+              {expandedClasses['unassigned'] && (
+                <div className="p-4">
+                  <DataTable
+                    data={students.filter((s) => !s.classId)}
+                    columns={studentColumns}
+                    searchPlaceholder="Search unassigned students..."
+                    exportFilename="unassigned_students"
+                    pageSize={8}
                   />
-                </UserSection>
-              ))}
-              {/* Unassigned Students */}
-              {filteredUsers.some(u => u.role === 'student' && !u.classId) && (
-                <UserSection 
-                  title="Unassigned Students"
-                  icon={<AlertCircle className="h-5 w-5 text-amber-500" />}
-                  count={filteredUsers.filter(u => u.role === 'student' && !u.classId).length}
-                  isSubSection
-                >
-                  <UserTable 
-                    users={filteredUsers.filter(u => u.role === 'student' && !u.classId)}
-                    classes={classes}
-                    allUsers={users}
-                    onEdit={handleOpenModal}
-                    onDelete={handleDelete}
-                    onToggleStatus={handleToggleStatus}
-                  />
-                </UserSection>
+                </div>
               )}
             </div>
-          </div>
-        )}
+          )}
+        </div>
+      )}
 
-        {/* Category: Parents & Guardians */}
-        {filteredUsers.some(u => u.role === 'parent') && (
-          <UserSection 
-            title="Parents & Guardians" 
-            icon={<UserPlus className="h-5 w-5 text-indigo-400" />}
-            subtitle="Verified guardians connected to student profiles."
-            count={filteredUsers.filter(u => u.role === 'parent').length}
-          >
-            <UserTable 
-              users={filteredUsers.filter(u => u.role === 'parent')}
-              classes={classes}
-              allUsers={users}
-              onEdit={handleOpenModal}
-              onDelete={handleDelete}
-              onToggleStatus={handleToggleStatus}
-            />
-          </UserSection>
-        )}
-      </div>
+      {/* ── TAB 2: MASTER DIRECTORY (ALL USERS) ── */}
+      {activeTab === 'all' && (
+        <DataTable
+          data={users}
+          columns={universalColumns}
+          searchPlaceholder="Search all users by name, RegNo, email, or school ID..."
+          searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          exportFilename="all_school_users"
+          pageSize={12}
+          filters={[
+            {
+              key: 'role',
+              label: 'Role',
+              options: ROLES.map((r) => ({ label: r.charAt(0).toUpperCase() + r.slice(1), value: r })),
+            },
+            {
+              key: 'status',
+              label: 'Status',
+              options: [
+                { label: 'Active', value: 'active' },
+                { label: 'Inactive', value: 'inactive' },
+              ],
+            },
+          ]}
+        />
+      )}
 
-      {/* Form Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-slate-800">
-            <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center sticky top-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md z-20">
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white">{editingUser ? 'Edit User Details' : 'Add New User'}</h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors">
-                <span className="sr-only">Close</span>
-                ×
-              </button>
+      {/* ── TAB 3: TEACHING FACULTY ── */}
+      {activeTab === 'teachers' && (
+        <DataTable
+          data={teachers}
+          columns={universalColumns}
+          searchPlaceholder="Search faculty members..."
+          searchKeys={['name', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          exportFilename="teaching_faculty"
+          pageSize={10}
+        />
+      )}
+
+      {/* ── TAB 4: MANAGEMENT & STAFF ── */}
+      {activeTab === 'staff' && (
+        <DataTable
+          data={staff}
+          columns={universalColumns}
+          searchPlaceholder="Search administrative staff..."
+          searchKeys={['name', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          exportFilename="management_staff"
+          pageSize={10}
+        />
+      )}
+
+      {/* ── TAB 5: PARENTS & GUARDIANS ── */}
+      {activeTab === 'parents' && (
+        <DataTable
+          data={parents}
+          columns={universalColumns}
+          searchPlaceholder="Search parents & guardians..."
+          searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          exportFilename="parents_directory"
+          pageSize={10}
+        />
+      )}
+
+      {/* Accessible Creation & Edit Modal */}
+      <AppModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingUser ? 'Edit User Details' : 'Create New User Account'}
+        subtitle="Fill in the member details and permissions below."
+        maxWidth="lg"
+      >
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Full Name *
+              </label>
+              <input
+                required
+                type="text"
+                placeholder="e.g. Ali Ahmed"
+                value={formData.name || ''}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
             </div>
-            
-            <form onSubmit={handleSubmit} className="p-6 space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Role *
+              </label>
+              <select
+                disabled={!!editingUser}
+                value={formData.role}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    role: e.target.value as UserRole,
+                    classId: '',
+                    subjects: [],
+                  })
+                }
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              >
+                {(editingUser
+                  ? ROLES
+                  : ROLES.filter((r) => r !== 'admin' && r !== 'parent')
+                ).map((r) => (
+                  <option key={r} value={r} className="capitalize">
+                    {r.charAt(0).toUpperCase() + r.slice(1)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Email Address *
+              </label>
+              <input
+                required
+                type="email"
+                placeholder="e.g. user@blsschool.edu.pk"
+                value={formData.email || ''}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                <Phone className="h-3 w-3 text-slate-500" />
+                Call Phone Number
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. 0300-1234567"
+                value={formData.phone || ''}
+                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                  <MessageCircle className="h-3 w-3 text-emerald-600" />
+                  WhatsApp Number
+                </label>
+                {formData.phone && formData.whatsappPhone !== formData.phone && (
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, whatsappPhone: formData.phone || '' })}
+                    className="text-[10px] font-bold text-emerald-600 hover:underline"
+                  >
+                    Same as Call #
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                placeholder="Same as Call # if empty"
+                value={formData.whatsappPhone || ''}
+                onChange={(e) => setFormData({ ...formData, whatsappPhone: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            {/* Student Specific Fields */}
+            {formData.role === 'student' && (
+              <>
                 <div>
-                  <label className="form-label">Full Name *</label>
-                  <input required type="text" value={formData.name || ''} onChange={e => setFormData({...formData, name: e.target.value})} className="form-input" />
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Registration No (RegNo)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. BLS-25-0001"
+                    value={formData.regNo || ''}
+                    onChange={(e) => setFormData({ ...formData, regNo: e.target.value })}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  />
                 </div>
-                
                 <div>
-                  <label className="form-label">Role *</label>
-                  <select disabled={!!editingUser} value={formData.role} onChange={e => setFormData({...formData, role: e.target.value as UserRole, classId: '', subjects: []})} className="form-select">
-                    {ROLES.filter(r => r !== 'admin').map(r => <option key={r} value={r} className="capitalize">{r}</option>)}
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Parent Portal Password
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData({
+                          ...formData,
+                          parentAccessPassword: generateParentAccessPassword(),
+                        })
+                      }
+                      className="text-[10px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5"
+                    >
+                      <RefreshCw className="h-2.5 w-2.5" /> Generate
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="e.g. BLS-7K9M"
+                    value={formData.parentAccessPassword || ''}
+                    onChange={(e) =>
+                      setFormData({ ...formData, parentAccessPassword: e.target.value })
+                    }
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Assign Classroom *
+                  </label>
+                  <select
+                    value={formData.classId || ''}
+                    onChange={(e) => {
+                      const nextClassId = e.target.value;
+                      const nextClassName = classes.find((c) => c.id === nextClassId)?.name;
+                      setFormData({
+                        ...formData,
+                        classId: nextClassId,
+                        regNo:
+                          !editingUser && nextClassId
+                            ? generateNextRegNo(users, nextClassName)
+                            : formData.regNo,
+                      });
+                    }}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">-- Select Class --</option>
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.section})
+                      </option>
+                    ))}
                   </select>
                 </div>
-
                 <div>
-                   <label className="form-label">Email Address *</label>
-                   <input required type="email" value={formData.email || ''} onChange={e => setFormData({...formData, email: e.target.value})} className="form-input" />
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Father / Guardian Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Muhammad Tariq"
+                    value={formData.fatherName || ''}
+                    onChange={(e) => setFormData({ ...formData, fatherName: e.target.value })}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs"
+                  />
                 </div>
-
                 <div>
-                   <label className="form-label">Phone Number *</label>
-                   <input required type="text" value={formData.phone || ''} onChange={e => setFormData({...formData, phone: e.target.value})} className="form-input" />
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Father CNIC (13-digit)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 38302-1234567-1"
+                    value={formData.fatherCnic || ''}
+                    onChange={(e) => setFormData({ ...formData, fatherCnic: e.target.value })}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono"
+                  />
                 </div>
-
-                <div className="md:col-span-2">
-                   <label className="form-label">Address</label>
-                   <input type="text" value={formData.address || ''} onChange={e => setFormData({...formData, address: e.target.value})} className="form-input" />
+                <div>
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Monthly Tuition Fee (Rs)
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="2500"
+                    value={formData.monthlyFee ?? ''}
+                    onChange={(e) => setFormData({ ...formData, monthlyFee: Number(e.target.value) || 0 })}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+                  />
                 </div>
-
-                {!editingUser && (
-                  <div className="md:col-span-2">
-                     <label className="form-label">Password</label>
-                     <input type="text" value={formData.password || ''} onChange={e => setFormData({...formData, password: e.target.value})} placeholder="Default: welcome123" className="form-input" />
-                  </div>
-                )}
-
-                {/* Conditional Fields based on Role */}
-                {formData.role === 'student' && (
-                  <>
-                    <div className="md:col-span-2">
-                      <label className="form-label">Assign Class *</label>
-                      <select required value={formData.classId || ''} onChange={e => setFormData({...formData, classId: e.target.value})} className="form-select">
-                        <option value="">Select Class</option>
-                        {classes.map(c => <option key={c.id} value={c.id}>{c.name} {c.section}</option>)}
-                      </select>
-                    </div>
-
-                    {!editingUser && (
-                      <div className="md:col-span-2 mt-4 pt-6 border-t border-slate-100 dark:border-slate-800">
-                        <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200 mb-4 flex items-center gap-2">
-                          <UserPlus className="h-4 w-4 text-emerald-600" /> Auto-Create Linked Parent Account
-                        </h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-50 dark:bg-slate-800/30 p-5 rounded-xl border border-slate-100 dark:border-slate-800">
-                          <div>
-                            <label className="form-label">Parent / Guardian Name *</label>
-                            <input required={formData.role === 'student' && !editingUser} type="text" value={parentData.name} onChange={e => setParentData({...parentData, name: e.target.value})} className="form-input" placeholder="e.g. Ali Ahmed" />
-                          </div>
-                          <div>
-                            <label className="form-label">Parent Phone Mobile *</label>
-                            <input required={formData.role === 'student' && !editingUser} type="text" value={parentData.phone} onChange={e => setParentData({...parentData, phone: e.target.value})} className="form-input" placeholder="0300-0000000" />
-                          </div>
-                          <div className="md:col-span-2">
-                            <label className="form-label">Parent Email Address (Optional)</label>
-                            <input type="email" value={parentData.email} onChange={e => setParentData({...parentData, email: e.target.value})} className="form-input" placeholder="parent@example.com" />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {formData.role === 'parent' && (
-                  <div className="md:col-span-2">
-                    <label className="form-label">Link to Student(s) *</label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-800 max-h-[200px] overflow-y-auto">
-                      {users.filter(u => u.role === 'student').map(s => (
-                        <label key={s.id} className="flex items-center space-x-2 text-sm font-medium cursor-pointer p-2 hover:bg-white dark:hover:bg-slate-700 rounded-lg transition-colors">
-                          <input 
-                            type="checkbox" 
-                            checked={formData.studentIds?.includes(s.id) || false}
-                            onChange={(e) => {
-                              const curr = formData.studentIds || [];
-                              setFormData({
-                                ...formData, 
-                                studentIds: e.target.checked ? [...curr, s.id] : curr.filter(id => id !== s.id)
-                              });
-                            }}
-                            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" 
-                          />
-                          <div className="flex flex-col">
-                            <span>{s.name}</span>
-                            <span className="text-[10px] text-slate-400 font-mono">{s.schoolId}</span>
-                          </div>
-                        </label>
-                      ))}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-2 dark:text-slate-400 italic">Select all children associated with this guardian.</p>
-                  </div>
-                )}
-
-                {formData.role === 'teacher' && (
-                  <>
-                    <div className="md:col-span-2">
-                      <label className="form-label">Subjects</label>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-800">
-                        {SUBJECTS.map(sub => (
-                          <label key={sub} className="flex items-center space-x-2 text-sm font-medium cursor-pointer">
-                            <input 
-                              type="checkbox" 
-                              checked={formData.subjects?.includes(sub) || false}
-                              onChange={(e) => {
-                                const curr = formData.subjects || [];
-                                setFormData({
-                                  ...formData, 
-                                  subjects: e.target.checked ? [...curr, sub] : curr.filter(s => s !== sub)
-                                });
-                              }}
-                              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" 
-                            />
-                            <span>{sub}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                    
-                    {!editingUser && (
-                      <div className="md:col-span-2">
-                        <label className="form-label">Primary Class Assignment (Optional)</label>
-                        <select 
-                          value={formData.classId || ''} 
-                          onChange={e => setFormData({...formData, classId: e.target.value})} 
-                          className="form-select"
-                        >
-                          <option value="">No Class Assigned</option>
-                          {classes.map(c => <option key={c.id} value={c.id}>{c.name} {c.section}</option>)}
-                        </select>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {editingUser && (
-                <div className="flex items-center space-x-3 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-800">
-                  <input type="checkbox" id="status" checked={formData.status === 'active'} onChange={e => setFormData({...formData, status: e.target.checked ? 'active' : 'inactive'})} className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
-                  <label htmlFor="status" className="text-sm font-semibold !mb-0 dark:text-slate-200">Account Active</label>
-                </div>
-              )}
-
-              <div className="pt-4 flex justify-end gap-3 border-t border-slate-100 dark:border-slate-800">
-                <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)}>Cancel</Button>
-                <Button type="submit" disabled={isSubmitting} className="bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-2">
-                  {isSubmitting ? (
-                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  ) : <ShieldAlert className="h-4 w-4" />}
-                  {isSubmitting ? 'Saving...' : (editingUser ? 'Update User' : 'Create User')}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-    </div>
-  );
-}
-
-// ──────────────────────────────────────────────
-// SUB-COMPONENTS FOR CATEGORIZED VIEW
-// ──────────────────────────────────────────────
-
-interface UserSectionProps {
-  title: string;
-  icon: React.ReactNode;
-  subtitle?: string;
-  count: number;
-  children: React.ReactNode;
-  isSubSection?: boolean;
-}
-
-function UserSection({ title, icon, subtitle, count, children, isSubSection }: UserSectionProps) {
-  const [isOpen, setIsOpen] = useState(true);
-
-  return (
-    <div className={cn(
-      "overflow-hidden transition-all duration-300",
-      isSubSection ? "bg-slate-50/50 dark:bg-slate-800/10 rounded-2xl border border-slate-100 dark:border-slate-800" : ""
-    )}>
-      <div 
-        onClick={() => setIsOpen(!isOpen)}
-        className={cn(
-          "p-5 flex items-center justify-between cursor-pointer group select-none",
-          !isSubSection && "border-b border-slate-100 dark:border-slate-800"
-        )}
-      >
-        <div className="flex items-center gap-4">
-          <div className={cn(
-            "p-3 rounded-xl transition-all duration-300 shadow-sm",
-            isOpen ? "bg-white dark:bg-slate-800 rotate-0" : "bg-slate-100 dark:bg-slate-900 -rotate-6"
-          )}>
-            {icon}
-          </div>
-          <div>
-            <div className="flex items-center gap-3">
-              <h2 className={cn(
-                "font-bold tracking-tight uppercase transition-colors",
-                isSubSection ? "text-base text-slate-700 dark:text-slate-200" : "text-lg text-slate-900 dark:text-white"
-              )}>
-                {title}
-              </h2>
-              <span className="relative flex items-center gap-2">
-                <span className="bg-slate-100 dark:bg-indigo-500/10 text-slate-500 dark:text-indigo-300 text-[9px] font-bold px-2.5 py-1 rounded-lg ring-1 ring-slate-200 dark:ring-indigo-500/20 tracking-wider">
-                  {count} {count === 1 ? 'ACCOUNT' : 'ACCOUNTS'}
-                </span>
-                {!isSubSection && <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                </span>}
-              </span>
-            </div>
-            {subtitle && !isSubSection && <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1.5">{subtitle}</p>}
-          </div>
-        </div>
-        <div className={cn(
-          "w-8 h-8 rounded-full flex items-center justify-center border transition-all",
-          isOpen ? "bg-slate-900 text-white border-slate-900 rotate-90" : "bg-white text-slate-400 border-slate-100 dark:bg-slate-800 dark:border-slate-800 rotate-0 group-hover:bg-slate-50"
-        )}>
-          <ChevronRight className="h-4 w-4" />
-        </div>
-      </div>
-      
-      {isOpen && (
-        <div className="animate-in fade-in slide-in-from-top-2 duration-300">
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
-
-interface UserTableProps {
-  users: User[];
-  classes: Class[];
-  allUsers: User[];
-  onEdit: (user: User) => void;
-  onDelete: (id: string) => void;
-  onToggleStatus: (user: User) => void;
-}
-
-function UserTable({ users, classes, allUsers, onEdit, onDelete, onToggleStatus }: UserTableProps) {
-  return (
-    <Card className="overflow-hidden border-none shadow-none bg-transparent rounded-none">
-      <div className="lms-table-container">
-        <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800">
-          <thead className="bg-slate-50/50 dark:bg-slate-800/10">
-            <tr>
-              <th className="px-8 py-5 text-left text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">Member Name</th>
-              <th className="px-8 py-5 text-left text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">Account Role</th>
-              <th className="px-8 py-5 text-left text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">Contact Details</th>
-              <th className="px-8 py-5 text-left text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">Status</th>
-              <th className="px-8 py-5 text-right text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-50 dark:divide-slate-800/50">
-            {users.map((user) => (
-              <tr key={user.id} className="group hover:bg-white dark:hover:bg-slate-800/80 transition-all">
-                <td className="px-8 py-6 whitespace-nowrap">
-                  <div className="flex items-center gap-4">
-                    <div className="h-11 w-11 flex-shrink-0 rounded-2xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center text-base font-bold shadow-sm transition-all duration-300 group-hover:scale-105 group-hover:bg-indigo-600 group-hover:text-white">
-                      {user.name.charAt(0)}
-                    </div>
-                    <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white tracking-tight uppercase truncate max-w-[160px]">{user.name}</div>
-                      <div className="flex items-center gap-1.5 mt-1">
-                         <Fingerprint className="h-3 w-3 text-slate-300" />
-                         <div className="text-[10px] text-slate-400 font-bold tracking-widest uppercase dark:text-slate-500">{user.schoolId}</div>
-                      </div>
-                    </div>
-                  </div>
-                </td>
-                <td className="px-8 py-6 whitespace-nowrap">
-                  <span className="px-3 py-1.5 inline-flex text-[10px] font-bold uppercase tracking-widest rounded-lg bg-slate-100 text-slate-600 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:ring-slate-700/50">
-                    {user.role}
-                  </span>
-                  {user.role === 'student' && user.classId && (
-                    <div className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-2 flex items-center gap-2">
-                       <FolderOpen className="h-3 w-3 text-slate-300" />
-                       Class: {classes.find(c => c.id === user.classId)?.name}
-                    </div>
-                  )}
-                  {user.role === 'parent' && user.studentIds && user.studentIds.length > 0 && (
-                    <div className="text-[10px] text-slate-500 font-bold uppercase tracking-widest mt-2 space-y-1">
-                      {user.studentIds.map(sid => {
-                        const child = allUsers.find(u => u.id === sid);
-                        return child ? (
-                          <div key={sid} className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-                            <Plus className="h-2.5 w-2.5" />
-                            <span>Child: {child.name}</span>
-                          </div>
-                        ) : null;
-                      })}
-                    </div>
-                  )}
-                </td>
-                <td className="px-8 py-6 whitespace-nowrap">
-                  <div className="text-xs font-bold text-slate-700 dark:text-slate-100 truncate max-w-[180px]">{user.email || 'N/A'}</div>
-                  <div className="text-[10px] text-slate-400 font-bold tracking-widest mt-1.5 uppercase leading-none">{user.phone || 'NO_PHONE_LINK'}</div>
-                </td>
-                <td className="px-8 py-6 whitespace-nowrap">
-                  <button 
-                    onClick={() => onToggleStatus(user)}
-                    className={cn(
-                      "px-4 py-2 inline-flex text-[10px] font-bold uppercase tracking-widest rounded-xl transition-all shadow-sm border",
-                      user.status === 'active' 
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-100/50 hover:bg-emerald-500 hover:text-white' 
-                        : 'bg-rose-50 text-rose-700 border-rose-100/50 hover:bg-rose-500 hover:text-white'
-                    )}
+                <div>
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Fee Concession Policy
+                  </label>
+                  <select
+                    value={formData.discountType || 'None'}
+                    onChange={(e) => setFormData({ ...formData, discountType: e.target.value })}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold"
                   >
-                    {user.status === 'active' ? 'Authorized' : 'Suspended'}
-                  </button>
-                </td>
-                <td className="px-8 py-6 whitespace-nowrap text-right">
-                  <div className="flex gap-2 justify-end opacity-0 group-hover:opacity-100 transition-all translate-x-3 group-hover:translate-x-0">
-                    <Button size="icon" variant="ghost" onClick={() => onEdit(user)} className="h-10 w-10 rounded-xl bg-slate-50/50 text-slate-400 hover:text-indigo-600 hover:bg-white hover:shadow-soft transition-all dark:bg-slate-800 dark:hover:bg-slate-700">
-                      <Edit2 className="h-4 w-4" />
-                    </Button>
-                    <Button size="icon" variant="ghost" onClick={() => onDelete(user.id)} className="h-10 w-10 rounded-xl bg-rose-50/50 text-rose-300 hover:text-rose-600 hover:bg-white hover:shadow-soft transition-all dark:bg-rose-900/10 dark:hover:bg-rose-900/30">
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    {DISCOUNT_POLICIES.map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[11px] font-bold uppercase text-slate-500 block mb-2">
+                    Verified Admission Documents Checklist
+                  </span>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[
+                      { key: 'formBAttached', label: 'Form-B Attached' },
+                      { key: 'fatherCnicAttached', label: 'Father CNIC Copy' },
+                      { key: 'schoolCertAttached', label: 'Previous School Cert' },
+                      { key: 'picsAttached', label: 'Passport Photos' },
+                    ].map((doc) => (
+                      <label key={doc.key} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean((formData.documents as any)?.[doc.key])}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              documents: {
+                                schoolCertAttached: false,
+                                formBAttached: false,
+                                fatherCnicAttached: false,
+                                picsAttached: false,
+                                ...(formData.documents || {}),
+                                [doc.key]: e.target.checked,
+                              },
+                            })
+                          }
+                        />
+                        <span>{doc.label}</span>
+                      </label>
+                    ))}
                   </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Card>
+                </div>
+              </>
+            )}
+
+            {/* Teacher Specific Subjects & Payroll */}
+            {formData.role === 'teacher' && (
+              <>
+                <div>
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Designation
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Senior Science Teacher"
+                    value={formData.designation || ''}
+                    onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Monthly Salary (Rs)
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="e.g. 35000"
+                    value={formData.monthlySalary ?? ''}
+                    onChange={(e) => setFormData({ ...formData, monthlySalary: Number(e.target.value) || 0 })}
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2 block">
+                    Assign Teaching Subjects
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {SUBJECTS.map((sub) => {
+                      const isSelected = formData.subjects?.includes(sub);
+                      return (
+                        <button
+                          type="button"
+                          key={sub}
+                          onClick={() => {
+                            const subs = formData.subjects || [];
+                            setFormData({
+                              ...formData,
+                              subjects: isSelected ? subs.filter((s) => s !== sub) : [...subs, sub],
+                            });
+                          }}
+                          className={cn(
+                            'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                            isSelected
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          )}
+                        >
+                          {sub}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Parent Specific Portal Access */}
+            {formData.role === 'parent' && (
+              <div className="sm:col-span-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Parent Portal Access Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData({
+                        ...formData,
+                        parentAccessPassword: generateParentAccessPassword(),
+                      })
+                    }
+                    className="text-[10px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5"
+                  >
+                    <RefreshCw className="h-2.5 w-2.5" /> Generate
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  placeholder="e.g. BLS-7K9M"
+                  value={formData.parentAccessPassword || ''}
+                  onChange={(e) =>
+                    setFormData({ ...formData, parentAccessPassword: e.target.value })
+                  }
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            )}
+
+            {/* Password Field (Only on Create) */}
+            {!editingUser && (
+              <div className="sm:col-span-2">
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Account Password
+                </label>
+                <input
+                  type="password"
+                  placeholder="Leave empty for default (welcome123)"
+                  value={formData.password || ''}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSubmitting}
+              className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
+            >
+              {isSubmitting ? 'Saving...' : editingUser ? 'Update Details' : 'Create Account & Generate Pass'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
+
+      {/* Official Digital Welcome & Provisioning Slip Modal */}
+      <UserWelcomeSlipModal
+        isOpen={slipModalOpen}
+        onClose={() => setSlipModalOpen(false)}
+        user={slipUser}
+        tokenBundle={slipToken}
+        password={slipPassword}
+        classNameTitle={
+          slipUser?.classId
+            ? classes.find((c) => c.id === slipUser.classId)?.name
+            : undefined
+        }
+      />
+
+      <SchoolLeavingCertificateModal
+        isOpen={!!slcStudent}
+        onClose={() => setSlcStudent(null)}
+        student={slcStudent}
+        classNameLabel={
+          slcStudent?.classId
+            ? (() => {
+                const c = classes.find((x) => x.id === slcStudent.classId);
+                return c ? `${c.name} (${c.section})` : 'Unassigned';
+              })()
+            : 'Unassigned'
+        }
+        pendingBalance={slcPendingBalance}
+        exitReason="Left"
+      />
+
+      <StudentAdmissionModal
+        isOpen={isAdmissionWizardOpen}
+        onClose={() => setIsAdmissionWizardOpen(false)}
+        classes={classes}
+        existingUsers={users}
+        onSuccess={() => fetchUsers()}
+      />
+
+      <QuickAccountGeneratorModal
+        isOpen={isQuickPinModalOpen}
+        onClose={() => {
+          setIsQuickPinModalOpen(false);
+          setUserToShareCredentials(null);
+        }}
+        classes={classes}
+        existingUsers={users}
+        initialUserToShare={userToShareCredentials}
+        onSuccess={() => fetchUsers()}
+      />
+    </div>
   );
 }

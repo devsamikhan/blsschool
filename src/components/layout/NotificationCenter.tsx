@@ -6,7 +6,7 @@ import { Card } from '../ui/card';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { cn } from '../../lib/utils';
-import { getAllAdmissions, getAllFeeRecords } from '../../lib/api';
+import { getAllAdmissions, getAllFeeRecords, getParentNotificationsByStudent } from '../../lib/api';
 
 interface Notification {
   id: string;
@@ -32,10 +32,14 @@ export function NotificationCenter() {
     try {
       const isAdmin = user.role === 'admin' || user.role === 'principal';
       const isAccountant = user.role === 'accountant';
+      const isParent = user.role === 'parent';
 
-      const [admissions, fees] = await Promise.all([
+      const [admissions, fees, parentNotifs] = await Promise.all([
         isAdmin ? getAllAdmissions() : Promise.resolve([]),
-        (isAdmin || isAccountant) ? getAllFeeRecords() : Promise.resolve([])
+        (isAdmin || isAccountant) ? getAllFeeRecords() : Promise.resolve([]),
+        isParent && user.studentIds?.length
+          ? Promise.all(user.studentIds.map((sid) => getParentNotificationsByStudent(sid))).then((r) => r.flat())
+          : Promise.resolve([]),
       ]);
 
       const alerts: Notification[] = [];
@@ -54,7 +58,7 @@ export function NotificationCenter() {
       });
 
       // 2. Overdue Fee Alerts
-      fees.filter(f => f.status === 'overdue').slice(0, 3).forEach(f => {
+      fees.filter(f => f.status === 'overdue' || (f.balance > 0 && f.dueDate && new Date(f.dueDate) < new Date())).slice(0, 3).forEach(f => {
         alerts.push({
           id: `fee-${f.id}`,
           type: 'fee',
@@ -63,6 +67,21 @@ export function NotificationCenter() {
           time: 'Daily check',
           icon: AlertTriangle,
           color: 'text-rose-500 bg-rose-50 dark:bg-rose-500/10'
+        });
+      });
+
+      // 3. Parent Portal Alerts
+      parentNotifs.filter((n) => !n.isRead).slice(0, 5).forEach((n) => {
+        alerts.push({
+          id: `pnotif-${n.id}`,
+          type: n.type === 'fee' ? 'fee' : 'system',
+          title: n.title,
+          message: n.message,
+          time: new Date(n.createdAt).toLocaleDateString(),
+          icon: Bell,
+          color: n.type === 'absent'
+            ? 'text-rose-500 bg-rose-50 dark:bg-rose-500/10'
+            : 'text-indigo-500 bg-indigo-50 dark:bg-indigo-500/10',
         });
       });
 
@@ -130,8 +149,14 @@ export function NotificationCenter() {
                     className="p-6 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer group"
                     onClick={() => {
                       setIsOpen(false);
-                      if (n.type === 'inquiry') navigate('/principal/inquiries');
-                      if (n.type === 'fee') navigate('/principal/reports');
+                      if (user?.role === 'parent') {
+                        navigate('/parent/dashboard');
+                        return;
+                      }
+                      if (n.type === 'inquiry') navigate('/principal/students');
+                      if (n.type === 'fee') {
+                        navigate(user?.role === 'accountant' ? '/accountant/fees' : '/principal/reports');
+                      }
                     }}
                   >
                     <div className="flex gap-5">

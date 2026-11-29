@@ -10,7 +10,20 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+dev-dist
 *.local
+.env
+.env.*
+!.env.example
+.agents
+
+# Tauri & Rust build artifacts / local SQLite databases
+src-tauri/target
+src-tauri/*.db*
+backend_rust/
+
+# Local reference backup folder
+bls-cash-record (2)
 
 # Editor directories and files
 .vscode/*

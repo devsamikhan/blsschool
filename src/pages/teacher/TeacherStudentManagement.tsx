@@ -1,69 +1,116 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { User, Class, Homework, Submission, AttendanceRecord, ExamResult } from '../../types';
 import { 
   getAllUsers, getAllClasses, getTeacherClasses, 
   getAllHomework, getAllSubmissions, getAllAttendance, 
-  getExamResultsByStudent 
+  getExamResultsByStudent, updateUser 
 } from '../../lib/api';
 import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
-import { Search, Plus, X, Users as UsersIcon, BarChart2, CheckCircle, Clock, Zap, TrendingUp } from 'lucide-react';
+import { 
+  Search, Plus, Trash2, Edit2, Users, 
+  BarChart2, BookOpen, CheckCircle2, Clock, 
+  TrendingUp, Phone, Mail, LayoutGrid, Table as TableIcon, 
+  GraduationCap, Award 
+} from 'lucide-react';
 import { Button } from '../../components/ui/button';
-import { Input } from '../../components/ui/input';
-import { Label } from '../../components/ui/label';
-import { Card } from '../../components/ui/card';
 import { toast } from 'sonner';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { cn } from '../../lib/utils';
+import { DataTable, Column } from '@/components/common/DataTable';
+import { AppModal } from '@/components/common/AppModal';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+
+interface StudentTableRow extends User {
+  className: string;
+  guardianName: string;
+  guardianPhone: string;
+}
 
 export function TeacherStudentManagement() {
   const { user } = useAuth();
   const [students, setStudents] = useState<User[]>([]);
   const [assignedClasses, setAssignedClasses] = useState<Class[]>([]);
+  const [allUsers, setAllUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [filterClass, setFilterClass] = useState<string>('all');
-  
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isInsightsOpen, setIsInsightsOpen] = useState(false);
-  
-  // Data States
-  const [formData, setFormData] = useState<Partial<User>>({
-    name: '', role: 'student', email: '', phone: '', address: '', classId: '', status: 'active', password: ''
-  });
-  const [parentData, setParentData] = useState({ name: '', phone: '', email: '' });
-  const [allUsers, setAllUsers] = useState<User[]>([]);
   const [editingStudent, setEditingStudent] = useState<User | null>(null);
   const [selectedStudent, setSelectedStudent] = useState<User | null>(null);
-  
-  // Insights Data
+
+  // Form State
+  const [formData, setFormData] = useState({
+    name: '',
+    classId: '',
+    phone: '',
+    email: '',
+    address: '',
+    status: 'active' as User['status'],
+    password: '',
+  });
+  const [parentData, setParentData] = useState({
+    name: '',
+    phone: '',
+    email: '',
+  });
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Insights State
+  const [turnInAverage, setTurnInAverage] = useState<string>('N/A');
   const [insights, setInsights] = useState({
     homeworkCompletion: 0,
     attendanceRate: 0,
     avgGrade: 'N/A',
     totalHomework: 0,
-    submittedHomework: 0
+    submittedHomework: 0,
+    totalAttendanceDays: 0,
+    participationStatus: 'No Records Yet',
   });
 
   const fetchData = useCallback(async () => {
     if (!user) return;
+    setIsLoading(true);
     try {
-      const [allU, allC, tClasses] = await Promise.all([
+      const [allU, allC, tClasses, allHw, allSubs] = await Promise.all([
         getAllUsers(),
         getAllClasses(),
-        getTeacherClasses(user.id)
+        getTeacherClasses(user.id),
+        getAllHomework(),
+        getAllSubmissions(),
       ]);
-      
-      const teacherClassIds = tClasses.map(tc => tc.classId);
-      const myClasses = allC.filter(c => teacherClassIds.includes(c.id));
-      
+
+      const teacherClassIds = tClasses.map((tc) => tc.classId);
+      const myClasses = allC.filter((c) => teacherClassIds.includes(c.id));
+      const myStudents = allU.filter(
+        (u) => u.role === 'student' && teacherClassIds.includes(u.classId || '')
+      );
+      const myClassSet = new Set(teacherClassIds);
+      const myStudentIds = new Set(myStudents.map((s) => s.id));
+      const myHomework = allHw.filter((h) => myClassSet.has(h.classId));
+      const myHomeworkIds = new Set(myHomework.map((h) => h.id));
+
+      const totalExpected = myHomework.reduce(
+        (sum, h) => sum + myStudents.filter((s) => s.classId === h.classId).length,
+        0
+      );
+      const totalSubmitted = allSubs.filter(
+        (sub) => myHomeworkIds.has(sub.homeworkId) && myStudentIds.has(sub.studentId)
+      ).length;
+
+      setTurnInAverage(
+        totalExpected > 0
+          ? `${Math.min(100, Math.round((totalSubmitted / totalExpected) * 100))}%`
+          : 'N/A'
+      );
+
       setAllUsers(allU);
       setAssignedClasses(myClasses);
-      setStudents(allU.filter(u => u.role === 'student' && teacherClassIds.includes(u.classId)));
-      
-    } catch (error) {
-      console.error(error);
+      setStudents(myStudents);
+    } catch {
+      toast.error('Failed to load enrolled student roster.');
     } finally {
       setIsLoading(false);
     }
@@ -74,6 +121,8 @@ export function TeacherStudentManagement() {
   }, [fetchData]);
 
   useEventListener(EVENTS.USER_CHANGE, fetchData);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
+  useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
 
   const handleOpenInsights = async (student: User) => {
     setSelectedStudent(student);
@@ -83,360 +132,683 @@ export function TeacherStudentManagement() {
         getAllHomework(),
         getAllSubmissions(),
         getAllAttendance(),
-        getExamResultsByStudent(student.id)
+        getExamResultsByStudent(student.id),
       ]);
 
-      const classHomework = homework.filter(h => h.classId === student.classId);
-      const studentSubmissions = submissions.filter(s => s.studentId === student.id);
-      const studentAttendance = attendance.filter(a => a.classId === student.classId);
-      
-      const presentCount = studentAttendance.reduce((acc, curr) => {
-        const record = curr.records.find(r => r.studentId === student.id);
-        return record?.status === 'present' ? acc + 1 : acc;
-      }, 0);
+      const classHomework = homework.filter((h) => h.classId === student.classId);
+      const classHomeworkIds = new Set(classHomework.map((h) => h.id));
+      const studentSubmissions = submissions.filter(
+        (s) => s.studentId === student.id && classHomeworkIds.has(s.homeworkId)
+      );
+      const studentAttendance = attendance.filter((a) => a.classId === student.classId);
 
-      const avgMarks = results.length > 0 ? 
-        results.reduce((acc, curr) => {
-          const total = curr.exams.reduce((s, e) => s + (e.obtainedMarks / e.totalMarks), 0);
-          return acc + (total / curr.exams.length);
-        }, 0) / results.length : 0;
+      let markedAttendanceDays = 0;
+      let presentCount = 0;
+      for (const curr of studentAttendance) {
+        const record = curr.records.find((r) => r.studentId === student.id);
+        if (record) {
+          markedAttendanceDays += 1;
+          if (record.status === 'present' || record.status === 'late') {
+            presentCount += 1;
+          }
+        }
+      }
+
+      const validResults = results.filter(
+        (r) => Array.isArray(r.exams) && r.exams.some((e) => (Number(e.totalMarks) || 0) > 0)
+      );
+      const avgMarks =
+        validResults.length > 0
+          ? validResults.reduce((acc, curr) => {
+              const validExams = curr.exams.filter((e) => (Number(e.totalMarks) || 0) > 0);
+              const ratioSum = validExams.reduce(
+                (s, e) => s + (Number(e.obtainedMarks) || 0) / Number(e.totalMarks),
+                0
+              );
+              return acc + (validExams.length > 0 ? ratioSum / validExams.length : 0);
+            }, 0) / validResults.length
+          : null;
+
+      const hwCompletion =
+        classHomework.length > 0
+          ? Math.min(100, Math.round((studentSubmissions.length / classHomework.length) * 100))
+          : 0;
+      const attRate =
+        markedAttendanceDays > 0 ? Math.round((presentCount / markedAttendanceDays) * 100) : 0;
+
+      let participationStatus = 'No Records Yet';
+      if (markedAttendanceDays > 0 || classHomework.length > 0) {
+        if (
+          (markedAttendanceDays === 0 || attRate >= 85) &&
+          (classHomework.length === 0 || hwCompletion >= 75)
+        ) {
+          participationStatus = 'Regular & Good Standing';
+        } else if (attRate >= 70 || hwCompletion >= 50) {
+          participationStatus = 'Satisfactory';
+        } else {
+          participationStatus = 'Needs Attention';
+        }
+      }
 
       setInsights({
-        homeworkCompletion: classHomework.length > 0 ? (studentSubmissions.length / classHomework.length) * 100 : 0,
-        attendanceRate: studentAttendance.length > 0 ? (presentCount / studentAttendance.length) * 100 : 0,
-        avgGrade: avgMarks > 0 ? `${(avgMarks * 100).toFixed(1)}%` : 'N/A',
+        homeworkCompletion: hwCompletion,
+        attendanceRate: attRate,
+        avgGrade: avgMarks !== null ? `${(avgMarks * 100).toFixed(1)}%` : 'N/A',
         totalHomework: classHomework.length,
-        submittedHomework: studentSubmissions.length
+        submittedHomework: studentSubmissions.length,
+        totalAttendanceDays: markedAttendanceDays,
+        participationStatus,
       });
-    } catch (error) {
-      toast.error('Failed to analyze student pulse.');
+    } catch {
+      toast.error('Failed to analyze student academic performance.');
     }
   };
 
-  const handleCreateStudent = async (e: React.FormEvent) => {
+  const handleOpenModal = (student?: User) => {
+    if (student) {
+      setEditingStudent(student);
+      setFormData({
+        name: student.name,
+        classId: student.classId || assignedClasses[0]?.id || '',
+        phone: student.phone || '',
+        email: student.email || '',
+        address: student.address || '',
+        status: student.status || 'active',
+        password: '',
+      });
+      const parent = allUsers.find((u) => u.role === 'parent' && u.studentIds?.includes(student.id));
+      setParentData({
+        name: parent?.name || '',
+        phone: parent?.phone || '',
+        email: parent?.email || '',
+      });
+    } else {
+      setEditingStudent(null);
+      setFormData({
+        name: '',
+        classId: assignedClasses[0]?.id || '',
+        phone: '',
+        email: '',
+        address: '',
+        status: 'active',
+        password: '',
+      });
+      setParentData({ name: '', phone: '', email: '' });
+    }
+    setIsModalOpen(true);
+  };
+
+  const handleSubmitStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.name.trim() || !formData.classId) {
+      toast.error('Student name and classroom are required.');
+      return;
+    }
+
     try {
+      setIsSubmitting(true);
       if (editingStudent) {
         await updateUserWithRelations(editingStudent.id, {
-          name: formData.name || '',
-          email: formData.email,
-          phone: formData.phone,
-          address: formData.address,
-          status: formData.status as User['status'],
-          password: formData.password,
+          name: formData.name.trim(),
+          email: formData.email.trim(),
+          phone: formData.phone.trim(),
+          address: formData.address.trim(),
+          status: formData.status,
+          password: formData.password || undefined,
           newClassId: formData.classId,
-          oldClassId: editingStudent.classId
+          oldClassId: editingStudent.classId,
         });
-        toast.success('Student profile synchronized');
+
+        const linkedParent = allUsers.find(
+          (u) => u.role === 'parent' && u.studentIds?.includes(editingStudent.id)
+        );
+        if (linkedParent) {
+          if (parentData.name.trim() || parentData.phone.trim() || parentData.email.trim()) {
+            await updateUser(linkedParent.id, {
+              name: parentData.name.trim() || linkedParent.name,
+              phone: parentData.phone.trim(),
+              email: parentData.email.trim() || linkedParent.email,
+            });
+          }
+        } else if (parentData.name.trim() && (parentData.phone.trim() || parentData.email.trim())) {
+          await createUserWithRelations({
+            name: parentData.name.trim(),
+            role: 'parent',
+            password: 'welcome123',
+            phone: parentData.phone.trim(),
+            email: parentData.email.trim(),
+            studentIds: [editingStudent.id],
+          });
+        }
+
+        toast.success('Student profile updated successfully.');
       } else {
         const saved = await createUserWithRelations({
-          name: formData.name || '',
+          name: formData.name.trim(),
           role: 'student',
           password: formData.password || 'welcome123',
           classId: formData.classId,
-          email: formData.email,
-          phone: formData.phone,
-          address: formData.address
+          email: formData.email.trim(),
+          phone: formData.phone.trim(),
+          address: formData.address.trim(),
         });
 
-        if (parentData.name && (parentData.phone || parentData.email)) {
+        if (parentData.name.trim() && (parentData.phone.trim() || parentData.email.trim())) {
           await createUserWithRelations({
-            name: parentData.name,
+            name: parentData.name.trim(),
             role: 'parent',
             password: 'welcome123',
-            phone: parentData.phone,
-            email: parentData.email,
-            studentIds: [saved.id]
+            phone: parentData.phone.trim(),
+            email: parentData.email.trim(),
+            studentIds: [saved.id],
           });
         }
-        toast.success(`Student and Guardian added successfully!`);
+        toast.success('Student and guardian registered successfully.');
       }
 
       setIsModalOpen(false);
-      setEditingStudent(null);
       fetchData();
-    } catch (error) {
-      toast.error('Failed to process student registry');
+    } catch {
+      toast.error('Failed to process student registration.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleDeleteStudent = async (id: string) => {
-    if (!confirm('Are you sure you want to ARCHIVE this student record?')) return;
+  const handleDeleteStudent = async (id: string, name: string) => {
+    if (!confirm(`Are you sure you want to archive student record "${name}"?`)) return;
     try {
       await deleteUserWithRelations(id);
-      toast.success('Student record archived');
+      toast.success('Student record archived.');
       fetchData();
-    } catch (error) {
-       toast.error('Deletion failed');
+    } catch {
+      toast.error('Failed to archive student record.');
     }
   };
 
-  const filteredStudents = students.filter(s => {
-    const matchesSearch = s.name.toLowerCase().includes(search.toLowerCase()) || 
-                          s.schoolId.toLowerCase().includes(search.toLowerCase());
-    const matchesClass = filterClass === 'all' || s.classId === filterClass;
-    return matchesSearch && matchesClass;
-  });
+  // Table Data Mapping
+  const tableData: StudentTableRow[] = useMemo(() => {
+    return students.map((s) => {
+      const cls = assignedClasses.find((c) => c.id === s.classId);
+      const parent = allUsers.find((u) => u.role === 'parent' && u.studentIds?.includes(s.id));
+      return {
+        ...s,
+        className: cls ? `Grade ${cls.name} (${cls.section})` : 'Class Section',
+        guardianName: parent?.name || 'Not Registered',
+        guardianPhone: parent?.phone || s.phone || 'N/A',
+      };
+    });
+  }, [students, assignedClasses, allUsers]);
+
+  const classOptions = useMemo(() => {
+    return assignedClasses.map((c) => ({
+      label: `Grade ${c.name} (${c.section})`,
+      value: c.id,
+    }));
+  }, [assignedClasses]);
+
+  const columns: Column<StudentTableRow>[] = [
+    {
+      header: 'Student Name & UID',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (row) => (
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800">
+            {row.name.charAt(0)}
+          </div>
+          <div>
+            <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.name}</div>
+            <div className="text-[11px] text-slate-400 font-mono mt-0.5">{row.schoolId || 'STU-ID'}</div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Classroom',
+      accessorKey: 'className',
+      sortable: true,
+      cell: (row) => (
+        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+          {row.className}
+        </span>
+      ),
+    },
+    {
+      header: 'Linked Guardian',
+      accessorKey: 'guardianName',
+      sortable: true,
+      cell: (row) => (
+        <div>
+          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">{row.guardianName}</div>
+          <div className="text-[11px] text-slate-400 font-mono mt-0.5">{row.guardianPhone}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      cell: (row) => (
+        <span
+          className={cn(
+            'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
+            row.status === 'active'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+              : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400'
+          )}
+        >
+          {row.status}
+        </span>
+      ),
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (row) => (
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            size="sm"
+            onClick={() => handleOpenInsights(row)}
+            className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1"
+          >
+            <BarChart2 className="h-3.5 w-3.5" /> Insights
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleOpenModal(row)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            title="Edit Student"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleDeleteStudent(row.id, row.name)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            title="Archive Record"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 bg-white dark:bg-slate-900 p-8 rounded-[2.5rem] border border-slate-100 dark:border-slate-800 shadow-xl shadow-slate-200/50">
+    <div className="space-y-6 pb-16">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tighter uppercase">Class Registry.</h1>
-          <p className="text-slate-500 dark:text-slate-400 mt-1 font-normal">Manage and monitor student performance in your assigned units.</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Enrolled Students Directory
+          </h1>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+            Browse students in your assigned classroom sections, review performance, and manage guardian records.
+          </p>
         </div>
-        {assignedClasses.length > 0 ? (
-          <Button onClick={() => setIsModalOpen(true)} className="h-14 px-10 rounded-2xl bg-slate-900 border-none text-white font-black uppercase tracking-widest flex items-center gap-2 shadow-xl shadow-slate-900/20 active:scale-95 transition-all">
-            <Plus className="h-5 w-5" /> Enroll Student
+
+        <div className="flex items-center gap-2">
+          {/* View Mode Switcher */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              onClick={() => setViewMode('grid')}
+              className={cn(
+                'p-1.5 rounded-lg transition-all',
+                viewMode === 'grid'
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+              title="Grid View"
+            >
+              <LayoutGrid className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => setViewMode('table')}
+              className={cn(
+                'p-1.5 rounded-lg transition-all',
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+              title="Table View"
+            >
+              <TableIcon className="h-4 w-4" />
+            </button>
+          </div>
+
+          <Button
+            onClick={() => handleOpenModal()}
+            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-2"
+          >
+            <Plus className="h-4 w-4" /> Enroll Student
           </Button>
-        ) : (
-          <div className="bg-rose-50 border border-rose-100 px-6 py-4 rounded-2xl text-xs font-black text-rose-600 uppercase flex items-center gap-3">
-            <X className="h-5 w-5" /> No Classes Assigned — Contact Admin
-          </div>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="md:col-span-2 relative group">
-          <Search className="absolute left-6 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400 group-focus-within:text-indigo-500 transition-colors" />
-          <input
-            type="text"
-            placeholder="Search registry by name or institution ID..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-16 pr-6 py-5 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl shadow-sm focus:ring-4 focus:ring-indigo-500/5 focus:border-indigo-500 transition-all font-bold text-slate-900 dark:text-white"
-          />
         </div>
-        <select
-          value={filterClass}
-          onChange={(e) => setFilterClass(e.target.value)}
-          className="w-full px-8 py-5 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl shadow-sm focus:ring-4 focus:ring-indigo-500/5 transition-all font-black text-slate-900 dark:text-white uppercase tracking-widest text-xs cursor-pointer"
-        >
-          <option value="all">Filter: All Assigned Units</option>
-          {assignedClasses.map(c => (
-            <option key={c.id} value={c.id}>{c.name} {c.section}</option>
-          ))}
-        </select>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {isLoading ? (
-          <div className="col-span-full py-24 text-center">
-            <div className="w-12 h-12 border-4 border-slate-900 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-            <p className="text-sm font-black text-slate-400 uppercase tracking-widest italic">Syncing Student Pulse...</p>
-          </div>
-        ) : filteredStudents.length === 0 ? (
-          <Card className="col-span-full p-20 text-center bg-white dark:bg-slate-900 border-none rounded-[3rem] shadow-xl shadow-slate-100">
-             <UsersIcon className="h-16 w-16 text-slate-100 mx-auto mb-6" />
-             <p className="text-xl font-black text-slate-400 italic uppercase">Registry Empty.</p>
-          </Card>
-        ) : (
-          filteredStudents.map((student) => {
-            const cls = assignedClasses.find(c => c.id === student.classId);
-            const parent = allUsers.find(u => u.role === 'parent' && u.studentIds?.includes(student.id));
-            
-            return (
-              <Card key={student.id} className="group p-8 bg-white dark:bg-slate-900 border-none shadow-xl shadow-slate-200/50 dark:shadow-none hover:translate-y-[-4px] transition-all duration-500 rounded-[2.5rem] relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-32 h-32 bg-slate-50 dark:bg-slate-800/50 rounded-bl-[3rem] -mr-8 -mt-8 group-hover:bg-indigo-500/5 transition-colors" />
-                
-                <div className="relative z-10 flex gap-6">
-                  <div className="w-20 h-20 rounded-[1.5rem] bg-slate-900 text-white flex items-center justify-center text-3xl font-black italic shadow-2xl shadow-slate-900/20 group-hover:scale-110 transition-transform">
-                    {student.name.charAt(0)}
-                  </div>
-                  <div className="flex-1 space-y-1">
-                    <div className="flex justify-between items-start">
-                       <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tighter uppercase italic">{student.name}</h3>
-                       <span className={cn(
-                        "px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest border",
-                        student.status === 'active' ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : 'bg-rose-50 text-rose-600 border-rose-100'
-                       )}>{student.status}</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[10px] font-black text-slate-400 uppercase tracking-widest italic">
-                       <span>ID: {student.schoolId}</span>
-                       <span className="w-1 h-1 bg-slate-200 rounded-full" />
-                       <span className="text-slate-600 dark:text-slate-400">UNIT: {cls?.name} {cls?.section}</span>
-                    </div>
-                  </div>
-                </div>
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Enrolled candidates</p>
+        </div>
 
-                <div className="mt-8 grid grid-cols-2 gap-4">
-                   <div className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-2xl">
-                      <p className="tracking-widest opacity-80 uppercase font-semibold text-[10px]">Guardian Liaison</p>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{parent?.name || 'Unlinked'}</p>
-                   </div>
-                   <div className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-2xl">
-                      <p className="tracking-widest opacity-80 uppercase font-semibold text-[10px]">Secure Contact</p>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{student.phone || 'No Data'}</p>
-                   </div>
-                </div>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Pupils</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            {students.filter((s) => s.status === 'active').length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Active standing</p>
+        </div>
 
-                <div className="mt-8 pt-6 border-t border-slate-50 dark:border-slate-800 flex justify-between items-center">
-                   <div className="flex gap-2">
-                      <button onClick={() => handleOpenInsights(student)} className="p-3 bg-indigo-50 text-indigo-500 rounded-xl hover:bg-indigo-500 hover:text-white transition-all shadow-sm" title="Academic Pulse">
-                        <BarChart2 className="h-4 w-4" />
-                      </button>
-                      <button onClick={() => {
-                        setEditingStudent(student);
-                        setFormData({...student, password: ''});
-                        setIsModalOpen(true);
-                      }} className="p-3 bg-slate-50 text-slate-400 rounded-xl hover:bg-slate-900 hover:text-white transition-all shadow-sm" title="Modify Record">
-                        <Zap className="h-4 w-4" />
-                      </button>
-                   </div>
-                   <button onClick={() => handleDeleteStudent(student.id)} className="text-[10px] font-black uppercase text-rose-400 hover:text-rose-600 transition-colors tracking-widest italic">
-                      Archive Profile
-                   </button>
-                </div>
-              </Card>
-            );
-          })
-        )}
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Assigned Classes</p>
+          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            {assignedClasses.length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Teaching sections</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Turn-in Average</p>
+          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{turnInAverage}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Homework completion</p>
+        </div>
       </div>
 
-      {/* Insights Modal (Academic Pulse) */}
-      {isInsightsOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-           <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-md" onClick={() => setIsInsightsOpen(false)} />
-           <Card className="relative w-full max-w-xl bg-white dark:bg-slate-900 rounded-[3rem] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300 border-none">
-              <div className="bg-slate-900 p-8 md:p-12 text-white relative">
-                 <button onClick={() => setIsInsightsOpen(false)} className="absolute top-8 right-8 p-3 bg-white/10 hover:bg-white/20 rounded-2xl transition-all">
-                    <X className="h-6 w-6" />
-                 </button>
-                 <div className="flex items-center gap-4 mb-4">
-                    <div className="w-12 h-12 rounded-2xl bg-indigo-500 flex items-center justify-center">
-                       <TrendingUp className="h-6 w-6" />
-                    </div>
-                    <div>
-                      <h2 className="text-2xl font-bold uppercase tracking-tighter">Academic Pulse.</h2>
-                      <p className="text-slate-400 text-xs font-semibold uppercase tracking-widest">{selectedStudent?.name} · Performance Highlights</p>
-                    </div>
-                 </div>
-              </div>
+      {/* Grid View */}
+      {viewMode === 'grid' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {tableData.length === 0 ? (
+            <div className="col-span-full py-16 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <Users className="h-10 w-10 text-slate-300 mx-auto mb-3" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">No Students Enrolled Yet</h3>
+              <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1">
+                Click "Enroll Student" to register student profiles in your classes.
+              </p>
+            </div>
+          ) : (
+            tableData.map((student) => {
+              return (
+                <div
+                  key={student.id}
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm hover:border-indigo-500/40 transition-all flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3 mb-3">
+                      <div className="flex items-center gap-3">
+                        <div className="h-10 w-10 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-sm border border-indigo-100 dark:border-indigo-800 shrink-0">
+                          {student.name.charAt(0)}
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">{student.name}</h3>
+                          <p className="text-[11px] text-slate-400 font-mono">{student.schoolId || 'STU-ID'}</p>
+                        </div>
+                      </div>
 
-              <div className="p-8 md:p-12 space-y-8">
-                 <div className="grid grid-cols-2 gap-6">
-                    <div className="space-y-4">
-                       <div className="p-6 bg-slate-50 dark:bg-slate-800/50 rounded-[2rem] border border-slate-100 dark:border-slate-800">
-                          <CheckCircle className="h-5 w-5 text-emerald-500 mb-3" />
-                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Attendance Rate</p>
-                          <p className="text-3xl font-black text-slate-900 dark:text-white mt-1 italic">{insights.attendanceRate.toFixed(1)}%</p>
-                       </div>
-                       <div className="p-6 bg-slate-50 dark:bg-slate-800/50 rounded-[2rem] border border-slate-100 dark:border-slate-800">
-                          <Zap className="h-5 w-5 text-amber-500 mb-3" />
-                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Academic Avg</p>
-                          <p className="text-3xl font-black text-slate-900 dark:text-white mt-1 italic">{insights.avgGrade}</p>
-                       </div>
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border',
+                          student.status === 'active'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400'
+                        )}
+                      >
+                        {student.status}
+                      </span>
                     </div>
-                    <div className="flex flex-col">
-                       <div className="flex-1 p-8 bg-indigo-600 rounded-[2.5rem] text-white overflow-hidden relative group">
-                          <div className="absolute -right-4 -bottom-4 opacity-10 rotate-12 group-hover:scale-110 transition-transform">
-                             <TrendingUp className="h-32 w-32" />
-                          </div>
-                          <Clock className="h-6 w-6 mb-4 opacity-60" />
-                          <p className="text-[10px] font-black uppercase tracking-widest mb-1 opacity-80">Homework Pulse</p>
-                          <p className="text-4xl font-black italic">{insights.homeworkCompletion.toFixed(0)}%</p>
-                          <div className="mt-6 space-y-1">
-                             <div className="h-1.5 w-full bg-white/20 rounded-full overflow-hidden">
-                                <div className="h-full bg-white" style={{ width: `${insights.homeworkCompletion}%` }} />
-                             </div>
-                             <p className="text-[8px] font-black uppercase tracking-widest opacity-60">{insights.submittedHomework} / {insights.totalHomework} Submissions</p>
-                          </div>
-                       </div>
-                    </div>
-                 </div>
 
-                 <div className="pt-8 border-t border-slate-50 dark:border-slate-800">
-                    <Button onClick={() => setIsInsightsOpen(false)} className="w-full h-14 rounded-2xl bg-slate-900 text-white font-black uppercase tracking-widest text-xs italic active:scale-95 transition-all shadow-xl shadow-slate-900/20">
-                       Acknowledge Performance
+                    <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">Classroom:</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {student.className}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">Guardian:</span>
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          {student.guardianName}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center font-mono text-[11px]">
+                        <span className="text-slate-400">Contact:</span>
+                        <span className="text-slate-600 dark:text-slate-400">{student.guardianPhone}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                    <Button
+                      size="sm"
+                      onClick={() => handleOpenInsights(student)}
+                      className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1.5"
+                    >
+                      <BarChart2 className="h-3.5 w-3.5" /> Performance Insights
                     </Button>
-                 </div>
-              </div>
-           </Card>
+
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => handleOpenModal(student)}
+                        className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        title="Edit Student"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => handleDeleteStudent(student.id, student.name)}
+                        className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        title="Archive Record"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       )}
 
-      {/* Main Form Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-           <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-md" onClick={() => { setIsModalOpen(false); setEditingStudent(null); }} />
-           <Card className="relative w-full max-w-xl bg-white dark:bg-slate-900 rounded-[3rem] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300 border-none">
-              <div className="bg-slate-900 p-8 text-white relative">
-                 <button onClick={() => { setIsModalOpen(false); setEditingStudent(null); }} className="absolute top-8 right-8 p-3 bg-white/10 hover:bg-white/20 rounded-2xl transition-all">
-                    <X className="h-6 w-6" />
-                 </button>
-                 <div className="flex items-center gap-4">
-                    <div className="w-12 h-12 rounded-2xl bg-indigo-500 flex items-center justify-center">
-                       <UsersIcon className="h-6 w-6" />
-                    </div>
-                    <div>
-                      <h2 className="text-2xl font-black uppercase tracking-tighter italic">{editingStudent ? 'Synchronize Profile' : 'Student Enrollment'}</h2>
-                      <p className="text-slate-400 text-xs font-bold uppercase tracking-widest italic">{editingStudent ? 'Update institutional access & metadata' : 'Initiating new academic journey'}</p>
-                    </div>
-                 </div>
-              </div>
-
-              <form onSubmit={handleCreateStudent} className="p-8 space-y-6 max-h-[60vh] overflow-y-auto custom-scrollbar">
-                <div className="space-y-6">
-                  <div className="space-y-1">
-                    <Label className="text-[10px] font-black uppercase tracking-widest ml-1 text-slate-400">Full Legal Name</Label>
-                    <Input required className="rounded-2xl h-14 bg-slate-50 dark:bg-slate-800 border-none font-bold italic" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-6">
-                    <div className="space-y-1">
-                      <Label className="text-[10px] font-black uppercase tracking-widest ml-1 text-slate-400">Institutional Email</Label>
-                      <Input required type="email" className="rounded-2xl h-14 bg-slate-50 dark:bg-slate-800 border-none font-bold italic" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[10px] font-black uppercase tracking-widest ml-1 text-slate-400">Contact Number</Label>
-                      <Input required className="rounded-2xl h-14 bg-slate-50 dark:bg-slate-800 border-none font-bold italic" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <Label className="text-[10px] font-black uppercase tracking-widest ml-1 text-slate-400">Academic Unit Assignment</Label>
-                    <select required value={formData.classId} onChange={e => setFormData({...formData, classId: e.target.value})} className="w-full h-14 bg-slate-50 dark:bg-slate-800 border-none rounded-2xl px-6 font-bold italic text-slate-900 dark:text-white">
-                      <option value="">Select Target Unit</option>
-                      {assignedClasses.map(c => <option key={c.id} value={c.id}>{c.name} {c.section}</option>)}
-                    </select>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-6">
-                    <div className="space-y-1">
-                       <Label className="text-[10px] font-black uppercase tracking-widest ml-1 text-slate-400">Access Key {editingStudent ? '(Optional)' : '*'}</Label>
-                       <Input type="text" className="rounded-2xl h-14 bg-slate-50 dark:bg-slate-800 border-none font-bold" value={formData.password} onChange={e => setFormData({...formData, password: e.target.value})} placeholder="welcome123" />
-                    </div>
-                    <div className="space-y-1">
-                       <Label className="text-[10px] font-black uppercase tracking-widest ml-1 text-slate-400">Account Status</Label>
-                       <select value={formData.status} onChange={e => setFormData({...formData, status: e.target.value as User['status']})} className="w-full h-14 bg-slate-50 dark:bg-slate-800 border-none rounded-2xl px-6 font-bold italic">
-                         <option value="active">Active High-Trust</option>
-                         <option value="inactive">Suspended / Hold</option>
-                       </select>
-                    </div>
-                  </div>
-
-                  {!editingStudent && (
-                    <div className="pt-6 border-t border-slate-100 dark:border-slate-800 space-y-6">
-                       <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-tighter italic">Guardian Liaison Unit</h3>
-                       <div className="space-y-4">
-                          <Input className="rounded-2xl h-12 bg-slate-50 dark:bg-slate-800 border-none" value={parentData.name} onChange={e => setParentData({...parentData, name: e.target.value})} placeholder="Guardian Name" />
-                          <div className="grid grid-cols-2 gap-4">
-                             <Input className="rounded-2xl h-12 bg-slate-50 dark:bg-slate-800 border-none" value={parentData.phone} onChange={e => setParentData({...parentData, phone: e.target.value})} placeholder="Contact No" />
-                             <Input className="rounded-2xl h-12 bg-slate-50 dark:bg-slate-800 border-none" value={parentData.email} onChange={e => setParentData({...parentData, email: e.target.value})} placeholder="Email (Optional)" />
-                          </div>
-                       </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="pt-6 flex gap-4">
-                    <Button type="button" variant="outline" className="flex-1 h-14 rounded-2xl border-2 uppercase font-black italic tracking-widest text-[10px]" onClick={() => { setIsModalOpen(false); setEditingStudent(null); }}>Abort</Button>
-                    <Button type="submit" className="flex-[2] h-14 rounded-2xl bg-slate-950 text-white uppercase font-black italic tracking-widest text-[10px] shadow-xl shadow-slate-900/20 active:scale-95 transition-all">Authorize Profile</Button>
-                </div>
-              </form>
-           </Card>
-        </div>
+      {/* Table View */}
+      {viewMode === 'table' && (
+        <DataTable
+          data={tableData}
+          columns={columns}
+          searchPlaceholder="Search students by name, UID, or guardian..."
+          searchKeys={['name', 'schoolId', 'className', 'guardianName', 'guardianPhone']}
+          exportFilename="teacher_students_roster"
+          pageSize={10}
+          filters={[
+            {
+              key: 'classId',
+              label: 'Class Filter',
+              options: classOptions,
+            },
+          ]}
+        />
       )}
+
+      {/* Student Academic Insights Modal */}
+      <AppModal
+        isOpen={isInsightsOpen}
+        onClose={() => setIsInsightsOpen(false)}
+        title="Student Academic Performance Insights"
+        subtitle={selectedStudent ? `Analytics for ${selectedStudent.name} (${selectedStudent.schoolId || 'ID'})` : ''}
+        maxWidth="md"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-3">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Attendance</p>
+              <h4 className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
+                {insights.totalAttendanceDays > 0 ? `${insights.attendanceRate}%` : 'N/A'}
+              </h4>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Homework Turn-in</p>
+              <h4 className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400 mt-1">
+                {insights.totalHomework > 0 ? `${insights.homeworkCompletion}%` : 'N/A'}
+              </h4>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Exam Standing</p>
+              <h4 className="text-xl font-extrabold text-blue-600 dark:text-blue-400 mt-1">
+                {insights.avgGrade}
+              </h4>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+            <div className="flex justify-between items-center">
+              <span className="text-slate-500">Submitted Homework:</span>
+              <span className="font-bold text-slate-900 dark:text-white">
+                {insights.submittedHomework} of {insights.totalHomework} tasks
+              </span>
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-slate-500">Class Participation Status:</span>
+              <span
+                className={cn(
+                  'font-bold',
+                  insights.participationStatus === 'Regular & Good Standing'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : insights.participationStatus === 'Satisfactory'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : insights.participationStatus === 'Needs Attention'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                )}
+              >
+                {insights.participationStatus}
+              </span>
+            </div>
+          </div>
+
+          <div className="pt-2 flex justify-end">
+            <Button
+              type="button"
+              onClick={() => setIsInsightsOpen(false)}
+              className="h-9 px-4 rounded-xl text-xs font-semibold"
+            >
+              Close Insights
+            </Button>
+          </div>
+        </div>
+      </AppModal>
+
+      {/* Enroll / Edit Student AppModal */}
+      <AppModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingStudent ? 'Edit Student Profile' : 'Enroll New Student'}
+        subtitle="Register student credentials and linked parent contact details."
+        maxWidth="lg"
+      >
+        <form onSubmit={handleSubmitStudent} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Student Full Name *
+              </label>
+              <input
+                required
+                type="text"
+                placeholder="e.g. Bilal Ahmed"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Enrolled Classroom *
+              </label>
+              <select
+                required
+                value={formData.classId}
+                onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">Select Classroom</option>
+                {assignedClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Grade {c.name} ({c.section})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Parent / Guardian Name
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Tariq Ahmed"
+                value={parentData.name}
+                onChange={(e) => setParentData({ ...parentData, name: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Guardian Phone / Contact
+              </label>
+              <input
+                type="text"
+                placeholder="0300-1234567"
+                value={parentData.phone}
+                onChange={(e) => setParentData({ ...parentData, phone: e.target.value })}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSubmitting}
+              className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              {isSubmitting ? 'Saving...' : editingStudent ? 'Update Profile' : 'Save Student'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
     </div>
   );
 }

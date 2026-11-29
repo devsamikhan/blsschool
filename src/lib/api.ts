@@ -13,79 +13,134 @@ import {
   ContactInquiry,
   NewsItem,
   InventoryItem,
+  DailyClosing,
+  ActivityLogEntry,
+  ParentNotification,
 } from '../types';
 import { dispatchCustomEvent, EVENTS } from './events';
+import { dummyUsers } from '../data/users';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:3001';
 
-export async function fetchAPI<T>(endpoint: string, options?: RequestInit, retries = 2): Promise<T> {
-  console.log(`[API Request] ${API_BASE}${endpoint}`);
+// Local-First Device Storage Database Wrapper
+const getLocalStorageData = <T>(key: string, defaultValue: T): T => {
   try {
-    const token = localStorage.getItem('auth_token');
-    const headers: HeadersInit = {
-      'Content-Type': 'application/json',
-      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-    };
+    const item = localStorage.getItem(`bls_device_${key}`);
+    return item ? (JSON.parse(item) as T) : defaultValue;
+  } catch (e) {
+    return defaultValue;
+  }
+};
 
-    const response = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers: {
-        ...headers,
-        ...(options?.headers || {})
-      },
-    });
-    if (!response.ok) {
-      let errorMsg = `API error: ${response.status} ${response.statusText}`;
-      try {
-        const errorData = await response.json();
-        if (errorData.error) errorMsg = errorData.error;
-      } catch (e) { /* fallback if not json */ }
+const setLocalStorageData = <T>(key: string, value: T): T => {
+  try {
+    localStorage.setItem(`bls_device_${key}`, JSON.stringify(value));
+  } catch (e) {
+    console.error('[Device Storage Error]', e);
+  }
+  return value;
+};
 
-      if (response.status === 404) {
-        throw new Error(`404: Endpoint not found — "${endpoint}". Please restart json-server (npm run dev:api).`);
-      }
-      throw new Error(errorMsg);
-    }
-    const result = await response.json();
+import { reactiveStore, DeltaMutation } from './reactiveStore';
 
-    // AUTO-SYNC: Jab bhi data change ho (POST, PUT, PATCH, DELETE), automatically events fire karo
-    if (options?.method && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(options.method)) {
-      const path = endpoint.split('?')[0].split('/')[1];
-      const eventMap: Record<string, string> = {
-        'users': EVENTS.USER_CHANGE,
-        'classes': EVENTS.CLASS_CHANGE,
-        'homework': EVENTS.HOMEWORK_CHANGE,
-        'submissions': EVENTS.SUBMISSION_CHANGE,
-        'feeRecords': EVENTS.FEE_CHANGE,
-        'expenses': EVENTS.EXPENSE_CHANGE,
-        'announcements': EVENTS.ANNOUNCEMENT_CHANGE,
-        'attendance': EVENTS.ATTENDANCE_CHANGE,
-        'admissions': EVENTS.ADMISSION_CHANGE,
-        'contactInquiries': EVENTS.INQUIRY_CHANGE,
-        'news': EVENTS.NEWS_CHANGE,
-        'inventory': EVENTS.INVENTORY_CHANGE || 'inventory-storage-change',
-        'examResults': EVENTS.USER_CHANGE, // Exam results usually refresh student/user data views
-        'teacherClasses': EVENTS.CLASS_CHANGE
+// Generic Local-First API Fetcher with In-Memory Reactive Cache & Remote Mirroring
+export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  const method = options?.method || 'GET';
+  const cleanEndpoint = endpoint.split('?')[0].replace(/^\/api\//, '').replace(/^\//, '');
+  const resource = cleanEndpoint.split('/')[0];
+  const resourceId = cleanEndpoint.split('/')[1];
+
+  // Optional Legacy Local Express Mirroring (disabled by default since Supabase is primary cloud DB)
+  if (import.meta.env.VITE_ENABLE_LOCAL_API === 'true') {
+    try {
+      const token = localStorage.getItem('auth_token');
+      const headers: HeadersInit = {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
       };
-      const eventToFire = eventMap[path];
-      if (eventToFire) {
-        console.log(`[Auto-Sync] Dispatching ${eventToFire} for endpoint ${endpoint}`);
-        dispatchCustomEvent(eventToFire);
-      }
-    }
 
-    return result;
-  } catch (err: unknown) {
-    const error = err as Error;
-    if (retries > 0 && error?.message?.startsWith('Failed to fetch')) {
-      await new Promise(r => setTimeout(r, 800));
-      return fetchAPI<T>(endpoint, options, retries - 1);
+      fetch(`${API_BASE}${endpoint.startsWith('/api') ? endpoint : `/api/${cleanEndpoint}`}`, {
+        ...options,
+        headers: { ...headers, ...(options?.headers || {}) },
+      }).catch(() => {/* ignore background offline error */});
+    } catch (e) { /* ignore */ }
+  }
+
+  if (method === 'GET') {
+    const collection = reactiveStore.getCollection<any>(resource);
+    if (resourceId) {
+      const item = collection.find(i => i.id === resourceId);
+      return item as T;
     }
-    throw err;
+    return collection as unknown as T;
+  }
+
+  if (method === 'POST') {
+    const newItem = JSON.parse(options?.body as string || '{}');
+    const saved = reactiveStore.mutate(resource, 'INSERT', newItem);
+    return saved as T;
+  }
+
+  if (method === 'PATCH' || method === 'PUT') {
+    const updateData = JSON.parse(options?.body as string || '{}');
+    const targetPayload = { ...updateData, id: resourceId || updateData.id };
+    const updated = reactiveStore.mutate(resource, 'UPDATE', targetPayload);
+    return updated as T;
+  }
+
+  if (method === 'DELETE') {
+    reactiveStore.mutate(resource, 'DELETE', { id: resourceId });
+    return {} as T;
+  }
+
+  return reactiveStore.getCollection<any>(resource) as unknown as T;
+}
+
+// Function to apply incoming remote delta to device storage & memory cache
+export const applyRemoteDeltaToStorage = (resource: string, mutationType: string, item: any) => {
+  const delta: DeltaMutation = {
+    id: `remote-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    resource,
+    mutationType: mutationType as 'INSERT' | 'UPDATE' | 'DELETE',
+    item,
+    lamportClock: Date.now(),
+    deviceId: 'remote-peer',
+    timestamp: new Date().toISOString(),
+  };
+  reactiveStore.applyIncomingDelta(delta, false);
+};
+
+// Initial Default Collections for Clean Production Initialization
+function getDefaultInitialCollection(resource: string): any[] {
+  if (resource === 'users') return dummyUsers;
+  return [];
+}
+
+// Event Sync Dispatcher
+function triggerAutoSyncEvent(resource: string) {
+  const eventMap: Record<string, string> = {
+    'users': EVENTS.USER_CHANGE,
+    'classes': EVENTS.CLASS_CHANGE,
+    'homework': EVENTS.HOMEWORK_CHANGE,
+    'submissions': EVENTS.SUBMISSION_CHANGE,
+    'feeRecords': EVENTS.FEE_CHANGE,
+    'expenses': EVENTS.EXPENSE_CHANGE,
+    'announcements': EVENTS.ANNOUNCEMENT_CHANGE,
+    'attendance': EVENTS.ATTENDANCE_CHANGE,
+    'admissions': EVENTS.ADMISSION_CHANGE,
+    'contactInquiries': EVENTS.INQUIRY_CHANGE,
+    'news': EVENTS.NEWS_CHANGE,
+    'inventory': EVENTS.INVENTORY_CHANGE || 'inventory-storage-change',
+    'teacherClasses': EVENTS.CLASS_CHANGE
+  };
+  const eventToFire = eventMap[resource];
+  if (eventToFire) {
+    console.log(`[Device Storage Auto-Sync] Dispatching ${eventToFire} for resource ${resource}`);
+    dispatchCustomEvent(eventToFire);
   }
 }
 
-// Security Helper: Strip sensitive data
+// Security Helper: Strip password while preserving admin-shareable 4-digit PIN
 export const sanitizeUser = (user: User): User => {
   const sanitized = { ...user };
   delete (sanitized as Partial<User> & { password?: string }).password;
@@ -100,199 +155,686 @@ export const getAllUsers = async () => {
 
 export const getUserById = async (id: string) => {
   const user = await fetchAPI<User>(`/users/${id}`);
-  return sanitizeUser(user);
+  return user ? sanitizeUser(user) : null;
 };
+export const getUser = getUserById;
 
 export const getUsersByRole = async (role: string) => {
-  const users = await fetchAPI<User[]>(`/users?role=${role}`);
-  return users.map(sanitizeUser);
+  const users = await fetchAPI<User[]>('/users');
+  return users.filter(u => u.role === role).map(sanitizeUser);
 };
 
 export const createUser = async (user: Omit<User, 'id'>) => {
+  if (user.role === 'admin') {
+    const existingUsers = reactiveStore.getCollection<User>('users');
+    const isRootSeed =
+      user.schoolId === 'ADM001' ||
+      user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
+    const hasRootAdmin = existingUsers.some(
+      (u) =>
+        u.id === 'user-root-admin' ||
+        u.schoolId === 'ADM001' ||
+        u.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk'
+    );
+    if (!isRootSeed || hasRootAdmin) {
+      throw new Error('Only one Root Admin (admin@blsschool.edu.pk / ADM001) is allowed. Additional Admin accounts cannot be created.');
+    }
+  }
   const saved = await fetchAPI<User>('/users', { method: 'POST', body: JSON.stringify(user) });
   return sanitizeUser(saved);
 };
 
 export const updateUser = async (id: string, data: Partial<User>) => {
+  if (data.role === 'admin' && id !== 'user-root-admin') {
+    throw new Error('Only the single Root Admin (ADM001) can hold the Admin role.');
+  }
   const updated = await fetchAPI<User>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
   return sanitizeUser(updated);
 };
 
 export const deleteUser = (id: string) => fetchAPI<void>(`/users/${id}`, { method: 'DELETE' });
 
-export const loginUser = async (schoolId: string, password: string): Promise<User> => {
-  const response = await fetchAPI<{user: User, token: string}>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ schoolId, password })
-  });
-  
-  if (response.user) {
-    // We could store the token in localStorage here for future JWT headers
-    localStorage.setItem('auth_token', response.token);
-    return response.user;
+/**
+ * Resolves a Student record or Student token into the linked Parent Portal session.
+ * Keeps student data attached via `studentIds` & `regNo` while always logging into `'parent'`.
+ */
+export const resolveStudentToParentSession = (
+  student: Partial<User> | undefined,
+  allUsers: User[],
+  fallbackSchoolId = '',
+  fallbackName = 'Parent'
+): User => {
+  if (student?.status === 'inactive') {
+    throw new Error('Student account has been deactivated by Administrator.');
   }
+  const linkedParents = student?.id
+    ? allUsers.filter(
+        (u) =>
+          u.role === 'parent' &&
+          Array.isArray(u.studentIds) &&
+          u.studentIds.includes(student.id!)
+      )
+    : [];
+  const activeLinkedParent = linkedParents.find((p) => p.status !== 'inactive');
+  if (linkedParents.length > 0 && !activeLinkedParent) {
+    throw new Error('Parent account has been deactivated by Administrator.');
+  }
+  if (activeLinkedParent && student?.id) {
+    return sanitizeUser({
+      ...activeLinkedParent,
+      studentIds: Array.from(new Set([...(activeLinkedParent.studentIds || []), student.id])),
+      regNo: student.regNo || activeLinkedParent.regNo,
+    });
+  }
+  const safeIdBase = (student?.id || fallbackSchoolId || 'student')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  return sanitizeUser({
+    id: student?.id ? `parent-${student.id}` : `parent-${safeIdBase}`,
+    schoolId: student?.regNo || student?.schoolId || fallbackSchoolId,
+    regNo: student?.regNo || fallbackSchoolId,
+    name: student?.fatherName
+      ? `${student.fatherName} (Parent)`
+      : `Parent of ${student?.name || fallbackName}`,
+    email: student?.email || `${safeIdBase}@blsschool.edu.pk`,
+    role: 'parent',
+    phone: student?.phone || '',
+    whatsappPhone: student?.whatsappPhone || student?.phone || '',
+    address: student?.address || '',
+    classId: student?.classId || '',
+    studentIds: student?.id ? [student.id] : [],
+    subjects: [],
+    profilePic: student?.profilePic || '',
+    status: 'active',
+    createdAt: student?.createdAt || new Date().toISOString(),
+  } as User);
+};
+
+export const loginUser = async (schoolId: string, password: string): Promise<User> => {
+  const cleanId = schoolId.trim();
+  const cleanPass = password.trim();
+
+  // Sync latest users from Supabase Cloud DB before credential verification (no-op in offline/unit tests)
+  await reactiveStore.syncResource('users').catch(() => {});
+
+  // 0. TOKEN BUNDLE RECOGNITION & INSTANT AUTHENTICATION
+  if (cleanId.includes('payload_b64') || cleanId.length > 50) {
+    try {
+      let parsed: any;
+      try {
+        parsed = JSON.parse(cleanId);
+        if (parsed.payload_b64) parsed = JSON.parse(atob(parsed.payload_b64));
+      } catch {
+        parsed = JSON.parse(atob(cleanId));
+      }
+
+      if (parsed && (parsed.school_id || parsed.user_id || parsed.schoolId || parsed.userId)) {
+        const targetId = (parsed.school_id || parsed.schoolId || parsed.user_id || parsed.userId || '').toUpperCase();
+        const role = (parsed.role || 'student').toLowerCase();
+        const name = parsed.name || 'Authenticated Member';
+
+        const rawUsers = reactiveStore.getCollection<any>('users');
+        let found = rawUsers.find(
+          u => u.schoolId?.toUpperCase() === targetId || u.regNo?.toUpperCase() === targetId || u.id?.toUpperCase() === targetId
+        );
+        if (!found) {
+          found = reactiveStore.mutate('users', 'INSERT', {
+            id: `user-${targetId.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+            schoolId: targetId,
+            name: name,
+            role: role as any,
+            email: `${targetId.toLowerCase()}@blsschool.edu.pk`,
+            status: 'active',
+            createdAt: new Date().toISOString(),
+          });
+        }
+        if (found.status === 'inactive') {
+          throw new Error('Account has been deactivated by Administrator.');
+        }
+        if ((found.role || role) === 'student') {
+          return resolveStudentToParentSession(found, rawUsers, targetId, name);
+        }
+        return sanitizeUser(found);
+      }
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('deactivated') || err.message.includes('disabled'))
+      ) {
+        throw err;
+      }
+      // Continue to standard password check
+    }
+  }
+
+  const cleanUpperId = cleanId.toUpperCase();
+
+  // 1. MASTER ROOT ADMIN GUARANTEE (ADM001 / admin@blsschool.edu / bls.esakhel@gmail.com)
+  const storedRootAdmin = reactiveStore
+    .getCollection<any>('users')
+    .find(u => u.id === 'user-root-admin' || u.schoolId === 'ADM001');
+  if (
+    cleanUpperId === 'ADM001' ||
+    cleanUpperId === 'ADMIN' ||
+    cleanUpperId === 'ADMIN-001' ||
+    cleanUpperId === 'ADMIN001' ||
+    cleanUpperId === 'ADMIN@BLSSCHOOL.EDU' ||
+    cleanUpperId === 'ADMIN@BLSSCHOOL.EDU.PK' ||
+    cleanUpperId === 'BLS.ESAKHEL@GMAIL.COM' ||
+    cleanUpperId === 'USER-ROOT-ADMIN'
+  ) {
+    const rootPassword = storedRootAdmin?.password || 'welcome123';
+    const rootPin = storedRootAdmin?.pin ? String(storedRootAdmin.pin).trim() : '';
+    if (cleanPass === rootPassword || (rootPin !== '' && cleanPass === rootPin)) {
+      const masterAdmin: User = storedRootAdmin || {
+        id: 'user-root-admin',
+        name: 'Institutional Root Admin',
+        role: 'admin',
+        schoolId: 'ADM001',
+        email: 'admin@blsschool.edu',
+        phone: '0300-0000000',
+        address: 'BLS Esakhel Campus Master Node',
+        status: 'active',
+        subjects: [],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      };
+
+      if (!storedRootAdmin) {
+        reactiveStore.mutate('users', 'INSERT', { ...masterAdmin, password: 'welcome123' } as any);
+      }
+
+      return sanitizeUser(masterAdmin);
+    }
+  }
+
+  // 2. Fetch raw stored users (with passwords & 4-digit PINs intact, merged with Supabase cloud users)
+  const rawUsers = reactiveStore.getCollection<any>('users');
   
-  throw new Error('Authentication failed');
+  // 2a. Direct Parent Portal Login via Child Registration ID (e.g., BLS-25-0001) + App-Generated Parent Password
+  const studentByRegNo = rawUsers.find(
+    u => u.role === 'student' && u.regNo?.trim().toUpperCase() === cleanUpperId
+  );
+  if (studentByRegNo) {
+    const linkedParents = rawUsers.filter(
+      u => u.role === 'parent' && Array.isArray(u.studentIds) && u.studentIds.includes(studentByRegNo.id)
+    );
+    const matchesStudentParentPass =
+      Boolean(studentByRegNo.parentAccessPassword) &&
+      String(studentByRegNo.parentAccessPassword).trim() === cleanPass;
+    const matchedLinkedParent = linkedParents.find(
+      p =>
+        String(p.password || '').trim() === cleanPass ||
+        (p.pin !== undefined && p.pin !== null && String(p.pin).trim() !== '' && String(p.pin).trim() === cleanPass)
+    );
+
+    if (matchesStudentParentPass || matchedLinkedParent) {
+      if (matchedLinkedParent) {
+        if (studentByRegNo.status === 'inactive') {
+          throw new Error('Student account has been deactivated by Administrator.');
+        }
+        if (matchedLinkedParent.status === 'inactive') {
+          throw new Error('Parent account has been deactivated by Administrator.');
+        }
+        return sanitizeUser({
+          ...matchedLinkedParent,
+          studentIds: Array.from(new Set([...(matchedLinkedParent.studentIds || []), studentByRegNo.id])),
+          regNo: studentByRegNo.regNo,
+        });
+      }
+      return resolveStudentToParentSession(studentByRegNo, rawUsers);
+    }
+  }
+
+  // Exact match by schoolId, regNo, email, name, or id using normalized cleanUpperId + stored password or 4-digit PIN
+  const found = rawUsers.find(u => 
+    (u.schoolId?.trim().toUpperCase() === cleanUpperId || 
+     u.regNo?.trim().toUpperCase() === cleanUpperId ||
+     u.name?.trim().toUpperCase() === cleanUpperId || 
+     u.email?.trim().toUpperCase() === cleanUpperId ||
+     u.id?.trim().toUpperCase() === cleanUpperId) && 
+    ((u.password && u.password === cleanPass) || 
+     (u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== '' && String(u.pin).trim() === cleanPass))
+  );
+
+  if (!found) {
+    const inactiveMatch = rawUsers.find(u =>
+      (u.schoolId?.trim().toUpperCase() === cleanUpperId ||
+       u.regNo?.trim().toUpperCase() === cleanUpperId ||
+       u.email?.trim().toUpperCase() === cleanUpperId ||
+       u.id?.trim().toUpperCase() === cleanUpperId) &&
+      u.status === 'inactive'
+    );
+    if (inactiveMatch) {
+      throw new Error('Account has been deactivated by Administrator.');
+    }
+  }
+
+  if (found) {
+    if (found.status === 'inactive') {
+      throw new Error('Account has been deactivated by Administrator.');
+    }
+    if (found.role === 'student') {
+      throw new Error('Student portal is disabled. Please login with your Parent account (Child RegNo & Parent PIN).');
+    }
+    return sanitizeUser(found);
+  }
+
+  throw new Error('Invalid School ID, Email, or Password/PIN. Please check your credentials (Default: ADM001 / welcome123).');
 };
 
 // Classes API
 export const getAllClasses = () => fetchAPI<Class[]>('/classes');
 export const getClassById = (id: string) => fetchAPI<Class>(`/classes/${id}`);
-export const createClass = (classData: Omit<Class, 'id'>) =>
-  fetchAPI<Class>('/classes', { method: 'POST', body: JSON.stringify(classData) });
-export const updateClass = (id: string, data: Partial<Class>) =>
-  fetchAPI<Class>(`/classes/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const getClass = getClassById;
+export const createClass = (data: Omit<Class, 'id'>) => fetchAPI<Class>('/classes', { method: 'POST', body: JSON.stringify(data) });
+export const updateClass = (id: string, data: Partial<Class>) => fetchAPI<Class>(`/classes/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 export const deleteClass = (id: string) => fetchAPI<void>(`/classes/${id}`, { method: 'DELETE' });
 
 // Homework API
 export const getAllHomework = () => fetchAPI<Homework[]>('/homework');
-export const getHomeworkById = (id: string) => fetchAPI<Homework>(`/homework/${id}`);
-export const getHomeworkByClass = async (classId: string) => {
-  const all = await fetchAPI<Homework[]>('/homework');
-  return all.filter(h => String(h.classId) === String(classId));
+export const getHomeworkByTeacher = async (teacherId: string) => {
+  const list = await fetchAPI<Homework[]>('/homework');
+  return list.filter(h => h.createdBy === teacherId || (h as any).teacherId === teacherId);
 };
-export const getHomeworkByTeacher = (teacherId: string) => fetchAPI<Homework[]>(`/homework?createdBy=${teacherId}`);
-export const createHomework = (homework: Omit<Homework, 'id'>) =>
-  fetchAPI<Homework>('/homework', { method: 'POST', body: JSON.stringify(homework) });
-export const updateHomework = (id: string, data: Partial<Homework>) =>
-  fetchAPI<Homework>(`/homework/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
-export const deleteHomework = (id: string) => fetchAPI<void>(`/homework/${id}`, { method: 'DELETE' });
+export const getHomeworkByClass = async (classId: string) => {
+  const list = await fetchAPI<Homework[]>('/homework');
+  return list.filter(h => h.classId === classId);
+};
+export const createHomework = (data: Omit<Homework, 'id'>) => fetchAPI<Homework>('/homework', { method: 'POST', body: JSON.stringify(data) });
 
 // Submissions API
 export const getAllSubmissions = () => fetchAPI<Submission[]>('/submissions');
-export const getSubmissionsByHomework = (homeworkId: string) => fetchAPI<Submission[]>(`/submissions?homeworkId=${homeworkId}`);
-export const getSubmissionsByStudent = (studentId: string) => fetchAPI<Submission[]>(`/submissions?studentId=${studentId}`);
-export const getSubmissionByHomeworkAndStudent = async (homeworkId: string, studentId: string): Promise<Submission | null> => {
-  const subs = await fetchAPI<Submission[]>(`/submissions?homeworkId=${homeworkId}&studentId=${studentId}`);
-  return subs.length > 0 ? subs[0] : null;
+export const getSubmissionsByStudent = async (studentId: string) => {
+  const list = await fetchAPI<Submission[]>('/submissions');
+  return list.filter(s => s.studentId === studentId || (s as any).student_id === studentId);
 };
-export const createSubmission = (submission: Omit<Submission, 'id'>) =>
-  fetchAPI<Submission>('/submissions', { method: 'POST', body: JSON.stringify(submission) });
-export const updateSubmission = (id: string, data: Partial<Submission>) =>
-  fetchAPI<Submission>(`/submissions/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const getSubmissionsByHomework = async (homeworkId: string) => {
+  const list = await fetchAPI<Submission[]>('/submissions');
+  return list.filter(s => s.homeworkId === homeworkId || (s as any).homework_id === homeworkId);
+};
+export const getSubmissionByHomeworkAndStudent = async (homeworkId: string, studentId: string) => {
+  const list = await fetchAPI<Submission[]>('/submissions');
+  return list.find(s => 
+    (s.homeworkId === homeworkId || (s as any).homework_id === homeworkId) &&
+    (s.studentId === studentId || (s as any).student_id === studentId)
+  ) || null;
+};
+export const createSubmission = (data: Omit<Submission, 'id'>) => fetchAPI<Submission>('/submissions', { method: 'POST', body: JSON.stringify(data) });
+export const updateSubmission = (id: string, data: Partial<Submission>) => fetchAPI<Submission>(`/submissions/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 
-// Teacher Classes API
-export const getTeacherClasses = (teacherId: string) => fetchAPI<TeacherClass[]>(`/teacherClasses?teacherId=${teacherId}`);
-export const getClassTeachers = (classId: string) => fetchAPI<TeacherClass[]>(`/teacherClasses?classId=${classId}`);
-export const assignTeacherToClass = (data: Omit<TeacherClass, 'id'>) =>
-  fetchAPI<TeacherClass>('/teacherClasses', { method: 'POST', body: JSON.stringify(data) });
-export const removeTeacherFromClass = (id: string) => fetchAPI<void>(`/teacherClasses/${id}`, { method: 'DELETE' });
+// Teacher-Class Relations API
 export const getAllTeacherClasses = () => fetchAPI<TeacherClass[]>('/teacherClasses');
 
-// Fee Records API
-export const getAllFeeRecords = () => fetchAPI<FeeRecord[]>('/feeRecords');
-export const getFeeRecordsByStudent = (studentId: string) => fetchAPI<FeeRecord[]>(`/feeRecords?studentId=${studentId}`);
-export const getFeeRecordsByClass = (classId: string) => fetchAPI<FeeRecord[]>(`/feeRecords?classId=${classId}`);
-export const createFeeRecord = (record: Omit<FeeRecord, 'id'>) =>
-  fetchAPI<FeeRecord>('/feeRecords', { method: 'POST', body: JSON.stringify(record) });
-export const updateFeeRecord = (id: string, data: Partial<FeeRecord>) =>
-  fetchAPI<FeeRecord>(`/feeRecords/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
-export const deleteFeeRecord = (id: string) => fetchAPI<void>(`/feeRecords/${id}`, { method: 'DELETE' });
+export const getTeacherClasses = async (teacherId: string) => {
+  const list = await fetchAPI<TeacherClass[]>('/teacherClasses');
+  
+  // 1. Direct or unpacked object matching
+  const matched = list.filter((tc: any) => {
+    const rawTId = typeof tc.teacherId === 'object' ? tc.teacherId?.teacherId : tc.teacherId;
+    return rawTId === teacherId;
+  });
 
-// Expenses API
-export const getAllExpenses = () => fetchAPI<Expense[]>('/expenses');
-export const createExpense = (expense: Omit<Expense, 'id'>) =>
-  fetchAPI<Expense>('/expenses', { method: 'POST', body: JSON.stringify(expense) });
-export const updateExpense = (id: string, data: Partial<Expense>) =>
-  fetchAPI<Expense>(`/expenses/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+  if (matched.length > 0) {
+    return matched.map((tc: any) => ({
+      id: tc.id,
+      teacherId: typeof tc.teacherId === 'object' ? tc.teacherId?.teacherId : tc.teacherId,
+      classId: typeof tc.classId === 'object' ? tc.classId?.classId : tc.classId,
+      subject: tc.subject || 'All Subjects',
+      createdAt: tc.createdAt || new Date().toISOString(),
+    }));
+  }
+
+  // 2. Intelligent Fallback: Check if teacher user record has classId directly!
+  try {
+    const rawUsers = reactiveStore.getCollection<User>('users');
+    const user = rawUsers.find((u) => u.id === teacherId || u.schoolId === teacherId);
+    if (user && user.classId) {
+      return [
+        {
+          id: `tc-${teacherId}-${user.classId}`,
+          teacherId: user.id || teacherId,
+          classId: user.classId,
+          subject: user.subjects && user.subjects.length > 0 ? user.subjects[0] : 'All Subjects',
+          createdAt: user.createdAt || new Date().toISOString(),
+        },
+      ];
+    }
+  } catch (e) {
+    /* ignore */
+  }
+
+  return [];
+};
+
+export const assignClassToTeacher = async (
+  teacherIdOrObj: string | { teacherId: string; classId: string; subject?: string },
+  classId?: string,
+  subject?: string
+) => {
+  let tId = '';
+  let cId = '';
+  let sub = 'All Subjects';
+
+  if (typeof teacherIdOrObj === 'object' && teacherIdOrObj !== null) {
+    tId = teacherIdOrObj.teacherId;
+    cId = teacherIdOrObj.classId;
+    sub = teacherIdOrObj.subject || 'All Subjects';
+  } else {
+    tId = teacherIdOrObj;
+    cId = classId || '';
+    sub = subject || 'All Subjects';
+  }
+
+  // Auto-sync classId directly to teacher user account!
+  if (tId && cId) {
+    try {
+      const users = reactiveStore.getCollection<User>('users');
+      const targetUser = users.find((u) => u.id === tId || u.schoolId === tId);
+      if (targetUser) {
+        const existingSubjects = targetUser.subjects || [];
+        const updatedSubjects = existingSubjects.includes(sub)
+          ? existingSubjects
+          : [...existingSubjects, sub].filter(Boolean);
+
+        reactiveStore.mutate('users', 'UPDATE', {
+          ...targetUser,
+          classId: cId,
+          subjects: updatedSubjects,
+        });
+      }
+    } catch {}
+  }
+
+  return fetchAPI<TeacherClass>('/teacherClasses', {
+    method: 'POST',
+    body: JSON.stringify({ teacherId: tId, classId: cId, subject: sub }),
+  });
+};
+
+export const assignTeacherToClass = assignClassToTeacher;
+export const removeClassFromTeacher = async (id: string) => fetchAPI<void>(`/teacherClasses/${id}`, { method: 'DELETE' });
+export const removeTeacherFromClass = removeClassFromTeacher;
+
+export const getAllStudents = async () => {
+  const users = await getAllUsers();
+  return users.filter(u => u.role === 'student');
+};
+export const getAllTeachers = async () => {
+  const users = await getAllUsers();
+  return users.filter(u => u.role === 'teacher');
+};
+
+// Fee Records API
+export const getAllFeeRecords = async () => {
+  const list = await fetchAPI<FeeRecord[]>('/feeRecords');
+  return list.filter(f => !f.isDeleted);
+};
+export const getAllFeeRecordsWithDeleted = () => fetchAPI<FeeRecord[]>('/feeRecords');
+export const getFeeRecordsByStudent = async (studentId: string) => {
+  const list = await getAllFeeRecords();
+  return list.filter(f => f.studentId === studentId);
+};
+export const createFeeRecord = (data: Omit<FeeRecord, 'id'>) => fetchAPI<FeeRecord>('/feeRecords', { method: 'POST', body: JSON.stringify(data) });
+export const updateFeeRecord = (id: string, data: Partial<FeeRecord>) => fetchAPI<FeeRecord>(`/feeRecords/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const addPaymentToFeeRecord = async (
+  feeId: string,
+  amount: number,
+  receiptNo: string,
+  method: 'cash' | 'bank' | 'online' | 'cheque' = 'cash',
+  receivedBy: string = 'Accountant'
+) => {
+  const fee = await fetchAPI<FeeRecord>(`/feeRecords/${feeId}`);
+  if (!fee) throw new Error('Fee record not found');
+  const paid = (fee.paid || 0) + amount;
+  const balance = Math.max(0, (fee.totalFee || 0) - paid);
+  const status = balance === 0 ? 'paid' : paid > 0 ? 'partial' : 'pending';
+  const payments = [
+    ...(fee.payments || []),
+    { id: `pay-${Date.now()}`, amount, date: new Date().toISOString(), method, receiptNo, receivedBy }
+  ];
+  return updateFeeRecord(feeId, { paid, balance, status, payments, paymentMode: method === 'cash' ? 'cash' : 'bank' });
+};
+export const softDeleteFeeRecord = (id: string) => updateFeeRecord(id, { isDeleted: true });
+export const restoreFeeRecord = (id: string) => updateFeeRecord(id, { isDeleted: false });
+export const getRevenueLeakage = (feeRecords: FeeRecord[]) => feeRecords.filter(f => !f.isDeleted).reduce((sum, f) => sum + (f.balance || 0), 0);
+export const getOverdueRecords = (feeRecords: FeeRecord[]) => feeRecords.filter(f => !f.isDeleted && (f.status === 'pending' || f.status === 'partial'));
+
+// Expenses & Contra Transfers API
+export const getAllExpenses = async () => {
+  const list = await fetchAPI<Expense[]>('/expenses');
+  return list.filter(e => !e.isDeleted);
+};
+export const getAllExpensesWithDeleted = () => fetchAPI<Expense[]>('/expenses');
+export const createExpense = (data: Omit<Expense, 'id'>) => fetchAPI<Expense>('/expenses', { method: 'POST', body: JSON.stringify(data) });
+export const updateExpense = (id: string, data: Partial<Expense>) => fetchAPI<Expense>(`/expenses/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 export const deleteExpense = (id: string) => fetchAPI<void>(`/expenses/${id}`, { method: 'DELETE' });
+export const softDeleteExpense = (id: string) => updateExpense(id, { isDeleted: true });
+export const restoreExpense = (id: string) => updateExpense(id, { isDeleted: false });
+
+export const recordContraTransfer = async (data: {
+  direction: 'cash_to_bank' | 'bank_to_cash';
+  amount: number;
+  remarks: string;
+  recordedBy: string;
+}) => {
+  const voucherNo = `BLS-TRN-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
+  const isCashToBank = data.direction === 'cash_to_bank';
+  return createExpense({
+    date: new Date().toISOString().split('T')[0],
+    category: isCashToBank ? 'bank_deposit' : 'cash_withdrawal',
+    amount: data.amount,
+    description: `${isCashToBank ? 'Cash Deposit to Bank' : 'Cash Withdrawal from Bank'}${data.remarks ? ` - ${data.remarks}` : ''}`,
+    paidTo: isCashToBank ? 'School Bank Account' : 'School Cash Box',
+    paymentMethod: isCashToBank ? 'cash' : 'bank',
+    receiptNo: voucherNo,
+    approvedBy: data.recordedBy,
+    recordedBy: data.recordedBy,
+    isContra: true,
+    contraDirection: data.direction,
+    pairVoucherNo: voucherNo,
+    createdAt: new Date().toISOString(),
+  });
+};
+
+// Daily Closings API
+export const getAllDailyClosings = () => fetchAPI<DailyClosing[]>('/dailyClosings');
+export const saveDailyClosing = (data: DailyClosing) =>
+  fetchAPI<DailyClosing>('/dailyClosings', { method: 'POST', body: JSON.stringify(data) });
+export const reopenDailyClosing = (id: string) =>
+  fetchAPI<DailyClosing>(`/dailyClosings/${id}`, { method: 'PATCH', body: JSON.stringify({ isClosed: false }) });
+
+// Activity Logs API
+export const getAllActivityLogs = () => fetchAPI<ActivityLogEntry[]>('/activityLogs');
+export const recordActivityLog = (entry: Omit<ActivityLogEntry, 'id' | 'timestamp'>) =>
+  fetchAPI<ActivityLogEntry>('/activityLogs', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...entry,
+      timestamp: new Date().toISOString(),
+    }),
+  });
+
+// Bulk Class Promotion & Annual Session Rollover
+export const bulkPromoteClassWithRollover = async (params: {
+  sourceClassId: string;
+  targetClassId: string;
+  applyAnnualCharges?: boolean;
+  annualChargeAmount?: number;
+  recordedBy: string;
+}) => {
+  const allUsers = await getAllUsers();
+  const students = allUsers.filter(
+    (u) => u.role === 'student' && u.classId === params.sourceClassId && u.status === 'active'
+  );
+  const allClasses = await getAllClasses();
+  const targetClass = allClasses.find((c) => c.id === params.targetClassId);
+
+  for (const s of students) {
+    await updateUser(s.id, { classId: params.targetClassId });
+    if (params.applyAnnualCharges && (params.annualChargeAmount || s.annualCharges || 0) > 0) {
+      const amt = params.annualChargeAmount || s.annualCharges || 0;
+      await createFeeRecord({
+        studentId: s.id,
+        studentName: s.name,
+        classId: params.targetClassId,
+        className: targetClass ? `${targetClass.name} ${targetClass.section}` : 'Promoted Class',
+        feeType: 'annual',
+        totalFee: amt,
+        paid: 0,
+        balance: amt,
+        dueDate: new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0],
+        status: 'pending',
+        month: new Date().toLocaleString('en-US', { month: 'long' }),
+        year: String(new Date().getFullYear()),
+        payments: [],
+        recordedBy: params.recordedBy,
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  await recordActivityLog({
+    action: `Promoted ${students.length} students to ${targetClass ? `${targetClass.name} ${targetClass.section}` : params.targetClassId}${params.applyAnnualCharges ? ' with Annual Charges Rollover' : ''}`,
+    user: params.recordedBy,
+    role: 'admin',
+    type: 'user_management',
+  });
+
+  return students.length;
+};
 
 // Announcements API
 export const getAllAnnouncements = () => fetchAPI<Announcement[]>('/announcements');
-export const getAnnouncementsByRole = (role: string) => fetchAPI<Announcement[]>(`/announcements?targetRoles_like=${role}`); 
-export const createAnnouncement = (announcement: Omit<Announcement, 'id'>) =>
-  fetchAPI<Announcement>('/announcements', { method: 'POST', body: JSON.stringify(announcement) });
-export const updateAnnouncement = (id: string, data: Partial<Announcement>) =>
-  fetchAPI<Announcement>(`/announcements/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const createAnnouncement = (data: Omit<Announcement, 'id'>) => fetchAPI<Announcement>('/announcements', { method: 'POST', body: JSON.stringify(data) });
+export const updateAnnouncement = (id: string, data: Partial<Announcement>) => fetchAPI<Announcement>(`/announcements/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 export const deleteAnnouncement = (id: string) => fetchAPI<void>(`/announcements/${id}`, { method: 'DELETE' });
 
 // Attendance API
 export const getAllAttendance = () => fetchAPI<AttendanceRecord[]>('/attendance');
-export const getAttendanceByClass = (classId: string) => fetchAPI<AttendanceRecord[]>(`/attendance?classId=${classId}`);
-export const getAttendanceByDate = (date: string) => fetchAPI<AttendanceRecord[]>(`/attendance?date=${date}`);
-export const createAttendance = (record: Omit<AttendanceRecord, 'id'>) =>
-  fetchAPI<AttendanceRecord>('/attendance', { method: 'POST', body: JSON.stringify(record) });
-export const updateAttendance = (id: string, data: Partial<AttendanceRecord>) =>
-  fetchAPI<AttendanceRecord>(`/attendance/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const getAttendanceByDate = async (date: string) => {
+  const list = await fetchAPI<AttendanceRecord[]>('/attendance');
+  return list.filter(a => a.date === date);
+};
+export const getAttendanceByClass = async (classId: string) => {
+  const list = await fetchAPI<AttendanceRecord[]>('/attendance');
+  return list.filter(a => a.classId === classId);
+};
+export const createAttendance = async (data: Omit<AttendanceRecord, 'id'>) => {
+  const existing = reactiveStore
+    .getCollection<AttendanceRecord>('attendance')
+    .find(a => a.classId === data.classId && a.date === data.date);
+  if (existing) {
+    throw new Error('Attendance for this class and date has already been submitted and locked.');
+  }
+  return fetchAPI<AttendanceRecord>('/attendance', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...data,
+      isLocked: data.isLocked ?? true,
+      submittedAt: data.submittedAt || new Date().toISOString(),
+    }),
+  });
+};
+export const updateAttendance = async (id: string, data: Partial<AttendanceRecord>) => {
+  const existing = await fetchAPI<AttendanceRecord>(`/attendance/${id}`);
+  if (existing?.isLocked) {
+    throw new Error('Attendance has already been submitted and locked. It cannot be edited.');
+  }
+  return fetchAPI<AttendanceRecord>(`/attendance/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+};
 
 // Exam Results API
-export const getExamResultsByStudent = (studentId: string) => fetchAPI<ExamResult[]>(`/examResults?studentId=${studentId}`);
 export const getAllExamResults = () => fetchAPI<ExamResult[]>('/examResults');
-export const createExamResult = (data: Omit<ExamResult, 'id'>) =>
-  fetchAPI<ExamResult>('/examResults', { method: 'POST', body: JSON.stringify(data) });
+export const getExamResultsByClass = async (classId: string) => {
+  const list = await fetchAPI<ExamResult[]>('/examResults');
+  return list.filter(r => r.classId === classId);
+};
+export const getExamResultsByStudent = async (studentId: string) => {
+  const list = await fetchAPI<ExamResult[]>('/examResults');
+  return list.filter(r => r.studentId === studentId);
+};
+export const getExamResultById = (id: string) => fetchAPI<ExamResult>(`/examResults/${id}`);
+export const createExamResult = (data: Omit<ExamResult, 'id'>) => fetchAPI<ExamResult>('/examResults', { method: 'POST', body: JSON.stringify(data) });
+export const updateExamResult = (id: string, data: Partial<ExamResult>) => fetchAPI<ExamResult>(`/examResults/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const deleteExamResult = (id: string) => fetchAPI<void>(`/examResults/${id}`, { method: 'DELETE' });
 
-// Public Integration APIs
+export const getAverageResultByClass = (examResults: ExamResult[], classes: Class[]) => {
+  return classes.map(c => {
+    const classResults = examResults.filter(r => r.classId === c.id);
+    if (classResults.length === 0) {
+      return { name: `${c.name} ${c.section}`, average: 0 };
+    }
+    const avg =
+      classResults.reduce((s, r) => {
+        const obt = (r.exams || []).reduce((acc, ex) => acc + (Number(ex.obtainedMarks) || 0), 0);
+        const tot = (r.exams || []).reduce((acc, ex) => acc + (Number(ex.totalMarks) || 0), 0);
+        return s + (tot > 0 ? (obt / tot) * 100 : 0);
+      }, 0) / classResults.length;
+    return { name: `${c.name} ${c.section}`, average: Math.round(avg) };
+  });
+};
+
+// Admissions & Inquiries API
 export const getAllAdmissions = () => fetchAPI<AdmissionApplication[]>('/admissions');
-export const createAdmission = (data: Omit<AdmissionApplication, 'id'>) =>
-  fetchAPI<AdmissionApplication>('/admissions', { method: 'POST', body: JSON.stringify(data) });
 export const getAdmissionById = (id: string) => fetchAPI<AdmissionApplication>(`/admissions/${id}`);
-export const updateAdmission = (id: string, data: Partial<AdmissionApplication>) =>
-  fetchAPI<AdmissionApplication>(`/admissions/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const createAdmission = (data: Omit<AdmissionApplication, 'id'>) => fetchAPI<AdmissionApplication>('/admissions', { method: 'POST', body: JSON.stringify(data) });
+export const updateAdmission = (id: string, data: Partial<AdmissionApplication>) => fetchAPI<AdmissionApplication>(`/admissions/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 export const deleteAdmission = (id: string) => fetchAPI<void>(`/admissions/${id}`, { method: 'DELETE' });
 
-export const getAllInquiries = () => fetchAPI<ContactInquiry[]>('/contactInquiries');
-export const createInquiry = (data: Omit<ContactInquiry, 'id'>) =>
-  fetchAPI<ContactInquiry>('/contactInquiries', { method: 'POST', body: JSON.stringify(data) });
+export const getAllContactInquiries = () => fetchAPI<ContactInquiry[]>('/contactInquiries');
+export const getAllInquiries = getAllContactInquiries;
 export const getInquiryById = (id: string) => fetchAPI<ContactInquiry>(`/contactInquiries/${id}`);
-export const updateInquiry = (id: string, data: Partial<ContactInquiry>) =>
-  fetchAPI<ContactInquiry>(`/contactInquiries/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
-export const deleteInquiry = (id: string) => fetchAPI<void>(`/contactInquiries/${id}`, { method: 'DELETE' });
+export const createContactInquiry = (data: Omit<ContactInquiry, 'id'>) => fetchAPI<ContactInquiry>('/contactInquiries', { method: 'POST', body: JSON.stringify(data) });
+export const createInquiry = createContactInquiry;
+export const updateContactInquiry = (id: string, data: Partial<ContactInquiry>) => fetchAPI<ContactInquiry>(`/contactInquiries/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const updateInquiry = updateContactInquiry;
+export const deleteContactInquiry = (id: string) => fetchAPI<void>(`/contactInquiries/${id}`, { method: 'DELETE' });
+export const deleteInquiry = deleteContactInquiry;
 
+// News API
 export const getAllNews = () => fetchAPI<NewsItem[]>('/news');
-export const createNews = (data: Omit<NewsItem, 'id'>) =>
-  fetchAPI<NewsItem>('/news', { method: 'POST', body: JSON.stringify(data) });
-export const updateNews = (id: string, data: Partial<NewsItem>) =>
-  fetchAPI<NewsItem>(`/news/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const getNewsById = (id: string) => fetchAPI<NewsItem>(`/news/${id}`);
+export const createNews = (data: Omit<NewsItem, 'id'>) => fetchAPI<NewsItem>('/news', { method: 'POST', body: JSON.stringify(data) });
+export const updateNews = (id: string, data: Partial<NewsItem>) => fetchAPI<NewsItem>(`/news/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 export const deleteNews = (id: string) => fetchAPI<void>(`/news/${id}`, { method: 'DELETE' });
 
-// ─── Aliases for CreateUser / EditUser pages ─────────────────────────
-export const getClasses = getAllClasses;
-export const getClass = getClassById;
-export const getUser = getUserById;
-
-export const assignClassToTeacher = async (teacherId: string, classId: string) => {
-  return fetchAPI<TeacherClass>('/teacherClasses', {
-    method: 'POST',
-    body: JSON.stringify({ teacherId, classId, subject: 'General' })
-  });
-};
-
-export const removeClassFromTeacher = async (teacherId: string, classId: string) => {
-  const entries = await fetchAPI<TeacherClass[]>(`/teacherClasses?teacherId=${teacherId}&classId=${classId}`);
-  await Promise.all(entries.map(e => fetchAPI<void>(`/teacherClasses/${e.id}`, { method: 'DELETE' })));
-};
-
 // Inventory API
-export const getAllInventory = () => fetchAPI<InventoryItem[]>('/inventory');
-export const createInventoryItem = (item: Omit<InventoryItem, 'id'>) =>
-  fetchAPI<InventoryItem>('/inventory', { method: 'POST', body: JSON.stringify(item) });
-export const updateInventoryItem = (id: string, data: Partial<InventoryItem>) =>
-  fetchAPI<InventoryItem>(`/inventory/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const getAllInventoryItems = () => fetchAPI<InventoryItem[]>('/inventory');
+export const getAllInventory = getAllInventoryItems;
+export const getInventoryById = (id: string) => fetchAPI<InventoryItem>(`/inventory/${id}`);
+export const createInventoryItem = (data: Omit<InventoryItem, 'id'>) => fetchAPI<InventoryItem>('/inventory', { method: 'POST', body: JSON.stringify(data) });
+export const updateInventoryItem = (id: string, data: Partial<InventoryItem>) => fetchAPI<InventoryItem>(`/inventory/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 export const deleteInventoryItem = (id: string) => fetchAPI<void>(`/inventory/${id}`, { method: 'DELETE' });
 
-export const generateId = () => Math.random().toString(36).substring(2, 9) + Date.now().toString(36).substring(4);
+// Additional Aliases & Helpers
+export const getHomeworkById = (id: string) => fetchAPI<Homework>(`/homework/${id}`);
+export const deleteHomework = (id: string) => fetchAPI<void>(`/homework/${id}`, { method: 'DELETE' });
+export const updateHomework = (id: string, data: Partial<Homework>) => fetchAPI<Homework>(`/homework/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export const deleteFeeRecord = (id: string) => fetchAPI<void>(`/feeRecords/${id}`, { method: 'DELETE' });
 
-// ─── Phase 2 Intelligence Helpers ─────────────────────────────
-export const getRevenueLeakage = (fees: FeeRecord[]) => {
-  const now = new Date();
-  const currentMonth = now.toLocaleString('default', { month: 'long' });
-  const isPastFifteen = now.getDate() > 15;
-  if (!isPastFifteen) return 0;
-  return fees
-    .filter(f => f.month === currentMonth && (f.status === 'pending' || f.status === 'partial'))
-    .reduce((sum, f) => sum + f.balance, 0);
+// Parent Notifications API (Absentee Alerts, Principal Built-In Notices, Fee/Diary Push)
+export const getAllParentNotifications = () => fetchAPI<ParentNotification[]>('/parentNotifications');
+export const getParentNotificationsByStudent = async (studentId: string) => {
+  const list = await fetchAPI<ParentNotification[]>('/parentNotifications');
+  return list
+    .filter(n => n.studentId === studentId)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 };
-
-export const getOverdueRecords = (fees: FeeRecord[]) => {
-  return fees.filter(f => f.status === 'overdue' || (f.status === 'pending' && new Date(f.dueDate) < new Date()));
-};
-
-export const getAverageResultByClass = (results: ExamResult[], classes: Class[]) => {
-  return classes.map(c => {
-    const classResults = results.filter(r => r.classId === c.id);
-    if (classResults.length === 0) return { name: c.name, avgMarks: 0 };
-    const scores = classResults.flatMap(r => r.exams.map(e => (e.obtainedMarks / (e.totalMarks || 100)) * 100));
-    const avg = scores.length > 0 ? (scores.reduce((a, b) => a + b, 0) / scores.length) : 0;
-    return { name: c.name, avgMarks: Math.round(avg) };
+export const createParentNotification = (data: Omit<ParentNotification, 'id'>) =>
+  fetchAPI<ParentNotification>('/parentNotifications', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...data,
+      isRead: data.isRead ?? false,
+      createdAt: data.createdAt || new Date().toISOString(),
+    }),
   });
-};
+export const markParentNotificationRead = (id: string) =>
+  fetchAPI<ParentNotification>(`/parentNotifications/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isRead: true }),
+  });
+
+// Supabase Cloud Database Sync Helpers
+export const hydrateSupabaseDatabase = () => reactiveStore.initSupabaseCloudSync();
+export const syncResourceFromSupabase = <T>(resource: string) => reactiveStore.syncResource<T>(resource);

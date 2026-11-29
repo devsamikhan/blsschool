@@ -1,0 +1,594 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { AppModal } from '@/components/common/AppModal';
+import { Button } from '@/components/ui/button';
+import { Class, User, UserRole } from '@/types';
+import { getAllClasses, getAllUsers, recordActivityLog, updateUser } from '@/lib/api';
+import { createUserWithRelations } from '@/lib/DataManager';
+import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  GraduationCap,
+  KeyRound,
+  Lock,
+  Mail,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  ShieldCheck,
+  User as UserIcon,
+  UserPlus,
+} from 'lucide-react';
+
+export interface QuickAccountGeneratorModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onSuccess?: (user: User) => void;
+  existingUsers?: User[];
+  classes?: Class[];
+  initialUserToShare?: User | null;
+  recordedBy?: string;
+}
+
+const SYSTEM_ROLES: { value: UserRole; label: string; hint: string }[] = [
+  { value: 'principal', label: 'Principal', hint: 'Campus Head' },
+  { value: 'teacher', label: 'Teacher', hint: 'Attendance & Diary' },
+  { value: 'accountant', label: 'Accountant', hint: 'Finance & Fees' },
+];
+
+const RESERVED_SUPER_ADMIN_EMAILS = new Set([
+  'bls.esakhel@gmail.com',
+  'admin@blsschool.edu',
+  'admin@blsschool.edu.pk',
+]);
+
+const generateRandomPin = (): string => {
+  return String(Math.floor(1000 + Math.random() * 9000));
+};
+
+export function QuickAccountGeneratorModal({
+  isOpen,
+  onClose,
+  onSuccess,
+  existingUsers,
+  classes,
+  initialUserToShare = null,
+  recordedBy = 'Administrator',
+}: QuickAccountGeneratorModalProps) {
+  // Creation Form State
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<UserRole>('accountant');
+  const [pin, setPin] = useState<string>(generateRandomPin);
+  const [customPassword, setCustomPassword] = useState('');
+  const [classId, setClassId] = useState('');
+
+  // Reference Collections (loaded automatically if parent does not pass them)
+  const [loadedUsers, setLoadedUsers] = useState<User[]>([]);
+  const [loadedClasses, setLoadedClasses] = useState<Class[]>([]);
+
+  // Submission & Share View State
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [createdUser, setCreatedUser] = useState<User | null>(null);
+  const [createdPassword, setCreatedPassword] = useState<string>('welcome123');
+  const [copied, setCopied] = useState(false);
+
+  // Sync / reset state whenever modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+
+    setFormError('');
+    setCopied(false);
+
+    if (initialUserToShare) {
+      setCreatedUser(initialUserToShare);
+      setCreatedPassword('');
+    } else {
+      setCreatedUser(null);
+      setName('');
+      setEmail('');
+      setRole('accountant');
+      setPin(generateRandomPin());
+      setCustomPassword('');
+      setClassId('');
+      setCreatedPassword('welcome123');
+    }
+
+    let cancelled = false;
+    const loadReferenceData = async () => {
+      try {
+        const [usersRes, classesRes] = await Promise.all([
+          existingUsers && existingUsers.length > 0 ? Promise.resolve(existingUsers) : getAllUsers(),
+          classes && classes.length > 0 ? Promise.resolve(classes) : getAllClasses(),
+        ]);
+        if (!cancelled) {
+          setLoadedUsers(usersRes);
+          setLoadedClasses(classesRes);
+        }
+      } catch {
+        // Non-fatal; live checks fall back to provided props
+      }
+    };
+
+    loadReferenceData();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, initialUserToShare, existingUsers, classes]);
+
+  const knownUsers = existingUsers && existingUsers.length > 0 ? existingUsers : loadedUsers;
+  const availableClasses = classes && classes.length > 0 ? classes : loadedClasses;
+
+  const cleanEmail = email.trim().toLowerCase();
+  const isEmailFormatValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+  const isDuplicateEmail = useMemo(() => {
+    if (!cleanEmail) return false;
+    if (RESERVED_SUPER_ADMIN_EMAILS.has(cleanEmail)) return true;
+    return knownUsers.some((u) => u.email?.trim().toLowerCase() === cleanEmail);
+  }, [cleanEmail, knownUsers]);
+
+  const isPinValid = /^\d{4}$/.test(pin);
+  const supportsClassAssignment = role === 'teacher' || role === 'student';
+
+  const handleRegeneratePin = () => {
+    setPin(generateRandomPin());
+    setFormError('');
+  };
+
+  const handlePinChange = (raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '').slice(0, 4);
+    setPin(digitsOnly);
+    setFormError('');
+  };
+
+  const handleCreateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+
+    const cleanName = name.trim();
+    const cleanPin = pin.trim();
+    const finalPassword = customPassword.trim() || 'welcome123';
+
+    if (!cleanName) {
+      setFormError('Please enter full name.');
+      return;
+    }
+    if (!cleanEmail || !isEmailFormatValid) {
+      setFormError('Please enter a valid email address.');
+      return;
+    }
+    if (isDuplicateEmail) {
+      setFormError('An account with this email address already exists.');
+      return;
+    }
+    if (!/^\d{4}$/.test(cleanPin)) {
+      setFormError('Access PIN must be exactly 4 numeric digits (1000–9999).');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const saved = await createUserWithRelations({
+        name: cleanName,
+        role,
+        email: cleanEmail,
+        password: finalPassword,
+        classId: supportsClassAssignment && classId ? classId : undefined,
+      });
+
+      // Persist the 4-digit PIN cleanly onto the created user record
+      await updateUser(saved.id, { pin: cleanPin });
+      const finalUser: User = { ...saved, pin: cleanPin };
+
+      await recordActivityLog({
+        action: `Quick Account Generator created ${role.toUpperCase()} (${finalUser.schoolId}) for ${cleanName}`,
+        user: recordedBy,
+        role: 'admin',
+        type: 'user_management',
+        metadata: {
+          userId: finalUser.id,
+          schoolId: finalUser.schoolId,
+          email: cleanEmail,
+          targetRole: role,
+        },
+      });
+
+      setLoadedUsers((prev) => [finalUser, ...prev.filter((u) => u.id !== finalUser.id)]);
+      setCreatedPassword(finalPassword);
+      setCreatedUser(finalUser);
+      toast.success(`Account created for ${finalUser.name}!`);
+      onSuccess?.(finalUser);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to create account.';
+      setFormError(message);
+      toast.error(message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const assignedClassLabel = useMemo(() => {
+    if (!createdUser?.classId) return '';
+    const match = availableClasses.find((c) => c.id === createdUser.classId);
+    return match ? `${match.name} ${match.section}`.trim() : '';
+  }, [createdUser, availableClasses]);
+
+  const shareMessage = useMemo(() => {
+    if (!createdUser) return '';
+    const roleLabel = createdUser.role.charAt(0).toUpperCase() + createdUser.role.slice(1);
+    const displayPin = createdUser.pin || 'Not Set';
+
+    return [
+      '🎓 *BLENDED LEARNING SCHOOL (BLS ESAKHEL)*',
+      '*Official Portal & Access Credentials*',
+      '---------------------------------------',
+      `Hello *${createdUser.name}*,`,
+      '',
+      'Your official account access has been created by Administrator:',
+      `• *Role:* ${roleLabel}`,
+      `• *School ID:* ${createdUser.schoolId}`,
+      `• *Registered Email:* ${createdUser.email || 'N/A'}`,
+      `• *4-Digit Secret PIN:* ${displayPin}`,
+      ...(createdPassword ? [`• *Password:* ${createdPassword}`] : []),
+      ...(assignedClassLabel ? [`• *Assigned Class:* ${assignedClassLabel}`] : []),
+      '',
+      '*How to Login:*',
+      '1. Open the BLS School Management App.',
+      '2. Enter your School ID or Registered Email.',
+      '3. Enter your 4-Digit Secret PIN (or Password).',
+      '4. Keep your PIN secure and confidential.',
+      '---------------------------------------',
+    ].join('\n');
+  }, [createdUser, createdPassword, assignedClassLabel]);
+
+  const handleCopyCredentials = async () => {
+    if (!shareMessage) return;
+    try {
+      await navigator.clipboard.writeText(shareMessage);
+      setCopied(true);
+      toast.success('Credentials copied to clipboard!');
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error('Unable to copy to clipboard.');
+    }
+  };
+
+  const handleShareWhatsApp = () => {
+    if (!shareMessage) return;
+    const url = `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleResetToCreateAnother = () => {
+    setCreatedUser(null);
+    setName('');
+    setEmail('');
+    setPin(generateRandomPin());
+    setCustomPassword('');
+    setClassId('');
+    setFormError('');
+    setCopied(false);
+  };
+
+  return (
+    <AppModal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={createdUser ? 'Send Access Instructions' : 'Quick Account & PIN Generator'}
+      subtitle={
+        createdUser
+          ? `Share login credentials directly with ${createdUser.name}`
+          : 'Provision staff or member access with Email & 4-Digit Secret PIN'
+      }
+      maxWidth="lg"
+    >
+      {!createdUser ? (
+        <form onSubmit={handleCreateAccount} className="space-y-4">
+          {/* Full Name */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Full Name <span className="text-rose-500">*</span>
+            </label>
+            <div className="relative">
+              <UserIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setFormError('');
+                }}
+                placeholder="e.g. Mr. Usama Khan"
+                className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          {/* Email Address with Live Duplicate Check */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Email Address <span className="text-rose-500">*</span>
+              </label>
+              {cleanEmail.length > 0 && (
+                <span
+                  className={cn(
+                    'text-[11px] font-semibold flex items-center gap-1',
+                    isDuplicateEmail
+                      ? 'text-rose-500'
+                      : isEmailFormatValid
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-500'
+                  )}
+                >
+                  {isDuplicateEmail ? (
+                    <>
+                      <AlertCircle className="h-3.5 w-3.5" /> Email already registered
+                    </>
+                  ) : isEmailFormatValid ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Available
+                    </>
+                  ) : (
+                    'Enter a valid email'
+                  )}
+                </span>
+              )}
+            </div>
+            <div className="relative">
+              <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setFormError('');
+                }}
+                placeholder="e.g. usama@blsschool.edu"
+                className={cn(
+                  'w-full h-10 pl-9 pr-3 rounded-xl border bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2',
+                  isDuplicateEmail
+                    ? 'border-rose-400 focus:ring-rose-500/30 focus:border-rose-500'
+                    : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500/40 focus:border-indigo-500'
+                )}
+              />
+            </div>
+          </div>
+
+          {/* System Role Selector */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              System Role
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {SYSTEM_ROLES.map((item) => {
+                const selected = role === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    onClick={() => {
+                      setRole(item.value);
+                      if (item.value !== 'teacher' && item.value !== 'student') {
+                        setClassId('');
+                      }
+                    }}
+                    className={cn(
+                      'px-3 py-2 rounded-xl border text-left transition-all',
+                      selected
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        : 'bg-slate-50/70 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    )}
+                  >
+                    <div className="text-xs font-bold flex items-center justify-between">
+                      <span>{item.label}</span>
+                      {selected && <Check className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />}
+                    </div>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                      {item.hint}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 4-Digit Numeric PIN + Optional Custom Password */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                4-Digit Secret PIN <span className="text-rose-500">*</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-indigo-500" />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    value={pin}
+                    onChange={(e) => handlePinChange(e.target.value)}
+                    placeholder="1000–9999"
+                    className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono font-extrabold tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleRegeneratePin}
+                  className="h-10 px-3 rounded-xl text-xs font-bold shrink-0"
+                  title="Regenerate 4-digit PIN"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                  Regenerate PIN
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Custom Password <span className="text-[10px] font-normal normal-case text-slate-400">(optional)</span>
+              </label>
+              <div className="relative">
+                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={customPassword}
+                  onChange={(e) => setCustomPassword(e.target.value)}
+                  placeholder="Default: welcome123"
+                  className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Optional Class Assignment for Teachers / Students */}
+          {supportsClassAssignment && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <GraduationCap className="h-3.5 w-3.5 text-indigo-500" />
+                Class Assignment <span className="text-[10px] font-normal normal-case text-slate-400">(optional)</span>
+              </label>
+              <select
+                value={classId}
+                onChange={(e) => setClassId(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+              >
+                <option value="">No class assigned yet</option>
+                {availableClasses.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.name} {cls.section}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {formError && (
+            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={onClose} className="h-10 rounded-xl text-xs font-bold">
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSubmitting || !name.trim() || !isEmailFormatValid || isDuplicateEmail || !isPinValid}
+              className="h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 flex items-center gap-1.5"
+            >
+              <UserPlus className="h-4 w-4" />
+              {isSubmitting ? 'Creating Account...' : 'Create Account & Generate PIN'}
+            </Button>
+          </div>
+        </form>
+      ) : (
+        /* Share Credentials View (ported from ShareCredentialsDialog) */
+        <div className="space-y-4">
+          <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60">
+            <div className="flex items-center gap-2.5">
+              <div className="h-9 w-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                  Account Active & Ready to Share
+                </p>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  {createdUser.name} can sign in immediately using Email or School ID + PIN.
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase bg-emerald-600 text-white">
+              {createdUser.role}
+            </span>
+          </div>
+
+          {/* Highlighted Credential Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">School ID</span>
+              <span className="text-xs font-mono font-bold text-slate-900 dark:text-white select-all mt-0.5 block">
+                {createdUser.schoolId}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Registered Email</span>
+              <span className="text-xs font-semibold text-slate-900 dark:text-white select-all truncate mt-0.5 block">
+                {createdUser.email || 'N/A'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800">
+              <span className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 block">
+                4-Digit Secret PIN
+              </span>
+              <span className="text-sm font-mono font-extrabold tracking-[0.2em] text-indigo-700 dark:text-indigo-300 select-all mt-0.5 block">
+                {createdUser.pin || '----'}
+              </span>
+            </div>
+          </div>
+
+          {/* Formatted WhatsApp / Email Message Box */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Formatted Access Instructions
+            </label>
+            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap select-all max-h-56 overflow-y-auto">
+              {shareMessage}
+            </pre>
+          </div>
+
+          {/* Primary Share Actions */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Button
+              type="button"
+              onClick={handleShareWhatsApp}
+              className="h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2"
+            >
+              <Share2 className="h-4 w-4" />
+              Send via WhatsApp
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleCopyCredentials}
+              className="h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
+            >
+              {copied ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4 text-indigo-500" />}
+              {copied ? 'Copied Credentials!' : '1-Click Copy'}
+            </Button>
+          </div>
+
+          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+            {!initialUserToShare ? (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={handleResetToCreateAnother}
+                className="h-9 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400"
+              >
+                <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                Create Another Account
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button type="button" onClick={onClose} className="h-9 rounded-xl text-xs font-bold px-5">
+              Done
+            </Button>
+          </div>
+        </div>
+      )}
+    </AppModal>
+  );
+}

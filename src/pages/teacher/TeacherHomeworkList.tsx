@@ -1,12 +1,31 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Homework, Class, Submission, User } from '../../types';
-import { getHomeworkByTeacher, getAllClasses, getAllSubmissions, deleteHomework, getAllUsers } from '../../lib/api';
+import { 
+  getHomeworkByTeacher, getAllClasses, getAllSubmissions, 
+  deleteHomework, getAllUsers 
+} from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
-import { Search, Plus, Trash2, Calendar, BookOpen, Users, FileText } from 'lucide-react';
+import { 
+  Search, Plus, Trash2, Calendar, BookOpen, 
+  Users, FileText, LayoutGrid, Table as TableIcon, 
+  ArrowRight, CheckCircle2, Clock, AlertCircle 
+} from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
+import { cn } from '../../lib/utils';
+import { DataTable, Column } from '@/components/common/DataTable';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
+
+interface HomeworkTableRow extends Homework {
+  className: string;
+  submissionCount: number;
+  totalStudents: number;
+  isOverdue: boolean;
+}
 
 export function TeacherHomeworkList() {
   const { user } = useAuth();
@@ -16,10 +35,7 @@ export function TeacherHomeworkList() {
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  
-  const [search, setSearch] = useState('');
-  const [filterClass, setFilterClass] = useState('all');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'closed'>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
 
   const fetchData = useCallback(async () => {
     if (!user) return;
@@ -29,14 +45,14 @@ export function TeacherHomeworkList() {
         getHomeworkByTeacher(user.id),
         getAllClasses(),
         getAllSubmissions(),
-        getAllUsers()
+        getAllUsers(),
       ]);
       setHomeworks(h);
       setClasses(c);
       setSubmissions(s);
       setUsers(u);
-    } catch (error) {
-      toast.error('Failed to load homework');
+    } catch {
+      toast.error('Failed to load homework assignments.');
     } finally {
       setIsLoading(false);
     }
@@ -48,140 +64,393 @@ export function TeacherHomeworkList() {
 
   useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
   useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
+  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
+  useEventListener(EVENTS.USER_CHANGE, fetchData);
 
-  const handleDelete = async (e: React.MouseEvent, id: string) => {
+  const handleDelete = async (e: React.MouseEvent, id: string, title: string) => {
     e.stopPropagation();
-    e.preventDefault();
-    if (window.confirm('Delete this homework? This activity cannot be undone.')) {
-      try {
-        await deleteHomework(id);
-        toast.success('Homework deleted');
-        fetchData();
-      } catch (error) {
-        toast.error('Failed to delete homework');
-      }
+    if (!confirm(`Are you sure you want to delete homework "${title}"? This cannot be undone.`)) return;
+    try {
+      await deleteHomework(id);
+      toast.success('Homework task deleted.');
+      fetchData();
+    } catch {
+      toast.error('Failed to delete homework.');
     }
   };
 
-  const filteredHomeworks = homeworks.filter(h => {
-    const matchesSearch = h.title.toLowerCase().includes(search.toLowerCase());
-    const matchesClass = filterClass === 'all' || h.classId === filterClass;
-    const matchesStatus = filterStatus === 'all' || h.status === filterStatus;
-    return matchesSearch && matchesClass && matchesStatus;
-  }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  // Metrics
+  const activeHomeworks = useMemo(() => homeworks.filter((h) => h.status === 'active'), [homeworks]);
+  const totalSubmissionsCount = useMemo(
+    () => submissions.filter((s) => homeworks.some((h) => h.id === s.homeworkId)).length,
+    [submissions, homeworks]
+  );
+  const totalEnrolled = useMemo(() => {
+    const classIds = new Set(homeworks.map((h) => h.classId));
+    return users.filter(
+      (u) => u.role === 'student' && u.status === 'active' && classIds.has(u.classId || '')
+    ).length;
+  }, [users, homeworks]);
 
-  // Extract unique classes used in my homeworks for the filter dropdown
-  const uniqueClassIds = Array.from(new Set(homeworks.map(h => h.classId)));
-  const filterClasses = classes.filter(c => uniqueClassIds.includes(c.id));
+  // Table Data Mapping
+  const tableData: HomeworkTableRow[] = useMemo(() => {
+    return homeworks
+      .map((hw) => {
+        const cls = classes.find((c) => c.id === hw.classId);
+        const hwSubs = submissions.filter((s) => s.homeworkId === hw.id);
+        const enrolled = users.filter(
+          (u) => u.role === 'student' && u.status === 'active' && u.classId === hw.classId
+        ).length;
+        const isOverdue = new Date(hw.dueDate).getTime() < new Date().setHours(0, 0, 0, 0);
+
+        return {
+          ...hw,
+          className: cls ? `Grade ${cls.name} (${cls.section})` : 'Unassigned',
+          submissionCount: hwSubs.length,
+          totalStudents: enrolled,
+          isOverdue,
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [homeworks, classes, submissions, users]);
+
+  const renderApprovalBadge = (hw: Homework) => {
+    if (hw.approvalStatus === 'rejected') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+          <AlertCircle className="h-3 w-3" /> Rejected
+        </span>
+      );
+    }
+    if (hw.approvalStatus === 'approved' || hw.publishedToParents) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+          <CheckCircle2 className="h-3 w-3" /> Approved &amp; Published
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+        <Clock className="h-3 w-3" /> Pending Principal
+      </span>
+    );
+  };
+
+  const classOptions = useMemo(() => {
+    const uniqueClassIds = Array.from(new Set(homeworks.map((h) => h.classId)));
+    return classes
+      .filter((c) => uniqueClassIds.includes(c.id))
+      .map((c) => ({
+        label: `Grade ${c.name} (${c.section})`,
+        value: c.id,
+      }));
+  }, [classes, homeworks]);
+
+  const columns: Column<HomeworkTableRow>[] = [
+    {
+      header: 'Homework Title & Subject',
+      accessorKey: 'title',
+      sortable: true,
+      cell: (row) => (
+        <div className="max-w-md">
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 inline-block mb-1">
+            {row.subject}
+          </span>
+          <div className="font-bold text-slate-900 dark:text-white text-xs">{row.title}</div>
+          <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{row.description}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'Classroom',
+      accessorKey: 'className',
+      sortable: true,
+      cell: (row) => (
+        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+          {row.className}
+        </span>
+      ),
+    },
+    {
+      header: 'Deadline',
+      accessorKey: 'dueDate',
+      sortable: true,
+      cell: (row) => (
+        <div className={cn('text-xs font-medium', row.isOverdue ? 'text-rose-600' : 'text-slate-600 dark:text-slate-300')}>
+          <div className="flex items-center gap-1 font-mono">
+            <Calendar className="h-3 w-3" /> {new Date(row.dueDate).toLocaleDateString()}
+          </div>
+          {row.isOverdue && <span className="text-[10px] uppercase font-bold text-rose-600">Expired</span>}
+        </div>
+      ),
+    },
+    {
+      header: 'Submissions',
+      accessorKey: 'submissionCount',
+      sortable: true,
+      cell: (row) => {
+        const pct =
+          row.totalStudents > 0
+            ? Math.min(100, Math.round((row.submissionCount / row.totalStudents) * 100))
+            : 0;
+        return (
+          <div>
+            <div className="text-xs font-bold text-slate-900 dark:text-white font-mono">
+              {row.submissionCount} / {row.totalStudents} ({pct}%)
+            </div>
+            <div className="w-24 bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 mt-1 overflow-hidden">
+              <div className="bg-emerald-600 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Approval Status',
+      accessorKey: 'approvalStatus',
+      sortable: true,
+      cell: (row) => renderApprovalBadge(row),
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (row) => (
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            size="sm"
+            onClick={() => navigate(`/teacher/homework/${row.id}`)}
+            className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs"
+          >
+            Review & Grade
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={(e) => handleDelete(e, row.id, row.title)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            title="Delete Homework"
+          >
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">My Homework</h1>
-          <p className="text-gray-500 dark:text-slate-400">Manage all homework you have assigned.</p>
+    <div className="space-y-6 pb-16">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4">
+          <ModuleSpotSvg topic="homework" className="hidden sm:block" />
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Academic Homework Tasks Roster
+            </h1>
+            <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+              Manage assigned lessons, monitor student submission rates, and grade student answers.
+            </p>
+          </div>
         </div>
-        <Button asChild className="flex items-center gap-2">
-          <Link to="/teacher/homework/create"><Plus className="h-4 w-4" /> Create New</Link>
-        </Button>
+
+        <div className="flex items-center gap-2">
+          {/* View Mode Toggle */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              onClick={() => setViewMode('grid')}
+              className={cn(
+                'p-1.5 rounded-lg transition-all',
+                viewMode === 'grid'
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+              title="Grid View"
+            >
+              <LayoutGrid className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => setViewMode('table')}
+              className={cn(
+                'p-1.5 rounded-lg transition-all',
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+              title="Table View"
+            >
+              <TableIcon className="h-4 w-4" />
+            </button>
+          </div>
+
+          <Button
+            asChild
+            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-2"
+          >
+            <Link to="/teacher/homework/create">
+              <Plus className="h-4 w-4" /> Assign New Homework
+            </Link>
+          </Button>
+        </div>
       </div>
 
-      <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col md:flex-row gap-4 mb-6 dark:bg-slate-900 dark:border-slate-800">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
-          <input
-            type="text"
-            placeholder="Search by title..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:ring-blue-500 focus:border-blue-500"
-          />
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Tasks</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{homeworks.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Published lessons</p>
         </div>
-        <select
-          value={filterClass}
-          onChange={(e) => setFilterClass(e.target.value)}
-          className="w-full md:w-48 px-3 py-2 border border-gray-300 rounded-md focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-slate-900"
-        >
-          <option value="all">All Classes</option>
-          {filterClasses.map(c => (
-            <option key={c.id} value={c.id}>{c.name} {c.section}</option>
-          ))}
-        </select>
-        <select
-          value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value as 'all' | 'active' | 'closed')}
-          className="w-full md:w-48 px-3 py-2 border border-gray-300 rounded-md focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-slate-900"
-        >
-          <option value="all">All Statuses</option>
-          <option value="active">Active</option>
-          <option value="closed">Closed</option>
-        </select>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Lessons</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            {activeHomeworks.length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Currently open</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Turn-ins</p>
+          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">
+            {totalSubmissionsCount}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Student submissions</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Class Coverage</p>
+          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            {classOptions.length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Active classrooms</p>
+        </div>
       </div>
 
-      {isLoading ? (
-        <div className="text-center py-12">Loading...</div>
-      ) : filteredHomeworks.length === 0 ? (
-        <div className="bg-white p-12 text-center rounded-xl shadow-sm border border-gray-100 dark:bg-slate-900 dark:border-slate-800">
-           <FileText className="h-12 w-12 text-gray-300 mx-auto mb-4" />
-           <h3 className="text-lg font-medium text-gray-900 dark:text-white">No Homework Found</h3>
-           <p className="mt-1 text-gray-500 dark:text-slate-400">You haven't assigned any homework that matches your filters.</p>
-           <Button className="mt-6" asChild>
-             <Link to="/teacher/homework/create">Create your first homework</Link>
-           </Button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
-          {filteredHomeworks.map((hw) => {
-            const cls = classes.find(c => c.id === hw.classId);
-            const hwSubs = submissions.filter(s => s.homeworkId === hw.id);
-            const totalStudents = users.filter(u => u.role === 'student' && u.classId === hw.classId).length;
-            const isOverdue = new Date(hw.dueDate).getTime() < new Date().setHours(0,0,0,0);
-            
-            return (
-              <div 
-                key={hw.id} 
-                className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow cursor-pointer relative flex flex-col dark:bg-slate-900 dark:border-slate-800"
-                onClick={() => navigate(`/teacher/homework/${hw.id}`)}
-              >
-                <div className="p-6 flex-1">
-                  <div className="flex justify-between items-start mb-4">
-                    <span className={`px-2 py-1 text-xs font-semibold rounded-full ${hw.status === 'active' ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-800'}`}>
-                      {hw.status}
-                    </span>
-                    <button onClick={(e) => handleDelete(e, hw.id)} className="text-gray-400 hover:text-red-600 transition-colors p-1">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+      {/* Grid View */}
+      {viewMode === 'grid' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {tableData.length === 0 ? (
+            <EmptyState
+              topic="homework"
+              icon={FileText}
+              title="No Homework Assigned Yet"
+              description={'You haven\'t assigned any homework tasks yet. Click "Assign New Homework" to start.'}
+              className="col-span-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800"
+              action={
+                <Button
+                  asChild
+                  className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-2"
+                >
+                  <Link to="/teacher/homework/create">
+                    <Plus className="h-4 w-4" /> Assign New Homework
+                  </Link>
+                </Button>
+              }
+            />
+          ) : (
+            tableData.map((hw) => {
+              const pct =
+                hw.totalStudents > 0
+                  ? Math.min(100, Math.round((hw.submissionCount / hw.totalStudents) * 100))
+                  : 0;
+
+              return (
+                <div
+                  key={hw.id}
+                  onClick={() => navigate(`/teacher/homework/${hw.id}`)}
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm hover:border-indigo-500/40 transition-all flex flex-col justify-between cursor-pointer group"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                          {hw.subject}
+                        </span>
+                        {renderApprovalBadge(hw)}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={(e) => handleDelete(e, hw.id, hw.title)}
+                        className="h-7 w-7 p-0 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        title="Delete Task"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 transition-colors line-clamp-1">
+                      {hw.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed">
+                      {hw.description}
+                    </p>
+
+                    <div className="mt-4 space-y-2 text-xs">
+                      <div className="flex items-center justify-between text-slate-500">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">{hw.className}</span>
+                        <span className={cn('flex items-center gap-1 font-mono text-[11px]', hw.isOverdue ? 'text-rose-600 font-bold' : 'text-slate-400')}>
+                          <Calendar className="h-3 w-3" /> Due: {new Date(hw.dueDate).toLocaleDateString()}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex justify-between items-center text-[11px]">
+                          <span className="text-slate-400">Submissions Turn-in:</span>
+                          <span className="font-bold text-slate-900 dark:text-white font-mono">
+                            {hw.submissionCount} / {hw.totalStudents} ({pct}%)
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                          <div className="bg-indigo-600 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  
-                  <h3 className="text-xl font-bold text-gray-900 mb-2 line-clamp-1 dark:text-white">{hw.title}</h3>
-                  
-                  <div className="space-y-2 mt-4">
-                    <div className="flex items-center text-sm text-gray-600 dark:text-slate-300">
-                      <BookOpen className="h-4 w-4 mr-2 text-gray-400" />
-                      {hw.subject} • Class {cls?.name} {cls?.section}
-                    </div>
-                    <div className={`flex items-center text-sm ${isOverdue ? 'text-red-600 font-medium' : 'text-gray-600'}`}>
-                      <Calendar className="h-4 w-4 mr-2" />
-                      Due: {new Date(hw.dueDate).toLocaleDateString()}
-                    </div>
-                    <div className="flex justify-between items-center text-sm text-gray-600 pt-2 border-t border-gray-50 mt-4 dark:text-slate-300">
-                      <span className="flex items-center">
-                        <Users className="h-4 w-4 mr-1 text-gray-400" /> Submissions
-                      </span>
-                      <span className="font-semibold text-gray-900 dark:text-white">{hwSubs.length} / {totalStudents}</span>
-                    </div>
-                    <div className="w-full bg-gray-100 rounded-full h-1.5 mt-2">
-                       <div 
-                         className="bg-blue-600 h-1.5 rounded-full" 
-                         style={{ width: `${totalStudents === 0 ? 0 : Math.min(100, Math.round((hwSubs.length / totalStudents) * 100))}%` }}
-                       ></div>
-                    </div>
+
+                  <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
+                      Review Submissions <ArrowRight className="h-3 w-3" />
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono">Max: {hw.totalMarks || 10} Marks</span>
                   </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
+      )}
+
+      {/* Table View */}
+      {viewMode === 'table' && (
+        <DataTable
+          data={tableData}
+          columns={columns}
+          searchPlaceholder="Search homework by title, subject, or description..."
+          searchKeys={['title', 'subject', 'description', 'className']}
+          exportFilename="teacher_homework_roster"
+          pageSize={10}
+          filters={[
+            {
+              key: 'classId',
+              label: 'Class Filter',
+              options: classOptions,
+            },
+          ]}
+        />
       )}
     </div>
   );

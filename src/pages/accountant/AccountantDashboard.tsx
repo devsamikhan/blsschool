@@ -1,33 +1,79 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
-import { FeeRecord, Expense } from '../../types';
-import { getAllFeeRecords, getAllExpenses, getRevenueLeakage, getOverdueRecords } from '../../lib/api';
-import { IndianRupee, TrendingUp, TrendingDown, AlertCircle, ArrowRight, ShieldCheck, Verified } from 'lucide-react';
+import { DailyClosing, FeeRecord, Expense } from '../../types';
+import {
+  getAllFeeRecords,
+  getAllExpenses,
+  getOverdueRecords,
+  getAllDailyClosings,
+  saveDailyClosing,
+  reopenDailyClosing,
+  recordContraTransfer,
+  recordActivityLog,
+} from '../../lib/api';
+import {
+  computeDualWalletStats,
+  calculateDailyClosingState,
+} from '../../lib/financeEngine';
+import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
+import { EVENTS, useEventListener } from '../../lib/events';
+import {
+  TrendingDown,
+  AlertCircle,
+  ArrowRight,
+  ShieldCheck,
+  CheckCircle2,
+  CreditCard,
+  Receipt,
+  FileText,
+  Landmark,
+  Wallet,
+  ArrowLeftRight,
+  Lock,
+  Unlock,
+  Bot,
+  Download,
+} from 'lucide-react';
 import { Button } from '../../components/ui/button';
-import { Card } from '../../components/ui/card';
 import { Link } from 'react-router-dom';
 import { cn } from '../../lib/utils';
 import { FinancialPulse } from '../../components/dashboard/FinancialPulse';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { AppModal } from '../../components/common/AppModal';
+import { toast } from 'sonner';
 
 export function AccountantDashboard() {
   const { user } = useAuth();
-  const { t } = useLanguage();
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [closings, setClosings] = useState<DailyClosing[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  // Contra Transfer Modal State
+  const [isContraOpen, setIsContraOpen] = useState(false);
+  const [contraDirection, setContraDirection] = useState<'cash_to_bank' | 'bank_to_cash'>('cash_to_bank');
+  const [contraAmount, setContraAmount] = useState('');
+  const [contraRemarks, setContraRemarks] = useState('');
+  const [isSavingContra, setIsSavingContra] = useState(false);
+
+  // AI Pre-Closing Audit Output
+  const [auditReport, setAuditReport] = useState<string | null>(null);
+
+  const todayStr = new Date().toLocaleDateString('en-CA');
 
   const fetchData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [f, e] = await Promise.all([
+      const [f, e, c] = await Promise.all([
         getAllFeeRecords(),
-        getAllExpenses()
+        getAllExpenses(),
+        getAllDailyClosings(),
       ]);
       setFees(f);
       setExpenses(e);
-    } catch (error) {
-      console.error('Failed to fetch data', error);
+      setClosings(c);
+    } catch {
+      toast.error('Failed to sync financial ledger.');
     } finally {
       setIsLoading(false);
     }
@@ -37,184 +83,582 @@ export function AccountantDashboard() {
     fetchData();
   }, [fetchData]);
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center py-24">
-      <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-    </div>
+  useEventListener(EVENTS.FEE_CHANGE, fetchData);
+  useEventListener(EVENTS.EXPENSE_CHANGE, fetchData);
+  useEventListener(EVENTS.DAILY_CLOSING_CHANGE, fetchData);
+
+  const wallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
+  const totalPending = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.balance) || 0), 0), [fees]);
+  const overdueAlerts = useMemo(() => getOverdueRecords(fees), [fees]);
+
+  const existingTodayClosing = useMemo(
+    () => closings.find((c) => c.dateString === todayStr) || null,
+    [closings, todayStr]
   );
 
-  const totalRevenue = fees.reduce((sum, f) => sum + f.paid, 0);
-  const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-  const totalPending = fees.reduce((sum, f) => sum + f.balance, 0);
-  const netIncome = totalRevenue - totalExpenses;
-  const leakage = getRevenueLeakage(fees);
-  const overdueAlerts = getOverdueRecords(fees);
+  const dailyClosing = useMemo(
+    () => calculateDailyClosingState(todayStr, fees, expenses, existingTodayClosing),
+    [todayStr, fees, expenses, existingTodayClosing]
+  );
 
-  const recentPayments = fees
-    .filter(f => f.status === 'paid' || f.status === 'partial')
-    .flatMap(f => f.payments.map(p => ({ ...p, studentName: f.studentName, feeType: f.feeType, className: f.className })))
-    .sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, 5);
+  const recentPayments = useMemo(() => {
+    return fees
+      .filter((f) => f.status === 'paid' || f.status === 'partial')
+      .flatMap((f) =>
+        (f.payments || []).map((p) => ({
+          ...p,
+          studentName: f.studentName,
+          feeType: f.feeType,
+          className: f.className,
+        }))
+      )
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 5);
+  }, [fees]);
+
+  const handleContraSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(contraAmount);
+    if (!amt || amt <= 0) {
+      toast.error('Enter a valid positive transfer amount.');
+      return;
+    }
+    if (contraDirection === 'cash_to_bank' && amt > wallet.cashBalance) {
+      toast.error(`Insufficient Cash Box balance (Available: Rs. ${wallet.cashBalance.toLocaleString()}).`);
+      return;
+    }
+    if (contraDirection === 'bank_to_cash' && amt > wallet.bankBalance) {
+      toast.error(`Insufficient Bank balance (Available: Rs. ${wallet.bankBalance.toLocaleString()}).`);
+      return;
+    }
+    try {
+      setIsSavingContra(true);
+      await recordContraTransfer({
+        direction: contraDirection,
+        amount: amt,
+        remarks: contraRemarks.trim(),
+        recordedBy: user?.name || 'Accountant',
+      });
+      await recordActivityLog({
+        action: `Recorded Contra Transfer (${contraDirection === 'cash_to_bank' ? 'Cash -> Bank' : 'Bank -> Cash'}): Rs. ${amt.toLocaleString()}`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
+      });
+      toast.success('Contra wallet transfer recorded & synced across LAN.');
+      setContraAmount('');
+      setContraRemarks('');
+      setIsContraOpen(false);
+    } catch {
+      toast.error('Failed to record contra transfer.');
+    } finally {
+      setIsSavingContra(false);
+    }
+  };
+
+  const handleCloseDay = async () => {
+    if (!user) return;
+    if (!window.confirm(`Sign & close daily cash/bank balance for ${todayStr}?`)) return;
+    try {
+      const closedRecord: DailyClosing = {
+        ...dailyClosing,
+        isClosed: true,
+        closedBy: user.name,
+        closedAt: new Date().toISOString(),
+      };
+      await saveDailyClosing(closedRecord);
+      await recordActivityLog({
+        action: `Closed Daily Business Ledger for ${todayStr} (Cash: Rs. ${closedRecord.closingCash}, Bank: Rs. ${closedRecord.closingBank})`,
+        user: user.name,
+        role: user.role,
+        type: 'finance',
+      });
+
+      // Auto-download JSON backup snapshot (NET-05 pattern)
+      const snapshot = {
+        exportedAt: new Date().toISOString(),
+        closing: closedRecord,
+        feesCount: fees.length,
+        expensesCount: expenses.length,
+      };
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BLS_Closing_Backup_${todayStr}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      toast.success('Daily business closed & backup snapshot saved!');
+    } catch {
+      toast.error('Failed to close daily ledger.');
+    }
+  };
+
+  const handleReopenDay = async () => {
+    if (!user || user.role !== 'admin') {
+      toast.error('Only Root Admin / Admin can reopen a closed day.');
+      return;
+    }
+    try {
+      await reopenDailyClosing(dailyClosing.id);
+      await recordActivityLog({
+        action: `Admin reopened Daily Closing for ${todayStr}`,
+        user: user.name,
+        role: user.role,
+        type: 'security',
+      });
+      toast.success('Daily closing unlocked by Admin.');
+    } catch {
+      toast.error('Failed to reopen day.');
+    }
+  };
+
+  const handleRunPreClosingAudit = () => {
+    if (!user) return;
+    const res = agentPolicyEngine.execute({
+      agentId: 'FIN-04',
+      action: 'pre_closing_audit',
+      caller: user,
+      params: { dateString: todayStr },
+    });
+    const resWallet = agentPolicyEngine.execute({
+      agentId: 'FIN-03',
+      action: 'verify_dual_wallet_invariants',
+      caller: user,
+    });
+    if (res.ok && resWallet.ok) {
+      setAuditReport(`${res.summary} • ${resWallet.summary}`);
+      toast.success('FIN-03 & FIN-04 Audit Complete');
+    } else {
+      toast.error(res.summary || resWallet.summary);
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
-      {/* Smart Welcome Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-6 md:p-8 shadow-sm">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-          <div>
-            <div className="flex items-center gap-3 mb-2">
-              <span className="px-3 py-1 bg-emerald-100 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-widest rounded-full border border-emerald-500/20">
-                Finance Dashboard
+    <div className="space-y-6 pb-16">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+                Dual-Wallet Finance &amp; Accounts
+              </span>
+              <span
+                className={cn(
+                  'px-2.5 py-0.5 text-xs font-semibold rounded-md border',
+                  wallet.netBalance >= 0
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-800'
+                    : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-800'
+                )}
+              >
+                {wallet.netBalance >= 0 ? 'Ledger Balanced' : 'Deficit Alert'}
               </span>
             </div>
-            <h1 className="lms-page-title text-xl md:text-3xl">
-              Welcome back, {user?.name?.split(' ')[0] || 'Accountant'}
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Finance &amp; Accounts Executive Center
             </h1>
-            <p className="lms-body mt-1">
-              Financial Status: <span className={cn("font-semibold text-sm md:text-base", netIncome >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400")}>
-                {netIncome >= 0 ? 'Account Balanced' : 'Action Required'}
-              </span>
+            <p className="text-slate-500 font-medium text-xs sm:text-sm">
+              Welcome, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Dual Cash/Bank ledger, daily closing, and fee recovery.
             </p>
           </div>
-          <div className="flex flex-wrap gap-3">
-            <Button asChild className="h-10 md:h-11 px-4 md:px-6 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold transition-all group text-sm">
-              <Link to="/accountant/fees" className="flex items-center">
-                {t('collect_fees')}
-                <ArrowRight className="ml-2 h-4 w-4 group-hover:translate-x-1 transition-transform" />
+
+          <div className="flex flex-wrap gap-2 w-full md:w-auto">
+            <Button
+              asChild
+              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center gap-1.5"
+            >
+              <Link to="/accountant/fees">
+                <CreditCard className="h-4 w-4" /> Collect Fee
               </Link>
             </Button>
-            <Button variant="outline" asChild className="h-10 md:h-11 px-4 md:px-6 rounded-xl font-semibold border-slate-200 dark:border-slate-800 text-sm">
-              <Link to="/accountant/expenses">{t('record_expense')}</Link>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsContraOpen(true)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5"
+            >
+              <ArrowLeftRight className="h-4 w-4" /> Cash &harr; Bank
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex items-center gap-1.5"
+            >
+              <Link to="/accountant/expenses">
+                <Receipt className="h-4 w-4 text-slate-500" /> Expenses &amp; Payroll
+              </Link>
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex items-center gap-1.5"
+            >
+              <Link to="/accountant/reports">
+                <FileText className="h-4 w-4 text-slate-500" /> Fiscal Reports
+              </Link>
             </Button>
           </div>
         </div>
       </div>
 
-      <FinancialPulse />
+      {/* Dual-Wallet & Net Balance Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Cash Box Balance</p>
+            <h3 className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+              Rs {wallet.cashBalance.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Physical cash-in-hand</p>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 flex items-center justify-center">
+            <Wallet className="h-5 w-5" />
+          </div>
+        </div>
 
-      {/* Main Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <Card className="p-6 md:p-8 hover:shadow-md transition-all cursor-default border-slate-100 dark:border-slate-800">
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-emerald-50 dark:bg-emerald-500/10 rounded-2xl text-emerald-600 dark:text-emerald-400">
-                <IndianRupee className="h-6 w-6" />
-              </div>
-              <span className="lms-badge bg-emerald-50 text-emerald-700 border-emerald-100">Collected</span>
-           </div>
-           <p className="lms-stat-label mb-1">Total Revenue</p>
-           <p className="text-xl md:text-3xl font-bold text-slate-900 dark:text-white">Rs {totalRevenue.toLocaleString()}</p>
-           <div className="mt-4 flex items-center gap-2 lms-meta">
-              <Verified className="h-3 w-3 text-emerald-500" /> Verified Record
-           </div>
-        </Card>
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Bank Account Balance</p>
+            <h3 className="text-xl font-bold text-blue-600 dark:text-blue-400 mt-1">
+              Rs {wallet.bankBalance.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Bank / online deposits</p>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 flex items-center justify-center">
+            <Landmark className="h-5 w-5" />
+          </div>
+        </div>
 
-        <Card className="p-6 md:p-8 hover:shadow-md transition-all cursor-default relative overflow-hidden border-slate-100 dark:border-slate-800">
-           {leakage > 0 && <div className="absolute top-0 right-0 p-2"><div className="w-2 h-2 bg-red-500 rounded-full animate-ping" /></div>}
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-red-50 dark:bg-red-500/10 rounded-2xl text-red-600 dark:text-red-400">
-                <TrendingDown className="h-6 w-6" />
-              </div>
-              <span className="lms-badge bg-red-50 text-red-700 border-red-100">Expenses</span>
-           </div>
-           <p className="lms-stat-label mb-1">Gross Expenditures</p>
-           <p className="text-xl md:text-3xl font-bold text-slate-900 dark:text-white">Rs {totalExpenses.toLocaleString()}</p>
-           <p className="lms-meta mt-2">Institutional Spending</p>
-        </Card>
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Total Collected</p>
+            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+              Rs {wallet.totalIncome.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Gross fee receipts</p>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
+            <CreditCard className="h-5 w-5" />
+          </div>
+        </div>
 
-        <Card className="p-6 md:p-8 hover:shadow-md transition-all cursor-default relative border-dashed border-2 border-slate-200 dark:border-slate-800">
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-amber-50 dark:bg-amber-500/10 rounded-2xl text-amber-600 dark:text-amber-400">
-                <AlertCircle className="h-6 w-6" />
-              </div>
-            <span className="lms-badge bg-amber-50 text-amber-700 border-amber-100">Dues</span>
-           </div>
-           <p className="lms-stat-label mb-1">Pending Collections</p>
-           <p className="text-xl md:text-3xl font-bold text-slate-900 dark:text-white">Rs {totalPending.toLocaleString()}</p>
-           <p className="lms-meta mt-2">{overdueAlerts.length} Overdue Records</p>
-        </Card>
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Gross Expenses</p>
+            <h3 className="text-xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+              Rs {wallet.totalExpense.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">Payroll &amp; bills</p>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 flex items-center justify-center">
+            <TrendingDown className="h-5 w-5" />
+          </div>
+        </div>
 
-        <Card className="p-6 md:p-8 hover:shadow-md transition-all cursor-default bg-slate-950 text-white border-none shadow-xl shadow-slate-900/40">
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-white/10 rounded-2xl text-white">
-                <ShieldCheck className="h-6 w-6" />
-              </div>
-              <span className="lms-badge bg-white/10 text-white border-white/20">{t('net_income')}</span>
-           </div>
-           <p className="text-slate-400 text-sm font-bold uppercase tracking-widest mb-1">Institutional Balance</p>
-           <h4 className="text-xl md:text-3xl font-bold mt-1">
-             {netIncome >= 0 ? '+' : ''}Rs {Math.abs(netIncome).toLocaleString()}
-           </h4>
-           {leakage > 0 && (
-             <div className="mt-4 bg-red-500/20 p-2 rounded-xl border border-red-500/30">
-                <p className="text-[9px] font-bold text-red-400 uppercase tracking-widest">Leakage Warning: Rs {leakage.toLocaleString()}</p>
-             </div>
-           )}
-        </Card>
+        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Pending Arrears</p>
+            <h3 className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+              Rs {totalPending.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">{overdueAlerts.length} unpaid alerts</p>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 flex items-center justify-center">
+            <AlertCircle className="h-5 w-5" />
+          </div>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Recent Ledger Section */}
-        <div className="lg:col-span-2 space-y-6">
-          <div className="flex items-center justify-between px-2">
-            <h2 className="lms-section-title">Recent Transactions</h2>
-            <Button variant="ghost" className="lms-meta uppercase tracking-widest font-bold">Export PDF</Button>
+      {/* Daily Business Closing Card (Ported from BLS Cash Record) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Daily Business Closing ({todayStr})
+              </h2>
+              <span
+                className={cn(
+                  'px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border',
+                  dailyClosing.isClosed
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                    : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                )}
+              >
+                {dailyClosing.isClosed ? `Closed by ${dailyClosing.closedBy}` : 'Active Business Hours'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Opening + Day Inflows &minus; Day Outflows = Verified Closing Balance
+            </p>
           </div>
-          <div className="space-y-4">
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleRunPreClosingAudit}
+              className="rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Bot className="h-3.5 w-3.5 text-indigo-500" /> FIN-04 Audit Check
+            </Button>
+            {!dailyClosing.isClosed ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleCloseDay}
+                className="rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Lock className="h-3.5 w-3.5" /> Sign &amp; Close Day + Backup
+              </Button>
+            ) : user?.role === 'admin' ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleReopenDay}
+                className="rounded-xl border-rose-200 text-rose-600 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Unlock className="h-3.5 w-3.5" /> Admin Reopen Day
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {auditReport && (
+          <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-800 dark:text-indigo-200 font-medium">
+            {auditReport}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
+            <span className="text-slate-400 font-semibold block">Opening Cash / Bank</span>
+            <span className="font-bold text-slate-900 dark:text-white mt-1 block">
+              Rs {dailyClosing.openingCash.toLocaleString()} / Rs {dailyClosing.openingBank.toLocaleString()}
+            </span>
+          </div>
+          <div className="p-3.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40">
+            <span className="text-emerald-700 dark:text-emerald-400 font-semibold block">Today Inflow (Cash / Bank)</span>
+            <span className="font-bold text-emerald-700 dark:text-emerald-300 mt-1 block">
+              +Rs {dailyClosing.totalIncomeCash.toLocaleString()} / +Rs {dailyClosing.totalIncomeBank.toLocaleString()}
+            </span>
+          </div>
+          <div className="p-3.5 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/40">
+            <span className="text-rose-700 dark:text-rose-400 font-semibold block">Today Outflow (Cash / Bank)</span>
+            <span className="font-bold text-rose-700 dark:text-rose-300 mt-1 block">
+              -Rs {dailyClosing.totalExpenseCash.toLocaleString()} / -Rs {dailyClosing.totalExpenseBank.toLocaleString()}
+            </span>
+          </div>
+          <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800">
+            <span className="text-indigo-700 dark:text-indigo-300 font-semibold block">Closing Cash / Bank</span>
+            <span className="font-extrabold text-indigo-900 dark:text-white mt-1 block">
+              Rs {dailyClosing.closingCash.toLocaleString()} / Rs {dailyClosing.closingBank.toLocaleString()}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Live Financial Pulse Overview */}
+      <FinancialPulse />
+
+      {/* Transactions Feed & Overdue Arrears Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Payment Receipts</h2>
+              <p className="text-xs text-slate-400 mt-0.5">Real-time student fee collection vouchers</p>
+            </div>
+            <Button asChild variant="ghost" size="sm" className="text-xs text-emerald-600 dark:text-emerald-400">
+              <Link to="/accountant/fees">View All Fees</Link>
+            </Button>
+          </div>
+
+          <div className="space-y-2.5">
             {recentPayments.length === 0 ? (
-              <Card className="p-12 text-center text-slate-400 italic font-medium">No recent payments logged.</Card>
+              <div className="py-12 text-center text-xs text-slate-400">
+                No recent transactions recorded in this session.
+              </div>
             ) : (
               recentPayments.map((p, idx) => (
-                <Card key={idx} className="p-6 transition-all border-slate-50 dark:border-slate-800">
-                  <div className="flex items-start gap-5">
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
-                       <IndianRupee className="h-6 w-6" />
+                <div
+                  key={idx}
+                  className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 hover:border-emerald-200 dark:hover:border-emerald-900/40 transition-all"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
+                      Rs
                     </div>
-                    <div className="flex-1 min-w-0">
-                       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                          <h3 className="font-bold text-slate-900 dark:text-white truncate">{p.studentName}</h3>
-                          <span className="text-lg font-bold text-emerald-600">+Rs {p.amount.toLocaleString()}</span>
-                       </div>
-                       <p className="lms-meta">{p.feeType} Fee • {p.className}</p>
-                       <div className="mt-4 flex items-center justify-between lms-meta uppercase">
-                          <span>Via {p.method}</span>
-                          <span>{new Date(p.date).toLocaleDateString()}</span>
-                       </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">{p.studentName}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {p.feeType || 'Tuition'} Fee &bull; {p.className}
+                      </div>
                     </div>
                   </div>
-                </Card>
+
+                  <div className="text-right">
+                    <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                      +Rs {Number(p.amount || 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-400 uppercase font-mono mt-0.5">
+                      {p.method || 'Cash'} &bull; {new Date(p.date).toLocaleDateString()}
+                    </div>
+                  </div>
+                </div>
               ))
             )}
           </div>
         </div>
 
-        {/* Intelligence Sidear */}
-        <div className="space-y-6">
-          <h2 className="lms-section-title px-2">Payment Alerts</h2>
-          <Card className="p-8 border-dashed border-2 bg-slate-50/50 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800">
-             <div className="space-y-4 overflow-y-auto max-h-[400px]">
-               {overdueAlerts.length === 0 ? (
-                 <p className="text-center text-slate-400 italic py-8">Zero overdue records!</p>
-               ) : (
-                 overdueAlerts.slice(0, 8).map(record => (
-                    <div key={record.id} className="p-4 bg-white/70 dark:bg-slate-900/70 rounded-2xl border border-slate-200 dark:border-slate-800 flex justify-between items-center group">
-                       <div>
-                         <p className="text-sm font-bold text-slate-800 dark:text-slate-200">{record.studentName}</p>
-                         <p className="text-[10px] text-red-600 font-bold uppercase tracking-widest">Balance: Rs {record.balance.toLocaleString()}</p>
-                       </div>
-                      <Button size="icon" variant="ghost" className="rounded-full hover:bg-red-500 hover:text-white">
-                         <AlertCircle className="h-4 w-4" />
-                      </Button>
-                   </div>
-                 ))
-               )}
-             </div>
-             <div className="mt-8 pt-8 border-t border-slate-200 dark:border-slate-800 text-center">
-               <p className="lms-meta uppercase tracking-widest mb-2">Total Outstanding</p>
-               <p className="text-xl font-bold text-red-600">Rs {totalPending.toLocaleString()}</p>
-             </div>
-          </Card>
+        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Overdue Arrears</h2>
+                <p className="text-xs text-slate-400 mt-0.5">Pending fee balance collection notices</p>
+              </div>
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                {overdueAlerts.length} Alerts
+              </span>
+            </div>
+
+            <div className="space-y-2 max-h-80 overflow-y-auto custom-scrollbar pr-1 mt-4">
+              {overdueAlerts.length === 0 ? (
+                <div className="py-12 text-center text-xs text-emerald-600 font-semibold flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4" /> All fee accounts fully settled!
+                </div>
+              ) : (
+                overdueAlerts.slice(0, 6).map((record) => (
+                  <div
+                    key={record.id}
+                    className="p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex items-center justify-between"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">{record.studentName}</p>
+                      <p className="text-[10px] text-slate-400">{record.className}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                        Rs {record.balance.toLocaleString()}
+                      </p>
+                      <span className="text-[9px] font-semibold uppercase text-slate-400">Due</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              asChild
+              className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5"
+            >
+              <Link to="/accountant/fees">
+                Manage Fee Ledger <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          </div>
         </div>
       </div>
+
+      {/* Contra Transfer Modal (Cash <-> Bank) */}
+      <AppModal
+        isOpen={isContraOpen}
+        onClose={() => setIsContraOpen(false)}
+        title="Dual-Wallet Contra Transfer"
+        subtitle="Move funds between Physical Cash Box and Bank Account"
+        maxWidth="sm"
+      >
+        <form onSubmit={handleContraSubmit} className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1.5">
+              Transfer Direction
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setContraDirection('cash_to_bank')}
+                className={cn(
+                  'p-3 rounded-xl border text-xs font-semibold transition-all',
+                  contraDirection === 'cash_to_bank'
+                    ? 'bg-blue-50 border-blue-400 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600'
+                )}
+              >
+                Cash Box &rarr; Bank
+              </button>
+              <button
+                type="button"
+                onClick={() => setContraDirection('bank_to_cash')}
+                className={cn(
+                  'p-3 rounded-xl border text-xs font-semibold transition-all',
+                  contraDirection === 'bank_to_cash'
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600'
+                )}
+              >
+                Bank &rarr; Cash Box
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1.5">
+              Amount (PKR)
+            </label>
+            <input
+              type="number"
+              required
+              min={1}
+              value={contraAmount}
+              onChange={(e) => setContraAmount(e.target.value)}
+              placeholder="e.g. 25000"
+              className="form-input w-full h-11 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1.5">
+              Deposit Slip / Cheque Reference
+            </label>
+            <input
+              type="text"
+              value={contraRemarks}
+              onChange={(e) => setContraRemarks(e.target.value)}
+              placeholder="e.g. HBL Deposit Slip #4421"
+              className="form-input w-full h-11 rounded-xl"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setIsContraOpen(false)} className="rounded-xl">
+              Cancel
+            </Button>
+            <Button type="submit" disabled={isSavingContra} className="rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white">
+              {isSavingContra ? 'Recording...' : 'Confirm Transfer'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
     </div>
   );
 }

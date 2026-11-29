@@ -1,313 +1,410 @@
-import { useEffect, useState } from 'react';
-import { FeeRecord, Expense } from '../../types';
-import { getAllFeeRecords, getAllExpenses } from '../../lib/api';
-import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer } from 'recharts';
-import { Button } from '../../components/ui/button';
-import { Download, IndianRupee, TrendingDown, FileText, Printer } from 'lucide-react';
-import { ReportTemplate } from '../../components/reports/ReportTemplate';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import {
+  fetchFinancialReportFromRust,
+  FinancialAuditReport,
+  exportToCSV,
+} from '@/lib/rustReports';
+import { getAllClasses, getAllFeeRecords, getAllUsers, getAllExpenses } from '@/lib/api';
+import { computeDualWalletStats } from '@/lib/financeEngine';
+import { Class, Expense, FeeRecord, User } from '@/types';
+import { Button } from '@/components/ui/button';
+import {
+  Printer,
+  BarChart3,
+  TrendingUp,
+  TrendingDown,
+  DollarSign,
+  Download,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Receipt,
+  Users,
+  AlertTriangle,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { EVENTS, useEventListener } from '@/lib/events';
+import { toast } from 'sonner';
 
 export function AccountantReports() {
+  const [report, setReport] = useState<FinancialAuditReport | null>(null);
+  const [classes, setClasses] = useState<Class[]>([]);
   const [fees, setFees] = useState<FeeRecord[]>([]);
+  const [students, setStudents] = useState<User[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [reportType, setReportType] = useState<'overview' | 'monthly' | 'category'>('overview');
-  const [viewMode, setViewMode] = useState<'dashboard' | 'report'>('dashboard');
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [f, e] = await Promise.all([getAllFeeRecords(), getAllExpenses()]);
-        setFees(f);
-        setExpenses(e);
-      } catch (error) {
-        console.error(error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    fetchData();
+  const loadReport = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const [data, allCls, allFees, allUsers, allExp] = await Promise.all([
+        fetchFinancialReportFromRust(),
+        getAllClasses(),
+        getAllFeeRecords(),
+        getAllUsers(),
+        getAllExpenses(),
+      ]);
+      setReport(data);
+      setClasses(allCls);
+      setFees(allFees);
+      setStudents(allUsers.filter((u) => u.role === 'student'));
+      setExpenses(allExp);
+    } catch {
+      toast.error('Failed to compute financial audit report.');
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
   }, []);
 
-  if (isLoading) return <div className="text-center py-12 italic font-bold text-slate-400">Synchronizing Financial Ledger...</div>;
+  useEffect(() => {
+    loadReport();
+  }, [loadReport]);
 
-  // Data processing
-  const totalRevenue = fees.reduce((sum, f) => sum + f.paid, 0);
-  const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-  const netIncome = totalRevenue - totalExpenses;
+  useEventListener(EVENTS.FEE_CHANGE, loadReport);
+  useEventListener(EVENTS.EXPENSE_CHANGE, loadReport);
 
-  // Monthly Data
-  const monthlyDataMap: Record<string, { month: string; revenue: number; expense: number }> = {};
-  
-  fees.forEach(f => {
-    f.payments.forEach(p => {
-       const date = new Date(p.date);
-       const monthKey = `${date.toLocaleString('default', { month: 'short' })} ${date.getFullYear()}`;
-       if (!monthlyDataMap[monthKey]) monthlyDataMap[monthKey] = { month: monthKey, revenue: 0, expense: 0 };
-       monthlyDataMap[monthKey].revenue += p.amount;
+  const dualWallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
+
+  const classRecoveryRows = useMemo(() => {
+    return classes.map((cls) => {
+      const clsFees = fees.filter((f) => f.classId === cls.id);
+      const billed = clsFees.reduce((s, f) => s + (Number(f.totalFee) || 0), 0);
+      const collected = clsFees.reduce((s, f) => s + (Number(f.paid) || 0), 0);
+      const pending = clsFees.reduce((s, f) => s + (Number(f.balance) || 0), 0);
+      const rate = billed > 0 ? Math.round((collected / billed) * 100) : 0;
+      return {
+        classId: cls.id,
+        className: `${cls.name}${cls.section ? ` (${cls.section})` : ''}`,
+        invoicesCount: clsFees.length,
+        billed,
+        collected,
+        pending,
+        rate,
+      };
     });
-  });
+  }, [classes, fees]);
 
-  expenses.forEach(e => {
-    const date = new Date(e.date);
-    const monthKey = `${date.toLocaleString('default', { month: 'short' })} ${date.getFullYear()}`;
-    if (!monthlyDataMap[monthKey]) monthlyDataMap[monthKey] = { month: monthKey, revenue: 0, expense: 0 };
-    monthlyDataMap[monthKey].expense += e.amount;
-  });
+  const defaultersList = useMemo(() => {
+    const byStudent = new Map<string, { studentName: string; regNo: string; className: string; phone: string; dueAmount: number; unpaidCount: number }>();
+    for (const f of fees) {
+      if ((Number(f.balance) || 0) <= 0) continue;
+      const stu = students.find((s) => s.id === f.studentId);
+      const current = byStudent.get(f.studentId) || {
+        studentName: f.studentName,
+        regNo: stu?.regNo || stu?.schoolId || 'N/A',
+        className: f.className,
+        phone: stu?.whatsappPhone || stu?.phone || 'N/A',
+        dueAmount: 0,
+        unpaidCount: 0,
+      };
+      current.dueAmount += Number(f.balance) || 0;
+      current.unpaidCount += 1;
+      byStudent.set(f.studentId, current);
+    }
+    return Array.from(byStudent.values()).sort((a, b) => b.dueAmount - a.dueAmount);
+  }, [fees, students]);
 
-  const monthlyChartData = Object.values(monthlyDataMap);
+  const handleExportCSV = () => {
+    if (!report) return;
+    const headers = ['Financial Metric', 'Value'];
+    const rows = [
+      ['Total Invoiced Revenue', `Rs. ${report.total_invoiced.toLocaleString()}`],
+      ['Total Collected Amount', `Rs. ${report.total_collected.toLocaleString()}`],
+      ['Total Outstanding Dues', `Rs. ${report.total_pending.toLocaleString()}`],
+      ['Fee Recovery Rate', `${report.collection_rate_pct}%`],
+      ['Cash Box Balance (Net)', `Rs. ${dualWallet.cashBalance.toLocaleString()}`],
+      ['Bank Balance (Net)', `Rs. ${dualWallet.bankBalance.toLocaleString()}`],
+      ['Pure Expenses (Excl. Contra)', `Rs. ${dualWallet.totalExpense.toLocaleString()}`],
+    ];
+    exportToCSV(`financial_audit_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    toast.success('Financial Audit CSV Exported');
+  };
 
-  // Expense by Category
-  const expenseCategoryMap: Record<string, number> = {};
-  expenses.forEach(e => {
-    expenseCategoryMap[e.category] = (expenseCategoryMap[e.category] || 0) + e.amount;
-  });
-  const expensePieData = Object.entries(expenseCategoryMap).map(([name, value]) => ({ name, value })).sort((a,b) => b.value - a.value);
-  const PIE_COLORS = ['#EF4444', '#F97316', '#F59E0B', '#84CC16', '#10B981', '#3B82F6', '#6366F1', '#8B5CF6', '#EC4899'];
+  const handleExportDefaultersCSV = () => {
+    const headers = ['RegNo', 'Student Name', 'Class', 'Contact', 'Unpaid Challans', 'Total Due (Rs)'];
+    const rows = defaultersList.map((d) => [
+      d.regNo,
+      d.studentName,
+      d.className,
+      d.phone,
+      String(d.unpaidCount),
+      String(d.dueAmount),
+    ]);
+    exportToCSV(`defaulters_master_list_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    toast.success('Defaulters Master List CSV Exported');
+  };
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <div className="space-y-6 pb-16">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
         <div>
-          <h1 className="text-2xl font-black text-gray-900 dark:text-white">Financial Reports</h1>
-          <p className="text-gray-500 italic dark:text-slate-400">Institutional fiscal audit and cash-flow analytics.</p>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Institutional Financial Audit &amp; Recovery Report
+            </h1>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
+              <Sparkles className="h-3 w-3" /> Live Reconciled
+            </span>
+          </div>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+            Class-wise fee recovery %, defaulters master list, dual-wallet balances, and audit breakdown.
+          </p>
         </div>
-        <div className="flex gap-3">
-           <Button 
-            variant={viewMode === 'dashboard' ? 'default' : 'outline'} 
-            onClick={() => setViewMode('dashboard')}
-            className="uppercase tracking-widest text-[10px] font-black"
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setIsRefreshing(true);
+              loadReport();
+            }}
+            disabled={isRefreshing}
+            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
           >
-            Insights & Analytics
+            <RefreshCw className={cn('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
+            Refresh
           </Button>
-          <Button 
-            variant={viewMode === 'report' ? 'default' : 'outline'} 
-            onClick={() => setViewMode('report')}
-            className="uppercase tracking-widest text-[10px] font-black flex items-center gap-2"
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleExportCSV}
+            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
           >
-            <Printer className="h-4 w-4" />
-            Official Print
+            <Download className="h-3.5 w-3.5" /> Audit CSV
+          </Button>
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleExportDefaultersCSV}
+            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Download className="h-3.5 w-3.5" /> Defaulters CSV
+          </Button>
+
+          <Button
+            size="sm"
+            onClick={() => window.print()}
+            className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5"
+          >
+            <Printer className="h-3.5 w-3.5" /> Print Report
           </Button>
         </div>
       </div>
 
-      {viewMode === 'dashboard' ? (
-        <div className="space-y-6">
-          {/* Dashboard Metrics */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="bg-white p-6 rounded-2xl border-2 border-emerald-50 shadow-sm transition-all hover:scale-[1.02] dark:bg-slate-900">
-              <div className="flex justify-between items-center mb-4">
-                <div className="p-3 bg-emerald-100/50 rounded-xl text-emerald-600">
-                  <IndianRupee className="h-6 w-6" />
-                </div>
-                <span className="text-[10px] font-black text-emerald-600 bg-emerald-50 px-2 py-1 rounded-full uppercase">Collected</span>
-              </div>
-              <p className="text-gray-500 text-xs font-bold uppercase tracking-widest mb-1 dark:text-slate-400">Total Revenue</p>
-              <h3 className="text-2xl font-black text-gray-900 dark:text-white">Rs. {totalRevenue.toLocaleString()}</h3>
-            </div>
-            <div className="bg-white p-6 rounded-2xl border-2 border-rose-50 shadow-sm transition-all hover:scale-[1.02] dark:bg-slate-900">
-              <div className="flex justify-between items-center mb-4">
-                <div className="p-3 bg-rose-100/50 rounded-xl text-rose-600">
-                  <TrendingDown className="h-6 w-6" />
-                </div>
-                <span className="text-[10px] font-black text-rose-600 bg-rose-50 px-2 py-1 rounded-full uppercase">Outflow</span>
-              </div>
-              <p className="text-gray-500 text-xs font-bold uppercase tracking-widest mb-1 dark:text-slate-400">Total Expenses</p>
-              <h3 className="text-2xl font-black text-gray-900 dark:text-white">Rs. {totalExpenses.toLocaleString()}</h3>
-            </div>
-            <div className={`bg-white p-6 rounded-2xl border-2 shadow-sm transition-all hover:scale-[1.02] ${netIncome >= 0 ? 'border-blue-50' : 'border-amber-50'}`}>
-              <div className="flex justify-between items-center mb-4">
-                <div className={`p-3 rounded-xl ${netIncome >= 0 ? 'bg-blue-100/50 text-blue-600' : 'bg-amber-100/50 text-amber-600'}`}>
-                  <FileText className="h-6 w-6" />
-                </div>
-                <span className={`text-[10px] font-black px-2 py-1 rounded-full uppercase ${netIncome >= 0 ? 'bg-blue-50 text-blue-600' : 'bg-amber-50 text-amber-600'}`}>Net Position</span>
-              </div>
-              <p className="text-gray-500 text-xs font-bold uppercase tracking-widest mb-1 dark:text-slate-400">Current Balance</p>
-              <h3 className={`text-2xl font-black ${netIncome >= 0 ? 'text-gray-900' : 'text-amber-700'}`}>Rs. {netIncome.toLocaleString()}</h3>
-            </div>
+      {/* 4 Financial KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:grid-cols-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500">
+            <span className="text-xs font-bold uppercase tracking-wider">Total Invoiced</span>
+            <Receipt className="h-4 w-4 text-indigo-600" />
           </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white p-6 rounded-2xl border-2 border-slate-50 shadow-sm dark:bg-slate-900">
-              <h3 className="text-sm font-black text-gray-900 uppercase tracking-widest mb-6 border-l-4 border-primary pl-3 dark:text-white">Income vs Expenditure Flux</h3>
-              <div className="h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={monthlyChartData}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis dataKey="month" fontSize={10} fontWeight="bold" />
-                    <YAxis fontSize={10} fontWeight="bold" />
-                    <RechartsTooltip />
-                    <Bar dataKey="revenue" fill="#10B981" radius={[4, 4, 0, 0]} name="Collections" />
-                    <Bar dataKey="expense" fill="#EF4444" radius={[4, 4, 0, 0]} name="Expenditure" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-            <div className="bg-white p-6 rounded-2xl border-2 border-slate-50 shadow-sm dark:bg-slate-900">
-              <h3 className="text-sm font-black text-gray-900 uppercase tracking-widest mb-6 border-l-4 border-primary pl-3 dark:text-white">Budget Allocation Audit</h3>
-              <div className="h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={expensePieData}
-                      innerRadius={60}
-                      outerRadius={100}
-                      paddingAngle={5}
-                      dataKey="value"
-                    >
-                      {expensePieData.map((_, index) => (
-                        <Cell key={`cell-${index}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <RechartsTooltip />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
+          <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+            Rs. {(report?.total_invoiced || 0).toLocaleString()}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Total Billed Fees</p>
         </div>
-      ) : (
-        <div className="space-y-6">
-           <div className="flex flex-wrap gap-2 border-b border-gray-200 print:hidden dark:border-slate-800">
-            <button 
-              className={`px-4 py-2 text-sm font-black uppercase tracking-widest border-b-2 transition-colors ${reportType === 'overview' ? 'border-primary text-primary' : 'border-transparent text-gray-400 hover:text-gray-700'}`}
-              onClick={() => setReportType('overview')}
-            >Overview Summary</button>
-            <button 
-              className={`px-4 py-2 text-sm font-black uppercase tracking-widest border-b-2 transition-colors ${reportType === 'monthly' ? 'border-primary text-primary' : 'border-transparent text-gray-400 hover:text-gray-700'}`}
-              onClick={() => setReportType('monthly')}
-            >Income Matrix</button>
-            <button 
-              className={`px-4 py-2 text-sm font-black uppercase tracking-widest border-b-2 transition-colors ${reportType === 'category' ? 'border-primary text-primary' : 'border-transparent text-gray-400 hover:text-gray-700'}`}
-              onClick={() => setReportType('category')}
-            >Expense Audit</button>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500">
+            <span className="text-xs font-bold uppercase tracking-wider">Recovered Fees</span>
+            <TrendingUp className="h-4 w-4 text-emerald-600" />
           </div>
-
-          <ReportTemplate 
-            title={reportType === 'overview' ? 'Financial Summary' : reportType === 'monthly' ? 'Income Statement' : 'Expenditure Audit'}
-            subtitle={`Period Ending ${new Date().toLocaleDateString('default', { month: 'long', year: 'numeric' })}`}
-            docRef={`FIN-${reportType.substring(0,3).toUpperCase()}-${new Date().getTime().toString().slice(-6)}`}
-          >
-            <div className="space-y-8 py-2">
-              
-              {reportType === 'overview' && (
-                <div className="space-y-8">
-                  <div className="grid grid-cols-3 gap-[4mm]">
-                      <div className="p-[4mm] border-2 border-emerald-100 bg-emerald-50/20 rounded-sm">
-                        <p className="text-[8pt] font-black text-emerald-800 uppercase tracking-widest mb-1">Total Revenue</p>
-                        <p className="text-[18pt] font-black text-emerald-700 leading-none">Rs. {totalRevenue.toLocaleString()}</p>
-                      </div>
-                      <div className="p-[4mm] border-2 border-rose-100 bg-rose-50/20 rounded-sm">
-                        <p className="text-[8pt] font-black text-rose-800 uppercase tracking-widest mb-1">Total Expenses</p>
-                        <p className="text-[18pt] font-black text-rose-700 leading-none">Rs. {totalExpenses.toLocaleString()}</p>
-                      </div>
-                      <div className={`p-[4mm] border-2 rounded-sm ${netIncome >= 0 ? 'border-indigo-100 bg-indigo-50/20' : 'border-amber-100 bg-amber-50/20'}`}>
-                        <p className={`text-[8pt] font-black uppercase tracking-widest mb-1 ${netIncome >= 0 ? 'text-indigo-800' : 'text-amber-800'}`}>Net Balance</p>
-                        <p className={`text-[18pt] font-black leading-none ${netIncome >= 0 ? 'text-indigo-700' : 'text-amber-700'}`}>
-                          {netIncome < 0 && '-'}Rs. {Math.abs(netIncome).toLocaleString()}
-                        </p>
-                      </div>
-                  </div>
-
-                  <div className="break-inside-avoid">
-                      <h3 className="text-[11pt] font-black text-gray-900 uppercase tracking-widest border-l-4 border-primary pl-3 mb-4 dark:text-white">Verified Fiscal Ledger</h3>
-                      <div className="overflow-hidden border border-gray-200 rounded-sm dark:border-slate-800">
-                        <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-800">
-                          <thead className="bg-gray-50 uppercase text-[8pt] font-black tracking-widest text-gray-500 dark:bg-slate-800/50 dark:text-slate-400">
-                            <tr>
-                              <th className="px-5 py-3 text-left">Academic & Operational Item</th>
-                              <th className="px-5 py-3 text-right">Credit (PKR)</th>
-                              <th className="px-5 py-3 text-right">Debit (PKR)</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-gray-100 text-[10pt] font-bold dark:divide-slate-800">
-                            <tr>
-                              <td className="px-5 py-3 text-gray-700 dark:text-slate-200">Total Student Tuition Fees Collected</td>
-                              <td className="px-5 py-3 text-right text-emerald-700">Rs. {totalRevenue.toLocaleString()}</td>
-                              <td className="px-5 py-3 text-right text-gray-300">—</td>
-                            </tr>
-                            <tr>
-                              <td className="px-5 py-3 text-gray-700 dark:text-slate-200">Total Instructional & Utility Expenses</td>
-                              <td className="px-5 py-3 text-right text-gray-300">—</td>
-                              <td className="px-5 py-3 text-right text-rose-700">Rs. {totalExpenses.toLocaleString()}</td>
-                            </tr>
-                            <tr className="bg-gray-50 font-black dark:bg-slate-800/50">
-                              <td className="px-5 py-4 text-gray-900 uppercase tracking-tight dark:text-white">Closing Institutional Position</td>
-                              <td colSpan={2} className={`px-5 py-4 text-right ${netIncome >= 0 ? 'text-indigo-700' : 'text-rose-700'}`}>
-                                {netIncome < 0 && 'DEFICIT '}Rs. {Math.abs(netIncome).toLocaleString()}
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
-                  </div>
-                </div>
-              )}
-
-              {reportType === 'monthly' && (
-                <div className="space-y-6">
-                  <h3 className="text-[11pt] font-black text-gray-900 uppercase tracking-widest border-l-4 border-primary pl-3 mb-4 dark:text-white">Historical Performance Matrix</h3>
-                  <div className="overflow-hidden border border-gray-200 rounded-sm dark:border-slate-800">
-                    <table className="min-w-full divide-y divide-gray-100 dark:divide-slate-800">
-                        <thead className="bg-gray-50 uppercase text-[8pt] font-black tracking-widest text-gray-400 dark:bg-slate-800/50">
-                          <tr>
-                            <th className="px-5 py-3 text-left">Academic Month</th>
-                            <th className="px-5 py-3 text-right text-emerald-700">Revenue</th>
-                            <th className="px-5 py-3 text-right text-rose-700">Expense</th>
-                            <th className="px-5 py-3 text-right">Net Flux</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-100 text-[10pt] font-bold dark:divide-slate-800">
-                          {monthlyChartData.slice(-10).map((data, idx) => (
-                            <tr key={idx}>
-                              <td className="px-5 py-2 text-gray-900 dark:text-white">{data.month}</td>
-                              <td className="px-5 py-2 text-right text-emerald-700">Rs. {data.revenue.toLocaleString()}</td>
-                              <td className="px-5 py-2 text-right text-rose-700">Rs. {data.expense.toLocaleString()}</td>
-                              <td className={`px-5 py-2 text-right ${data.revenue - data.expense >= 0 ? 'text-indigo-700' : 'text-rose-700'}`}>
-                                Rs. {(data.revenue - data.expense).toLocaleString()}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {reportType === 'category' && (
-                <div className="space-y-6">
-                  <h3 className="text-[11pt] font-black text-gray-900 uppercase tracking-widest border-l-4 border-primary pl-3 mb-4 dark:text-white">Expenditure Audit Ledger</h3>
-                  <div className="overflow-hidden border border-gray-200 rounded-sm dark:border-slate-800">
-                    <table className="min-w-full divide-y divide-gray-100 dark:divide-slate-800">
-                      <thead className="bg-gray-50 uppercase text-[8pt] font-black tracking-widest text-gray-500 dark:bg-slate-800/50 dark:text-slate-400">
-                          <tr>
-                            <th className="px-5 py-3 text-left">Budget Classification</th>
-                            <th className="px-5 py-3 text-right">Total Debit</th>
-                            <th className="px-5 py-3 text-right">Total %</th>
-                          </tr>
-                      </thead>
-                      <tbody className="divide-y divide-gray-100 text-[10pt] font-bold dark:divide-slate-800">
-                          {expensePieData.map((exp, idx) => (
-                            <tr key={idx}>
-                              <td className="px-5 py-2 text-gray-800 capitalize dark:text-slate-100">{exp.name}</td>
-                              <td className="px-5 py-2 text-right font-black">Rs. {exp.value.toLocaleString()}</td>
-                              <td className="px-5 py-2 text-right text-gray-400">{((exp.value / totalExpenses) * 100).toFixed(1)}%</td>
-                            </tr>
-                          ))}
-                          <tr className="bg-primary/5 font-black uppercase text-[11pt]">
-                            <td className="px-5 py-4">Total Aggregated Outflow</td>
-                            <td className="px-5 py-4 text-right text-rose-700">Rs. {totalExpenses.toLocaleString()}</td>
-                            <td className="px-5 py-4 text-right italic">100.0%</td>
-                          </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-          </ReportTemplate>
+          <h3 className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-2">
+            Rs. {(report?.total_collected || 0).toLocaleString()}
+          </h3>
+          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
+            {report?.collection_rate_pct || 0}% Recovery Rate
+          </p>
         </div>
-      )}
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500">
+            <span className="text-xs font-bold uppercase tracking-wider">Outstanding Dues</span>
+            <TrendingDown className="h-4 w-4 text-rose-600" />
+          </div>
+          <h3 className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 mt-2">
+            Rs. {(report?.total_pending || 0).toLocaleString()}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">{defaultersList.length} Pending Students</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500">
+            <span className="text-xs font-bold uppercase tracking-wider">Cash + Bank Net</span>
+            <BarChart3 className="h-4 w-4 text-blue-600" />
+          </div>
+          <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+            Rs. {dualWallet.netBalance.toLocaleString()}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Cash: {dualWallet.cashBalance.toLocaleString()} | Bank: {dualWallet.bankBalance.toLocaleString()}
+          </p>
+        </div>
+      </div>
+
+      {/* Class-Wise Fee Recovery Table */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
+            <Users className="h-4 w-4 text-indigo-600" /> Class-Wise Fee Recovery Audit
+          </h2>
+          <span className="text-xs text-slate-400">{classRecoveryRows.length} Classes</span>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
+                <th className="p-3.5">Class</th>
+                <th className="p-3.5 text-right">Billed (Rs)</th>
+                <th className="p-3.5 text-right">Recovered (Rs)</th>
+                <th className="p-3.5 text-right">Pending (Rs)</th>
+                <th className="p-3.5 text-right">Recovery %</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {classRecoveryRows.map((row) => (
+                <tr key={row.classId}>
+                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">{row.className}</td>
+                  <td className="p-3.5 text-right font-mono">{row.billed.toLocaleString()}</td>
+                  <td className="p-3.5 text-right font-mono text-emerald-600 font-bold">{row.collected.toLocaleString()}</td>
+                  <td className="p-3.5 text-right font-mono text-rose-600 font-bold">{row.pending.toLocaleString()}</td>
+                  <td className="p-3.5 text-right font-extrabold">{row.rate}%</td>
+                </tr>
+              ))}
+              {classRecoveryRows.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="p-6 text-center text-slate-400">
+                    No classes available yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Defaulters Master List */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-600" /> Defaulters Master List ({defaultersList.length})
+          </h2>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
+                <th className="p-3.5">RegNo</th>
+                <th className="p-3.5">Student Name</th>
+                <th className="p-3.5">Class</th>
+                <th className="p-3.5">Contact</th>
+                <th className="p-3.5 text-right">Challans</th>
+                <th className="p-3.5 text-right">Balance Due (Rs)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {defaultersList.map((d, i) => (
+                <tr key={`${d.regNo}-${i}`}>
+                  <td className="p-3.5 font-mono text-slate-500">{d.regNo}</td>
+                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">{d.studentName}</td>
+                  <td className="p-3.5 text-slate-600 dark:text-slate-300">{d.className}</td>
+                  <td className="p-3.5 font-mono text-slate-500">{d.phone}</td>
+                  <td className="p-3.5 text-right">{d.unpaidCount}</td>
+                  <td className="p-3.5 text-right font-extrabold text-rose-600">Rs {d.dueAmount.toLocaleString()}</td>
+                </tr>
+              ))}
+              {defaultersList.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-emerald-600 font-semibold">
+                    Zero defaulters — 100% fee clearance!
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Fee Status Breakdown Table */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
+            <DollarSign className="h-4 w-4 text-emerald-600" /> Fee Collection Breakdown
+          </h2>
+          <span className="text-xs text-slate-400 font-mono">
+            Audited: {report?.generated_at ? new Date(report.generated_at).toLocaleTimeString() : 'Now'}
+          </span>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
+                <th className="p-3.5">Payment Status Category</th>
+                <th className="p-3.5">Records Count</th>
+                <th className="p-3.5 text-right">Aggregated Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+              {report?.fee_status_breakdown && report.fee_status_breakdown.length > 0 ? (
+                report.fee_status_breakdown.map((row) => (
+                  <tr key={row.status} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                    <td className="p-3.5 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <span
+                        className={cn(
+                          'w-2 h-2 rounded-full',
+                          row.status.includes('Paid') ? 'bg-emerald-500' : 'bg-rose-500'
+                        )}
+                      />
+                      {row.status}
+                    </td>
+                    <td className="p-3.5 font-semibold text-slate-700 dark:text-slate-300">{row.count} Invoices</td>
+                    <td className="p-3.5 text-right font-extrabold text-slate-900 dark:text-white">
+                      Rs. {row.total_amount.toLocaleString()}
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={3} className="p-8 text-center text-slate-400">
+                    No fee records in database.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Official Audit Security Footer */}
+      <div className="p-4 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl flex items-center justify-between text-xs text-slate-500">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-emerald-600" />
+          <span>BLS Institutional Finance Auditor &bull; Supabase Cloud + Local Cache Reconciled</span>
+        </div>
+        <span className="font-mono text-[11px]">Ledger Reconciled</span>
+      </div>
     </div>
   );
 }

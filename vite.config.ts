@@ -2,15 +2,19 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
 import { componentTagger } from "lovable-tagger";
+
 import { VitePWA } from 'vite-plugin-pwa';
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
-  // YEH LINE SAB SE ZAROORI HAI:
-  base: '/', 
+  clearScreen: false,
   server: {
     host: "::",
     port: 8080,
+    strictPort: true,
+    watch: {
+      ignored: ["**/src-tauri/**", "**/dev-dist/**"],
+    },
     hmr: {
       overlay: false,
     },
@@ -80,7 +84,7 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
-        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, 
+        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, // Increase limit to 10MB
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

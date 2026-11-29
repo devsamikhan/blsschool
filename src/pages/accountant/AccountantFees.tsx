@@ -1,49 +1,145 @@
-import { useEffect, useState, useCallback } from 'react';
-import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
-import { FeeRecord, User, Payment } from '../../types';
-import { getAllFeeRecords, getAllUsers, updateFeeRecord } from '../../lib/api';
-import { Search, Printer, ShieldAlert, Sparkles, ArrowRight } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { Class, FeeRecord, User, Payment } from '../../types';
+import {
+  getAllFeeRecordsWithDeleted,
+  getAllUsers,
+  getAllClasses,
+  createFeeRecord,
+  updateFeeRecord,
+  softDeleteFeeRecord,
+  restoreFeeRecord,
+  updateUser,
+  recordActivityLog,
+  createParentNotification,
+} from '../../lib/api';
+import { openBulk3PartChallanPrintWindow } from '../../lib/pdf/bulkChallanPrinter';
+import {
+  calculateDiscountedFee,
+  calculateMultiMonthArrears,
+  calculateStudentAdvanceWallet,
+  computeLateFineSuggestion,
+  recalculateFeeWithDiscountAndFine,
+  getDueDateForMonth,
+  groupStudentsByFamily,
+  buildWhatsAppReminderUrl,
+  generateAtomicVoucherNo,
+  DISCOUNT_POLICIES,
+} from '../../lib/financeEngine';
+import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
+import { useAuth } from '../../contexts/AuthContext/AuthContext';
+import {
+  Printer,
+  Sparkles,
+  Receipt,
+  Users,
+  Layers,
+  MessageCircle,
+  Trash2,
+  Bot,
+  RotateCcw,
+  Wallet,
+  CheckCircle2,
+  UserMinus,
+  AlertTriangle,
+} from 'lucide-react';
 import { Button } from '../../components/ui/button';
-import { Card } from '../../components/ui/card';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { FeeVoucherModal } from '../../components/FeeVoucherModal';
+import { DataTable, Column } from '@/components/common/DataTable';
+import { AppModal } from '@/components/common/AppModal';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
+
+interface FeeTableRow extends FeeRecord {
+  isOverdue: boolean;
+}
+
+interface ReceiptSuccessInfo {
+  fee: FeeRecord;
+  student?: User;
+  amountCollected: number;
+  receiptNo: string;
+  method: string;
+  advanceCreated: number;
+}
+
+interface FamilyDraftRow {
+  fee: FeeRecord;
+  payAmount: number;
+  lateFine: number;
+}
 
 export function AccountantFees() {
-  const { t } = useLanguage();
-  const [fees, setFees] = useState<FeeRecord[]>([]);
+  const { user } = useAuth();
+  const [allFeesRaw, setAllFeesRaw] = useState<FeeRecord[]>([]);
   const [students, setStudents] = useState<User[]>([]);
+  const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [showTrash, setShowTrash] = useState(false);
 
   // Payment Modal State
   const [selectedFee, setSelectedFee] = useState<FeeRecord | null>(null);
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bank' | 'online' | 'cheque'>('cash');
+  const [selectedDiscountPolicy, setSelectedDiscountPolicy] = useState<string>('None');
+  const [lateFineInput, setLateFineInput] = useState<number>(0);
+  const [isFineSuggested, setIsFineSuggested] = useState(false);
+  const [isFineWaived, setIsFineWaived] = useState(false);
+  const [studentAdvanceBalance, setStudentAdvanceBalance] = useState<number>(0);
+  const [useAdvanceCredit, setUseAdvanceCredit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  
-  // Voucher State
+
+  // Post-Payment Receipt Success Modal
+  const [receiptSuccess, setReceiptSuccess] = useState<ReceiptSuccessInfo | null>(null);
+
+  // Bulk Class / All-Classes Challan Modal
+  const [isBulkOpen, setIsBulkOpen] = useState(false);
+  const [bulkClassId, setBulkClassId] = useState('__ALL__');
+  const [bulkMonth, setBulkMonth] = useState(new Date().toLocaleString('en-US', { month: 'long' }));
+  const [bulkYear, setBulkYear] = useState(String(new Date().getFullYear()));
+  const [bulkDefaultFee, setBulkDefaultFee] = useState('2500');
+
+  // Family Fee Collection Modal + Per-Sibling Interactive Editor
+  const [isFamilyOpen, setIsFamilyOpen] = useState(false);
+  const [familyPaymentMethod, setFamilyPaymentMethod] = useState<'cash' | 'bank'>('cash');
+  const [activeFamilyBundle, setActiveFamilyBundle] = useState<{
+    guardianName: string;
+    members: User[];
+    rows: FamilyDraftRow[];
+  } | null>(null);
+
+  // Student Exit Settlement Modal
+  const [isExitOpen, setIsExitOpen] = useState(false);
+  const [exitStudentId, setExitStudentId] = useState('');
+  const [exitSlcFee, setExitSlcFee] = useState('500');
+  const [exitPayMode, setExitPayMode] = useState<'cash' | 'bank'>('cash');
+
+  // Voucher Modal State
   const [voucherFee, setVoucherFee] = useState<FeeRecord | null>(null);
+  const [voucherStudent, setVoucherStudent] = useState<User | null>(null);
   const [isVoucherOpen, setIsVoucherOpen] = useState(false);
-  
-  // Concession State
+
+  // Sibling Concession & Arrears State
   const [concessionAvailable, setConcessionAvailable] = useState<{ amount: number; reason: string } | null>(null);
+  const [arrearsSummary, setArrearsSummary] = useState<{ arrearsAmount: number; unpaidMonths: string[] }>({
+    arrearsAmount: 0,
+    unpaidMonths: [],
+  });
+  const [agentAuditNote, setAgentAuditNote] = useState<string | null>(null);
+
+  const fees = useMemo(() => allFeesRaw.filter((f) => !f.isDeleted), [allFeesRaw]);
+  const deletedFees = useMemo(() => allFeesRaw.filter((f) => f.isDeleted), [allFeesRaw]);
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [f, u] = await Promise.all([
-        getAllFeeRecords(),
-        getAllUsers()
-      ]);
-      setFees(f);
-      setStudents(u.filter(user => user.role === 'student'));
-    } catch (error) {
-      console.error(error);
-      toast.error('Failed to sync ledger data');
+      const [f, u, c] = await Promise.all([getAllFeeRecordsWithDeleted(), getAllUsers(), getAllClasses()]);
+      setAllFeesRaw(f);
+      setStudents(u.filter((usr) => usr.role === 'student'));
+      setClasses(c);
+    } catch {
+      toast.error('Failed to sync fee records.');
     } finally {
       setIsLoading(false);
     }
@@ -55,280 +151,1655 @@ export function AccountantFees() {
 
   useEventListener(EVENTS.FEE_CHANGE, fetchData);
 
-  // Automated Sibling Concession Logic
-  const checkSiblingConcession = useCallback((studentId: string) => {
-    const currentStudent = students.find(s => s.id === studentId);
-    if (!currentStudent || !currentStudent.phone) return;
+  const families = useMemo(() => groupStudentsByFamily(students), [students]);
 
-    // Detect siblings by Guardian Phone
-    const siblings = students.filter(s => s.id !== studentId && s.phone === currentStudent.phone);
-    if (siblings.length > 0) {
-      setConcessionAvailable({
-        amount: 500, // Flat 500 Rs sibling discount policy
-        reason: 'Multiple siblings detected (Policy #F-02)'
+  const missingCurrentMonthCount = useMemo(() => {
+    const activeStus = students.filter((s) => s.status === 'active');
+    return activeStus.filter(
+      (stu) =>
+        !fees.some(
+          (f) =>
+            f.studentId === stu.id &&
+            f.feeType === 'monthly' &&
+            f.month.toLowerCase() === bulkMonth.toLowerCase() &&
+            String(f.year) === String(bulkYear)
+        )
+    ).length;
+  }, [students, fees, bulkMonth, bulkYear]);
+
+  // Live recalculated fee breakdown inside Collect Modal (prevents lateFine double-counting!)
+  const liveCollectBreakdown = useMemo(() => {
+    if (!selectedFee) return null;
+    const rawBase =
+      selectedFee.baseFee ??
+      (selectedFee.feeType === 'monthly'
+        ? (students.find((s) => s.id === selectedFee.studentId)?.monthlyFee ||
+            (selectedFee.totalFee + (selectedFee.concessionAmount || 0) - (selectedFee.lateFine || 0)))
+        : (selectedFee.totalFee - (selectedFee.lateFine || 0)));
+
+    return recalculateFeeWithDiscountAndFine({
+      baseFee: rawBase,
+      discountType: selectedFee.feeType === 'monthly' ? selectedDiscountPolicy : 'None',
+      paid: selectedFee.paid || 0,
+      lateFine: lateFineInput,
+    });
+  }, [selectedFee, students, selectedDiscountPolicy, lateFineInput]);
+
+  const advanceApplied = useMemo(() => {
+    if (!liveCollectBreakdown || !useAdvanceCredit) return 0;
+    return Math.min(studentAdvanceBalance, liveCollectBreakdown.balance);
+  }, [liveCollectBreakdown, useAdvanceCredit, studentAdvanceBalance]);
+
+  const netDueAfterCredit = useMemo(() => {
+    if (!liveCollectBreakdown) return 0;
+    return Math.max(0, liveCollectBreakdown.balance - advanceApplied);
+  }, [liveCollectBreakdown, advanceApplied]);
+
+  const checkStudentPolicyAndArrears = useCallback(
+    (studentId: string) => {
+      const currentStudent = students.find((s) => s.id === studentId);
+      if (!currentStudent) {
+        setConcessionAvailable(null);
+        setArrearsSummary({ arrearsAmount: 0, unpaidMonths: [] });
+        setStudentAdvanceBalance(0);
+        return;
+      }
+
+      const policy = currentStudent.discountType || 'None';
+      setSelectedDiscountPolicy(policy);
+
+      const stuFees = fees.filter((f) => f.studentId === studentId);
+      const baseFee = currentStudent.monthlyFee || 2500;
+      const discounted = calculateDiscountedFee(baseFee, policy);
+      setArrearsSummary(
+        calculateMultiMonthArrears(currentStudent.admissionDate || currentStudent.createdAt, discounted, stuFees)
+      );
+      const adv = calculateStudentAdvanceWallet(stuFees);
+      setStudentAdvanceBalance(adv.advanceBalance);
+
+      const siblings = students.filter(
+        (s) =>
+          s.id !== studentId &&
+          ((s.phone && s.phone === currentStudent.phone) ||
+            (s.fatherCnic && s.fatherCnic === currentStudent.fatherCnic))
+      );
+      if (siblings.length > 0 || policy !== 'None') {
+        setConcessionAvailable({
+          amount: Math.max(0, baseFee - discounted),
+          reason:
+            policy !== 'None'
+              ? `Policy Applied: ${policy}`
+              : 'Sibling family detected (eligible for 20%–40% policy)',
+        });
+      } else {
+        setConcessionAvailable(null);
+      }
+    },
+    [students, fees]
+  );
+
+  const openPaymentModal = (fee: FeeRecord) => {
+    setSelectedFee(fee);
+    setPaymentMethod('cash');
+    setUseAdvanceCredit(false);
+    setIsFineWaived(false);
+
+    const targetCls = classes.find((c) => c.id === fee.classId);
+    const fineCheck = computeLateFineSuggestion(
+      fee.dueDate,
+      targetCls?.dueDayOfMonth ?? 8,
+      targetCls?.defaultLateFine ?? 300
+    );
+
+    const existingFine = Number(fee.lateFine || 0);
+    const initialFine = existingFine > 0 ? existingFine : fineCheck.suggestedFine;
+    setLateFineInput(initialFine);
+    setIsFineSuggested(existingFine === 0 && fineCheck.isPastDue && fineCheck.suggestedFine > 0);
+    setPaymentAmount(Math.max(0, fee.balance + (existingFine === 0 ? fineCheck.suggestedFine : 0)));
+    checkStudentPolicyAndArrears(fee.studentId);
+  };
+
+  const handleToggleWaiveFine = async () => {
+    if (!selectedFee) return;
+    if (!isFineWaived) {
+      setLateFineInput(0);
+      setIsFineWaived(true);
+      if (liveCollectBreakdown) {
+        const stu = students.find((s) => s.id === selectedFee.studentId);
+        const rawBase =
+          selectedFee.baseFee ??
+          (selectedFee.feeType === 'monthly'
+            ? (stu?.monthlyFee || selectedFee.totalFee - (selectedFee.lateFine || 0))
+            : selectedFee.totalFee - (selectedFee.lateFine || 0));
+        const recalc = recalculateFeeWithDiscountAndFine({
+          baseFee: rawBase,
+          discountType: selectedFee.feeType === 'monthly' ? selectedDiscountPolicy : 'None',
+          paid: selectedFee.paid || 0,
+          lateFine: 0,
+        });
+        const nextApplied = useAdvanceCredit ? Math.min(studentAdvanceBalance, recalc.balance) : 0;
+        setPaymentAmount(Math.max(0, recalc.balance - nextApplied));
+      }
+      await recordActivityLog({
+        action: `Waived Rs. ${lateFineInput} late fee fine for ${selectedFee.studentName} (${selectedFee.month} ${selectedFee.year})`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
       });
+      toast.info('Late fee fine waived and audited.');
     } else {
-      setConcessionAvailable(null);
+      const targetCls = classes.find((c) => c.id === selectedFee.classId);
+      const fineAmt = targetCls?.defaultLateFine ?? 300;
+      setLateFineInput(fineAmt);
+      setIsFineWaived(false);
+      if (liveCollectBreakdown) {
+        const stu = students.find((s) => s.id === selectedFee.studentId);
+        const rawBase =
+          selectedFee.baseFee ??
+          (selectedFee.feeType === 'monthly'
+            ? (stu?.monthlyFee || selectedFee.totalFee - (selectedFee.lateFine || 0))
+            : selectedFee.totalFee - (selectedFee.lateFine || 0));
+        const recalc = recalculateFeeWithDiscountAndFine({
+          baseFee: rawBase,
+          discountType: selectedFee.feeType === 'monthly' ? selectedDiscountPolicy : 'None',
+          paid: selectedFee.paid || 0,
+          lateFine: fineAmt,
+        });
+        const nextApplied = useAdvanceCredit ? Math.min(studentAdvanceBalance, recalc.balance) : 0;
+        setPaymentAmount(Math.max(0, recalc.balance - nextApplied));
+      }
     }
-  }, [students]);
+  };
 
   const handleProcessPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFee || !paymentAmount || isNaN(Number(paymentAmount))) return;
-    
-    const amountNum = Number(paymentAmount);
-    if (amountNum <= 0 || amountNum > selectedFee.balance) {
-      toast.error('Invalid payment amount');
+    if (!selectedFee || !liveCollectBreakdown) return;
+    if (paymentAmount === '' && advanceApplied <= 0) return;
+
+    const amountNum = paymentAmount === '' ? 0 : Number(paymentAmount);
+    if (isNaN(amountNum) || amountNum < 0 || (amountNum === 0 && advanceApplied <= 0)) {
+      toast.error('Please enter a valid positive payment amount.');
       return;
     }
 
     try {
       setIsSubmitting(true);
-      const newPayment: Payment = {
-        id: `pay_${Date.now()}`,
-        amount: amountNum,
-        date: new Date().toISOString(),
-        method: paymentMethod,
-        receiptNo: `REC-${Date.now()}`,
-        receivedBy: 'Accountant'
-      };
+      const receiptNo = generateAtomicVoucherNo('BLS-REC', allFeesRaw.length);
+      const fineNum = Math.max(0, Number(lateFineInput) || 0);
+      const dueBalance = liveCollectBreakdown.balance;
+      const appliedAdvance = useAdvanceCredit ? Math.min(studentAdvanceBalance, dueBalance) : 0;
+      const netDue = Math.max(0, dueBalance - appliedAdvance);
+      const cashOrBankApplied = Math.min(amountNum, netDue);
+      const advanceExcess = Math.max(0, amountNum - netDue);
+      const totalAppliedToThisInvoice = appliedAdvance + cashOrBankApplied;
 
-      const newPaid = selectedFee.paid + amountNum;
-      const newBalance = selectedFee.totalFee - newPaid;
-      
-      let newStatus: 'paid' | 'partial' | 'pending' | 'overdue' = selectedFee.status;
-      if (newBalance === 0) newStatus = 'paid';
-      else if (newPaid > 0) newStatus = 'partial';
+      const nowIso = new Date().toISOString();
+      const paymentEntries: Payment[] = [];
+      if (appliedAdvance > 0) {
+        paymentEntries.push({
+          id: `pay_adv_use_${Date.now()}`,
+          amount: appliedAdvance,
+          date: nowIso,
+          method: 'advance',
+          receiptNo,
+          receivedBy: user?.name || 'Accountant',
+        });
+      }
+      if (cashOrBankApplied > 0) {
+        paymentEntries.push({
+          id: `pay_${Date.now() + 1}`,
+          amount: cashOrBankApplied,
+          date: nowIso,
+          method: paymentMethod,
+          receiptNo,
+          receivedBy: user?.name || 'Accountant',
+        });
+      }
 
-      const updatedFee: FeeRecord = {
+      const newPaid = (selectedFee.paid || 0) + totalAppliedToThisInvoice;
+      const newBalance = Math.max(0, liveCollectBreakdown.totalFee - newPaid);
+      const newStatus: FeeRecord['status'] =
+        newBalance === 0 ? 'paid' : newPaid > 0 ? 'partial' : selectedFee.status;
+
+      const updatedFee = await updateFeeRecord(selectedFee.id, {
         ...selectedFee,
+        baseFee: liveCollectBreakdown.baseFee,
+        totalFee: liveCollectBreakdown.totalFee,
+        concessionAmount: liveCollectBreakdown.concessionAmount,
+        concessionType: selectedFee.feeType === 'monthly' ? selectedDiscountPolicy : selectedFee.concessionType,
+        lateFine: fineNum,
+        voucherNo: selectedFee.voucherNo || receiptNo,
+        paymentMode: cashOrBankApplied > 0 ? (paymentMethod === 'cash' ? 'cash' : 'bank') : (selectedFee.paymentMode || 'cash'),
+        recordedBy: user?.name || 'Accountant',
         paid: newPaid,
         balance: newBalance,
         status: newStatus,
-        payments: [...selectedFee.payments, newPayment]
-      };
+        payments: [...(selectedFee.payments || []), ...paymentEntries],
+      });
 
-      await updateFeeRecord(selectedFee.id, updatedFee);
-      toast.success(`Payment of Rs ${amountNum} recorded successfully!`);
+      if (advanceExcess > 0) {
+        const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 1);
+        await createFeeRecord({
+          studentId: selectedFee.studentId,
+          studentName: selectedFee.studentName,
+          classId: selectedFee.classId,
+          className: selectedFee.className,
+          feeType: 'monthly',
+          baseFee: advanceExcess,
+          totalFee: advanceExcess,
+          paid: advanceExcess,
+          balance: 0,
+          dueDate: new Date().toLocaleDateString('en-CA'),
+          status: 'paid',
+          month: 'Advance Credit',
+          year: String(new Date().getFullYear()),
+          payments: [
+            {
+              id: `pay_adv_${Date.now() + 2}`,
+              amount: advanceExcess,
+              date: nowIso,
+              method: paymentMethod,
+              receiptNo: advReceipt,
+              receivedBy: user?.name || 'Accountant',
+            },
+          ],
+          voucherNo: advReceipt,
+          paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
+          recordedBy: user?.name || 'Accountant',
+          description: `Advance Wallet Credit from overpayment on ${receiptNo}`,
+          createdAt: nowIso,
+        });
+      }
+
+      if (appliedAdvance > 0) {
+        const advWallet = calculateStudentAdvanceWallet(
+          fees.filter((f) => f.studentId === selectedFee.studentId)
+        );
+        for (const ar of advWallet.advanceRecords) {
+          await updateFeeRecord(ar.id, {
+            description: `${ar.description || 'Advance Credit'} [applied to ${receiptNo}]`,
+          });
+        }
+        const unconsumedAdvance = Math.max(0, advWallet.advanceBalance - appliedAdvance);
+        if (unconsumedAdvance > 0) {
+          const remReceipt = generateAtomicVoucherNo(
+            'BLS-ADV',
+            allFeesRaw.length + (advanceExcess > 0 ? 2 : 1)
+          );
+          await createFeeRecord({
+            studentId: selectedFee.studentId,
+            studentName: selectedFee.studentName,
+            classId: selectedFee.classId,
+            className: selectedFee.className,
+            feeType: 'monthly',
+            baseFee: unconsumedAdvance,
+            totalFee: unconsumedAdvance,
+            paid: unconsumedAdvance,
+            balance: 0,
+            dueDate: new Date().toLocaleDateString('en-CA'),
+            status: 'paid',
+            month: 'Advance Credit',
+            year: String(new Date().getFullYear()),
+            payments: [
+              {
+                id: `pay_adv_rem_${Date.now() + 3}`,
+                amount: unconsumedAdvance,
+                date: nowIso,
+                method: 'advance',
+                receiptNo: remReceipt,
+                receivedBy: user?.name || 'Accountant',
+              },
+            ],
+            voucherNo: remReceipt,
+            paymentMode: selectedFee.paymentMode || 'cash',
+            recordedBy: user?.name || 'Accountant',
+            description: `Advance Wallet Credit remainder after ${receiptNo}`,
+            createdAt: nowIso,
+          });
+        }
+      }
+
+      const totalSettledDisplay = totalAppliedToThisInvoice + advanceExcess;
+      const methodLabel =
+        appliedAdvance > 0 && cashOrBankApplied > 0
+          ? `${paymentMethod}+advance`
+          : appliedAdvance > 0
+            ? 'advance'
+            : paymentMethod;
+
+      await recordActivityLog({
+        action: `Collected Rs. ${totalSettledDisplay.toLocaleString()} (${methodLabel.toUpperCase()}) from ${selectedFee.studentName} [${receiptNo}]${
+          appliedAdvance > 0 ? ` (Advance Credit Applied: Rs. ${appliedAdvance.toLocaleString()})` : ''
+        }${advanceExcess > 0 ? ` (+Rs. ${advanceExcess} Advance Credit)` : ''}`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
+      });
+
+      const stuObj = students.find((s) => s.id === selectedFee.studentId);
+      await createParentNotification({
+        studentId: selectedFee.studentId,
+        studentName: selectedFee.studentName,
+        studentRegNo: stuObj?.regNo || stuObj?.schoolId,
+        classId: selectedFee.classId,
+        className: selectedFee.className,
+        title: `Fee Receipt Confirmed (${receiptNo})`,
+        message: `Received Rs ${totalSettledDisplay.toLocaleString()} for ${selectedFee.month} ${selectedFee.year}. Remaining balance: Rs ${newBalance.toLocaleString()}.`,
+        type: 'fee',
+        senderName: user?.name || 'Accounts Office',
+        senderRole: user?.role || 'accountant',
+        channel: 'push',
+        isRead: false,
+        createdAt: nowIso,
+      }).catch(() => {});
+
+      setReceiptSuccess({
+        fee: updatedFee,
+        student: stuObj,
+        amountCollected: totalSettledDisplay,
+        receiptNo,
+        method: methodLabel,
+        advanceCreated: advanceExcess,
+      });
       setSelectedFee(null);
+      toast.success(`Payment of Rs ${totalSettledDisplay.toLocaleString()} recorded (${receiptNo})!`);
       fetchData();
-    } catch (error) {
-      toast.error('Failed to process payment');
+    } catch {
+      toast.error('Failed to process payment receipt.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const filteredFees = fees.filter(f => {
-    const matchesSearch = f.studentName.toLowerCase().includes(search.toLowerCase()) || 
-                          f.className.toLowerCase().includes(search.toLowerCase()) ||
-                          f.month.toLowerCase().includes(search.toLowerCase());
-    const matchesStatus = statusFilter === 'all' || f.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  }).sort((a,b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
+  const handleBulkClassGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetClasses =
+      bulkClassId === '__ALL__'
+        ? classes
+        : classes.filter((c) => c.id === bulkClassId);
+
+    if (targetClasses.length === 0) {
+      toast.error('No classrooms found.');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      let createdCount = 0;
+
+      for (const cls of targetClasses) {
+        const classStudents = students.filter(
+          (s) => s.classId === cls.id && s.status === 'active'
+        );
+        const dueDate = getDueDateForMonth(bulkMonth, bulkYear, cls.dueDayOfMonth ?? 8);
+
+        for (const stu of classStudents) {
+          const exists = fees.some(
+            (f) =>
+              f.studentId === stu.id &&
+              f.month.toLowerCase() === bulkMonth.toLowerCase() &&
+              String(f.year) === String(bulkYear) &&
+              f.feeType === 'monthly'
+          );
+          if (exists) continue;
+
+          const baseFee =
+            stu.monthlyFee ?? cls.defaultMonthlyFee ?? (Number(bulkDefaultFee) || 2500);
+          const discounted = calculateDiscountedFee(baseFee, stu.discountType);
+          const concessionAmount = Math.max(0, baseFee - discounted);
+
+          await createFeeRecord({
+            studentId: stu.id,
+            studentName: stu.name,
+            classId: stu.classId,
+            className: `${cls.name} ${cls.section}`.trim(),
+            feeType: 'monthly',
+            baseFee,
+            totalFee: discounted,
+            paid: 0,
+            balance: discounted,
+            dueDate,
+            status: discounted === 0 ? 'paid' : 'pending',
+            month: bulkMonth,
+            year: bulkYear,
+            payments: [],
+            concessionAmount,
+            concessionType: stu.discountType || 'None',
+            voucherNo: generateAtomicVoucherNo('BLS-REC', allFeesRaw.length + createdCount),
+            recordedBy: user?.name || 'Accountant',
+            createdAt: new Date().toISOString(),
+          });
+          await createParentNotification({
+            studentId: stu.id,
+            studentName: stu.name,
+            studentRegNo: stu.regNo || stu.schoolId,
+            classId: stu.classId,
+            className: `${cls.name} ${cls.section}`.trim(),
+            title: `Fee Challan Issued (${bulkMonth} ${bulkYear})`,
+            message: `Monthly fee challan of Rs ${discounted.toLocaleString()} for ${bulkMonth} ${bulkYear} is due by ${dueDate}.`,
+            type: 'fee',
+            senderName: user?.name || 'Accounts Office',
+            senderRole: user?.role || 'accountant',
+            channel: 'push',
+            isRead: false,
+            createdAt: new Date().toISOString(),
+          }).catch(() => {});
+          createdCount++;
+        }
+      }
+
+      toast.success(
+        `Generated ${createdCount} monthly challans (${bulkMonth} ${bulkYear}) across ${targetClasses.length} class(es).`
+      );
+      setIsBulkOpen(false);
+      fetchData();
+    } catch {
+      toast.error('Bulk fee generation failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleBatchPrintClassChallans = () => {
+    const targetRecords = fees.filter(
+      (f) =>
+        (bulkClassId === '__ALL__' || f.classId === bulkClassId) &&
+        f.month.toLowerCase() === bulkMonth.toLowerCase() &&
+        String(f.year) === String(bulkYear) &&
+        f.balance > 0
+    );
+    if (targetRecords.length === 0) {
+      toast.info('No unpaid challans found for the selected class/month. Generate challans first.');
+      return;
+    }
+
+    const seenStudentIds = new Set<string>();
+    const items = targetRecords
+      .map((f) => {
+        if (seenStudentIds.has(f.studentId)) return null;
+        seenStudentIds.add(f.studentId);
+        const stu =
+          students.find((s) => s.id === f.studentId) ||
+          ({
+            id: f.studentId,
+            name: f.studentName,
+            classId: f.classId,
+            monthlyFee: f.baseFee ?? f.totalFee,
+          } as User);
+        const cls = classes.find((c) => c.id === (f.classId || stu.classId));
+        const studentFees = fees.filter((rec) => rec.studentId === f.studentId);
+        return { student: stu, cls, studentFees };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    const selectedCls = bulkClassId !== '__ALL__' ? classes.find((c) => c.id === bulkClassId) : undefined;
+    const opened = openBulk3PartChallanPrintWindow(items, {
+      monthYear: `${bulkMonth} ${bulkYear}`,
+      dueDayOfMonth: selectedCls?.dueDayOfMonth ?? 8,
+      lateFine: selectedCls?.defaultLateFine ?? 300,
+    });
+    if (!opened) {
+      toast.error('Unable to open print preview window. Please allow popups.');
+    }
+  };
+
+  const openFamilyBundleDialog = (members: User[], guardianName: string) => {
+    const pendingForFamily = fees.filter(
+      (f) => members.some((m) => m.id === f.studentId) && f.balance > 0
+    );
+    const rows: FamilyDraftRow[] = pendingForFamily.map((f) => {
+      const cls = classes.find((c) => c.id === f.classId);
+      const fineCheck = computeLateFineSuggestion(
+        f.dueDate,
+        cls?.dueDayOfMonth ?? 8,
+        cls?.defaultLateFine ?? 300
+      );
+      const existingFine = Number(f.lateFine || 0);
+      const rowFine = existingFine === 0 && fineCheck.isPastDue ? fineCheck.suggestedFine : 0;
+      return {
+        fee: f,
+        payAmount: f.balance + rowFine,
+        lateFine: rowFine,
+      };
+    });
+    setActiveFamilyBundle({ guardianName, members, rows });
+  };
+
+  const handleConfirmFamilyBundlePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeFamilyBundle) return;
+    const activeRows = activeFamilyBundle.rows.filter((r) => r.payAmount > 0);
+    if (activeRows.length === 0) {
+      toast.error('Please enter at least one positive sibling payment.');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      const bundleVoucher = generateAtomicVoucherNo('BLS-FAM', allFeesRaw.length);
+      let totalPaidSum = 0;
+      let extraAdvanceSeq = 1;
+      const baseTs = Date.now();
+
+      for (let idx = 0; idx < activeRows.length; idx++) {
+        const row = activeRows[idx];
+        const payNum = Math.max(0, Number(row.payAmount) || 0);
+        const fineNum = Math.max(0, Number(row.lateFine) || 0);
+        const adjTotal = row.fee.totalFee + fineNum;
+        const dueForRow = Math.max(0, adjTotal - (row.fee.paid || 0));
+        const appliedToRow = Math.min(payNum, dueForRow);
+        const rowExcess = Math.max(0, payNum - dueForRow);
+
+        const newPaid = (row.fee.paid || 0) + appliedToRow;
+        const newBalance = Math.max(0, adjTotal - newPaid);
+        const newStatus: FeeRecord['status'] = newBalance === 0 ? 'paid' : 'partial';
+        const nowIso = new Date().toISOString();
+
+        await updateFeeRecord(row.fee.id, {
+          totalFee: adjTotal,
+          lateFine: (row.fee.lateFine || 0) + fineNum,
+          paid: newPaid,
+          balance: newBalance,
+          status: newStatus,
+          voucherNo: row.fee.voucherNo || bundleVoucher,
+          paymentMode: familyPaymentMethod,
+          recordedBy: user?.name || 'Accountant',
+          payments: [
+            ...(row.fee.payments || []),
+            {
+              id: `fam_${baseTs}_${idx}_${row.fee.id}`,
+              amount: appliedToRow,
+              date: nowIso,
+              method: familyPaymentMethod,
+              receiptNo: bundleVoucher,
+              receivedBy: user?.name || 'Accountant',
+            },
+          ],
+        });
+
+        if (rowExcess > 0) {
+          const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + extraAdvanceSeq);
+          extraAdvanceSeq += 1;
+          await createFeeRecord({
+            studentId: row.fee.studentId,
+            studentName: row.fee.studentName,
+            classId: row.fee.classId,
+            className: row.fee.className,
+            feeType: 'monthly',
+            baseFee: rowExcess,
+            totalFee: rowExcess,
+            paid: rowExcess,
+            balance: 0,
+            dueDate: new Date().toLocaleDateString('en-CA'),
+            status: 'paid',
+            month: 'Advance Credit',
+            year: String(new Date().getFullYear()),
+            payments: [
+              {
+                id: `fam_adv_${baseTs}_${idx}_${row.fee.id}`,
+                amount: rowExcess,
+                date: nowIso,
+                method: familyPaymentMethod,
+                receiptNo: advReceipt,
+                receivedBy: user?.name || 'Accountant',
+              },
+            ],
+            voucherNo: advReceipt,
+            paymentMode: familyPaymentMethod,
+            recordedBy: user?.name || 'Accountant',
+            description: `Advance Wallet Credit from family overpayment on ${bundleVoucher}`,
+            createdAt: nowIso,
+          });
+        }
+
+        const stuObj = students.find((s) => s.id === row.fee.studentId);
+        await createParentNotification({
+          studentId: row.fee.studentId,
+          studentName: row.fee.studentName,
+          studentRegNo: stuObj?.regNo || stuObj?.schoolId,
+          classId: row.fee.classId,
+          className: row.fee.className,
+          title: `Family Fee Receipt (${bundleVoucher})`,
+          message: `Received Rs ${payNum.toLocaleString()} for ${row.fee.month} ${row.fee.year}. Remaining balance: Rs ${newBalance.toLocaleString()}.`,
+          type: 'fee',
+          senderName: user?.name || 'Accounts Office',
+          senderRole: user?.role || 'accountant',
+          channel: 'push',
+          isRead: false,
+          createdAt: nowIso,
+        }).catch(() => {});
+
+        totalPaidSum += payNum;
+      }
+
+      await recordActivityLog({
+        action: `Family Bundle Receipt ${bundleVoucher}: Rs. ${totalPaidSum.toLocaleString()} (${activeRows.length} challans for ${activeFamilyBundle.guardianName})`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
+      });
+
+      toast.success(
+        `Family Receipt ${bundleVoucher}: Settled Rs. ${totalPaidSum.toLocaleString()} for ${activeFamilyBundle.guardianName}!`
+      );
+      setActiveFamilyBundle(null);
+      setIsFamilyOpen(false);
+      fetchData();
+    } catch {
+      toast.error('Family bundle settlement failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleExitSettlement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const stu = students.find((s) => s.id === exitStudentId);
+    if (!stu) return;
+
+    const stuPending = fees.filter((f) => f.studentId === stu.id && f.balance > 0);
+    const slcAmt = Math.max(0, Number(exitSlcFee) || 0);
+    try {
+      setIsSubmitting(true);
+      const exitVoucher = generateAtomicVoucherNo('BLS-EXIT', allFeesRaw.length);
+
+      for (let idx = 0; idx < stuPending.length; idx++) {
+        const f = stuPending[idx];
+        await updateFeeRecord(f.id, {
+          paid: f.totalFee,
+          balance: 0,
+          status: 'paid',
+          voucherNo: f.voucherNo || exitVoucher,
+          paymentMode: exitPayMode,
+          recordedBy: user?.name || 'Accountant',
+          payments: [
+            ...(f.payments || []),
+            {
+              id: `exit_${Date.now()}_${idx}_${f.id}`,
+              amount: f.balance,
+              date: new Date().toISOString(),
+              method: exitPayMode,
+              receiptNo: exitVoucher,
+              receivedBy: user?.name || 'Accountant',
+            },
+          ],
+        });
+      }
+
+      if (slcAmt > 0) {
+        const cls = classes.find((c) => c.id === stu.classId);
+        await createFeeRecord({
+          studentId: stu.id,
+          studentName: stu.name,
+          classId: stu.classId,
+          className: cls ? `${cls.name} ${cls.section}` : 'Cleared',
+          feeType: 'other',
+          baseFee: slcAmt,
+          totalFee: slcAmt,
+          paid: slcAmt,
+          balance: 0,
+          dueDate: new Date().toLocaleDateString('en-CA'),
+          status: 'paid',
+          month: 'Exit Clearance / SLC',
+          year: String(new Date().getFullYear()),
+          payments: [
+            {
+              id: `slc_${Date.now()}`,
+              amount: slcAmt,
+              date: new Date().toISOString(),
+              method: exitPayMode,
+              receiptNo: exitVoucher,
+              receivedBy: user?.name || 'Accountant',
+            },
+          ],
+          voucherNo: exitVoucher,
+          paymentMode: exitPayMode,
+          recordedBy: user?.name || 'Accountant',
+          description: 'School Leaving Certificate (SLC) Exit Settlement',
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      await updateUser(stu.id, {
+        studentLifecycleStatus: 'Left',
+        status: 'inactive',
+      });
+
+      await recordActivityLog({
+        action: `Exit Clearance Settled for ${stu.name} (${stu.regNo || stu.schoolId}) [${exitVoucher}]`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
+      });
+
+      toast.success(`Exit clearance completed (${exitVoucher}). Student marked Left.`);
+      setIsExitOpen(false);
+      setExitStudentId('');
+      fetchData();
+    } catch {
+      toast.error('Exit settlement failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSoftDelete = async (row: FeeRecord) => {
+    if (!window.confirm(`Move fee record for ${row.studentName} (${row.month} ${row.year}) to trash/audit?`)) return;
+    await softDeleteFeeRecord(row.id);
+    await recordActivityLog({
+      action: `Soft-deleted Fee Voucher ${row.voucherNo || row.id} (${row.studentName}: Rs. ${row.totalFee})`,
+      user: user?.name || 'Accountant',
+      role: user?.role || 'accountant',
+      type: 'finance',
+    });
+    toast.success('Fee record moved to Trash (restore available).');
+    fetchData();
+  };
+
+  const handleRestoreRecord = async (row: FeeRecord) => {
+    await restoreFeeRecord(row.id);
+    await recordActivityLog({
+      action: `Restored Fee Voucher ${row.voucherNo || row.id} (${row.studentName}) from trash`,
+      user: user?.name || 'Accountant',
+      role: user?.role || 'accountant',
+      type: 'finance',
+    });
+    toast.success(`Restored fee record for ${row.studentName}.`);
+    fetchData();
+  };
+
+  const handleRunDefaulterAgent = () => {
+    if (!user) return;
+    const res = agentPolicyEngine.execute({
+      agentId: 'FIN-02',
+      action: 'profile_defaulter_risk',
+      caller: user,
+    });
+    if (res.ok) {
+      setAgentAuditNote(res.summary);
+      toast.success('FIN-02 Arrears & Defaulter Scan Complete');
+    } else {
+      toast.error(res.summary);
+    }
+  };
+
+  const totalInvoiced = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.totalFee) || 0), 0), [fees]);
+  const totalCollected = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.paid) || 0), 0), [fees]);
+  const totalPending = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.balance) || 0), 0), [fees]);
+  const recoveryRate = totalInvoiced > 0 ? Math.round((totalCollected / totalInvoiced) * 100) : 0;
+
+  const displayedList = showTrash ? deletedFees : fees;
+
+  const tableData: FeeTableRow[] = useMemo(() => {
+    return displayedList.map((f) => {
+      const isOverdue = f.status !== 'paid' && Boolean(f.dueDate) && new Date(f.dueDate) < new Date();
+      return {
+        ...f,
+        isOverdue,
+        status: isOverdue ? 'overdue' : f.status,
+      };
+    });
+  }, [displayedList]);
+
+  const columns: Column<FeeTableRow>[] = [
+    {
+      header: 'Student & Classroom',
+      accessorKey: 'studentName',
+      sortable: true,
+      cell: (row) => {
+        const stu = students.find((s) => s.id === row.studentId);
+        return (
+          <div className="flex items-center gap-3">
+            <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+              {row.studentName.charAt(0)}
+            </div>
+            <div>
+              <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.studentName}</div>
+              <div className="text-[11px] text-slate-400">
+                {row.className} {stu?.regNo ? `• ${stu.regNo}` : ''}
+              </div>
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Fee Type & Period',
+      accessorKey: 'month',
+      sortable: true,
+      cell: (row) => (
+        <div>
+          <div className="font-semibold text-slate-800 dark:text-slate-200 text-xs capitalize">
+            {row.feeType} Fee {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
+          </div>
+          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+            {row.month} {row.year}
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Fee Breakdown',
+      accessorKey: 'totalFee',
+      sortable: true,
+      cell: (row) => (
+        <div>
+          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+            Total: Rs {Number(row.totalFee || 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] text-slate-400">
+            Paid: Rs {Number(row.paid || 0).toLocaleString()} &bull; Balance:{' '}
+            <span className="font-bold text-rose-600 dark:text-rose-400">Rs {Number(row.balance || 0).toLocaleString()}</span>
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Payment Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (row) => {
+        const isOverdue = row.isOverdue;
+        return (
+          <span
+            className={cn(
+              'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
+              row.status === 'paid' && 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+              row.status === 'partial' && 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+              row.status === 'pending' && !isOverdue && 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
+              isOverdue && 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+            )}
+          >
+            {isOverdue ? 'Overdue' : row.status}
+          </span>
+        );
+      },
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (row) => {
+        const stu = students.find((s) => s.id === row.studentId) || null;
+        if (showTrash) {
+          return (
+            <Button
+              size="sm"
+              onClick={() => handleRestoreRecord(row)}
+              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1 ml-auto"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Restore
+            </Button>
+          );
+        }
+        return (
+          <div className="flex items-center justify-end gap-1">
+            {row.status !== 'paid' && (
+              <Button
+                size="sm"
+                onClick={() => openPaymentModal(row)}
+                className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs"
+              >
+                Collect
+              </Button>
+            )}
+            {row.balance > 0 && (stu?.whatsappPhone || stu?.phone) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  window.open(
+                    buildWhatsAppReminderUrl(
+                      stu.whatsappPhone || stu.phone,
+                      row.studentName,
+                      stu.fatherName,
+                      row.balance,
+                      `${row.month} ${row.year}`
+                    ),
+                    '_blank'
+                  )
+                }
+                className="h-8 w-8 p-0 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                title="Send WhatsApp Reminder"
+              >
+                <MessageCircle className="h-4 w-4" />
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setVoucherFee(row);
+                setVoucherStudent(stu);
+                setIsVoucherOpen(true);
+              }}
+              className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              title="3-Part Challan / 80mm Thermal Slip"
+            >
+              <Printer className="h-4 w-4" />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handleSoftDelete(row)}
+              className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+              title="Move to Trash"
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </div>
+        );
+      },
+    },
+  ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6">
+    <div className="space-y-6 pb-16">
+      {/* Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div>
-          <div className="flex items-center gap-3 mb-2">
-            <span className="px-3 py-1 bg-emerald-100 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-widest rounded-full border border-emerald-500/20">
-              Institutional Ledger
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Student Fee Collection &amp; Ledger
+          </h1>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+            Collect tuition, sibling bundles, all-classes challans, 08th cutoff late fines, advance credits &amp; exit settlements.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            onClick={() => setIsBulkOpen(true)}
+            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Layers className="h-4 w-4" /> Bulk Challans
+          </Button>
+          <Button
+            onClick={() => setIsFamilyOpen(true)}
+            variant="outline"
+            className="h-10 px-4 rounded-xl text-xs font-semibold border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 flex items-center gap-1.5"
+          >
+            <Users className="h-4 w-4" /> Family Collection
+          </Button>
+          <Button
+            onClick={() => setIsExitOpen(true)}
+            variant="outline"
+            className="h-10 px-4 rounded-xl text-xs font-semibold border-rose-200 text-rose-700 dark:border-rose-800 dark:text-rose-300 flex items-center gap-1.5"
+          >
+            <UserMinus className="h-4 w-4" /> Exit Settlement
+          </Button>
+          <Button
+            onClick={() => setShowTrash((v) => !v)}
+            variant={showTrash ? 'default' : 'outline'}
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Trash2 className="h-4 w-4" /> Trash ({deletedFees.length})
+          </Button>
+          <Button
+            onClick={handleRunDefaulterAgent}
+            variant="outline"
+            className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex items-center gap-1.5"
+          >
+            <Bot className="h-4 w-4 text-indigo-500" /> FIN-02 Audit
+          </Button>
+        </div>
+      </div>
+
+      {/* Month-End Missing Monthly Challans Prompt */}
+      {missingCurrentMonthCount > 0 && !showTrash && (
+        <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 text-xs text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
+            <span>
+              <strong>{missingCurrentMonthCount} active students</strong> do not have{' '}
+              <strong>
+                {bulkMonth} {bulkYear}
+              </strong>{' '}
+              monthly fee challans generated yet.
             </span>
           </div>
-          <h1 className="lms-page-title">{t('collect_fees')}</h1>
-          <p className="lms-body mt-1">Manage student financial records and process fiscal transactions.</p>
-        </div>
-        <Button onClick={fetchData} className="h-12 px-8 rounded-xl bg-slate-900 text-white font-bold shadow-soft hover:scale-[1.02] transition-all flex items-center gap-2">
-           Synchronize Records
-        </Button>
-      </div>
-
-      <div className="bg-white/50 dark:bg-slate-900/50 backdrop-blur-sm p-5 rounded-2xl border border-slate-200/60 dark:border-slate-800/60 shadow-soft flex flex-col md:flex-row gap-4">
-        <div className="relative flex-1 group">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-emerald-500 transition-colors" />
-          <input
-            type="text"
-            placeholder="Search student profiles, academic units..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="form-input pl-12 h-12 bg-white dark:bg-slate-950"
-          />
-        </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="form-select w-full md:w-56 h-12 bg-white dark:bg-slate-950 font-bold text-xs uppercase tracking-widest"
-        >
-          <option value="all">Fiscally: All Status</option>
-          <option value="paid">Paid (Cleared)</option>
-          <option value="partial">Partial (Incomplete)</option>
-          <option value="pending">Pending (Awaiting)</option>
-          <option value="overdue">Overdue (Critical)</option>
-        </select>
-      </div>
-
-      <div className="bg-white dark:bg-slate-900 rounded-[2rem] border border-slate-200/50 dark:border-slate-800/50 overflow-hidden shadow-premium">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="bg-slate-50/50 dark:bg-slate-800/20 border-b border-slate-100 dark:border-slate-800">
-                <th className="px-8 py-6 lms-table-header text-left">Academic Entity</th>
-                <th className="px-8 py-6 lms-table-header text-left">Fiscal Metadata</th>
-                <th className="px-8 py-6 lms-table-header text-left">Valuation</th>
-                <th className="px-8 py-6 lms-table-header text-center whitespace-nowrap">Audit Status</th>
-                <th className="px-8 py-6 lms-table-header text-right whitespace-nowrap">Ledger Control</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-50 dark:divide-slate-800/50">
-              {isLoading ? (
-                <tr><td colSpan={5} className="text-center py-24"><div className="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto" /></td></tr>
-              ) : filteredFees.length === 0 ? (
-                <tr><td colSpan={5} className="text-center py-24 lms-body italic">No institutional financial records detected.</td></tr>
-              ) : (
-                filteredFees.map((fee) => {
-                  const isOverdue = fee.status !== 'paid' && new Date(fee.dueDate) < new Date();
-                  return (
-                    <tr key={fee.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-all">
-                      <td className="px-8 py-6">
-                        <div className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-tight">{fee.studentName}</div>
-                        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">{fee.className} Unit</div>
-                      </td>
-                      <td className="px-8 py-6">
-                        <div className="text-[10px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">{fee.feeType} Log</div>
-                        <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-widest mt-1"><Sparkles className="h-3.5 w-3.5"/> {fee.month} — {fee.year}</div>
-                      </td>
-                      <td className="px-8 py-6">
-                        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Aggregate: Rs {fee.totalFee.toLocaleString()}</div>
-                        <div className="text-sm font-bold text-slate-900 dark:text-white mt-1 uppercase">Remnant: Rs {fee.balance.toLocaleString()}</div>
-                      </td>
-                      <td className="px-8 py-6 text-center">
-                        <span className={cn(
-                          "lms-badge uppercase tracking-[0.15em] text-[9px]",
-                          fee.status === 'paid' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' :
-                          fee.status === 'partial' ? 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400' :
-                          isOverdue ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/40 dark:text-rose-400' :
-                          'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400'
-                        )}>
-                          {isOverdue && fee.status !== 'paid' ? 'Overdue' : fee.status}
-                        </span>
-                      </td>
-                      <td className="px-8 py-6 text-right">
-                        <div className="flex gap-2 justify-end">
-                          {fee.status !== 'paid' && (
-                            <Button size="sm" className="h-9 px-5 bg-slate-900 text-white rounded-xl font-bold text-[10px] uppercase tracking-widest shadow-soft hover:scale-105 transition-all" onClick={() => {
-                              setSelectedFee(fee);
-                              setPaymentAmount(fee.balance);
-                              checkSiblingConcession(fee.studentId);
-                            }}>
-                              Collect
-                            </Button>
-                          )}
-                          <Button size="icon" variant="outline" className="h-9 w-9 rounded-xl text-slate-400 border-slate-200 dark:border-slate-800 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-200" onClick={() => { setVoucherFee(fee); setIsVoucherOpen(true); }} title="Generate Voucher">
-                            <Printer className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Payment Processing Interface (Modal) */}
-      {selectedFee && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-in fade-in duration-300">
-           <Card className="w-full max-w-xl p-0 overflow-hidden bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800">
-              <div className="bg-slate-900 text-white p-8 relative overflow-hidden">
-                 <div className="relative z-10">
-                    <div className="flex justify-between items-start">
-                       <div>
-                          <span className="lms-badge bg-white/10 text-white border-white/20">Payment Hub</span>
-                          <h2 className="text-2xl font-bold mt-4">{selectedFee.studentName}</h2>
-                          <p className="lms-meta text-slate-300 mt-1">
-                             {selectedFee.feeType} • {selectedFee.month} {selectedFee.year}
-                          </p>
-                       </div>
-                    </div>
-                 </div>
-              </div>
-              
-              <form onSubmit={handleProcessPayment} className="p-8 space-y-6">
-                 {concessionAvailable && (
-                   <div className="bg-emerald-50 dark:bg-emerald-500/10 border-2 border-emerald-100 dark:border-emerald-500/20 p-6 rounded-2xl flex items-center gap-5">
-                      <div className="w-12 h-12 bg-emerald-500 rounded-xl text-white flex items-center justify-center">
-                         <Sparkles className="h-6 w-6" />
-                      </div>
-                      <div>
-                         <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-widest">Sibling Discount Applied</p>
-                         <p className="text-sm font-bold text-slate-900 dark:text-white mt-1">{concessionAvailable.reason}</p>
-                         <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold mt-1">Discount: -Rs {concessionAvailable.amount}</p>
-                      </div>
-                   </div>
-                 )}
-
-                 <div className="grid grid-cols-2 gap-6">
-                    <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-800">
-                       <p className="lms-meta uppercase text-[10px] font-bold mb-1">Balance Due</p>
-                       <p className="text-2xl font-bold text-red-600">Rs {selectedFee.balance.toLocaleString()}</p>
-                    </div>
-                    <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-800">
-                       <p className="lms-meta uppercase text-[10px] font-bold mb-1">Method</p>
-                       <select 
-                         value={paymentMethod}
-                         onChange={(e) => setPaymentMethod(e.target.value as 'cash' | 'bank' | 'online' | 'cheque')}
-                         className="form-select border-none bg-transparent p-0 text-lg font-bold h-auto shadow-none text-slate-900 dark:text-white"
-                       >
-                         <option value="cash">Cash</option>
-                         <option value="bank">Bank Transfer</option>
-                         <option value="online">Online</option>
-                         <option value="cheque">Cheque</option>
-                       </select>
-                    </div>
-                 </div>
-                                 <div>
-                    <label className="form-label mb-2">Payment Amount (PKR) *</label>
-                    <div className="relative">
-                      <input 
-                        type="number"
-                        required
-                        max={selectedFee.balance}
-                        min={1}
-                        value={paymentAmount}
-                        onChange={(e) => setPaymentAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                        className="form-input h-16 text-3xl font-bold pl-8 pr-24"
-                      />
-                      <div className="absolute right-6 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm pointer-events-none">RUPEES</div>
-                    </div>
-                 </div>
- 
-                 <div className="pt-6 flex gap-3">
-                    <Button type="button" variant="outline" className="flex-1 h-12 rounded-xl font-semibold" onClick={() => setSelectedFee(null)}>Cancel</Button>
-                    <Button type="submit" className="flex-[2] h-12 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold transition-all flex items-center justify-center gap-2" disabled={isSubmitting}>
-                      {isSubmitting ? (
-                        <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      ) : (
-                        <>
-                          Process Payment
-                          <ArrowRight className="h-4 w-4" />
-                        </>
-                      )}
-                    </Button>
-                 </div>
-              </form>
-           </Card>
+          <Button
+            size="sm"
+            onClick={() => {
+              setBulkClassId('__ALL__');
+              setIsBulkOpen(true);
+            }}
+            className="h-8 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
+          >
+            Generate {bulkMonth} Challans
+          </Button>
         </div>
       )}
 
-      {/* Fee Voucher Modal */}
-      <FeeVoucherModal 
-        isOpen={isVoucherOpen}
-        onClose={() => setIsVoucherOpen(false)}
-        fee={voucherFee}
+      {agentAuditNote && (
+        <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-800 dark:text-indigo-200 font-medium">
+          {agentAuditNote}
+        </div>
+      )}
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Invoiced</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">Rs {totalInvoiced.toLocaleString()}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Active fee assessment</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Collected Revenue</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">Rs {totalCollected.toLocaleString()}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Realized payments</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pending Arrears</p>
+          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">Rs {totalPending.toLocaleString()}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Uncollected balances</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Recovery Rate</p>
+          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{recoveryRate}%</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Overall collection efficiency</p>
+        </div>
+      </div>
+
+      <DataTable
+        data={tableData}
+        columns={columns}
+        searchPlaceholder={showTrash ? 'Search soft-deleted trash records...' : 'Search fee records by student, class, or month...'}
+        searchKeys={['studentName', 'className', 'month', 'year', 'feeType', 'voucherNo']}
+        exportFilename={showTrash ? 'accountant_fees_trash' : 'accountant_fees_ledger'}
+        pageSize={10}
+        filters={[
+          {
+            key: 'status',
+            label: 'Status',
+            options: [
+              { label: 'Paid', value: 'paid' },
+              { label: 'Partial Payment', value: 'partial' },
+              { label: 'Pending', value: 'pending' },
+              { label: 'Overdue', value: 'overdue' },
+            ],
+          },
+        ]}
       />
+
+      {/* Payment Processing Modal */}
+      <AppModal
+        isOpen={!!selectedFee}
+        onClose={() => setSelectedFee(null)}
+        title="Record Fee Payment Receipt"
+        subtitle={selectedFee ? `${selectedFee.studentName} (${selectedFee.className}) — ${selectedFee.month} ${selectedFee.year}` : ''}
+        maxWidth="md"
+      >
+        {selectedFee && liveCollectBreakdown && (
+          <form onSubmit={handleProcessPayment} className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Gross Fee:</span>
+                <span className="font-semibold">Rs {liveCollectBreakdown.baseFee.toLocaleString()}</span>
+              </div>
+              {liveCollectBreakdown.concessionAmount > 0 && (
+                <div className="flex justify-between text-emerald-600">
+                  <span>Discount ({selectedDiscountPolicy}):</span>
+                  <span>- Rs {liveCollectBreakdown.concessionAmount.toLocaleString()}</span>
+                </div>
+              )}
+              {lateFineInput > 0 && (
+                <div className="flex justify-between text-rose-600">
+                  <span>Late Fine:</span>
+                  <span>+ Rs {lateFineInput.toLocaleString()}</span>
+                </div>
+              )}
+              {advanceApplied > 0 && (
+                <div className="flex justify-between text-indigo-600 dark:text-indigo-400">
+                  <span>Advance Credit Applied:</span>
+                  <span>- Rs {advanceApplied.toLocaleString()}</span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-1.5 font-bold">
+                <span>{advanceApplied > 0 ? 'Net Due After Credit:' : 'Live Net Payable Balance:'}</span>
+                <span className="text-rose-600 dark:text-rose-400">
+                  Rs {(advanceApplied > 0 ? netDueAfterCredit : liveCollectBreakdown.balance).toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            {concessionAvailable && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
+                <Sparkles className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                <div>
+                  <p className="font-bold">Concession Policy Active</p>
+                  <p className="text-[11px] mt-0.5">{concessionAvailable.reason}</p>
+                </div>
+              </div>
+            )}
+
+            {studentAdvanceBalance > 0 && (
+              <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 flex items-center justify-between gap-2 text-xs text-indigo-800 dark:text-indigo-200">
+                <div className="flex items-center gap-2">
+                  <Wallet className="h-4 w-4 text-indigo-600" />
+                  <span>
+                    Advance Wallet Credit: <strong>Rs {studentAdvanceBalance.toLocaleString()}</strong>
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={useAdvanceCredit ? 'default' : 'outline'}
+                  onClick={() => {
+                    const next = !useAdvanceCredit;
+                    setUseAdvanceCredit(next);
+                    if (liveCollectBreakdown) {
+                      const nextApplied = next
+                        ? Math.min(studentAdvanceBalance, liveCollectBreakdown.balance)
+                        : 0;
+                      setPaymentAmount(Math.max(0, liveCollectBreakdown.balance - nextApplied));
+                    }
+                  }}
+                  className="h-7 px-2.5 text-[11px] rounded-lg"
+                >
+                  {useAdvanceCredit ? 'Credit Applied' : 'Apply Credit'}
+                </Button>
+              </div>
+            )}
+
+            {arrearsSummary.unpaidMonths.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                <p className="font-bold">
+                  Past Arrears: Rs {arrearsSummary.arrearsAmount.toLocaleString()} ({arrearsSummary.unpaidMonths.length} unpaid months)
+                </p>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Discount Policy {selectedFee.feeType !== 'monthly' ? '(Tuition Only)' : ''}
+                </label>
+                <select
+                  disabled={selectedFee.feeType !== 'monthly'}
+                  value={selectedDiscountPolicy}
+                  onChange={(e) => setSelectedDiscountPolicy(e.target.value)}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold disabled:opacity-50"
+                >
+                  {DISCOUNT_POLICIES.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Late Fee Fine {isFineSuggested ? '(After 8th)' : ''}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleToggleWaiveFine}
+                    className="text-[10px] font-bold text-indigo-600 hover:underline"
+                  >
+                    {isFineWaived ? 'Re-Apply Fine' : 'Waive Fine'}
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  value={lateFineInput}
+                  onChange={(e) => {
+                    setIsFineWaived(false);
+                    setLateFineInput(Number(e.target.value) || 0);
+                  }}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Payment Amount (Rs) * <span className="text-[11px] font-normal text-slate-400">(Overpayment goes to Advance Wallet)</span>
+              </label>
+              <input
+                required
+                type="number"
+                min={advanceApplied > 0 ? 0 : 1}
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Payment Method (Dual-Wallet Routing) *
+              </label>
+              <select
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as any)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="cash">Cash in Hand (Cash Box Wallet)</option>
+                <option value="bank">Bank Deposit / Transfer (Bank Wallet)</option>
+                <option value="online">Online / EasyPaisa / JazzCash (Bank Wallet)</option>
+                <option value="cheque">Bank Cheque (Bank Wallet)</option>
+              </select>
+            </div>
+
+            <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+              <Button type="button" variant="outline" onClick={() => setSelectedFee(null)} className="h-10 px-4 rounded-xl text-xs font-semibold">
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={isSubmitting}
+                className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5"
+              >
+                <Receipt className="h-4 w-4" />
+                {isSubmitting ? 'Recording...' : 'Confirm Receipt'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </AppModal>
+
+      {/* Post-Payment Receipt Success Modal */}
+      <AppModal
+        isOpen={!!receiptSuccess}
+        onClose={() => setReceiptSuccess(null)}
+        title="Fee Receipt Confirmed!"
+        subtitle={receiptSuccess ? `Voucher ${receiptSuccess.receiptNo} recorded` : ''}
+        maxWidth="md"
+      >
+        {receiptSuccess && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-center gap-3">
+              <CheckCircle2 className="h-8 w-8 text-emerald-600 shrink-0" />
+              <div>
+                <p className="text-sm font-extrabold text-emerald-900 dark:text-emerald-200">
+                  Rs {receiptSuccess.amountCollected.toLocaleString()} Collected ({receiptSuccess.method.toUpperCase()})
+                </p>
+                <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
+                  Student: {receiptSuccess.fee.studentName} &bull; Remaining Due: Rs {receiptSuccess.fee.balance.toLocaleString()}
+                  {receiptSuccess.advanceCreated > 0
+                    ? ` • Advance Credit: Rs ${receiptSuccess.advanceCreated.toLocaleString()}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setVoucherFee(receiptSuccess.fee);
+                  setVoucherStudent(receiptSuccess.student || null);
+                  setReceiptSuccess(null);
+                  setIsVoucherOpen(true);
+                }}
+                className="h-10 px-4 rounded-xl text-xs font-bold gap-1.5"
+              >
+                <Printer className="h-4 w-4" /> Print 3-Part / 80mm Slip
+              </Button>
+              {(receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone) && (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    const msg = `Assalam-o-Alaikum, Fee Receipt ${receiptSuccess.receiptNo}: Received Rs ${receiptSuccess.amountCollected.toLocaleString()} for ${receiptSuccess.fee.studentName} (${receiptSuccess.fee.month} ${receiptSuccess.fee.year}). Remaining Balance: Rs ${receiptSuccess.fee.balance.toLocaleString()}. Thank you - BLS Accounts`;
+                    const rawPhone = (receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone || '').replace(/[^0-9]/g, '');
+                    const intl = rawPhone.startsWith('03') ? `92${rawPhone.slice(1)}` : rawPhone;
+                    window.open(`https://wa.me/${intl}?text=${encodeURIComponent(msg)}`, '_blank');
+                  }}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
+                >
+                  <MessageCircle className="h-4 w-4" /> Send WhatsApp Receipt
+                </Button>
+              )}
+              <Button type="button" onClick={() => setReceiptSuccess(null)} className="h-10 px-4 rounded-xl text-xs font-semibold">
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Bulk Class / All-Classes Challan Generation Modal */}
+      <AppModal
+        isOpen={isBulkOpen}
+        onClose={() => setIsBulkOpen(false)}
+        title="Bulk Class & Month-End Challan Generator"
+        subtitle="Uses Class Fee Templates + Student Concession Policies with duplicate-safe index"
+        maxWidth="md"
+      >
+        <form onSubmit={handleBulkClassGenerate} className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold block mb-1">Target Class Scope</label>
+            <select
+              value={bulkClassId}
+              onChange={(e) => setBulkClassId(e.target.value)}
+              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold"
+            >
+              <option value="__ALL__">All Active Classes ({classes.length} Classes)</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} - Section {c.section} (Template: Rs {(c.defaultMonthlyFee ?? 2500).toLocaleString()})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs font-semibold block mb-1">Month</label>
+              <input
+                type="text"
+                required
+                value={bulkMonth}
+                onChange={(e) => setBulkMonth(e.target.value)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1">Year</label>
+              <input
+                type="text"
+                required
+                value={bulkYear}
+                onChange={(e) => setBulkYear(e.target.value)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1">Fallback Fee</label>
+              <input
+                type="number"
+                required
+                value={bulkDefaultFee}
+                onChange={(e) => setBulkDefaultFee(e.target.value)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap justify-between gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleBatchPrintClassChallans}
+              className="rounded-xl text-xs gap-1.5"
+            >
+              <Printer className="h-3.5 w-3.5" /> Batch Print Unpaid
+            </Button>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" onClick={() => setIsBulkOpen(false)} className="rounded-xl">
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isSubmitting} className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white">
+                {isSubmitting ? 'Generating...' : 'Generate Challans'}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </AppModal>
+
+      {/* Family Fee Collection Modal */}
+      <AppModal
+        isOpen={isFamilyOpen}
+        onClose={() => {
+          setActiveFamilyBundle(null);
+          setIsFamilyOpen(false);
+        }}
+        title="Family Fee Collection (Sibling Bundles)"
+        subtitle="Grouped by Father CNIC / Contact Number with consolidated FAM receipt"
+        maxWidth="lg"
+      >
+        {activeFamilyBundle ? (
+          <form onSubmit={handleConfirmFamilyBundlePayment} className="space-y-4">
+            <div className="flex items-center justify-between p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs">
+              <div>
+                <p className="font-bold text-indigo-900 dark:text-indigo-200">
+                  Guardian: {activeFamilyBundle.guardianName}
+                </p>
+                <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                  Adjust sibling pay amounts or late fines before confirming bundle voucher.
+                </p>
+              </div>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setActiveFamilyBundle(null)} className="text-xs">
+                ← Back to Families
+              </Button>
+            </div>
+
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+              {activeFamilyBundle.rows.map((r, idx) => (
+                <div
+                  key={r.fee.id}
+                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-3 gap-3 items-center text-xs"
+                >
+                  <div>
+                    <p className="font-bold text-slate-900 dark:text-white">{r.fee.studentName}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {r.fee.month} {r.fee.year} • Due: Rs {r.fee.balance.toLocaleString()}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block">Pay (Rs)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={r.payAmount}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setActiveFamilyBundle((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                rows: prev.rows.map((row, i) => (i === idx ? { ...row, payAmount: val } : row)),
+                              }
+                            : null
+                        );
+                      }}
+                      className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block">Late Fine (Rs)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={r.lateFine}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setActiveFamilyBundle((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                rows: prev.rows.map((row, i) => (i === idx ? { ...row, lateFine: val } : row)),
+                              }
+                            : null
+                        );
+                      }}
+                      className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 font-bold"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300">
+                Bundle Total: Rs{' '}
+                {activeFamilyBundle.rows.reduce((s, r) => s + (Number(r.payAmount) || 0), 0).toLocaleString()}
+              </div>
+              <Button type="submit" disabled={isSubmitting} className="bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl">
+                {isSubmitting ? 'Processing...' : 'Confirm Family Voucher'}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between bg-slate-50 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
+              <span className="text-xs font-semibold">Collection Wallet Mode:</span>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={familyPaymentMethod === 'cash' ? 'default' : 'outline'}
+                  onClick={() => setFamilyPaymentMethod('cash')}
+                  className="h-8 text-xs rounded-lg"
+                >
+                  Cash Box
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={familyPaymentMethod === 'bank' ? 'default' : 'outline'}
+                  onClick={() => setFamilyPaymentMethod('bank')}
+                  className="h-8 text-xs rounded-lg"
+                >
+                  Bank Account
+                </Button>
+              </div>
+            </div>
+
+            <div className="max-h-96 overflow-y-auto space-y-2.5 pr-1">
+              {families.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-8">No active student families found.</p>
+              ) : (
+                families.map((fam) => {
+                  const pendingSum = fees
+                    .filter((f) => fam.members.some((m) => m.id === f.studentId) && f.balance > 0)
+                    .reduce((s, f) => s + f.balance, 0);
+                  return (
+                    <div
+                      key={fam.familyKey}
+                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-4"
+                    >
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          {fam.guardianName} ({fam.members.length} {fam.members.length === 1 ? 'Child' : 'Children'})
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {fam.members.map((m) => m.name).join(', ')} {fam.phone ? `• ${fam.phone}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className={cn('text-xs font-bold', pendingSum > 0 ? 'text-rose-600' : 'text-emerald-600')}>
+                          {pendingSum > 0 ? `Rs ${pendingSum.toLocaleString()} Due` : 'Cleared'}
+                        </span>
+                        {pendingSum > 0 && (
+                          <Button
+                            size="sm"
+                            onClick={() => openFamilyBundleDialog(fam.members, fam.guardianName)}
+                            className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                          >
+                            Review &amp; Collect
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Student Exit Clearance Settlement Modal */}
+      <AppModal
+        isOpen={isExitOpen}
+        onClose={() => setIsExitOpen(false)}
+        title="Student Exit Clearance & SLC Settlement"
+        subtitle="Settle pending dues + optional SLC certificate fee before marking student Left"
+        maxWidth="md"
+      >
+        <form onSubmit={handleExitSettlement} className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold block mb-1">Select Active Student *</label>
+            <select
+              required
+              value={exitStudentId}
+              onChange={(e) => setExitStudentId(e.target.value)}
+              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold"
+            >
+              <option value="">— Choose Student —</option>
+              {students
+                .filter((s) => s.status === 'active')
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.regNo || s.schoolId})
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          {exitStudentId && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex justify-between">
+              <span>Unpaid Existing Dues:</span>
+              <span className="font-bold text-rose-600">
+                Rs{' '}
+                {fees
+                  .filter((f) => f.studentId === exitStudentId && f.balance > 0)
+                  .reduce((sum, f) => sum + f.balance, 0)
+                  .toLocaleString()}
+              </span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold block mb-1">SLC / Clearance Fee (Rs)</label>
+              <input
+                type="number"
+                min={0}
+                value={exitSlcFee}
+                onChange={(e) => setExitSlcFee(e.target.value)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1">Wallet Mode</label>
+              <select
+                value={exitPayMode}
+                onChange={(e) => setExitPayMode(e.target.value as 'cash' | 'bank')}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold"
+              >
+                <option value="cash">Cash Box</option>
+                <option value="bank">Bank Account</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setIsExitOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={isSubmitting || !exitStudentId} className="bg-rose-600 hover:bg-rose-500 text-white">
+              {isSubmitting ? 'Settling...' : 'Settle All & Mark Left'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
+
+      {isVoucherOpen && (
+        <FeeVoucherModal
+          fee={voucherFee}
+          student={voucherStudent}
+          isOpen={isVoucherOpen}
+          onClose={() => setIsVoucherOpen(false)}
+        />
+      )}
     </div>
   );
 }

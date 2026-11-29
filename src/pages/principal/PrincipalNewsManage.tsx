@@ -1,22 +1,35 @@
-import { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { NewsItem } from '@/types';
 import { getAllNews, createNews, updateNews, deleteNews } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { toast } from 'sonner';
-import { Newspaper, Plus, Trash2, Edit2, Image as ImageIcon, EyeOff, Eye, Sparkles, Send, Calendar, X } from 'lucide-react';
+import { 
+  Newspaper, Plus, Trash2, Edit2, Image as ImageIcon, 
+  EyeOff, Eye, Send, Calendar, LayoutGrid, Table as TableIcon, 
+  Sparkles, Award, Megaphone, CheckCircle2 
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { cn } from '@/lib/utils';
-import { Card } from '@/components/ui/card';
+import { DataTable, Column } from '@/components/common/DataTable';
+import { AppModal } from '@/components/common/AppModal';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
+
+const CATEGORIES: { label: string; value: NewsItem['category']; color: string }[] = [
+  { label: 'Announcement', value: 'announcement', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800' },
+  { label: 'Academic News', value: 'academic', color: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' },
+  { label: 'Campus Event', value: 'event', color: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800' },
+  { label: 'Sports & Games', value: 'sports', color: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800' },
+];
 
 export function PrincipalNewsManage() {
   const { user } = useAuth();
   const [news, setNews] = useState<NewsItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   
-  // Form State
+  // Modal State
+  const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -43,13 +56,13 @@ export function PrincipalNewsManage() {
 
   useEventListener(EVENTS.NEWS_CHANGE, fetchData);
 
-  const handleOpenDialog = (item?: NewsItem) => {
+  const handleOpenModal = (item?: NewsItem) => {
     if (item) {
       setEditingId(item.id);
       setTitle(item.title);
       setContent(item.content);
       setCategory(item.category);
-      setImageUrl(item.imageUrl);
+      setImageUrl(item.imageUrl || '');
       setIsActive(item.isActive);
     } else {
       setEditingId(null);
@@ -59,31 +72,36 @@ export function PrincipalNewsManage() {
       setImageUrl('');
       setIsActive(true);
     }
-    setIsDialogOpen(true);
+    setIsModalOpen(true);
   };
 
   const handleToggleVisibility = async (item: NewsItem) => {
     try {
       await updateNews(item.id, { isActive: !item.isActive });
-      toast.success(item.isActive ? 'News hidden from public' : 'News published publicly');
+      toast.success(item.isActive ? 'Article hidden from public view' : 'Article published live');
+      fetchData();
     } catch {
-      toast.error('Failed to update visibility');
+      toast.error('Failed to update article visibility.');
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this news article?')) return;
+  const handleDelete = async (id: string, name: string) => {
+    if (!confirm(`Are you sure you want to delete article "${name}"?`)) return;
     try {
       await deleteNews(id);
-      toast.success('News article deleted');
+      toast.success('News article deleted.');
+      fetchData();
     } catch {
-      toast.error('Failed to delete news');
+      toast.error('Failed to delete news.');
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !content.trim()) { toast.error('Title and content are required'); return; }
+    if (!title.trim() || !content.trim()) {
+      toast.error('Title and content are required.');
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -92,165 +110,422 @@ export function PrincipalNewsManage() {
         content: content.trim(),
         category,
         imageUrl: imageUrl.trim(),
-        isActive
+        isActive,
       };
 
       if (editingId) {
         await updateNews(editingId, payload);
-        toast.success('News updated successfully');
+        toast.success('Article updated successfully.');
       } else {
         await createNews({
           ...payload as Omit<NewsItem, 'id' | 'publishedAt' | 'author'>,
-          author: user?.name || 'Institutional Admin',
-          publishedAt: new Date().toISOString()
+          author: user?.name || 'Principal Office',
+          publishedAt: new Date().toISOString(),
         });
-        toast.success('News published successfully');
+        toast.success('Article published live to school portal.');
       }
-      setIsDialogOpen(false);
+      setIsModalOpen(false);
       fetchData();
     } catch {
-      toast.error('Failed to save news article');
+      toast.error('Failed to save news article.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center py-24">
-      <div className="w-8 h-8 border-4 border-slate-300 border-t-slate-600 rounded-full animate-spin" />
-    </div>
-  );
+  const columns: Column<NewsItem>[] = [
+    {
+      header: 'Headline & Content',
+      accessorKey: 'title',
+      sortable: true,
+      cell: (row) => (
+        <div className="flex items-start gap-3 max-w-md">
+          <div className="h-10 w-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700 text-slate-500 overflow-hidden">
+            {row.imageUrl ? (
+              <img src={row.imageUrl} alt="Thumb" className="w-full h-full object-cover" />
+            ) : (
+              <Newspaper className="h-4 w-4" />
+            )}
+          </div>
+          <div>
+            <div className="font-bold text-slate-900 dark:text-white text-xs line-clamp-1">{row.title}</div>
+            <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{row.content}</div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Category',
+      accessorKey: 'category',
+      sortable: true,
+      cell: (row) => {
+        const catConfig = CATEGORIES.find((c) => c.value === row.category) || CATEGORIES[0];
+        return (
+          <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', catConfig.color)}>
+            {catConfig.label}
+          </span>
+        );
+      },
+    },
+    {
+      header: 'Published Date',
+      accessorKey: 'publishedAt',
+      sortable: true,
+      cell: (row) => (
+        <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">
+          {new Date(row.publishedAt).toLocaleDateString()}
+        </span>
+      ),
+    },
+    {
+      header: 'Public Status',
+      accessorKey: 'isActive',
+      cell: (row) => (
+        <span
+          className={cn(
+            'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
+            row.isActive
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+              : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+          )}
+        >
+          {row.isActive ? 'Live' : 'Draft'}
+        </span>
+      ),
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (row) => (
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleToggleVisibility(row)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+            title={row.isActive ? 'Hide from public' : 'Publish live'}
+          >
+            {row.isActive ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleOpenModal(row)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            title="Edit Article"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleDelete(row.id, row.title)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            title="Delete Article"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <div className="space-y-6 pb-16">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="lms-page-title">Institutional Media</h1>
-          <p className="lms-body mt-1">Manage official school news, articles, and public press releases.</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Institutional News & Media
+          </h1>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+            Publish official school press releases, academic achievements, and campus activities.
+          </p>
         </div>
-        <Button onClick={() => handleOpenDialog()} className="flex items-center gap-2 rounded-xl h-11 px-6 shadow-lg shadow-blue-500/10">
-          <Plus className="h-4 w-4" /> Create Article
-        </Button>
+
+        <div className="flex items-center gap-2">
+          {/* View Mode Toggle */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              onClick={() => setViewMode('grid')}
+              className={cn(
+                'p-1.5 rounded-lg transition-all',
+                viewMode === 'grid'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+              title="Grid View"
+            >
+              <LayoutGrid className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => setViewMode('table')}
+              className={cn(
+                'p-1.5 rounded-lg transition-all',
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+              title="Table View"
+            >
+              <TableIcon className="h-4 w-4" />
+            </button>
+          </div>
+
+          <Button
+            onClick={() => handleOpenModal()}
+            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+          >
+            <Plus className="h-4 w-4" /> Compose Article
+          </Button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-        {news.length === 0 ? (
-          <div className="col-span-full py-20 bg-white dark:bg-slate-900 border-2 border-dashed border-slate-100 dark:border-slate-800 rounded-2xl flex flex-col items-center justify-center text-center">
-            <Newspaper className="w-12 h-12 text-slate-200 mb-4" />
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white">Empty Registry</h3>
-            <p className="lms-meta max-w-xs mt-2">No news articles found in the institutional records.</p>
-          </div>
-        ) : (
-          news.map(item => (
-            <Card key={item.id} className="group relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm rounded-2xl overflow-hidden flex flex-col hover:shadow-md transition-all">
-              {item.imageUrl && (
-                <div className="aspect-[16/9] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden relative shrink-0">
-                   <img src={item.imageUrl} alt={item.title} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700" />
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Articles</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{news.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Published stories</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Live on Portal</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            {news.filter((n) => n.isActive).length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Publicly visible</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Campus Events</p>
+          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            {news.filter((n) => n.category === 'event').length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Events coverage</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Academic News</p>
+          <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+            {news.filter((n) => n.category === 'academic').length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Achievements & updates</p>
+        </div>
+      </div>
+
+      {/* Grid View */}
+      {viewMode === 'grid' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {news.map((item) => {
+            const catConfig = CATEGORIES.find((c) => c.value === item.category) || CATEGORIES[0];
+
+            return (
+              <div
+                key={item.id}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between"
+              >
+                <div>
+                  {item.imageUrl ? (
+                    <div className="aspect-video w-full bg-slate-100 dark:bg-slate-800 overflow-hidden border-b border-slate-100 dark:border-slate-800">
+                      <img src={item.imageUrl} alt={item.title} className="w-full h-full object-cover" />
+                    </div>
+                  ) : null}
+
+                  <div className="p-5">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', catConfig.color)}>
+                        {catConfig.label}
+                      </span>
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border',
+                          item.isActive
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400'
+                        )}
+                      >
+                        {item.isActive ? 'Live' : 'Hidden'}
+                      </span>
+                    </div>
+
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-3 leading-relaxed mt-2">
+                      {item.content}
+                    </p>
+                  </div>
                 </div>
-              )}
-              <div className="flex flex-col flex-1 p-5">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2 leading-tight mb-2 uppercase tracking-tight">{item.title}</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-3 leading-relaxed mb-4">{item.content}</p>
-                
-                <div className="mt-auto pt-4 border-t border-slate-50 dark:border-slate-800 flex justify-between items-center">
-                  <div className="flex items-center text-[10px] font-bold text-slate-400 font-mono uppercase">
+
+                <div className="p-5 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div className="flex items-center text-[11px] text-slate-400 font-mono">
                     <Calendar className="h-3 w-3 mr-1" />
                     {new Date(item.publishedAt).toLocaleDateString()}
                   </div>
-                </div>
-              </div>
-              <div className="p-5 border-b border-slate-50 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-800/30 flex justify-between items-center">
-                <span className={cn(
-                  "lms-badge text-[10px]",
-                  item.category === 'announcement' ? 'bg-blue-50 text-blue-700 border-blue-100' : 
-                  item.category === 'event' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' :
-                  'bg-amber-50 text-amber-700 border-amber-100'
-                )}>
-                  {item.category.toUpperCase()}
-                </span>
-                <div className="flex items-center gap-1">
-                  <Button variant="ghost" size="sm" onClick={() => handleOpenDialog(item)} className="h-8 w-8 p-0 text-slate-400 hover:text-blue-600 hover:bg-blue-50">
-                    <Edit2 className="h-4 w-4" />
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => handleDelete(item.id)} className="h-8 w-8 p-0 text-slate-400 hover:text-red-600 hover:bg-red-50">
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-            </Card>
-          ))
-        )}
-      </div>
 
-      {/* Editor Dialog */}
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="max-w-2xl bg-white dark:bg-slate-900 border-none shadow-2xl rounded-3xl p-0 overflow-hidden">
-          <DialogHeader className="p-8 pb-0 flex flex-row items-center justify-between">
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleToggleVisibility(item)}
+                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                      title={item.isActive ? 'Hide from public' : 'Publish live'}
+                    >
+                      {item.isActive ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleOpenModal(item)}
+                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      title="Edit Article"
+                    >
+                      <Edit2 className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleDelete(item.id, item.title)}
+                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      title="Delete Article"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Table View */}
+      {viewMode === 'table' && (
+        <DataTable
+          data={news}
+          columns={columns}
+          searchPlaceholder="Search news by headline, author, or keyword..."
+          searchKeys={['title', 'content', 'author']}
+          exportFilename="principal_school_news"
+          pageSize={10}
+        />
+      )}
+
+      {/* Compose Article AppModal */}
+      <AppModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingId ? 'Edit News Article' : 'Publish Portal News'}
+        subtitle="Compose an official press release or academic update."
+        maxWidth="lg"
+      >
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Article Headline *
+            </label>
+            <input
+              required
+              type="text"
+              placeholder="e.g. BLS Students Secure Top 3 Positions in District Science Olympiad"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 font-medium"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <DialogTitle className="text-2xl font-bold text-slate-900 dark:text-white">{editingId ? 'Edit Article' : 'New Publication'}</DialogTitle>
-              <p className="text-sm text-slate-500 mt-1">Compose news or announcements for the portal.</p>
-            </div>
-          </DialogHeader>
-
-          <form onSubmit={handleSubmit} className="p-8 space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="md:col-span-2 space-y-2">
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest px-1">Article Title</label>
-                <input 
-                  required 
-                  value={title} 
-                  onChange={e => setTitle(e.target.value)}
-                  placeholder="Official Headline..."
-                  className="form-input text-lg font-bold"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest px-1">Classification</label>
-                <select 
-                  value={category} 
-                  onChange={e => setCategory(e.target.value as NewsItem['category'])}
-                  className="form-select"
-                >
-                  <option value="announcement">Announcement</option>
-                  <option value="event">Campus Event</option>
-                  <option value="achievement">Achievement</option>
-                </select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest px-1">Internal Media URL</label>
-                <input 
-                  value={imageUrl} 
-                  onChange={e => setImageUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="form-input"
-                />
-              </div>
-
-              <div className="md:col-span-2 space-y-2">
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest px-1">Article Content</label>
-                <textarea 
-                  required 
-                  value={content} 
-                  onChange={e => setContent(e.target.value)}
-                  rows={6}
-                  placeholder="Draft your content here..."
-                  className="form-input resize-none py-4 leading-relaxed"
-                />
-              </div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                News Classification *
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as NewsItem['category'])}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="announcement">Announcement</option>
+                <option value="academic">Academic News</option>
+                <option value="event">Campus Event</option>
+                <option value="sports">Sports & Athletics</option>
+              </select>
             </div>
 
-            <DialogFooter className="pt-6 border-t border-slate-50 dark:border-slate-800 flex gap-3">
-              <Button type="button" variant="ghost" onClick={() => setIsDialogOpen(false)} className="rounded-xl px-8 h-12 font-bold text-slate-400">Cancel</Button>
-              <Button disabled={isSubmitting} type="submit" className="rounded-xl px-10 h-12 bg-slate-900 text-white font-bold shadow-lg shadow-slate-900/20 flex items-center gap-2">
-                 {isSubmitting ? 'Processing...' : (editingId ? 'Update Publication' : 'Release Article')}
-                 {!isSubmitting && <Send className="h-4 w-4" />}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Featured Image URL (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="https://images.unsplash.com/..."
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Story Body & Content *
+            </label>
+            <textarea
+              required
+              rows={5}
+              placeholder="Write the full press release, event details, or achievement description..."
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 resize-none leading-relaxed"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            <input
+              type="checkbox"
+              id="isActiveCheck"
+              checked={isActive}
+              onChange={(e) => setIsActive(e.target.checked)}
+              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            <label htmlFor="isActiveCheck" className="text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+              Publish immediately to public portal
+            </label>
+          </div>
+
+          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSubmitting}
+              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            >
+              <Send className="h-4 w-4" />
+              {isSubmitting ? 'Publishing...' : editingId ? 'Update Article' : 'Publish Article'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
     </div>
   );
 }

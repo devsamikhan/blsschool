@@ -22,6 +22,10 @@ model User {
   profilePic String?
   status     String   @default("active")
   createdAt  DateTime @default(now())
+
+  @@index([role])
+  @@index([classId])
+  @@index([status])
 }
 
 model Class {
@@ -45,6 +49,10 @@ model Homework {
   status      String   @default("active")
   totalMarks  Int      @default(100)
   createdAt   DateTime @default(now())
+
+  @@index([classId])
+  @@index([createdBy])
+  @@index([status])
 }
 
 model Submission {
@@ -61,6 +69,10 @@ model Submission {
   checkedAt      String?
   checkedBy      String?
   submittedAt    DateTime @default(now())
+
+  @@index([homeworkId])
+  @@index([studentId])
+  @@index([status])
 }
 
 model TeacherClass {
@@ -68,6 +80,9 @@ model TeacherClass {
   teacherId String
   classId   String
   subject   String
+
+  @@index([teacherId])
+  @@index([classId])
 }
 
 model FeeRecord {
@@ -89,6 +104,10 @@ model FeeRecord {
   isLeakage        Boolean? @default(false)
   createdAt        DateTime @default(now())
   payments         String?  // Store JSON string
+
+  @@index([studentId])
+  @@index([classId])
+  @@index([status])
 }
 
 model Expense {
@@ -102,6 +121,9 @@ model Expense {
   receiptNo     String
   approvedBy    String
   createdAt     DateTime @default(now())
+
+  @@index([category])
+  @@index([date])
 }
 
 model Announcement {
@@ -118,6 +140,8 @@ model Announcement {
   isActive       Boolean  @default(true)
   createdAt      DateTime @default(now())
   expiresAt      String
+
+  @@index([isActive])
 }
 
 model AttendanceRecord {
@@ -127,6 +151,9 @@ model AttendanceRecord {
   records   String   // JSON string of StudentAttendance[]
   markedBy  String
   createdAt DateTime @default(now())
+
+  @@index([classId])
+  @@index([date])
 }
 
 model ExamResult {

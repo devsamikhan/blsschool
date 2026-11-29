@@ -1,322 +1,778 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { Class, TeacherClass } from '../../types';
-import { getTeacherClasses, getAllClasses, createHomework, getAllUsers } from '../../lib/api';
-import { EVENTS } from '../../lib/events';
+import { Class, Homework, TeacherClass } from '../../types';
+import {
+  getTeacherClasses,
+  getAllClasses,
+  createHomework,
+  getAllUsers,
+  getAllHomework,
+} from '../../lib/api';
+import { EVENTS, useEventListener } from '../../lib/events';
+import {
+  getConfiguredGeminiApiKey,
+  setConfiguredGeminiApiKey,
+  summarizeHomeworkImageWithGemini,
+} from '../../lib/ai/geminiHomeworkSummarizer';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
-import { ArrowLeft, BookOpen, Calendar, FileText, Upload, AlertCircle } from 'lucide-react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Calendar,
+  FileText,
+  Upload,
+  CheckCircle2,
+  X,
+  Send,
+  Award,
+  FileUp,
+  Image as ImageIcon,
+  Sparkles,
+  Users,
+  Clock,
+  KeyRound,
+  ChevronRight,
+} from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { useEventListener } from '../../lib/events';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
+
+const FALLBACK_SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 
 export function TeacherHomeworkCreate() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [assignedClasses, setAssignedClasses] = useState<(Class & Partial<TeacherClass> & { studentCount?: number })[]>([]);
+  const [searchParams] = useSearchParams();
+  const initialClassId = searchParams.get('classId') || '';
+
+  const [assignedClasses, setAssignedClasses] = useState<
+    (Class & Partial<TeacherClass> & { studentCount?: number })[]
+  >([]);
+  const [todayHomeworks, setTodayHomeworks] = useState<Homework[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
 
-  // Form State
-  const [title, setTitle] = useState('');
-  const [classId, setClassId] = useState('');
+  // Step 1 (Class Picker) -> Step 2 (Form for selected Class)
+  const [classId, setClassId] = useState(initialClassId);
+  const [diaryDate, setDiaryDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [subject, setSubject] = useState('');
-  const [dueDate, setDueDate] = useState('');
+  const [customSubject, setCustomSubject] = useState('');
+  const [title, setTitle] = useState('');
+  const [dueDate, setDueDate] = useState(() => {
+    const tomorrow = new Date(Date.now() + 86400000);
+    return tomorrow.toISOString().split('T')[0];
+  });
   const [description, setDescription] = useState('');
   const [totalMarks, setTotalMarks] = useState(10);
-  const [fileName, setFileName] = useState('');
 
-  useEffect(() => {
-    const fetchClasses = async () => {
-      if (!user) return;
-      try {
-        const [tClasses, allClasses, allUsers] = await Promise.all([
-          getTeacherClasses(user.id),
-          getAllClasses(),
-          getAllUsers(),
-        ]);
-        const mapped = tClasses.map(tc => {
-          const cls = allClasses.find(c => c.id === tc.classId);
-          const studentCount = allUsers.filter(u => u.role === 'student' && u.classId === tc.classId).length;
-          return { ...cls, ...tc, studentCount } as Class & Partial<TeacherClass> & { studentCount: number };
-        }).filter(c => c.name);
-        setAssignedClasses(mapped);
-        // Auto-select if only one assignment
-        if (mapped.length === 1) {
-          setClassId(mapped[0].classId!);
-          setSubject(mapped[0].subject!);
-        }
-      } catch {
-        toast.error('Failed to load your classes');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    fetchClasses();
-  }, [user]);
+  // Dual Upload: File attachment + Picture (with Gemini AI summary)
+  const [fileAttachment, setFileAttachment] = useState('');
+  const [imageDataUrl, setImageDataUrl] = useState('');
+  const [imageFileName, setImageFileName] = useState('');
+  const [aiSummary, setAiSummary] = useState('');
+  const [isSummarizing, setIsSummarizing] = useState(false);
 
-  useEventListener(EVENTS.USER_CHANGE, () => {
-    // Re-fetch classes to get updated student counts
-    const fetchClasses = async () => {
-      if (!user) return;
-      const [tClasses, allClasses, allUsers] = await Promise.all([
+  // Optional runtime Gemini key configuration
+  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState(() => getConfiguredGeminiApiKey());
+
+  const loadData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [tClasses, allClasses, allUsers, allHw] = await Promise.all([
         getTeacherClasses(user.id),
         getAllClasses(),
         getAllUsers(),
+        getAllHomework(),
       ]);
-      const mapped = tClasses.map(tc => {
-        const cls = allClasses.find(c => c.id === tc.classId);
-        const studentCount = allUsers.filter(u => u.role === 'student' && u.classId === tc.classId).length;
-        return { ...cls, ...tc, studentCount } as Class & Partial<TeacherClass> & { studentCount: number };
-      }).filter(c => c.name);
+
+      let mapped = tClasses
+        .map((tc) => {
+          const cls = allClasses.find((c) => c.id === tc.classId);
+          const studentCount = allUsers.filter(
+            (u) => u.role === 'student' && u.classId === tc.classId
+          ).length;
+          return { ...cls, ...tc, studentCount } as Class &
+            Partial<TeacherClass> & { studentCount: number };
+        })
+        .filter((c) => c.name);
+
+      if (mapped.length === 0) {
+        if (user.classId) {
+          const cls = allClasses.find((c) => c.id === user.classId);
+          if (cls) {
+            const studentCount = allUsers.filter(
+              (u) => u.role === 'student' && u.classId === user.classId
+            ).length;
+            mapped = [
+              {
+                ...cls,
+                classId: cls.id,
+                subject: user.subjects?.[0] || 'General',
+                studentCount,
+              },
+            ];
+          }
+        } else {
+          mapped = allClasses.map((cls) => {
+            const studentCount = allUsers.filter(
+              (u) => u.role === 'student' && u.classId === cls.id
+            ).length;
+            return {
+              ...cls,
+              classId: cls.id,
+              subject: user.subjects?.[0] || 'General',
+              studentCount,
+            };
+          });
+        }
+      }
+
       setAssignedClasses(mapped);
-    };
-    fetchClasses();
-  });
+      setTodayHomeworks(allHw);
+    } catch {
+      toast.error('Failed to load classrooms.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [user]);
 
-  // When classId changes, get unique subjects for that class
-  const classSubjects = assignedClasses
-    .filter(c => c.classId === classId)
-    .map(c => c.subject!)
-    .filter(Boolean);
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
-  // Unique classes
-  const uniqueClassIds = Array.from(new Set(assignedClasses.map(c => c.classId)));
-  const uniqueClasses = uniqueClassIds.map(id => {
-    const match = assignedClasses.find(c => c.classId === id);
-    return match!;
-  });
+  useEventListener(EVENTS.USER_CHANGE, loadData);
+  useEventListener(EVENTS.CLASS_CHANGE, loadData);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, loadData);
 
-  const handleFile = (file: File) => {
+  const uniqueClasses = useMemo(() => {
+    const seen = new Set<string>();
+    return assignedClasses.filter((c) => {
+      const cid = c.classId || c.id;
+      if (!cid || seen.has(cid)) return false;
+      seen.add(cid);
+      return true;
+    });
+  }, [assignedClasses]);
+
+  const selectedClass = useMemo(
+    () => uniqueClasses.find((c) => (c.classId || c.id) === classId),
+    [uniqueClasses, classId]
+  );
+
+  const classSubjects = useMemo(() => {
+    const configured = selectedClass?.subjects || [];
+    const fromAssigned = assignedClasses
+      .filter((c) => (c.classId || c.id) === classId && c.subject && c.subject !== 'All Subjects')
+      .map((c) => c.subject!);
+    const fromUser = user?.subjects?.filter((s) => s && s !== 'All Subjects') || [];
+    const merged = Array.from(
+      new Set([...configured, ...fromAssigned, ...fromUser, ...FALLBACK_SUBJECTS])
+    );
+    return merged;
+  }, [assignedClasses, classId, selectedClass, user]);
+
+  useEffect(() => {
+    if (classId && !subject && classSubjects.length > 0) {
+      setSubject(classSubjects[0]);
+    }
+  }, [classId, classSubjects, subject]);
+
+  const handleSelectClassCard = (targetClassId: string) => {
+    setClassId(targetClassId);
+    setSubject('');
+  };
+
+  const handleDocFile = (file: File) => {
     const reader = new FileReader();
-    reader.onloadend = () => setFileName(`${file.name}::${reader.result}`);
+    reader.onloadend = () => {
+      setFileAttachment(`${file.name}::${reader.result}`);
+      toast.success(`Attached file: ${file.name}`);
+    };
     reader.readAsDataURL(file);
+  };
+
+  const runGeminiImageSummary = async (dataUrl: string, chosenSubject: string) => {
+    setIsSummarizing(true);
+    try {
+      const clsLabel = selectedClass
+        ? `${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ''}`
+        : 'Class';
+      const result = await summarizeHomeworkImageWithGemini({
+        imageDataUrl: dataUrl,
+        subject: chosenSubject,
+        className: clsLabel,
+        title,
+        teacherNotes: description,
+      });
+
+      if (result.usedGemini && result.summary) {
+        setAiSummary(result.summary);
+        if (!description.trim()) {
+          setDescription(result.summary);
+        }
+        toast.success('Gemini AI generated a text summary from your homework photo!');
+      } else if (result.reason) {
+        toast.info(result.reason);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Gemini AI image summarization failed.');
+    } finally {
+      setIsSummarizing(false);
+    }
+  };
+
+  const handlePictureUpload = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please upload an image file (PNG, JPG, WEBP) for picture summary.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      const dataUrl = String(reader.result || '');
+      setImageDataUrl(dataUrl);
+      setImageFileName(file.name);
+      const effectiveSubject =
+        subject === '__custom__' ? customSubject.trim() || 'General' : subject || 'General';
+      await runGeminiImageSummary(dataUrl, effectiveSubject);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveGeminiKey = () => {
+    setConfiguredGeminiApiKey(geminiKeyDraft);
+    setShowKeyInput(false);
+    toast.success('Gemini API Key saved.');
+    if (imageDataUrl) {
+      const effectiveSubject =
+        subject === '__custom__' ? customSubject.trim() || 'General' : subject || 'General';
+      runGeminiImageSummary(imageDataUrl, effectiveSubject);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
 
-    const selectedDate = new Date(dueDate);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (selectedDate < today) { toast.error('Due date must be today or in the future'); return; }
-    if (!classId || !subject) { toast.error('Please select a class and subject'); return; }
-    if (!title.trim()) { toast.error('Please enter a homework title'); return; }
+    const effectiveSubject =
+      subject === '__custom__' ? customSubject.trim() : subject.trim();
+    if (!classId || !effectiveSubject) {
+      toast.error('Please select a target class and subject.');
+      return;
+    }
+    if (!title.trim()) {
+      toast.error('Please enter a homework title.');
+      return;
+    }
+    if (!diaryDate || !dueDate) {
+      toast.error('Please select both a diary date and a due date.');
+      return;
+    }
+    if (dueDate < diaryDate) {
+      toast.error('Due date cannot be earlier than the diary date.');
+      return;
+    }
+
+    const combinedTextSummary =
+      aiSummary.trim() || description.trim() || 'See attached worksheet/photo instructions.';
+
+    const allAttachments = [
+      ...(fileAttachment ? [fileAttachment] : []),
+      ...(imageDataUrl ? [`${imageFileName || 'homework-photo.jpg'}::${imageDataUrl}`] : []),
+    ];
 
     try {
       setIsSubmitting(true);
       await createHomework({
         title: title.trim(),
-        subject,
-        description: description.trim(),
+        subject: effectiveSubject,
+        description: description.trim() || combinedTextSummary,
         classId,
+        className: selectedClass
+          ? `${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ''}`
+          : classId,
         dueDate: new Date(dueDate).toISOString(),
+        diaryDate,
         createdBy: user.id,
         teacherName: user.name,
-        attachments: fileName ? [fileName] : [],
+        attachments: allAttachments,
+        imageAttachments: imageDataUrl ? [imageDataUrl] : [],
+        aiSummary: combinedTextSummary,
+        approvalStatus: 'pending_principal',
+        publishedToParents: false,
         totalMarks,
         status: 'active',
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
       });
-      toast.success('Homework assigned successfully!');
-      navigate('/teacher/homework');
+      toast.success(
+        'Class Diary submitted to Principal! Parents will receive it once the Principal approves all subjects for today.'
+      );
+      setClassId('');
+      setSubject('');
+      setTitle('');
+      setDescription('');
+      setFileAttachment('');
+      setImageDataUrl('');
+      setImageFileName('');
+      setAiSummary('');
+      navigate('/teacher/diary');
     } catch {
-      toast.error('Failed to create homework');
+      toast.error('Failed to submit homework.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center py-24">
-      <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-    </div>
-  );
-
-  const hasNoAssignments = assignedClasses.length === 0;
-
-  return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" onClick={() => navigate(-1)}
-          className="rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">
-          <ArrowLeft className="h-5 w-5" />
-        </Button>
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">Create Homework</h1>
-          <p className="text-slate-500 dark:text-slate-400">Assign new work to your students.</p>
+  if (isLoading) {
+    return (
+      <div className="max-w-4xl mx-auto space-y-6 animate-pulse pb-16">
+        <Skeleton className="h-24 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-36 rounded-2xl" />
+          ))}
         </div>
       </div>
+    );
+  }
 
-      {/* No assignment warning */}
-      {hasNoAssignments && (
-        <div className="flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50 rounded-2xl">
-          <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+  return (
+    <div className="max-w-4xl mx-auto space-y-6 pb-16">
+      {/* Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => (classId ? setClassId('') : navigate(-1))}
+            className="h-10 w-10 rounded-xl border-slate-200 dark:border-slate-700 shrink-0"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
           <div>
-            <p className="font-semibold text-amber-800 dark:text-amber-300 text-sm">No Classes Assigned</p>
-            <p className="text-amber-700 dark:text-amber-400 text-xs mt-0.5">
-              You have not been assigned to any class yet. Please ask the Admin to assign you to a class via the Teacher Assignment page.
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800">
+                Principal Approval Pipeline
+              </span>
+              {selectedClass && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800">
+                  Class {selectedClass.name}
+                  {selectedClass.section ? ` (${selectedClass.section})` : ''}
+                </span>
+              )}
+            </div>
+            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
+              {classId ? 'Create Class Diary & Homework' : 'Select Class for Class Diary'}
+            </h1>
+            <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
+              {classId
+                ? 'Add subject, title, details, and optional worksheet/picture (Gemini AI auto-summarizes images).'
+                : 'Choose the class you want to send homework to. Submissions go to the Principal before reaching Parents.'}
             </p>
           </div>
         </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setShowKeyInput((v) => !v)}
+          className="h-9 px-3 rounded-xl text-xs font-semibold gap-1.5 shrink-0"
+        >
+          <KeyRound className="h-3.5 w-3.5 text-amber-500" />
+          Gemini Key {getConfiguredGeminiApiKey() ? 'Configured' : 'Setup'}
+        </Button>
+      </div>
+
+      {/* Inline Gemini API Key Drawer */}
+      {showKeyInput && (
+        <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+          <div className="flex-1">
+            <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+              Google Gemini API Key (For Photo-to-Text Homework Summary)
+            </p>
+            <input
+              type="password"
+              value={geminiKeyDraft}
+              onChange={(e) => setGeminiKeyDraft(e.target.value)}
+              placeholder="Paste AIza... Gemini API key"
+              className="mt-1.5 w-full h-9 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 px-3 text-xs font-mono"
+            />
+          </div>
+          <Button
+            type="button"
+            onClick={handleSaveGeminiKey}
+            className="h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
+          >
+            Save Gemini Key
+          </Button>
+        </div>
       )}
 
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <div className="bg-gradient-to-r from-emerald-500 to-teal-600 px-6 py-4 flex items-center gap-3">
-          <BookOpen className="w-6 h-6 text-white" />
-          <div>
-            <h2 className="font-bold text-white">Assignment Details</h2>
-            <p className="text-emerald-100 text-xs">Fill in all required fields below</p>
-          </div>
+      {/* STEP 1: Class Cards */}
+      {!classId ? (
+        <div className="space-y-4">
+          {uniqueClasses.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center">
+              <BookOpen className="h-10 w-10 text-slate-300 mx-auto mb-3" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                No Classes Available
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Ask Admin/Principal to add classes or assign classrooms to your faculty account.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {uniqueClasses.map((cls) => {
+                const cid = cls.classId || cls.id;
+                const submittedForClassToday = todayHomeworks.filter(
+                  (h) =>
+                    h.classId === cid &&
+                    (h.diaryDate || h.createdAt?.split('T')[0]) === diaryDate
+                );
+
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => handleSelectClassCard(cid)}
+                    className="group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold border border-emerald-200/80 dark:border-emerald-800/60">
+                          <BookOpen className="h-5 w-5" />
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          <Users className="h-3 w-3" /> {cls.studentCount || 0} Students
+                        </span>
+                      </div>
+
+                      <div>
+                        <h3 className="text-base font-extrabold text-slate-900 dark:text-white group-hover:text-emerald-600 transition-colors">
+                          Class {cls.name}
+                          {cls.section ? ` (${cls.section})` : ''}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {submittedForClassToday.length} subject entries logged today
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                      <span>Open Homework Form</span>
+                      <ChevronRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
-
-        <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-6">
-          {/* Title */}
-          <div>
-            <label className="form-label">
-              Homework Title <span className="text-red-500">*</span>
-            </label>
-            <input
-              required type="text" value={title} onChange={e => setTitle(e.target.value)}
-              placeholder="e.g. Chapter 4 – Exercise 1 to 10"
-              className="form-input"
-            />
-          </div>
-
-          {/* Class selection */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div>
-              <label className="form-label">
-                Select Class <span className="text-red-500">*</span>
-              </label>
-              <select
-                required value={classId}
-                onChange={e => { setClassId(e.target.value); setSubject(''); }}
-                className="form-select"
-              >
-                <option value="">— Choose Class —</option>
-                {uniqueClasses.map(cls => (
-                  <option key={cls.classId} value={cls.classId}>
-                    {cls.name} {cls.section} ({cls.studentCount || 0} Students)
-                  </option>
-                ))}
-              </select>
-              {hasNoAssignments && (
-                <p className="text-xs text-red-500 mt-1">Ask admin to assign you to a class first.</p>
-              )}
+      ) : (
+        /* STEP 2: Selected Class Homework Composer */
+        <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/40">
+            <div className="flex items-center gap-3">
+              <BookOpen className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+              <div>
+                <h2 className="font-bold text-slate-900 dark:text-white text-sm">
+                  Assign Homework for Class {selectedClass?.name}{' '}
+                  {selectedClass?.section ? `(${selectedClass.section})` : ''}
+                </h2>
+                <p className="text-slate-500 text-xs">
+                  Submitted entries go to Principal for daily school-wide subject compilation.
+                </p>
+              </div>
             </div>
-
-            <div>
-              <label className="form-label">
-                Select Subject <span className="text-red-500">*</span>
-              </label>
-              <select
-                required value={subject}
-                onChange={e => setSubject(e.target.value)}
-                disabled={!classId}
-                className="form-select disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <option value="">— Choose Subject —</option>
-                {classSubjects.map(sub => (
-                  <option key={sub} value={sub}>{sub}</option>
-                ))}
-              </select>
-              {classId && classSubjects.length === 0 && (
-                <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">No subjects for this class.</p>
-              )}
-            </div>
-          </div>
-
-          {/* Due Date & Total Marks */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div>
-              <label className="form-label">
-                <Calendar className="inline w-3 h-3 mr-2 opacity-50" />
-                Due Date <span className="text-red-500">*</span>
-              </label>
-              <input
-                required type="date" value={dueDate}
-                min={new Date().toISOString().split('T')[0]}
-                onChange={e => setDueDate(e.target.value)}
-                className="form-input"
-              />
-            </div>
-            <div>
-              <label className="form-label">
-                Total Marks <span className="text-red-500">*</span>
-              </label>
-              <input
-                required type="number" min="1" max="200" value={totalMarks}
-                onChange={e => setTotalMarks(parseInt(e.target.value) || 10)}
-                className="form-input"
-              />
-            </div>
-          </div>
-
-          {/* Description */}
-          <div>
-            <label className="form-label">
-              <FileText className="inline w-3 h-3 mr-2 opacity-50" />
-              Instructions / Description <span className="text-red-500">*</span>
-            </label>
-            <textarea
-              required rows={5} value={description}
-              onChange={e => setDescription(e.target.value)}
-              placeholder="Provide detailed instructions..."
-              className="form-textarea"
-            />
-          </div>
-
-          {/* File Attachment */}
-          <div>
-            <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              <Upload className="inline w-4 h-4 mr-1 text-slate-400" />
-              Attachment (Optional)
-            </label>
-            <div
-              onDragOver={e => { e.preventDefault(); setDragActive(true); }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={e => { e.preventDefault(); setDragActive(false); if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]); }}
-              className={cn(
-                "border-2 border-dashed rounded-xl p-6 text-center transition-all cursor-pointer",
-                dragActive
-                  ? "border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20"
-                  : "border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700"
-              )}
-              onClick={() => document.getElementById('hw-file-input')?.click()}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setClassId('')}
+              className="text-xs font-semibold text-indigo-600 dark:text-indigo-400"
             >
-              <input
-                id="hw-file-input" type="file" className="hidden"
-                onChange={e => { if (e.target.files?.[0]) handleFile(e.target.files[0]); }}
-              />
-              <Upload className="h-8 w-8 mx-auto text-slate-400 dark:text-slate-500 mb-2" />
-              {fileName ? (
-                <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">{fileName.split('::')[0]}</p>
-              ) : (
-                <>
-                  <p className="text-sm font-medium text-slate-600 dark:text-slate-400">Drop a file here or click to upload</p>
-                  <p className="text-xs text-slate-400 dark:text-slate-600 mt-1">PDF, Word, Image, etc.</p>
-                </>
-              )}
-            </div>
+              Change Class
+            </Button>
           </div>
 
-          {/* Submit */}
-          <div className="pt-4 flex justify-end gap-3 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={() => navigate(-1)}
-              className="rounded-xl px-6 border-slate-200 dark:border-slate-700">
-              Cancel
-            </Button>
-            <Button type="submit" disabled={isSubmitting || hasNoAssignments}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl px-8 font-bold disabled:opacity-50 shadow-lg shadow-emerald-500/20">
-              {isSubmitting ? 'Creating...' : 'Assign Homework →'}
-            </Button>
-          </div>
-        </form>
-      </div>
+          <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-6">
+            {/* Subject + Title */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Subject *
+                </label>
+                <select
+                  required
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="">— Select Subject —</option>
+                  {classSubjects.map((sub) => (
+                    <option key={sub} value={sub}>
+                      {sub}
+                    </option>
+                  ))}
+                  <option value="__custom__">+ Other Custom Subject...</option>
+                </select>
+                {subject === '__custom__' && (
+                  <input
+                    required
+                    type="text"
+                    value={customSubject}
+                    onChange={(e) => setCustomSubject(e.target.value)}
+                    placeholder="Enter subject name (e.g. Pak Studies)"
+                    className="mt-2 w-full h-9 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Homework Title *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Exercise 4.2 Q1-Q6 + Reading Page 34"
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 font-medium"
+                />
+              </div>
+            </div>
+
+            {/* Diary Date + Due Date + Marks */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400" /> Diary Date *
+                </label>
+                <input
+                  required
+                  type="date"
+                  value={diaryDate}
+                  onChange={(e) => setDiaryDate(e.target.value)}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-slate-400" /> Due Date *
+                </label>
+                <input
+                  required
+                  type="date"
+                  value={dueDate}
+                  min={diaryDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                  <Award className="w-3.5 h-3.5 text-slate-400" /> Total Marks
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="200"
+                  value={totalMarks}
+                  onChange={(e) => setTotalMarks(parseInt(e.target.value, 10) || 10)}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+                />
+              </div>
+            </div>
+
+            {/* Details */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-slate-400" /> Homework Details *
+              </label>
+              <textarea
+                required={!aiSummary.trim()}
+                rows={4}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Write clear homework instructions, page numbers, or questions..."
+                className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs leading-relaxed focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            {/* File + Picture Upload Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Picture Upload with Gemini AI Summary */}
+              <div className="p-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
+                    <ImageIcon className="h-4 w-4" /> Picture Upload (Gemini AI Summary)
+                  </span>
+                  {imageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImageDataUrl('');
+                        setImageFileName('');
+                      }}
+                      className="text-rose-500 hover:text-rose-600 p-1 rounded"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  id="hw-pic-input"
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files?.[0]) handlePictureUpload(e.target.files[0]);
+                  }}
+                />
+
+                {imageDataUrl ? (
+                  <div className="space-y-2">
+                    <img
+                      src={imageDataUrl}
+                      alt="Homework upload preview"
+                      className="w-full h-36 object-cover rounded-xl border border-indigo-200 dark:border-indigo-800"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 truncate">{imageFileName}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isSummarizing}
+                        onClick={() => {
+                          const effSub =
+                            subject === '__custom__' ? customSubject || 'General' : subject || 'General';
+                          runGeminiImageSummary(imageDataUrl, effSub);
+                        }}
+                        className="h-7 px-2.5 rounded-lg text-[11px] font-bold gap-1"
+                      >
+                        <Sparkles className="h-3 w-3 text-indigo-500" />
+                        {isSummarizing ? 'Summarizing...' : 'Re-Summarize with Gemini'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => document.getElementById('hw-pic-input')?.click()}
+                    className="w-full py-6 border-2 border-dashed border-indigo-200 dark:border-indigo-800 rounded-xl text-center hover:border-indigo-400 transition-colors"
+                  >
+                    <ImageIcon className="h-6 w-6 mx-auto text-indigo-500 mb-1" />
+                    <p className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                      Upload Homework Photo
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Gemini reads the photo and builds a text summary for Principal
+                    </p>
+                  </button>
+                )}
+              </div>
+
+              {/* Document / File Upload */}
+              <div className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Upload className="h-4 w-4" /> Worksheet / Document Upload
+                  </span>
+                  {fileAttachment && (
+                    <button
+                      type="button"
+                      onClick={() => setFileAttachment('')}
+                      className="text-rose-500 hover:text-rose-600 p-1 rounded"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  id="hw-doc-input"
+                  type="file"
+                  accept=".pdf,.doc,.docx,.txt,image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files?.[0]) handleDocFile(e.target.files[0]);
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => document.getElementById('hw-doc-input')?.click()}
+                  className="w-full py-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl text-center hover:border-emerald-400 transition-colors"
+                >
+                  <FileUp className="h-6 w-6 mx-auto text-slate-400 mb-1" />
+                  {fileAttachment ? (
+                    <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 px-3 truncate">
+                      Attached: {fileAttachment.split('::')[0]}
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        Attach Worksheet or File
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">PDF, DOC, TXT, or Image</p>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Text Summary Sent to Principal */}
+            {(imageDataUrl || aiSummary) && (
+              <div className="p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5" /> Text Summary Sent to Principal
+                  </label>
+                  {isSummarizing && (
+                    <span className="text-[11px] font-semibold text-indigo-600 animate-pulse">
+                      Reading picture with Gemini...
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  rows={3}
+                  value={aiSummary}
+                  onChange={(e) => setAiSummary(e.target.value)}
+                  placeholder="Gemini AI summary from picture appears here (or edit manually in text format)..."
+                  className="w-full rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 p-3 text-xs leading-relaxed"
+                />
+              </div>
+            )}
+
+            <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setClassId('')}
+                className="h-10 px-4 rounded-xl text-xs font-semibold"
+              >
+                Back to Classes
+              </Button>
+              <Button
+                type="submit"
+                disabled={isSubmitting || isSummarizing}
+                className="h-10 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Send className="h-4 w-4" />
+                {isSubmitting ? 'Sending to Principal...' : 'Submit Homework to Principal'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -13,6 +13,10 @@ export const EVENTS = {
   NEWS_CHANGE: 'news-storage-change',
   EXPENSE_CHANGE: 'expense-storage-change',
   INVENTORY_CHANGE: 'inventory-storage-change',
+  DAILY_CLOSING_CHANGE: 'daily-closing-storage-change',
+  ACTIVITY_LOG_CHANGE: 'activity-log-storage-change',
+  PARENT_NOTIFICATION_CHANGE: 'parent-notification-change',
+  AGENT_EVENT: 'bls-agent-event',
 };
 
 // BroadcastChannel for cross-tab real-time communication

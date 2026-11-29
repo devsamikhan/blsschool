@@ -1,5 +1,24 @@
 export type UserRole = 'admin' | 'teacher' | 'student' | 'principal' | 'accountant' | 'parent';
 
+export type DiscountPolicyType =
+  | 'None'
+  | 'Sibling 20%'
+  | 'Sibling 40%'
+  | 'Orphan 50%'
+  | 'Teacher son 50%'
+  | 'Poor Free'
+  | 'Owner Discount 100%'
+  | 'Special Discount 10%';
+
+export type StudentLifecycleStatus = 'Active' | 'Left' | 'Alumni' | 'Struck Off';
+
+export interface StudentDocumentsChecklist {
+  schoolCertAttached: boolean;
+  formBAttached: boolean;
+  fatherCnicAttached: boolean;
+  picsAttached: boolean;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -15,14 +34,46 @@ export interface User {
   profilePic: string;
   status: 'active' | 'inactive';
   createdAt: string;
+  // Extended Student & Staff fields ported from BLS Cash Record
+  regNo?: string;
+  whatsappPhone?: string;
+  parentAccessPassword?: string;
+  fatherName?: string;
+  bFormNumber?: string;
+  fatherCnic?: string;
+  previousSchoolName?: string;
+  admissionDate?: string;
+  studentLifecycleStatus?: StudentLifecycleStatus;
+  discountType?: DiscountPolicyType | string;
+  monthlyFee?: number;
+  admissionFee?: number;
+  annualCharges?: number;
+  otherCharges?: number;
+  documents?: StudentDocumentsChecklist;
+  // Teacher / Staff Payroll fields
+  designation?: string;
+  cnic?: string;
+  qualification?: string;
+  monthlySalary?: number;
+  joiningDate?: string;
+  pin?: string; // 4-digit numeric PIN ported from BLS Cash Record
+  tenantId?: string;
 }
 
 export interface Class {
   id: string;
   name: string;
   section: string;
+  teacherId?: string;
+  subjects?: string[];
   studentIds?: string[];
   maxStudents: number;
+  defaultMonthlyFee?: number;
+  defaultAdmissionFee?: number;
+  defaultAnnualCharges?: number;
+  defaultOtherCharges?: number;
+  dueDayOfMonth?: number;
+  defaultLateFine?: number;
   createdAt: string;
 }
 
@@ -32,10 +83,18 @@ export interface Homework {
   subject: string;
   description: string;
   classId: string;
+  className?: string;
   dueDate: string;
+  diaryDate?: string;
   createdBy: string;
   teacherName: string;
   attachments: string[];
+  imageAttachments?: string[];
+  aiSummary?: string;
+  approvalStatus?: 'pending_principal' | 'approved' | 'rejected';
+  approvedBy?: string;
+  approvedAt?: string;
+  publishedToParents?: boolean;
   status: 'active' | 'closed';
   totalMarks: number;
   createdAt: string;
@@ -70,7 +129,8 @@ export interface FeeRecord {
   studentName: string;
   classId: string;
   className: string;
-  feeType: 'monthly' | 'quarterly' | 'annual' | 'admission' | 'exam' | 'transport';
+  feeType: 'monthly' | 'quarterly' | 'annual' | 'admission' | 'exam' | 'transport' | 'other';
+  baseFee?: number;
   totalFee: number;
   paid: number;
   balance: number;
@@ -81,7 +141,14 @@ export interface FeeRecord {
   payments: Payment[];
   concessionAmount?: number;
   concessionType?: string;
+  lateFine?: number;
+  voucherNo?: string;
+  paymentMode?: 'cash' | 'bank';
+  recordedBy?: string;
+  description?: string;
+  isDeleted?: boolean;
   isLeakage?: boolean;
+  tenantId?: string;
   createdAt: string;
 }
 
@@ -89,7 +156,7 @@ export interface Payment {
   id: string;
   amount: number;
   date: string;
-  method: 'cash' | 'bank' | 'online' | 'cheque';
+  method: 'cash' | 'bank' | 'online' | 'cheque' | 'advance';
   receiptNo: string;
   receivedBy: string;
 }
@@ -97,14 +164,63 @@ export interface Payment {
 export interface Expense {
   id: string;
   date: string;
-  category: 'salary' | 'electricity' | 'water' | 'maintenance' | 'supplies' | 'transport' | 'events' | 'other';
+  category:
+    | 'salary'
+    | 'teachers_pay'
+    | 'building_rent'
+    | 'electricity'
+    | 'water'
+    | 'maintenance'
+    | 'supplies'
+    | 'entertainment'
+    | 'transport'
+    | 'events'
+    | 'bank_deposit'
+    | 'cash_withdrawal'
+    | 'other';
   amount: number;
   description: string;
   paidTo: string;
   paymentMethod: 'cash' | 'bank' | 'online' | 'cheque';
   receiptNo: string;
   approvedBy: string;
+  teacherId?: string;
+  invoiceNo?: string;
+  isContra?: boolean;
+  contraDirection?: 'cash_to_bank' | 'bank_to_cash';
+  pairVoucherNo?: string;
+  recordedBy?: string;
+  isDeleted?: boolean;
+  tenantId?: string;
   createdAt: string;
+}
+
+export interface DailyClosing {
+  id: string;
+  dateString: string; // YYYY-MM-DD
+  openingCash: number;
+  openingBank: number;
+  totalIncomeCash: number;
+  totalIncomeBank: number;
+  totalExpenseCash: number;
+  totalExpenseBank: number;
+  closingCash: number;
+  closingBank: number;
+  isClosed: boolean;
+  closedBy: string;
+  closedAt: string;
+  tenantId?: string;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  action: string;
+  user: string;
+  role: string;
+  timestamp: string;
+  type: 'security' | 'user_management' | 'content' | 'finance' | 'agent' | 'system';
+  metadata?: Record<string, unknown>;
+  tenantId?: string;
 }
 
 export interface Announcement {
@@ -126,16 +242,40 @@ export interface Announcement {
 export interface AttendanceRecord {
   id: string;
   classId: string;
+  className?: string;
   date: string;
   records: StudentAttendance[];
   markedBy: string;
+  markedByName?: string;
+  isLocked?: boolean;
+  submittedAt?: string;
   createdAt: string;
 }
 
 export interface StudentAttendance {
   studentId: string;
   studentName: string;
+  regNo?: string;
+  phone?: string;
+  whatsappPhone?: string;
   status: 'present' | 'absent' | 'late' | 'leave';
+}
+
+export interface ParentNotification {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentRegNo?: string;
+  classId: string;
+  className?: string;
+  title: string;
+  message: string;
+  type: 'absent' | 'fee' | 'homework' | 'result' | 'general';
+  senderName: string;
+  senderRole: string;
+  channel?: 'push' | 'whatsapp' | 'sms' | 'in-app';
+  isRead: boolean;
+  createdAt: string;
 }
 
 export interface ExamResult {

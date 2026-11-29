@@ -1,15 +1,36 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Homework, Submission, Class, User } from '../../types';
-import { getHomeworkById, getSubmissionsByHomework, getAllClasses, getAllUsers } from '../../lib/api';
+import { 
+  getHomeworkById, getSubmissionsByHomework, 
+  getAllClasses, getAllUsers, createParentNotification
+} from '../../lib/api';
 import { checkSubmission } from '../../lib/DataManager';
+import { reactiveStore } from '../../lib/reactiveStore';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Textarea } from '../../components/ui/textarea';
-import { ArrowLeft, CheckCircle, Clock, XCircle, FileText, Download, Award, ShieldCheck, AlertCircle } from 'lucide-react';
+import { 
+  ArrowLeft, CheckCircle2, Clock, XCircle, FileText, 
+  Download, Award, AlertCircle, Sparkles, Send, 
+  Users, Check, MessageSquare, ChevronRight, X, Eye, FileCheck
+} from 'lucide-react';
 import { toast } from 'sonner';
+import { cn } from '../../lib/utils';
+import { Card } from '../../components/ui/card';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { AppModal } from '../../components/common/AppModal';
+
+const QUICK_FEEDBACK_PRESETS = [
+  'Excellent work! Well explained and complete.',
+  'Good effort, neat presentation.',
+  'Please check calculations in Question 2 & 3.',
+  'Improve handwriting and step-by-step layout.',
+  'Incomplete answers. Please complete all questions and resubmit.',
+  'Well done! Keep up the good academic progress.',
+];
 
 export function TeacherHomeworkDetail() {
   const { id } = useParams<{ id: string }>();
@@ -21,12 +42,13 @@ export function TeacherHomeworkDetail() {
   const [cls, setCls] = useState<Class | null>(null);
   const [students, setStudents] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'checked' | 'returned' | 'missing'>('all');
 
   // Checking Modal State
   const [selectedSubmission, setSelectedSubmission] = useState<Submission | null>(null);
+  const [selectedStudentUser, setSelectedStudentUser] = useState<User | null>(null);
   const [marks, setMarks] = useState<number | ''>('');
   const [feedback, setFeedback] = useState('');
-  const [status, setStatus] = useState<'checked' | 'returned'>('checked');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const fetchData = useCallback(async () => {
@@ -34,9 +56,11 @@ export function TeacherHomeworkDetail() {
     setIsLoading(true);
     try {
       const hw = await getHomeworkById(id);
-      if (hw.createdBy !== user.id) {
-        toast.error('You do not have permission to view this homework');
-        navigate('/teacher/homework');
+      if (!hw) {
+        setHomework(null);
+        setSubmissions([]);
+        setCls(null);
+        setStudents([]);
         return;
       }
       setHomework(hw);
@@ -44,16 +68,16 @@ export function TeacherHomeworkDetail() {
       const [subs, allClasses, allUsers] = await Promise.all([
         getSubmissionsByHomework(id),
         getAllClasses(),
-        getAllUsers()
+        getAllUsers(),
       ]);
 
-      const c = allClasses.find(x => x.id === hw.classId);
+      const c = allClasses.find((x) => x.id === hw.classId);
       setCls(c || null);
       
-      const classStudents = allUsers.filter(u => u.role === 'student' && u.classId === c?.id);
+      const classStudents = allUsers.filter((u) => u.role === 'student' && u.classId === c?.id);
       setStudents(classStudents);
       setSubmissions(subs);
-    } catch (error) {
+    } catch {
       toast.error('Failed to load homework details');
       navigate('/teacher/homework');
     } finally {
@@ -67,436 +91,507 @@ export function TeacherHomeworkDetail() {
 
   useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
 
+  useEffect(() => {
+    const unsubscribe = reactiveStore.subscribe((resource) => {
+      if (resource === 'submissions' || resource === 'homework') {
+        fetchData();
+      }
+    });
+    return () => unsubscribe();
+  }, [fetchData]);
+
   const openCheckingPanel = (submission: Submission) => {
+    const studentUser = students.find((s) => s.id === submission.studentId) || null;
     setSelectedSubmission(submission);
-    setMarks(submission.marks || '');
+    setSelectedStudentUser(studentUser);
+    setMarks(submission.marks !== null && submission.marks !== undefined ? submission.marks : '');
     setFeedback(submission.feedback || '');
-    setStatus(submission.status === 'returned' ? 'returned' : 'checked');
   };
 
-  const handleCheckSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGradeSubmit = async (gradeStatus: 'checked' | 'returned') => {
     if (!selectedSubmission || !homework || !user) return;
 
-    if (status === 'checked' && (marks === '' || Number(marks) > Number(homework.totalMarks))) {
-       toast.error(`Marks must be between 0 and ${homework.totalMarks}`);
-       return;
+    if (gradeStatus === 'checked') {
+      if (marks === '' || isNaN(Number(marks))) {
+        toast.error('Please enter marks before grading.');
+        return;
+      }
+      if (Number(marks) < 0 || Number(marks) > Number(homework.totalMarks || 100)) {
+        toast.error(`Marks must be between 0 and ${homework.totalMarks || 100}`);
+        return;
+      }
+    } else if (gradeStatus === 'returned') {
+      if (!feedback.trim()) {
+        toast.error('Please provide a reason / note when returning for revision.');
+        return;
+      }
     }
 
     try {
       setIsSubmitting(true);
+      const marksNum = gradeStatus === 'checked' ? Number(marks) : 0;
+      const trimmedFeedback = feedback.trim();
+
       await checkSubmission(
         selectedSubmission.id,
         selectedSubmission,
-        status === 'checked' ? Number(marks) : 0,
-        feedback,
+        marksNum,
+        trimmedFeedback,
         user.id,
-        status
+        gradeStatus
       );
-      
-      toast.success(status === 'checked' ? 'Submission checked successfully' : 'Submission returned for revision');
+
+      await createParentNotification({
+        studentId: selectedSubmission.studentId,
+        studentName: selectedSubmission.studentName,
+        classId: homework.classId,
+        title:
+          gradeStatus === 'checked'
+            ? `Homework Graded: ${homework.title}`
+            : `Homework Returned for Revision: ${homework.title}`,
+        message:
+          gradeStatus === 'checked'
+            ? `${homework.subject}: Marks ${marksNum}/${homework.totalMarks}. ${trimmedFeedback ? 'Feedback: ' + trimmedFeedback : ''}`.trim()
+            : `${homework.subject}: Returned for revision. ${trimmedFeedback ? 'Feedback: ' + trimmedFeedback : ''}`.trim(),
+        type: 'homework',
+        senderName: user?.name || 'Teacher',
+        senderRole: 'teacher',
+        channel: 'push',
+        isRead: false,
+        createdAt: new Date().toISOString(),
+      });
+
+      toast.success(gradeStatus === 'checked' ? 'Marks awarded and saved!' : 'Returned to student for revision.');
       setSelectedSubmission(null);
-    } catch (error) {
-       toast.error('Failed to update submission');
+      fetchData();
+    } catch {
+      toast.error('Failed to update submission.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  if (isLoading) return <div className="text-center py-12">Loading...</div>;
-  if (!homework) return <div className="text-center py-12">Homework not found</div>;
-
   const totalStudents = students.length;
   const submittedCount = submissions.length;
-  
-  // Find students who haven't submitted
-  const submittedStudentIds = submissions.map(s => s.studentId);
-  const pendingStudents = students.filter(s => !submittedStudentIds.includes(s.id));
+  const pendingCount = submissions.filter((s) => s.status === 'pending').length;
+  const checkedCount = submissions.filter((s) => s.status === 'checked').length;
+  const returnedCount = submissions.filter((s) => s.status === 'returned').length;
+  const missingCount = Math.max(0, totalStudents - submittedCount);
+
+  const submittedStudentIds = useMemo(() => new Set(submissions.map((s) => s.studentId)), [submissions]);
+  const missingStudents = useMemo(() => students.filter((s) => !submittedStudentIds.has(s.id)), [students, submittedStudentIds]);
+
+  const filteredSubmissions = useMemo(() => {
+    if (activeFilter === 'all') return submissions;
+    if (activeFilter === 'missing') return [];
+    return submissions.filter((s) => s.status === activeFilter);
+  }, [submissions, activeFilter]);
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 pb-16 animate-pulse">
+        <Skeleton className="h-24 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}
+        </div>
+        <Skeleton className="h-96 rounded-2xl" />
+      </div>
+    );
+  }
+
+  if (!homework) {
+    return (
+      <div className="text-center py-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8">
+        <AlertCircle className="h-12 w-12 text-slate-400 mx-auto mb-3" />
+        <h3 className="text-lg font-bold text-slate-800 dark:text-white">Homework Not Found</h3>
+        <p className="text-sm text-slate-500 mt-1 mb-6">This assignment record does not exist or has been removed.</p>
+        <Button asChild variant="outline">
+          <Link to="/teacher/homework">Back to Homework List</Link>
+        </Button>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-8 max-w-[1600px] mx-auto pb-20">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 bg-white p-8 rounded-2xl shadow-sm border border-slate-100 dark:bg-slate-900 dark:border-slate-800">
-        <div className="flex items-center gap-6">
-          <Button variant="ghost" size="icon" onClick={() => navigate('/teacher/homework')} className="w-12 h-12 rounded-2xl bg-slate-50 text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-all dark:bg-slate-800/50">
-            <ArrowLeft className="h-6 w-6" />
+    <div className="space-y-6 pb-16">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div className="flex items-center gap-4">
+          <Button 
+            variant="outline" 
+            size="icon" 
+            onClick={() => navigate('/teacher/homework')} 
+            className="h-10 w-10 rounded-xl border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <ArrowLeft className="h-4 w-4" />
           </Button>
           <div>
-            <div className="flex items-center gap-3 mb-1">
-               <span className="px-3 py-1 bg-indigo-50 text-indigo-700 text-[10px] font-black uppercase tracking-widest rounded-full ring-1 ring-indigo-200">
-                  Assignment Terminal
-               </span>
-               <span className="text-slate-300">•</span>
-               <span className="text-slate-400 text-xs font-bold">{cls?.name} {cls?.section}</span>
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
+                {homework.subject}
+              </span>
+              <span className="text-xs text-slate-500 font-medium">
+                {cls ? `Grade ${cls.name} (${cls.section})` : 'Class Assignment'}
+              </span>
             </div>
-            <h1 className="text-3xl font-black text-slate-900 tracking-tighter italic uppercase dark:text-white">{homework.title}</h1>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight mt-1">
+              {homework.title}
+            </h1>
           </div>
         </div>
-        
-        <div className="flex items-center gap-4 border-l border-slate-100 pl-6 h-12 dark:border-slate-800">
-           <div className="text-right">
-              <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mb-1">Total Weight</p>
-              <p className="text-xl font-black text-slate-900 italic tracking-tighter dark:text-white">{homework.totalMarks} Points Available</p>
-           </div>
-           <div className="w-12 h-12 rounded-2xl bg-emerald-500 flex items-center justify-center text-white shadow-lg shadow-emerald-200">
-              <Award className="h-6 w-6" />
-           </div>
+
+        <div className="flex items-center gap-3">
+          <div className="text-right">
+            <span className="text-xs text-slate-400 font-medium block">Total Marks</span>
+            <span className="text-lg font-bold text-slate-900 dark:text-white">{homework.totalMarks || 100} Marks</span>
+          </div>
+          <div className="h-8 w-px bg-slate-200 dark:bg-slate-800" />
+          <div className="text-right">
+            <span className="text-xs text-slate-400 font-medium block">Due Date</span>
+            <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              {new Date(homework.dueDate).toLocaleDateString()}
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Homework Info Panel */}
-        <div className="lg:col-span-4 space-y-6">
-          <div className="bg-white p-8 rounded-[2rem] shadow-sm border border-slate-100 relative overflow-hidden dark:bg-slate-900 dark:border-slate-800">
-            <div className="absolute top-0 right-0 p-4 opacity-5">
-               <FileText className="w-32 h-32" />
-            </div>
-            
-            <h2 className="text-lg font-black text-slate-900 tracking-tighter uppercase italic mb-6 flex items-center gap-2 dark:text-white">
-              <ShieldCheck className="h-5 w-5 text-indigo-600" />
-              Resource Manifest
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3.5">
+        <button
+          onClick={() => setActiveFilter('all')}
+          className={cn(
+            'p-4 rounded-xl border text-left transition-all',
+            activeFilter === 'all'
+              ? 'bg-indigo-50/80 border-indigo-300 dark:bg-indigo-950/40 dark:border-indigo-800'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+          )}
+        >
+          <span className="text-xs text-slate-500 font-medium block mb-1">Total Submissions</span>
+          <span className="text-2xl font-bold text-slate-900 dark:text-white">{submittedCount}</span>
+          <span className="text-[11px] text-slate-400 block mt-0.5">out of {totalStudents} enrolled</span>
+        </button>
+
+        <button
+          onClick={() => setActiveFilter('pending')}
+          className={cn(
+            'p-4 rounded-xl border text-left transition-all',
+            activeFilter === 'pending'
+              ? 'bg-amber-50/80 border-amber-300 dark:bg-amber-950/40 dark:border-amber-800'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+          )}
+        >
+          <span className="text-xs text-amber-600 dark:text-amber-400 font-medium block mb-1">Pending Review</span>
+          <span className="text-2xl font-bold text-amber-700 dark:text-amber-300">{pendingCount}</span>
+          <span className="text-[11px] text-slate-400 block mt-0.5">Needs grading</span>
+        </button>
+
+        <button
+          onClick={() => setActiveFilter('checked')}
+          className={cn(
+            'p-4 rounded-xl border text-left transition-all',
+            activeFilter === 'checked'
+              ? 'bg-emerald-50/80 border-emerald-300 dark:bg-emerald-950/40 dark:border-emerald-800'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+          )}
+        >
+          <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium block mb-1">Graded / Approved</span>
+          <span className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">{checkedCount}</span>
+          <span className="text-[11px] text-slate-400 block mt-0.5">Marks recorded</span>
+        </button>
+
+        <button
+          onClick={() => setActiveFilter('returned')}
+          className={cn(
+            'p-4 rounded-xl border text-left transition-all',
+            activeFilter === 'returned'
+              ? 'bg-rose-50/80 border-rose-300 dark:bg-rose-950/40 dark:border-rose-800'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+          )}
+        >
+          <span className="text-xs text-rose-600 dark:text-rose-400 font-medium block mb-1">Needs Revision</span>
+          <span className="text-2xl font-bold text-rose-700 dark:text-rose-300">{returnedCount}</span>
+          <span className="text-[11px] text-slate-400 block mt-0.5">Returned to student</span>
+        </button>
+
+        <button
+          onClick={() => setActiveFilter('missing')}
+          className={cn(
+            'p-4 rounded-xl border text-left transition-all col-span-2 sm:col-span-1',
+            activeFilter === 'missing'
+              ? 'bg-slate-100 border-slate-400 dark:bg-slate-800 dark:border-slate-600'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+          )}
+        >
+          <span className="text-xs text-slate-500 font-medium block mb-1">Not Submitted</span>
+          <span className="text-2xl font-bold text-slate-700 dark:text-slate-300">{missingCount}</span>
+          <span className="text-[11px] text-slate-400 block mt-0.5">Students awaiting</span>
+        </button>
+      </div>
+
+      <Card className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+        <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center bg-slate-50/50 dark:bg-slate-800/30">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Student Submissions Roster
             </h2>
-            
-            <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 dark:bg-slate-800/50 dark:border-slate-800">
-                  <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-1">Submission Deadline</p>
-                  <p className="font-bold text-slate-900 dark:text-white">{new Date(homework.dueDate).toLocaleDateString()}</p>
-                </div>
-                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 dark:bg-slate-800/50 dark:border-slate-800">
-                  <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-1">Active Status</p>
-                  <span className={`inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-tighter ${homework.status === 'active' ? 'text-emerald-600' : 'text-slate-400'} capitalize`}>
-                    <span className={`w-2 h-2 rounded-full ${homework.status === 'active' ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'}`} />
-                    {homework.status}
-                  </span>
-                </div>
-              </div>
-
-              <div className="bg-slate-950 p-6 rounded-[1.5rem] shadow-xl text-white">
-                 <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-4 italic">Teacher Instructions</p>
-                 <p className="text-sm font-medium leading-relaxed opacity-90 whitespace-pre-wrap">{homework.description}</p>
-              </div>
-
-              {homework.attachments && homework.attachments.length > 0 && (
-                <div className="pt-2">
-                  <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-3">Academic Assets</p>
-                  <div className="grid grid-cols-1 gap-2">
-                    {homework.attachments.map((file, idx) => {
-                      const [name, data] = file.split('::');
-                      return (
-                        <a key={idx} href={data || '#'} download={data ? name : undefined} target="_blank" rel="noreferrer" className="flex items-center justify-between p-3 bg-white border border-slate-100 rounded-xl hover:bg-indigo-50 hover:border-indigo-100 transition-all group dark:bg-slate-900 dark:border-slate-800">
-                           <div className="flex items-center gap-3">
-                              <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center text-slate-400 group-hover:bg-white group-hover:text-indigo-600 transition-all">
-                                 <FileText className="h-4 w-4" />
-                              </div>
-                              <span className="text-sm font-bold text-slate-700 group-hover:text-indigo-900 truncate max-w-[180px] dark:text-slate-200">{name}</span>
-                           </div>
-                           <Download className="h-4 w-4 text-slate-300 group-hover:text-indigo-500" />
-                        </a>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-                 <div className="flex justify-between items-end mb-3">
-                    <div>
-                       <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-1">Class Engagement</p>
-                       <p className="text-xl font-black text-slate-900 italic tracking-tighter dark:text-white">{submittedCount} <span className="opacity-30 text-sm font-bold not-italic">/ {totalStudents}</span></p>
-                    </div>
-                    <p className="text-xs font-black text-indigo-600 uppercase tracking-widest">{Math.round((submittedCount / Math.max(1, totalStudents)) * 100)}% COMPLETE</p>
-                 </div>
-                 <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden p-0.5">
-                   <div className="bg-indigo-600 h-full rounded-full shadow-lg shadow-indigo-200 transition-all duration-1000" style={{ width: `${(submittedCount / Math.max(1, totalStudents)) * 100}%` }}></div>
-                 </div>
-              </div>
-            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Click on any student submission to review answers, award marks, or return for revision.
+            </p>
           </div>
         </div>
 
-        {/* Submissions List Panel */}
-        <div className="lg:col-span-8 flex flex-col">
-          <div className="bg-white rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden flex flex-col h-full bg-white shadow-2xl shadow-slate-200/50 dark:bg-slate-900 dark:border-slate-800">
-            <div className="p-8 border-b border-slate-50 flex justify-between items-center">
-               <div>
-                  <h2 className="text-xl font-black text-slate-900 tracking-tighter uppercase italic dark:text-white">Institutional Submissions</h2>
-                  <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.2em] mt-1 italic">Real-time Data Stream</p>
-               </div>
-               <div className="flex gap-2">
-                 <div className="flex items-center gap-2 px-3 py-1.5 bg-yellow-50 rounded-full border border-yellow-100">
-                    <span className="w-2 h-2 rounded-full bg-yellow-500 animate-pulse" />
-                    <span className="text-[10px] font-black text-yellow-700 uppercase tracking-widest">{submissions.filter(s => s.status === 'pending').length} Action Required</span>
-                 </div>
-               </div>
-            </div>
-            
-            <div className="overflow-x-auto flex-1 h-full scrollbar-thin scrollbar-thumb-slate-200 scrollbar-track-transparent">
-              <table className="min-w-full divide-y divide-slate-50 dark:divide-slate-800">
-                <thead className="bg-slate-50/50">
-                  <tr>
-                    <th className="px-8 py-5 text-left text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Student Profile</th>
-                    <th className="px-8 py-5 text-left text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Submission Log</th>
-                    <th className="px-8 py-5 text-left text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Status Protocol</th>
-                    <th className="px-8 py-5 text-center text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Score</th>
-                    <th className="px-8 py-5 text-right text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Operations</th>
-                  </tr>
-                </thead>
-                <tbody className="bg-white divide-y divide-slate-50 dark:bg-slate-900 dark:divide-slate-800">
-                  {submissions.length === 0 && pendingStudents.length === 0 ? (
-                    <tr><td colSpan={5} className="text-center py-20 text-slate-400 font-bold italic">No Student Records Found Path.</td></tr>
-                  ) : (
-                    <>
-                      {submissions.map((sub) => {
-                        const studentInfo = students.find(s => s.id === sub.studentId);
-                        return (
-                          <tr 
-                            key={sub.id} 
-                            onClick={() => openCheckingPanel(sub)}
-                            className={`hover:bg-slate-50/50 transition-all group cursor-pointer ${sub.status === 'pending' ? 'bg-indigo-50/20' : ''}`}
-                          >
-                            <td className="px-8 py-6 whitespace-nowrap">
-                              <div className="flex items-center gap-4">
-                               <div className="w-12 h-12 rounded-2xl bg-slate-950 flex items-center justify-center font-black text-white border border-white/10 uppercase text-xs group-hover:bg-indigo-600 transition-colors">
-                                 {sub.studentName.charAt(0)}
-                               </div>
-                               <div>
-                                  <div className="text-base font-black text-slate-900 tracking-tight dark:text-white">{sub.studentName}</div>
-                                  <div className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">{studentInfo?.schoolId || 'ID UNKNOWN'}</div>
-                               </div>
-                              </div>
-                            </td>
-                            <td className="px-8 py-6 whitespace-nowrap">
-                              <div className="text-sm font-bold text-slate-700 dark:text-slate-200">{new Date(sub.submittedAt).toLocaleDateString()}</div>
-                              <div className="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-0.5 italic">{new Date(sub.submittedAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
-                            </td>
-                            <td className="px-8 py-6 whitespace-nowrap">
-                                <div className="flex items-center">
-                                  {sub.status === 'pending' && <span className="flex items-center text-yellow-600 bg-white px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border border-yellow-200 shadow-sm dark:bg-slate-900"><Clock className="h-3 w-3 mr-2" /> Pending Review</span>}
-                                  {sub.status === 'checked' && <span className="flex items-center text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border border-emerald-100 italic"><CheckCircle className="h-3 w-3 mr-2" /> Verified</span>}
-                                  {sub.status === 'returned' && <span className="flex items-center text-rose-600 bg-rose-50 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border border-rose-100 italic"><XCircle className="h-3 w-3 mr-2" /> Returned</span>}
-                                </div>
-                            </td>
-                            <td className="px-8 py-6 whitespace-nowrap text-center">
-                              {sub.status === 'checked' ? (
-                                 <div className="flex flex-col">
-                                    <span className="text-xl font-black text-slate-900 italic tracking-tighter leading-none dark:text-white">{sub.marks}</span>
-                                    <span className="text-[10px] text-slate-300 font-bold uppercase tracking-tighter mt-1">/ {homework.totalMarks} Points</span>
-                                 </div>
-                              ) : (
-                                 <span className="text-slate-200 font-black text-2xl tracking-tighter">--</span>
-                              )}
-                            </td>
-                            <td className="px-8 py-6 whitespace-nowrap text-right">
-                              <Button 
-                                size="sm" 
-                                variant={sub.status === 'pending' ? 'default' : 'outline'} 
-                                onClick={() => openCheckingPanel(sub)}
-                                className={`rounded-xl uppercase tracking-widest font-black text-[10px] h-10 px-6 transition-all shadow-lg ${sub.status === 'pending' ? 'bg-indigo-600 hover:bg-slate-950 shadow-indigo-200' : 'border-slate-200 text-slate-600 hover:bg-slate-50 shadow-slate-100'}`}
-                              >
-                                {sub.status === 'pending' ? 'Authorize Marks' : 'Modify Record'}
-                              </Button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-
-                      {pendingStudents.map((student) => {
-                        return (
-                          <tr key={`pending-${student.id}`} className="opacity-40 grayscale-[0.5]">
-                            <td className="px-8 py-6 whitespace-nowrap">
-                              <div className="flex items-center gap-4">
-                                <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center font-black text-slate-300 border border-slate-200 uppercase text-xs dark:border-slate-800">
-                                  {student.name.charAt(0)}
-                                </div>
-                                <div>
-                                   <div className="text-base font-bold text-slate-400 tracking-tight italic">{student.name}</div>
-                                   <div className="text-[10px] text-slate-300 font-bold uppercase tracking-widest mt-0.5">{student.schoolId}</div>
-                                </div>
-                              </div>
-                            </td>
-                            <td className="px-8 py-6 whitespace-nowrap text-[10px] font-black text-slate-300 uppercase italic tracking-widest">Awaiting Submission</td>
-                            <td className="px-8 py-6 whitespace-nowrap">
-                               <span className="text-slate-400 bg-slate-100 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border border-slate-200 italic dark:border-slate-800">Missing Record</span>
-                            </td>
-                            <td className="px-8 py-6 whitespace-nowrap text-center text-slate-100 font-black text-2xl tracking-tighter">--</td>
-                            <td className="px-8 py-6 whitespace-nowrap text-right text-sm font-medium">
-                              <Button size="sm" variant="ghost" disabled className="text-[10px] font-black uppercase tracking-[0.2em] opacity-50">Pending...</Button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Modern Grading Modal */}
-      {selectedSubmission && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 backdrop-blur-xl p-4 transition-all duration-300">
-          <div className="bg-white rounded-2xl shadow-[0_32px_128px_-16px_rgba(0,0,0,0.3)] w-full max-w-4xl max-h-[92vh] overflow-hidden flex flex-col border border-white/20 dark:bg-slate-900">
-            <div className="p-8 border-b border-slate-50 flex justify-between items-center bg-white relative dark:bg-slate-900">
-              <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-indigo-600 via-transparent to-rose-600" />
-              <div className="flex items-center gap-5">
-                <div className="w-14 h-14 rounded-2xl bg-slate-950 flex items-center justify-center text-white text-xl font-black italic shadow-2xl">
-                   {selectedSubmission.studentName.charAt(0)}
-                </div>
-                <div>
-                  <h2 className="text-3xl font-black text-slate-900 tracking-tighter italic uppercase leading-none mb-2 dark:text-white">Grading Protocol</h2>
-                  <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.3em] flex items-center gap-2">
-                     <span className="text-indigo-600">STU_UID: {selectedSubmission.studentId}</span>
-                     <span>•</span>
-                     <span>HW_REF: {id}</span>
-                  </p>
-                </div>
-              </div>
-              <button 
-                 onClick={() => setSelectedSubmission(null)} 
-                 className="w-12 h-12 rounded-2xl bg-slate-50 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all flex items-center justify-center shadow-inner dark:bg-slate-800/50"
-              >
-                  <XCircle className="h-6 w-6" />
-              </button>
-            </div>
-            
-            <div className="overflow-y-auto p-10 space-y-8 flex-1 bg-white scrollbar-thin scrollbar-thumb-slate-200 dark:bg-slate-900">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                {/* Left side: Content */}
-                <div className="space-y-6">
-                    <div className="bg-slate-50 p-8 rounded-[2rem] border border-slate-100 flex flex-col h-full min-h-[300px] dark:bg-slate-800/50 dark:border-slate-800">
-                       <div className="flex items-center justify-between mb-4">
-                          <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.3em] italic">Student Asset Content</h3>
-                          <span className="text-[9px] font-bold text-slate-300 uppercase tracking-widest">{selectedSubmission.submissionText?.length || 0} Chars</span>
-                       </div>
-                       <div className="text-base text-slate-700 font-medium leading-relaxed italic border-l-4 border-slate-200 pl-6 h-full flex items-start overflow-y-auto whitespace-pre-wrap dark:text-slate-200 dark:border-slate-800">
-                         {selectedSubmission.submissionText || <span className="italic text-slate-300 font-bold border-none pl-0 uppercase tracking-widest">No Textual Content Provided by Student Interface.</span>}
-                       </div>
-                    </div>
-
-                    {selectedSubmission.attachments && selectedSubmission.attachments.length > 0 && (
-                      <div className="bg-indigo-50/30 p-8 rounded-[2rem] border border-indigo-100">
-                        <h3 className="text-[10px] font-black text-indigo-400 uppercase tracking-[0.3em] italic mb-4">Digital Attachments</h3>
-                        <div className="grid grid-cols-1 gap-3">
-                          {selectedSubmission.attachments.map((file, idx) => {
-                            const [name, data] = file.split('::');
-                            return (
-                              <div key={idx} className="flex items-center justify-between bg-white border border-indigo-50 p-4 rounded-2xl shadow-sm hover:shadow-md transition-all group dark:bg-slate-900">
-                                <div className="flex items-center text-sm font-bold text-slate-700 dark:text-slate-200">
-                                  <div className="w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center mr-3 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
-                                     <Download className="h-4 w-4" />
-                                  </div>
-                                  <span className="truncate max-w-[200px]">{name}</span>
-                                </div>
-                                {data && (
-                                  <a href={data} download={name} className="text-[10px] font-black text-indigo-600 hover:underline uppercase tracking-widest">Fetch Asset</a>
-                                )}
-                              </div>
-                            );
-                          })}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                <th className="py-3 px-4">Student</th>
+                <th className="py-3 px-4">Submission Date</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-center">Score / Marks</th>
+                <th className="py-3 px-4 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              {activeFilter !== 'missing' && filteredSubmissions.map((sub) => {
+                const studentUser = students.find((s) => s.id === sub.studentId);
+                return (
+                  <tr 
+                    key={sub.id}
+                    onClick={() => openCheckingPanel(sub)}
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
+                  >
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold flex items-center justify-center text-xs">
+                          {sub.studentName.charAt(0)}
+                        </div>
+                        <div>
+                          <p className="font-semibold text-slate-900 dark:text-white">{sub.studentName}</p>
+                          <p className="text-[11px] text-slate-400 font-mono">{studentUser?.schoolId || 'ID Pending'}</p>
                         </div>
                       </div>
-                    )}
-                </div>
+                    </td>
 
-                {/* Right side: Form */}
-                <div className="space-y-6">
-                   <form id="checkForm" onSubmit={handleCheckSubmit} className="space-y-8">
-                     <div className="p-8 bg-slate-50/50 rounded-[2rem] border border-slate-100 dark:border-slate-800">
-                        <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.3em] italic mb-6">Execution Protocol</h3>
-                        
-                        <div className="space-y-8">
-                          <div>
-                            <p className="text-sm font-black text-slate-900 mb-4 tracking-tight uppercase dark:text-white">Status Selection</p>
-                            <div className="flex gap-4">
-                              <label className={`flex-1 flex flex-col items-center gap-3 p-6 rounded-[1.5rem] border cursor-pointer transition-all ${status === 'checked' ? 'bg-emerald-500 border-emerald-500 text-white shadow-xl shadow-emerald-200 -translate-y-1 dark:shadow-emerald-900/40' : 'bg-white border-slate-100 text-slate-400 hover:bg-slate-50 dark:bg-slate-900 dark:border-slate-800 dark:hover:bg-slate-800'}`}>
-                                <input type="radio" value="checked" checked={status === 'checked'} onChange={() => setStatus('checked')} className="sr-only" />
-                                <CheckCircle className={`h-8 w-8 ${status === 'checked' ? 'text-white' : 'text-slate-200'}`} />
-                                <span className="text-[10px] font-black uppercase tracking-[0.2em]">Authorize Pass</span>
-                              </label>
-                              <label className={`flex-1 flex flex-col items-center gap-3 p-6 rounded-[1.5rem] border cursor-pointer transition-all ${status === 'returned' ? 'bg-rose-500 border-rose-500 text-white shadow-xl shadow-rose-200 -translate-y-1 dark:shadow-rose-900/40' : 'bg-white border-slate-100 text-slate-400 hover:bg-slate-50 dark:bg-slate-900 dark:border-slate-800 dark:hover:bg-slate-800'}`}>
-                                <input type="radio" value="returned" checked={status === 'returned'} onChange={() => setStatus('returned')} className="sr-only" />
-                                <XCircle className={`h-8 w-8 ${status === 'returned' ? 'text-white' : 'text-slate-200'}`} />
-                                <span className="text-[10px] font-black uppercase tracking-[0.2em]">Deny & Return</span>
-                              </label>
-                            </div>
-                          </div>
+                    <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">
+                      <div>{new Date(sub.submittedAt).toLocaleDateString()}</div>
+                      <div className="text-[11px] text-slate-400">
+                        {new Date(sub.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </div>
+                    </td>
 
-                          {status === 'checked' && (
-                            <div className="bg-white p-8 rounded-[1.5rem] border border-slate-100 shadow-inner group dark:bg-slate-900 dark:border-slate-800">
-                              <div className="flex justify-between items-center mb-4">
-                                 <label className="text-sm font-black text-slate-900 tracking-tight uppercase dark:text-white">Points Awarded</label>
-                                 <div className="flex items-center gap-2">
-                                    <span className="text-[10px] font-bold text-slate-300">MAX_SCORE:</span>
-                                    <span className="text-[10px] font-black text-emerald-600 bg-white px-2 py-0.5 rounded border border-emerald-100 dark:bg-slate-900">{homework.totalMarks}</span>
-                                 </div>
-                              </div>
-                              <div className="relative">
-                                  <Input 
-                                    required 
-                                    type="number" 
-                                    min="0" 
-                                    max={homework.totalMarks || 100}
-                                    value={marks} 
-                                    onChange={e => setMarks(e.target.value ? Number(e.target.value) : '')} 
-                                    placeholder="00"
-                                    className="w-full h-32 bg-slate-50 border-none rounded-3xl p-6 text-6xl font-black text-slate-900 tracking-tighter text-center focus:ring-8 focus:ring-emerald-500/5 italic transition-all dark:bg-slate-800/50 dark:text-white" 
-                                  />
-                                  <div className="absolute right-8 top-1/2 -translate-y-1/2 flex flex-col items-center opacity-20 pointer-events-none group-focus-within:opacity-100 transition-opacity">
-                                     <Award className="h-10 w-10 text-emerald-600 mb-1" />
-                                     <span className="text-[8px] font-black tracking-widest text-emerald-900 uppercase">Points</span>
-                                  </div>
-                              </div>
-                              {Number(marks) > Number(homework.totalMarks) && (
-                                 <div className="mt-4 flex items-center justify-center gap-2 text-rose-600 animate-bounce">
-                                    <AlertCircle className="h-4 w-4" />
-                                    <span className="text-[10px] font-black uppercase tracking-widest">Score Exceeds Allowable Max!</span>
-                                 </div>
-                              )}
-                            </div>
-                          )}
+                    <td className="py-3.5 px-4">
+                      {sub.status === 'checked' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 rounded-md font-semibold border border-emerald-200 dark:border-emerald-800">
+                          <CheckCircle2 className="h-3 w-3" /> Graded
+                        </span>
+                      ) : sub.status === 'returned' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 rounded-md font-semibold border border-rose-200 dark:border-rose-800">
+                          <AlertCircle className="h-3 w-3" /> Revision Needed
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 rounded-md font-semibold border border-amber-200 dark:border-amber-800">
+                          <Clock className="h-3 w-3" /> Pending Review
+                        </span>
+                      )}
+                    </td>
 
-                          <div className="bg-white p-8 rounded-[1.5rem] border border-slate-100 shadow-inner dark:bg-slate-900 dark:border-slate-800">
-                             <div className="flex justify-between items-center mb-4">
-                                <label className="text-sm font-black text-slate-900 tracking-tight uppercase dark:text-white">Academic Commentary {status === 'returned' && '*'}</label>
-                                <span className="text-[10px] font-bold text-slate-300 uppercase tracking-widest italic">{status === 'returned' ? 'MANDATORY' : 'OPTIONAL'}</span>
-                             </div>
-                               <Textarea 
-                                 required={status === 'returned'} 
-                                 rows={6} 
-                                 value={feedback} 
-                                 onChange={e => setFeedback(e.target.value)} 
-                                 placeholder={status === 'returned' ? "Detailed explanation of rejection protocol..." : "Constructive feedback for student development..."}
-                                 className="w-full bg-slate-50 border-none rounded-2xl p-6 text-sm font-medium text-slate-600 leading-relaxed focus:ring-4 focus:ring-emerald-500/10 transition-all placeholder:italic min-h-[160px] dark:bg-slate-800/50 dark:text-slate-300" 
-                               />
-                          </div>
-                        </div>
-                     </div>
-                   </form>
-                </div>
+                    <td className="py-3.5 px-4 text-center">
+                      {sub.status === 'checked' ? (
+                        <span className="font-bold text-emerald-700 dark:text-emerald-400 font-mono text-sm">
+                          {sub.marks} / {homework.totalMarks}
+                        </span>
+                      ) : (
+                        <span className="text-slate-300 font-mono">--</span>
+                      )}
+                    </td>
+
+                    <td className="py-3.5 px-4 text-right">
+                      <Button
+                        size="sm"
+                        variant={sub.status === 'pending' ? 'default' : 'outline'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCheckingPanel(sub);
+                        }}
+                        className="h-8 px-3 text-xs font-semibold rounded-lg"
+                      >
+                        {sub.status === 'pending' ? 'Review & Grade' : 'Edit Marks'}
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {(activeFilter === 'all' || activeFilter === 'missing') && missingStudents.map((st) => (
+                <tr key={`missing-${st.id}`} className="opacity-60 bg-slate-50/40 dark:bg-slate-800/20">
+                  <td className="py-3.5 px-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-500 font-bold flex items-center justify-center text-xs">
+                        {st.name.charAt(0)}
+                      </div>
+                      <div>
+                        <p className="font-semibold text-slate-700 dark:text-slate-300">{st.name}</p>
+                        <p className="text-[11px] text-slate-400 font-mono">{st.schoolId}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="py-3.5 px-4 text-slate-400 italic">Not submitted yet</td>
+                  <td className="py-3.5 px-4">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 rounded-md font-semibold border border-slate-200 dark:border-slate-700">
+                      <Clock className="h-3 w-3" /> Awaiting
+                    </span>
+                  </td>
+                  <td className="py-3.5 px-4 text-center text-slate-300 font-mono">--</td>
+                  <td className="py-3.5 px-4 text-right text-slate-400 text-[11px] italic">No submission</td>
+                </tr>
+              ))}
+
+              {filteredSubmissions.length === 0 && missingStudents.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-12 text-center text-slate-400">
+                    No submissions found for this filter.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {selectedSubmission && (
+        <AppModal
+          isOpen={Boolean(selectedSubmission)}
+          onClose={() => setSelectedSubmission(null)}
+          title={`Evaluate Assignment: ${selectedSubmission.studentName}`}
+          subtitle={`Total Marks: ${homework.totalMarks || 100} • Submitted on ${new Date(selectedSubmission.submittedAt).toLocaleString()}`}
+          maxWidth="lg"
+        >
+          <div className="space-y-5 pt-2">
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">
+                Student Written Answer / Notes:
+              </label>
+              <div className="p-4 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed min-h-[80px]">
+                {selectedSubmission.submissionText || <span className="italic text-slate-400">No written text provided. (Attachment only)</span>}
               </div>
             </div>
-            
-            <div className="p-8 bg-slate-50 border-t border-slate-100 flex justify-between items-center shrink-0 shadow-2xl relative dark:bg-slate-800/50 dark:border-slate-800">
-               <p className="text-[10px] text-slate-400 font-bold max-w-xs leading-tight uppercase tracking-tight italic opacity-40">By executing Save Evaluation, you acknowledge the validation of student identity and merit based on institutional standards.</p> 
-               <div className="flex gap-4">
-                 <Button type="button" variant="ghost" className="rounded-xl px-8 font-black text-slate-400 uppercase tracking-widest text-[10px] hover:text-rose-600 hover:bg-rose-50" onClick={() => setSelectedSubmission(null)}>Terminate Session</Button>
-                 <Button 
-                   type="submit" 
-                   form="checkForm" 
-                   disabled={isSubmitting}
-                   className="rounded-2xl bg-slate-950 text-white hover:bg-indigo-600 font-black uppercase tracking-[0.2em] text-[11px] h-14 px-12 shadow-2xl shadow-slate-900/30 active:scale-95 transition-all flex items-center gap-3"
-                 >
-                   {isSubmitting ? (
-                     <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                   ) : <ShieldCheck className="h-5 w-5" />}
-                   {isSubmitting ? 'Verifying...' : 'Finalize Grade'}
-                 </Button>
-               </div>
+
+            {selectedSubmission.attachments && selectedSubmission.attachments.length > 0 && (
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">
+                  Student Attached Documents / Photos ({selectedSubmission.attachments.length}):
+                </label>
+                <div className="space-y-2">
+                  {selectedSubmission.attachments.map((att, idx) => {
+                    const [rawName, ...rest] = att.split('::');
+                    const fileName = rawName || `Attachment-${idx + 1}`;
+                    const fileUrl = rest.join('::') || '#';
+                    return (
+                      <div
+                        key={`${fileName}-${idx}`}
+                        className="flex items-center justify-between p-3.5 bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FileCheck className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                            {fileName}
+                          </span>
+                        </div>
+                        <a
+                          href={fileUrl}
+                          download={fileName}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-300 hover:bg-slate-50 shadow-xs shrink-0"
+                        >
+                          <Download className="h-3.5 w-3.5" /> Download
+                        </a>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">
+                Award Marks (out of {homework.totalMarks || 100}):
+              </label>
+              <div className="flex items-center gap-3">
+                <Input
+                  type="number"
+                  min={0}
+                  max={homework.totalMarks || 100}
+                  value={marks}
+                  onChange={(e) => setMarks(e.target.value === '' ? '' : Number(e.target.value))}
+                  placeholder={`Enter score (0 - ${homework.totalMarks || 100})`}
+                  className="h-11 text-base font-bold w-48 rounded-xl"
+                />
+                <span className="text-sm font-semibold text-slate-400">/ {homework.totalMarks || 100} Marks</span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">
+                Quick Feedback Presets:
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_FEEDBACK_PRESETS.map((preset, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setFeedback(preset)}
+                    className="text-[11px] px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 dark:bg-slate-800 dark:hover:bg-indigo-950/50 hover:text-indigo-600 rounded-lg border border-slate-200 dark:border-slate-700 font-medium transition-colors text-left"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">
+                Teacher Notes & Feedback:
+              </label>
+              <Textarea
+                rows={3}
+                value={feedback}
+                onChange={(e) => setFeedback(e.target.value)}
+                placeholder="Write specific feedback, suggestions, or corrections..."
+                className="text-xs rounded-xl"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSubmitting}
+                onClick={() => handleGradeSubmit('returned')}
+                className="h-10 px-4 rounded-xl border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold"
+              >
+                <XCircle className="h-4 w-4 mr-1.5" /> Return for Revision
+              </Button>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setSelectedSubmission(null)}
+                  className="h-10 px-4 rounded-xl text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => handleGradeSubmit('checked')}
+                  className="h-10 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
+                >
+                  <CheckCircle2 className="h-4 w-4 mr-1.5" /> Award Marks & Approve
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
+        </AppModal>
       )}
     </div>
   );

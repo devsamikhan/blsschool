@@ -1,58 +1,84 @@
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { User, Class, UserRole } from '../../types';
+import { User, Class } from '../../types';
 import { getAllUsers, getAllClasses } from '../../lib/api';
 import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
-import { Search, Printer, Plus, X } from 'lucide-react';
+import { 
+  Users, GraduationCap, Printer, Plus, Edit2, Trash2, 
+  BookOpen, ShieldCheck, UserCheck, Phone, Mail 
+} from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import { toast } from 'sonner';
 import { useEventListener, EVENTS } from '../../lib/events';
 import { cn } from '../../lib/utils';
+import { DataTable, Column } from '@/components/common/DataTable';
+import { AppModal } from '@/components/common/AppModal';
+import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
+
+interface StudentTableRow {
+  id: string;
+  name: string;
+  schoolId: string;
+  className: string;
+  classId: string;
+  guardianName: string;
+  phone: string;
+  email: string;
+  status: string;
+  rawStudent: User;
+}
 
 export function PrincipalStudents() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialClassId = searchParams.get('classId') || 'all';
-
-  const [search, setSearch] = useState('');
-  const [filterClass, setFilterClass] = useState(initialClassId);
+  const filterClass = searchParams.get('classId') || 'all';
+  const setFilterClass = (val: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (val === 'all') {
+      next.delete('classId');
+    } else {
+      next.set('classId', val);
+    }
+    setSearchParams(next, { replace: true });
+  };
   const [viewMode, setViewMode] = useState<'table' | 'report'>('table');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isAdmissionWizardOpen, setIsAdmissionWizardOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
   const [formData, setFormData] = useState<Partial<User>>({
-    name: '', role: 'student', email: '', phone: '', address: '', classId: '', status: 'active', password: ''
+    name: '',
+    role: 'student',
+    email: '',
+    phone: '',
+    address: '',
+    classId: '',
+    status: 'active',
+    password: '',
   });
+
   const [parentData, setParentData] = useState({ name: '', phone: '', email: '' });
   const [editingStudent, setEditingStudent] = useState<User | null>(null);
 
-  // ─── POWERFUL DATA FETCHING ───
+  // Queries
   const { data: allUsers = [], isLoading: usersLoading } = useQuery({
     queryKey: ['users'],
-    queryFn: getAllUsers
+    queryFn: getAllUsers,
   });
 
   const { data: classes = [], isLoading: classesLoading } = useQuery({
     queryKey: ['classes'],
-    queryFn: getAllClasses
+    queryFn: getAllClasses,
   });
 
-  const students = allUsers.filter(user => user.role === 'student');
+  const students = useMemo(() => allUsers.filter((u) => u.role === 'student'), [allUsers]);
+  const parents = useMemo(() => allUsers.filter((u) => u.role === 'parent'), [allUsers]);
   const isLoading = usersLoading || classesLoading;
 
-  // ─── SYNC STATE TO URL ───
-  useEffect(() => {
-    if (filterClass === 'all') {
-       searchParams.delete('classId');
-    } else {
-       searchParams.set('classId', filterClass);
-    }
-    setSearchParams(searchParams, { replace: true });
-  }, [filterClass, setSearchParams, searchParams]);
-
-  // ─── REAL-TIME SYNC BRIDGE ───
+  // Real-time Event Listeners
   useEventListener(EVENTS.USER_CHANGE, () => {
-    console.log('[Real-time] Syncing students registry...');
     queryClient.invalidateQueries({ queryKey: ['users'] });
   });
 
@@ -60,388 +86,552 @@ export function PrincipalStudents() {
     queryClient.invalidateQueries({ queryKey: ['classes'] });
   });
 
-  // ─── MUTATIONS ───
-  const mutationOptions = {
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] });
-      queryClient.invalidateQueries({ queryKey: ['classes'] });
-      setIsModalOpen(false);
-      setEditingStudent(null);
-      setParentData({ name: '', phone: '', email: '' });
-    },
-    onError: (error: unknown) => {
-      const err = error as Error;
-      toast.error(`Operation Failed: ${err.message || 'Unknown error'}`);
-    }
+  const openCreateModal = () => {
+    setEditingStudent(null);
+    setFormData({
+      name: '',
+      role: 'student',
+      email: '',
+      phone: '',
+      address: '',
+      classId: classes[0]?.id || '',
+      password: 'welcome123',
+    });
+    setParentData({ name: '', phone: '', email: '' });
+    setIsModalOpen(true);
   };
 
-  const createMutation = useMutation({
-    mutationFn: async (vars: { student: Parameters<typeof createUserWithRelations>[0], parent: Partial<Parameters<typeof createUserWithRelations>[0]> }) => {
-      const saved = await createUserWithRelations(vars.student);
-      if (vars.parent.name && (vars.parent.phone || vars.parent.email)) {
-        await createUserWithRelations({
-          ...(vars.parent as { name: string }),
-          role: 'parent',
-          password: 'welcome123',
-          studentIds: [saved.id]
-        });
-      }
-      return saved;
-    },
-    ...mutationOptions,
-    onSuccess: () => {
-      mutationOptions.onSuccess();
-      toast.success('Institutional student-parent profile initialized.');
-    }
-  });
+  const openEditModal = (student: User) => {
+    setEditingStudent(student);
+    const linkedParent = parents.find((p) => p.studentIds?.includes(student.id));
+    setFormData({
+      name: student.name,
+      email: student.email,
+      phone: student.phone,
+      address: student.address,
+      classId: student.classId || '',
+    });
+    setParentData({
+      name: linkedParent?.name || student.fatherName || '',
+      phone: linkedParent?.phone || '',
+      email: linkedParent?.email || '',
+    });
+    setIsModalOpen(true);
+  };
 
-  const updateMutation = useMutation({
-    mutationFn: (vars: { id: string, data: Parameters<typeof updateUserWithRelations>[1] }) => updateUserWithRelations(vars.id, vars.data),
-    ...mutationOptions,
-    onSuccess: () => {
-      mutationOptions.onSuccess();
-      toast.success('Student record updated successfully.');
-    }
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => deleteUserWithRelations(id),
-    ...mutationOptions,
-    onSuccess: () => {
-      mutationOptions.onSuccess();
-      toast.success('Student record purged from institutional ledger.');
-    }
-  });
-
-  const handleCreateStudent = async (e: React.FormEvent) => {
+  const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingStudent) {
-      updateMutation.mutate({
-        id: editingStudent.id,
-        data: {
+    setIsSubmitting(true);
+    try {
+      if (editingStudent) {
+        await updateUserWithRelations(editingStudent.id, {
           name: formData.name || '',
           email: formData.email,
           phone: formData.phone,
           address: formData.address,
           newClassId: formData.classId,
-          oldClassId: editingStudent.classId
+          oldClassId: editingStudent.classId,
+          fatherName: parentData.name,
+        });
+
+        const linkedParent = parents.find((p) => p.studentIds?.includes(editingStudent.id));
+        if (linkedParent) {
+          await updateUserWithRelations(linkedParent.id, {
+            name: parentData.name || linkedParent.name,
+            phone: parentData.phone,
+          });
+        } else if (parentData.name && (parentData.phone || parentData.email)) {
+          await createUserWithRelations({
+            name: parentData.name,
+            role: 'parent',
+            email: parentData.email,
+            phone: parentData.phone,
+            password: 'welcome123',
+            studentIds: [editingStudent.id],
+          });
         }
-      });
-    } else {
-      createMutation.mutate({
-        student: {
+        toast.success('Student profile updated successfully.');
+      } else {
+        const savedStudent = await createUserWithRelations({
           name: formData.name || '',
           role: 'student',
           email: formData.email,
           phone: formData.phone,
           address: formData.address,
           classId: formData.classId,
-          password: formData.password || 'welcome123'
-        },
-        parent: parentData
-      });
+          fatherName: parentData.name || undefined,
+          password: formData.password || 'welcome123',
+        });
+
+        if (parentData.name && (parentData.phone || parentData.email)) {
+          await createUserWithRelations({
+            name: parentData.name,
+            role: 'parent',
+            email: parentData.email,
+            phone: parentData.phone,
+            password: 'welcome123',
+            studentIds: [savedStudent.id],
+          });
+        }
+        toast.success('Student and guardian registered successfully.');
+      }
+
+      setIsModalOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['classes'] });
+    } catch (error: any) {
+      toast.error(`Operation Failed: ${error?.message || 'Check network connection'}`);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleDeleteStudent = (id: string) => {
-    if (!confirm('Are you sure you want to delete this student record? This action cannot be undone.')) return;
-    deleteMutation.mutate(id);
+  const handleDeleteStudent = async (id: string, name: string) => {
+    if (!confirm(`Are you sure you want to delete student "${name}"? This action cannot be undone.`)) return;
+    try {
+      await deleteUserWithRelations(id);
+      toast.success('Student record deleted from registry.');
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+    } catch {
+      toast.error('Failed to delete student record.');
+    }
   };
 
-  const filteredStudents = students.filter(s => {
-    const matchesSearch = s.name.toLowerCase().includes(search.toLowerCase()) || 
-                          s.schoolId.toLowerCase().includes(search.toLowerCase());
-    const matchesClass = filterClass === 'all' || s.classId === filterClass;
-    return matchesSearch && matchesClass;
-  });
+  // Table Data Mapping
+  const filteredStudents = useMemo(() => {
+    return filterClass === 'all'
+      ? students
+      : students.filter((s) => s.classId === filterClass);
+  }, [students, filterClass]);
+
+  const tableData: StudentTableRow[] = useMemo(() => {
+    return filteredStudents.map((s) => {
+      const cls = classes.find((c) => c.id === s.classId);
+      const parent = parents.find((p) => p.studentIds?.includes(s.id));
+      return {
+        id: s.id,
+        name: s.name,
+        schoolId: s.schoolId || 'ID',
+        className: cls ? `${cls.name} (${cls.section})` : 'Unassigned',
+        classId: s.classId || '',
+        guardianName: parent?.name || s.fatherName || 'Awaiting Link',
+        phone: s.phone || parent?.phone || '—',
+        email: s.email || '—',
+        status: s.status || 'active',
+        rawStudent: s,
+      };
+    });
+  }, [filteredStudents, classes, parents]);
+
+  const classOptions = useMemo(() => {
+    return classes.map((c) => ({
+      label: `Class ${c.name} (${c.section})`,
+      value: c.id,
+    }));
+  }, [classes]);
+
+  const columns: Column<StudentTableRow>[] = [
+    {
+      header: 'Student Name & ID',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (row) => (
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+            {(row.name || '?').charAt(0)}
+          </div>
+          <div>
+            <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.name}</div>
+            <div className="text-[11px] text-slate-400 font-mono mt-0.5">{row.schoolId}</div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Enrolled Class',
+      accessorKey: 'className',
+      sortable: true,
+      cell: (row) => (
+        <span
+          className={cn(
+            'inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border',
+            row.classId
+              ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800 italic'
+          )}
+        >
+          <BookOpen className="h-3 w-3 mr-1 text-slate-400" />
+          {row.className}
+        </span>
+      ),
+    },
+    {
+      header: 'Linked Guardian',
+      accessorKey: 'guardianName',
+      cell: (row) => (
+        <div>
+          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1">
+            <Users className="h-3 w-3 text-slate-400" />
+            {row.guardianName}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">{row.phone}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (row) => (
+        <span
+          className={cn(
+            'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
+            row.status === 'active'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+          )}
+        >
+          {row.status}
+        </span>
+      ),
+    },
+    {
+      header: 'Actions',
+      className: 'text-right',
+      cell: (row) => (
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => openEditModal(row.rawStudent)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            title="Edit Student"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => handleDeleteStudent(row.id, row.name)}
+            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            title="Delete Student"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      ),
+    },
+  ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
+    <div className="space-y-6 pb-12">
+      {/* Clean Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="lms-page-title">Students Registry</h1>
-          <p className="lms-body mt-1">Manage and view all enrolled student profiles and parental links.</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Student Academic Registry
+          </h1>
+          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+            Manage student profiles, classroom assignments, and linked guardian credentials.
+          </p>
         </div>
-        <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-          <Button 
-            onClick={() => setIsModalOpen(true)}
-            className="h-11 px-6 bg-slate-900 text-white font-bold flex items-center gap-2 rounded-xl shadow-soft hover:scale-[1.02] transition-all"
+
+        <div className="flex items-center gap-2">
+          {/* Print Report Toggle */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              onClick={() => setViewMode('table')}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+            >
+              Table View
+            </button>
+            <button
+              onClick={() => setViewMode('report')}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+                viewMode === 'report'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-400 hover:text-slate-600'
+              )}
+            >
+              <Printer className="h-3.5 w-3.5" /> Report Sheet
+            </button>
+          </div>
+
+          <Button
+            onClick={() => setIsAdmissionWizardOpen(true)}
+            variant="outline"
+            className="h-10 px-4 rounded-xl border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold shadow-sm flex items-center gap-2"
+          >
+            <GraduationCap className="h-4 w-4" /> BLS Admission Wizard
+          </Button>
+
+          <Button
+            onClick={openCreateModal}
+            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
           >
             <Plus className="h-4 w-4" /> Add Student
           </Button>
-          <div className="bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex gap-1 border border-slate-200 dark:border-slate-700 h-11">
-            <button 
-              onClick={() => setViewMode('table')}
-              className={cn(
-                "px-4 py-1.5 rounded-lg transition-all text-xs font-bold uppercase tracking-widest",
-                viewMode === 'table' ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm" : "text-slate-500 hover:text-slate-700"
-              )}
-            >
-              Table
-            </button>
-            <button 
-              onClick={() => setViewMode('report')}
-              className={cn(
-                "px-4 py-1.5 rounded-lg transition-all text-xs font-bold uppercase tracking-widest flex items-center gap-2",
-                viewMode === 'report' ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm" : "text-slate-500 hover:text-slate-700"
-              )}
-            >
-              <Printer className="h-3.5 w-3.5" /> Report
-            </button>
-          </div>
         </div>
       </div>
 
-      {/* SEARCH & FILTERS */}
-      <div className="bg-white/50 dark:bg-slate-900/50 backdrop-blur-sm p-5 rounded-2xl border border-slate-200/60 dark:border-slate-800/60 shadow-soft flex flex-col md:flex-row gap-4 print:hidden">
-        <div className="relative flex-1 group">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-emerald-500 transition-colors" />
-          <input
-            type="text"
-            placeholder="Search student profiles..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="form-input pl-11 h-11 bg-white dark:bg-slate-950"
-          />
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled</p>
+          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Enrolled students</p>
         </div>
-        <select
-          value={filterClass}
-          onChange={(e) => setFilterClass(e.target.value)}
-          className="form-select w-full md:w-64 h-11 bg-white dark:bg-slate-950 font-bold text-xs uppercase tracking-widest"
-        >
-          <option value="all">Institutional: All Classes</option>
-          {classes.map(c => (
-            <option key={c.id} value={c.id}>{c.name} {c.section}</option>
-          ))}
-        </select>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Status</p>
+          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            {students.filter((s) => s.status === 'active').length}
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">In regular attendance</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Linked Guardians</p>
+          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{parents.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Verified parent profiles</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Classes</p>
+          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">Assigned sections</p>
+        </div>
       </div>
+
+      {filterClass !== 'all' && (
+        <div className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs">
+          <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+            Filtered by class:{' '}
+            {(() => {
+              const cls = classes.find((c) => c.id === filterClass);
+              return cls ? `Grade ${cls.name} (${cls.section})` : filterClass;
+            })()}{' '}
+            ({tableData.length} student{tableData.length === 1 ? '' : 's'})
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setFilterClass('all')}
+            className="h-7 px-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+          >
+            Show All Classes
+          </Button>
+        </div>
+      )}
 
       {viewMode === 'table' ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/50 dark:border-slate-800/50 overflow-hidden shadow-premium">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="bg-slate-50/50 dark:bg-slate-800/20 border-b border-slate-100 dark:border-slate-800">
-                  <th className="px-6 py-5 lms-table-header text-left">Entity Identifier</th>
-                  <th className="px-6 py-5 lms-table-header text-left">Academic Unit</th>
-                  <th className="px-6 py-5 lms-table-header text-center whitespace-nowrap">Status Metric</th>
-                  <th className="px-6 py-5 lms-table-header text-right whitespace-nowrap">Entity Control</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-50 dark:divide-slate-800/50">
-                {isLoading ? (
-                  <tr><td colSpan={4} className="text-center py-24"><div className="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto" /></td></tr>
-                ) : filteredStudents.length === 0 ? (
-                  <tr><td colSpan={4} className="text-center py-24 lms-body italic">No institutional records found for current criteria.</td></tr>
-                ) : (
-                  filteredStudents.map((student) => {
-                    const cls = classes.find(c => c.id === student.classId);
-                    return (
-                      <tr key={student.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
-                        <td className="px-6 py-5">
-                          <div className="flex items-center">
-                            <div className="h-11 w-11 flex-shrink-0 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-center text-slate-900 dark:text-white font-bold border border-slate-200/60 dark:border-slate-700">
-                              {student.name.charAt(0).toUpperCase()}
-                            </div>
-                            <div className="ml-4">
-                              <div className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-tight">{student.name}</div>
-                              <div className="flex flex-col mt-0.5">
-                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">UID: {student.schoolId}</span>
-                                <span className="text-emerald-600 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-widest mt-0.5">
-                                  {allUsers.find(u => u.role === 'parent' && u.studentIds?.includes(student.id))?.name 
-                                    ? `Guardian: ${allUsers.find(u => u.role === 'parent' && u.studentIds?.includes(student.id))?.name}`
-                                    : 'Awaiting Parental Link'}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-6 py-5">
-                          {cls ? (
-                            <span className="px-3 py-1 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 rounded-lg text-[10px] font-bold uppercase tracking-widest">{cls.name} {cls.section}</span>
-                          ) : (
-                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest italic tracking-tighter">UNASSIGNED</span>
-                          )}
-                        </td>
-                        <td className="px-6 py-5">
-                           <div className="flex justify-center">
-                            <span className={cn(
-                              "lms-badge",
-                              student.status === 'active' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
-                            )}>
-                              {student.status}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-6 py-5 text-right">
-                          <div className="flex justify-end gap-2">
-                             <Button 
-                              variant="outline" 
-                              size="sm" 
-                              onClick={() => {
-                                setEditingStudent(student);
-                                setFormData({
-                                  name: student.name,
-                                  email: student.email,
-                                  phone: student.phone,
-                                  address: student.address,
-                                  classId: student.classId || '',
-                                });
-                                 setIsModalOpen(true);
-                                }}
-                                className="h-9 px-4 rounded-xl text-[10px] font-bold uppercase tracking-widest border-slate-200 dark:border-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 hover:text-emerald-600 transition-all"
-                               >
-                                Update
-                               </Button>
-                             <Button 
-                               variant="outline"
-                               size="sm" 
-                                onClick={() => handleDeleteStudent(student.id)}
-                                className="h-9 px-4 rounded-xl text-[10px] font-bold uppercase tracking-widest border-slate-200 dark:border-slate-800 hover:bg-rose-50 dark:hover:bg-rose-900/20 hover:text-rose-600 transition-all"
-                              >
-                                Delete
-                              </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <DataTable
+          data={tableData}
+          columns={columns}
+          searchPlaceholder="Search students by name, school ID, or guardian..."
+          searchKeys={['name', 'schoolId', 'guardianName', 'className', 'phone']}
+          exportFilename="principal_students_registry"
+          pageSize={10}
+          filters={[
+            {
+              key: 'classId',
+              label: 'Class Filter',
+              options: classOptions,
+            },
+            {
+              key: 'status',
+              label: 'Status',
+              options: [
+                { label: 'Active', value: 'active' },
+                { label: 'Inactive', value: 'inactive' },
+              ],
+            },
+          ]}
+        />
       ) : (
-        <ReportTemplate 
-          title="Student Directory"
-          subtitle={filterClass === 'all' ? "Institutional Master List" : `Class List: ${classes.find(c => c.id === filterClass)?.name} ${classes.find(c => c.id === filterClass)?.section}`}
-          docRef={`STU-${filterClass.substring(0,3).toUpperCase()}-${new Date().getTime().toString().slice(-6)}`}
+        <ReportTemplate
+          title="Institutional Student Roster"
+          subtitle="Official student academic enrollment registry"
+          docRef={`STU-ROSTER-${Date.now().toString().slice(-6)}`}
         >
-          <div className="space-y-6 py-4">
-            <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 p-4 rounded-xl flex justify-between items-center">
-              <h4 className="text-sm font-semibold text-slate-900 dark:text-white">Total Students</h4>
-              <span className="text-xl font-bold text-slate-900 dark:text-white">{filteredStudents.length}</span>
+          <div className="space-y-4 py-4">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl flex justify-between items-center text-xs font-semibold">
+              <span>Total Records: {tableData.length} Students</span>
+              <span>Generated on: {new Date().toLocaleDateString()}</span>
             </div>
 
-            <div className="overflow-hidden border border-slate-200 dark:border-slate-800 rounded-xl">
-              <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800">
-                <thead className="bg-slate-50 dark:bg-slate-900">
-                  <tr>
-                    <th className="px-5 py-3 text-left lms-table-header uppercase text-[10px]">Student Name / ID</th>
-                    <th className="px-5 py-3 text-left lms-table-header uppercase text-[10px]">Class</th>
-                    <th className="px-5 py-3 text-right lms-table-header uppercase text-[10px]">Status</th>
+            <table className="w-full text-xs text-left">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500 uppercase text-[10px]">
+                  <th className="py-2.5">ID</th>
+                  <th className="py-2.5">Student Name</th>
+                  <th className="py-2.5">Class & Section</th>
+                  <th className="py-2.5">Guardian</th>
+                  <th className="py-2.5 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {tableData.map((row) => (
+                  <tr key={row.id}>
+                    <td className="py-2.5 font-mono">{row.schoolId}</td>
+                    <td className="py-2.5 font-bold text-slate-900 dark:text-white">{row.name}</td>
+                    <td className="py-2.5">{row.className}</td>
+                    <td className="py-2.5">{row.guardianName}</td>
+                    <td className="py-2.5 text-right font-semibold uppercase">{row.status}</td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-50 dark:divide-slate-800 text-sm font-medium">
-                  {filteredStudents.map(student => (
-                    <tr key={student.id}>
-                      <td className="px-5 py-3">
-                         <div className="font-semibold text-slate-900 dark:text-white uppercase">{student.name}</div>
-                         <div className="text-[10px] text-slate-400">{student.schoolId}</div>
-                      </td>
-                      <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
-                        {classes.find(c => c.id === student.classId)?.name} {classes.find(c => c.id === student.classId)?.section || 'N/A'}
-                      </td>
-                       <td className="px-5 py-3 text-right">
-                          <span className={cn(
-                            "lms-badge",
-                            student.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
-                          )}>
-                            {student.status}
-                          </span>
-                       </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </table>
           </div>
         </ReportTemplate>
       )}
 
-      {/* Add Student Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-md p-4 animate-in fade-in duration-300">
-          <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] shadow-premium w-full max-w-2xl max-h-[90vh] overflow-y-auto border border-slate-200/50 dark:border-slate-800/50 animate-in zoom-in-95 duration-300">
-            <div className="p-8 border-b border-slate-50 dark:border-slate-800 flex justify-between items-center bg-white/90 dark:bg-slate-900/90 backdrop-blur-md sticky top-0 z-10">
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white uppercase tracking-tight">{editingStudent ? 'Modify Institutional Record' : 'Initialize Student Account'}</h2>
-              <button 
-                onClick={() => { setIsModalOpen(false); setEditingStudent(null); }} 
-                className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
-              >
-                <X className="h-5 w-5" />
-              </button>
+      {/* Add / Edit Student Modal */}
+      <AppModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingStudent ? 'Edit Student Record' : 'Register New Student'}
+        subtitle="Fill in student academic credentials and guardian information."
+        maxWidth="lg"
+      >
+        <form onSubmit={handleSaveStudent} className="space-y-4">
+          <div className="space-y-3">
+            <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+              Student Details
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Full Name *
+                </label>
+                <input
+                  required
+                  type="text"
+                  placeholder="e.g. Ahmad Khan"
+                  value={formData.name || ''}
+                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Classroom Assignment *
+                </label>
+                <select
+                  value={formData.classId || ''}
+                  onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="">Select Classroom</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Grade {c.name} ({c.section})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  placeholder="e.g. student@bls.edu.pk"
+                  value={formData.email || ''}
+                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Phone Number
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. 0300-1234567"
+                  value={formData.phone || ''}
+                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
             </div>
-            
-            <form onSubmit={handleCreateStudent} className="p-8 space-y-8">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                <div className="space-y-2">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Full Legal Name *</label>
-                  <input required type="text" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="form-input" placeholder="e.g. Ahmad Ali" />
-                </div>
-                
-                <div className="space-y-2">
-                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Institutional Email *</label>
-                   <input required type="email" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} className="form-input" placeholder="student@bls.edu.pk" />
-                </div>
-
-                <div className="space-y-2">
-                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Primary Contact *</label>
-                   <input required type="text" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} className="form-input" placeholder="+92 ..." />
-                </div>
-
-                <div className="space-y-2">
-                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Account Password</label>
-                   <input type="text" value={formData.password} onChange={e => setFormData({...formData, password: e.target.value})} placeholder="Default: welcome123" className="form-input" />
-                </div>
-
-                <div className="md:col-span-2 space-y-2">
-                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Residential Address</label>
-                   <input type="text" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className="form-input" placeholder="House #, Street, City" />
-                </div>
-
-                <div className="md:col-span-2 space-y-2">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Academic Unit Assignment *</label>
-                  <select required value={formData.classId} onChange={e => setFormData({...formData, classId: e.target.value})} className="form-select font-bold text-xs uppercase tracking-widest">
-                    <option value="">Select Target Class</option>
-                    {classes.map(c => <option key={c.id} value={c.id}>{c.name} {c.section}</option>)}
-                  </select>
-                </div>
-
-                <div className="md:col-span-2 space-y-6 pt-6 border-t border-slate-50 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <div className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-widest">Guardian / Parental Meta</h3>
-                  </div>
-                  
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-6 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-800">
-                     <div className="space-y-2">
-                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Guardian Name</label>
-                        <input type="text" value={parentData.name} onChange={e => setParentData({...parentData, name: e.target.value})} className="form-input bg-white dark:bg-slate-950" placeholder="Full Name" />
-                     </div>
-                     <div className="space-y-2">
-                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Guardian Phone</label>
-                        <input type="text" value={parentData.phone} onChange={e => setParentData({...parentData, phone: e.target.value})} className="form-input bg-white dark:bg-slate-950" placeholder="+92-..." />
-                     </div>
-                     <div className="md:col-span-2 space-y-2">
-                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Guardian Email (Optional)</label>
-                        <input type="email" value={parentData.email} onChange={e => setParentData({...parentData, email: e.target.value})} className="form-input bg-white dark:bg-slate-950" placeholder="guardian@example.com" />
-                     </div>
-                  </div>
-                  <p className="text-[10px] font-medium text-slate-400 italic">Automated synchronization will create a linked Parental Instance upon submission.</p>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-3 pt-8 border-t border-slate-50 dark:border-slate-800">
-                <Button type="button" variant="outline" className="h-12 px-8 rounded-xl font-bold text-xs uppercase tracking-widest" onClick={() => { setIsModalOpen(false); setEditingStudent(null); }}>Cancel</Button>
-                <Button type="submit" className="h-12 px-10 bg-slate-900 text-white rounded-xl font-bold text-xs uppercase tracking-[0.15em] shadow-soft hover:scale-[1.02] transition-all">
-                  {editingStudent ? 'Update Account' : 'Initialize Account'}
-                </Button>
-              </div>
-            </form>
           </div>
-        </div>
-      )}
+
+          {/* Linked Guardian Section */}
+          <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+              Guardian Details
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Guardian / Father Name
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Muhammad Aslam"
+                  value={parentData.name}
+                  onChange={(e) => setParentData({ ...parentData, name: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Guardian Phone
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. 0300-9876543"
+                  value={parentData.phone}
+                  onChange={(e) => setParentData({ ...parentData, phone: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSubmitting}
+              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
+            >
+              {isSubmitting ? 'Saving...' : editingStudent ? 'Update Student' : 'Register Student'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
+      {/* BLS Cash Record 3-Step Student Admission Wizard */}
+      <StudentAdmissionModal
+        isOpen={isAdmissionWizardOpen}
+        onClose={() => setIsAdmissionWizardOpen(false)}
+        classes={classes}
+        existingUsers={allUsers}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ['users'] });
+          queryClient.invalidateQueries({ queryKey: ['classes'] });
+          queryClient.invalidateQueries({ queryKey: ['feeRecords'] });
+        }}
+      />
     </div>
   );
 }

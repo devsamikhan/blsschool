@@ -7,18 +7,14 @@ import {
   BookOpen,
   UserPlus,
   Settings,
-  PenTool,
   Calendar,
   Megaphone,
   CreditCard,
-  FileText,
   DollarSign,
   PieChart,
-  Activity,
   GraduationCap,
   Upload,
   FileCheck,
-  Inbox,
   Newspaper,
   Package,
 } from 'lucide-react';
@@ -43,28 +39,17 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Teacher Assignment', href: '/admin/teacher-assignment', icon: UserPlus },
       { name: 'Bulk Operations', href: '/admin/bulk', icon: Upload },
       { name: 'Inventory', href: '/admin/inventory', icon: Package },
-      { name: 'Activity Logs', href: '/admin/logs', icon: Activity },
-      { name: 'Settings', href: '/settings', icon: Settings },
+      { name: 'School & DB Settings', href: '/admin/settings', icon: Settings },
     ],
     teacher: [
       { name: 'Dashboard', href: '/teacher/dashboard', icon: LayoutDashboard },
-      { name: 'Create Homework', href: '/teacher/homework/create', icon: PenTool },
-      { name: 'My Homework', href: '/teacher/homework', icon: FileText },
       { name: 'Attendance', href: '/teacher/attendance', icon: Calendar },
-      { name: 'Digital Diary', href: '/teacher/diary', icon: BookOpen },
-      { name: 'Announcements', href: '/teacher/announcements', icon: Megaphone },
-      { name: 'Students', href: '/teacher/students', icon: GraduationCap },
-      { name: 'Settings', href: '/settings', icon: Settings },
-    ],
-    student: [
-      { name: 'Dashboard', href: '/student/dashboard', icon: LayoutDashboard },
-      { name: 'My Homework', href: '/student/homework', icon: FileText },
-      { name: 'Announcements', href: '/student/announcements', icon: Megaphone },
-      { name: 'Fee Status', href: '/student/fees', icon: CreditCard },
+      { name: 'Class Diary', href: '/teacher/diary', icon: BookOpen },
       { name: 'Settings', href: '/settings', icon: Settings },
     ],
     principal: [
       { name: 'Dashboard', href: '/principal/dashboard', icon: LayoutDashboard },
+      { name: 'Attendance', href: '/principal/attendance', icon: Calendar },
       { name: 'Classes', href: '/principal/classes', icon: BookOpen },
       { name: 'Teachers', href: '/principal/teachers', icon: Users },
       { name: 'Students', href: '/principal/students', icon: GraduationCap },
@@ -72,7 +57,6 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Reports', href: '/principal/reports', icon: PieChart },
       { name: 'Exam Results', href: '/principal/exam-results', icon: FileCheck },
       { name: 'Academic Diaries', href: '/principal/diaries', icon: BookOpen },
-      { name: 'Inquiries', href: '/principal/inquiries', icon: Inbox },
       { name: 'News Feed', href: '/principal/news-manage', icon: Newspaper },
       { name: 'Settings', href: '/settings', icon: Settings },
     ],
@@ -101,19 +85,15 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
         'bg-slate-950 border-r border-slate-900 overflow-hidden'
       )}
     >
-      <div className="absolute inset-0 mesh-indigo opacity-30 pointer-events-none" />
-
       <div className="relative h-full flex flex-col z-10">
-        <div className="p-8 pb-4">
-          <div className="flex items-center gap-3 mb-8 group cursor-default">
-            <div className="p-2.5 bg-white dark:bg-emerald-500 rounded-xl shadow-sm group-hover:scale-105 transition-transform duration-300">
-              <img src="/assets/logo.png" alt="BLS" className="h-7 w-7 object-contain" />
+        <div className="p-6 pb-4">
+          <div className="flex items-center gap-3 mb-6 group cursor-default">
+            <div className="p-2 bg-emerald-500 rounded-xl shadow-sm">
+              <img src="/assets/logo.png" alt="BLS" className="h-6 w-6 object-contain" />
             </div>
             <div>
-              <p className="text-white font-black text-xl tracking-tight leading-none uppercase">BLS Esakhel</p>
-              <div className="hidden md:flex text-emerald-400 text-[10px] font-bold uppercase tracking-[0.2em] mt-1.5 whitespace-nowrap items-center">
-                21<span className="text-[0.7em] uppercase relative -top-[0.4em] ml-0.5">ST</span>&nbsp;CENTURY'S SKILLS
-              </div>
+              <p className="text-white font-extrabold text-lg tracking-tight leading-none uppercase">BLS Esakhel</p>
+              <p className="text-emerald-400 text-[10px] font-semibold tracking-wider mt-1">School Management</p>
             </div>
           </div>
         </div>
@@ -126,27 +106,24 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               onClick={() => setIsOpen(false)}
               className={({ isActive }) =>
                 cn(
-                  'flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all duration-300 group relative',
+                  'flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all duration-200 group relative',
                   isActive
-                    ? 'bg-white/10 text-white shadow-soft'
-                    : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    ? 'bg-white/10 text-white font-semibold'
+                    : 'text-slate-400 hover:bg-white/5 hover:text-white font-medium'
                 )
               }
             >
               {({ isActive }) => (
                 <>
                   <item.icon className={cn(
-                    'h-4.5 w-4.5 transition-transform duration-300 group-hover:scale-110',
-                    isActive ? 'text-white' : 'text-slate-500 group-hover:text-slate-300'
+                    'h-4.5 w-4.5 transition-colors',
+                    isActive ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'
                   )} />
-                  <span className={cn(
-                    "font-bold text-xs tracking-widest transition-colors duration-300 uppercase",
-                    isActive ? "text-white" : "text-slate-400 group-hover:text-slate-200"
-                  )}>
+                  <span className="text-xs tracking-wider uppercase">
                     {item.name}
                   </span>
                   {isActive && (
-                    <div className="absolute left-0 w-1.5 h-6 bg-emerald-500 rounded-r-full shadow-[0_0_15px_rgba(16,185,129,0.4)] animate-in fade-in slide-in-from-left-1 duration-500" />
+                    <div className="absolute left-0 w-1 h-5 bg-emerald-500 rounded-r-full" />
                   )}
                 </>
               )}
@@ -154,26 +131,13 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           ))}
         </nav>
 
-        <div className="p-6 mt-auto">
-          <div className="bg-slate-900/50 rounded-2xl p-6 border border-white/5 group relative overflow-hidden">
-            <div className="relative z-10">
-              <p className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest leading-none mb-1">Standardized Role</p>
-              <p className="text-white font-bold text-sm uppercase tracking-tight">{user.role}</p>
-              <div className="mt-4 flex items-center justify-between">
-                <div className="flex -space-x-2">
-                  <div className="w-5 h-5 rounded-full bg-emerald-500 border-2 border-slate-900 shadow-sm" />
-                  <div className="w-5 h-5 rounded-full bg-indigo-500 border-2 border-slate-900 shadow-sm" />
-                </div>
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Verified</span>
-              </div>
+        <div className="p-4 mt-auto border-t border-slate-900">
+          <div className="flex items-center justify-between px-2 py-1">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-emerald-500" />
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">{user.role}</span>
             </div>
-          </div>
-          {/* Developer Credit */}
-          <div className="mt-4 px-2 py-2 flex items-center gap-2 opacity-40 hover:opacity-100 transition-opacity duration-300">
-            <div className="h-1 w-1 rounded-full bg-emerald-500 animate-pulse" />
-            <p className="text-[8px] font-bold text-slate-500 uppercase tracking-[0.2em] leading-none">
-              Programming by <span className="text-emerald-400">Sami Ullah Khan</span>
-            </p>
+            <span className="text-[10px] text-slate-500">v2.0</span>
           </div>
         </div>
       </div>

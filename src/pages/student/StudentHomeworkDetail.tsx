@@ -1,17 +1,24 @@
-import { useEffect, useState, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState, useCallback } from 'react';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { Homework, Submission } from '@/types';
-import { getHomeworkById, getSubmissionsByStudent, createSubmission, updateSubmission } from '@/lib/api';
+import { 
+  getHomeworkById, getSubmissionsByStudent, 
+  createSubmission, updateSubmission 
+} from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
+import { reactiveStore } from '@/lib/reactiveStore';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
-import { ArrowLeft, Clock, CheckCircle, FileText, AlertTriangle, Send, Sparkles, ShieldCheck } from 'lucide-react';
+import { 
+  ArrowLeft, Calendar, Clock, FileText, CheckCircle2, 
+  AlertCircle, Upload, X, Check, Award, MessageSquare, 
+  Download, Send, HelpCircle, FileCheck
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
 
 export function StudentHomeworkDetail() {
   const { id } = useParams<{ id: string }>();
@@ -22,28 +29,49 @@ export function StudentHomeworkDetail() {
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Submission Form State
+  // Form State
   const [submissionText, setSubmissionText] = useState('');
   const [fileName, setFileName] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const fetchData = useCallback(async () => {
-    if (!id || !user) return;
+    if (!id || !user) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
       const hw = await getHomeworkById(id);
+      const isApproved =
+        hw &&
+        (!hw.approvalStatus ||
+          hw.approvalStatus === 'approved' ||
+          hw.publishedToParents === true);
+      const isMyClass = hw && Boolean(user.classId) && hw.classId === user.classId;
+
+      if (!hw || !isApproved || (user.role === 'student' && !isMyClass)) {
+        setHomework(null);
+        setSubmission(null);
+        setSubmissionText('');
+        setFileName('');
+        return;
+      }
+
       setHomework(hw);
 
       const allMySubs = await getSubmissionsByStudent(user.id);
-      const mySub = allMySubs.find(s => s.homeworkId === id);
+      const mySub = allMySubs.find(s => s.homeworkId === id || (s as any).homework_id === id);
       setSubmission(mySub || null);
 
-      if (mySub && mySub.status === 'returned') {
-         setSubmissionText(mySub.submissionText || '');
-         if (mySub.attachments?.length) setFileName(mySub.attachments[0]);
+      if (mySub && (mySub.status === 'returned' || mySub.status === 'pending')) {
+        setSubmissionText(mySub.submissionText || '');
+        setFileName(mySub.attachments && mySub.attachments.length > 0 ? mySub.attachments[0] : '');
+      } else {
+        setSubmissionText('');
+        setFileName('');
       }
-    } catch (error) {
-      toast.error('Failed to load homework details');
+    } catch {
+      toast.error('Unable to load assignment details.');
       navigate('/student/homework');
     } finally {
       setIsLoading(false);
@@ -56,12 +84,47 @@ export function StudentHomeworkDetail() {
 
   useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
 
+  useEffect(() => {
+    const unsubscribe = reactiveStore.subscribe((resource) => {
+      if (resource === 'submissions' || resource === 'homework') {
+        fetchData();
+      }
+    });
+    return () => unsubscribe();
+  }, [fetchData]);
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      const file = e.target.files[0];
+      // Max 10MB limit check
+      if (file.size > 10 * 1024 * 1024) {
+        toast.error('File size exceeds 10MB limit');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setFileName(`${file.name}::${reader.result}`);
+        toast.success(`Attached: ${file.name}`);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleRemoveFile = () => {
+    setFileName('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !homework) return;
 
+    if (homework.status === 'closed') {
+      toast.error('This assignment is closed and no longer accepts submissions.');
+      return;
+    }
+
     if (!submissionText.trim() && !fileName) {
-      toast.error('Please provide an answer or attach a file');
+      toast.error('Please write an answer or upload an attachment file.');
       return;
     }
 
@@ -71,247 +134,400 @@ export function StudentHomeworkDetail() {
         homeworkId: homework.id,
         studentId: user.id,
         studentName: user.name,
-        submissionText,
+        submissionText: submissionText.trim(),
         attachments: fileName ? [fileName] : [],
         submittedAt: new Date().toISOString(),
         status: 'pending' as const,
         marks: null,
-        totalMarks: homework.totalMarks,
+        totalMarks: homework.totalMarks || 100,
         feedback: '',
         checkedAt: '',
-        checkedBy: ''
+        checkedBy: '',
       };
 
       if (submission && submission.status === 'returned') {
         await updateSubmission(submission.id, subData);
-        toast.success('Revision submitted successfully!');
+        toast.success('Assignment revision submitted successfully!');
       } else {
-        const newSub = { ...subData, id: `${Date.now()}` }; 
+        const newSub = { ...subData, id: `sub-${Date.now()}` }; 
         await createSubmission(newSub as Submission);
-        toast.success('Homework submitted successfully!');
+        toast.success('Assignment submitted successfully!');
       }
-    } catch (error) {
-       toast.error('Failed to submit homework');
+      fetchData();
+    } catch {
+      toast.error('Failed to submit assignment. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center py-24 animate-pulse">
-      <div className="w-8 h-8 border-4 border-purple-500 border-t-transparent rounded-full animate-spin" />
-    </div>
-  );
+  if (isLoading) {
+    return (
+      <div className="space-y-6 pb-16 animate-pulse">
+        <Skeleton className="h-24 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Skeleton className="lg:col-span-2 h-96 rounded-2xl" />
+          <Skeleton className="h-96 rounded-2xl" />
+        </div>
+      </div>
+    );
+  }
   
-  if (!homework) return (
-    <div className="text-center py-24">
-       <AlertTriangle className="h-16 w-16 text-rose-500 mx-auto mb-4 opacity-20" />
-       <p className="font-black text-slate-400 uppercase tracking-widest italic text-[10px]">Protocol Error: Record Not Found</p>
-    </div>
-  );
+  if (!homework) {
+    return (
+      <div className="text-center py-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8">
+        <AlertCircle className="h-12 w-12 text-slate-400 mx-auto mb-3" />
+        <h3 className="text-lg font-bold text-slate-800 dark:text-white">Assignment Not Found</h3>
+        <p className="text-sm text-slate-500 mt-1 mb-6">This assignment may have been removed or archived.</p>
+        <Button asChild variant="outline">
+          <Link to="/student/homework">Back to Homework List</Link>
+        </Button>
+      </div>
+    );
+  }
 
-  const isOverdue = new Date(homework.dueDate).getTime() < new Date().setHours(0,0,0,0);
-  const canSubmit = !submission || submission.status === 'returned';
+  const isOverdue = new Date(homework.dueDate).getTime() < new Date().setHours(0, 0, 0, 0);
+  const isClosed = homework.status === 'closed';
+  const canSubmit = !isClosed && (!submission || submission.status === 'returned');
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20">
-      {/* Cinematic Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-8 shadow-sm">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-          <div className="flex items-center gap-6">
-            <Button variant="ghost" size="icon" onClick={() => navigate('/student/homework')} className="rounded-2xl h-14 w-14 border-slate-100 hover:bg-slate-50 text-slate-400 hover:text-slate-900 transition-all dark:border-slate-800">
-              <ArrowLeft className="h-6 w-6" />
-            </Button>
-            <div>
-              <div className="flex items-center gap-3 mb-2">
-                <span className="px-3 py-1 bg-purple-100 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400 text-[10px] font-black uppercase tracking-widest rounded-full border border-purple-500/20">
-                  Academic Mission
-                </span>
-              </div>
-              <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight italic">
-                Execution Terminal.
-              </h1>
+    <div className="space-y-6 pb-16">
+      {/* Navigation Header Card */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4">
+          <Button 
+            variant="outline" 
+            size="icon" 
+            onClick={() => navigate('/student/homework')} 
+            className="h-10 w-10 rounded-xl border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800">
+                {homework.subject}
+              </span>
+              <span className="text-xs text-slate-500 font-medium">
+                Assigned by {homework.teacherName}
+              </span>
             </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight mt-1">
+              {homework.title}
+            </h1>
           </div>
+        </div>
+
+        {/* Status Badge */}
+        <div>
+          {submission?.status === 'checked' ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 rounded-lg text-xs font-semibold border border-emerald-200 dark:border-emerald-800">
+              <CheckCircle2 className="h-3.5 w-3.5" /> Graded: {submission.marks} / {homework.totalMarks}
+            </span>
+          ) : submission?.status === 'pending' ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 rounded-lg text-xs font-semibold border border-amber-200 dark:border-amber-800">
+              <Clock className="h-3.5 w-3.5" /> Submitted (Pending Review)
+            </span>
+          ) : submission?.status === 'returned' ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 rounded-lg text-xs font-semibold border border-rose-200 dark:border-rose-800">
+              <AlertCircle className="h-3.5 w-3.5" /> Needs Revision
+            </span>
+          ) : isOverdue ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 rounded-lg text-xs font-semibold border border-rose-200 dark:border-rose-800">
+              <AlertCircle className="h-3.5 w-3.5" /> Overdue
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700">
+              <Clock className="h-3.5 w-3.5" /> Not Submitted
+            </span>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Assignment Information */}
-        <Card className="lg:col-span-2 overflow-hidden border-none shadow-xl shadow-slate-200/50 dark:shadow-none bg-white dark:bg-slate-900 rounded-2xl">
-          <div className="p-10 space-y-10">
-             <div className="flex justify-between items-start gap-8">
-               <div>
-                  <h2 className="text-4xl font-black text-slate-900 dark:text-white tracking-tighter leading-tight italic">{homework.title}</h2>
-                  <p className="text-sm font-bold text-slate-400 uppercase tracking-widest mt-4 italic flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-purple-500" />
-                    {homework.subject} Protocol • Initiated by {homework.teacherName}
-                  </p>
-               </div>
-               <div className="shrink-0">
-                  <span className="inline-flex px-5 py-2 bg-slate-950 text-white font-black italic rounded-2xl text-lg shadow-xl shadow-slate-900/20 tracking-tighter">
-                     {homework.totalMarks} Credits
-                  </span>
-               </div>
-             </div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Left Column: Assignment Details & Instructions */}
+        <div className="lg:col-span-2 space-y-6">
+          <Card className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm space-y-6">
+            {/* Quick Metrics Bar */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-6 border-b border-slate-100 dark:border-slate-800">
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-100 dark:border-slate-800">
+                <span className="text-xs text-slate-500 font-medium flex items-center gap-1.5 mb-1">
+                  <Calendar className="h-3.5 w-3.5 text-blue-500" /> Due Date
+                </span>
+                <p className={cn("text-sm font-bold", isOverdue && !submission ? "text-rose-600 dark:text-rose-400" : "text-slate-900 dark:text-white")}>
+                  {new Date(homework.dueDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                </p>
+              </div>
 
-             <div className="grid grid-cols-2 gap-8 py-8 border-y border-slate-50 dark:border-slate-800">
-               <div className="bg-slate-50 dark:bg-slate-800/50 p-6 rounded-[1.8rem] border border-slate-100 dark:border-slate-800">
-                 <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-1 italic">Submission Deadline</p>
-                 <p className={cn("text-xl font-black italic tracking-tight", isOverdue && !submission ? 'text-rose-500' : 'text-slate-900 dark:text-white')}>
-                    {new Date(homework.dueDate).toLocaleDateString()}
-                 </p>
-               </div>
-               <div className="bg-slate-50 dark:bg-slate-800/50 p-6 rounded-[1.8rem] border border-slate-100 dark:border-slate-800">
-                 <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-1 italic">Activation Timestamp</p>
-                 <p className="text-xl font-black text-slate-900 dark:text-white italic tracking-tight">{new Date(homework.createdAt).toLocaleDateString()}</p>
-               </div>
-             </div>
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-100 dark:border-slate-800">
+                <span className="text-xs text-slate-500 font-medium flex items-center gap-1.5 mb-1">
+                  <Award className="h-3.5 w-3.5 text-amber-500" /> Total Marks
+                </span>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  {homework.totalMarks || 100} Marks
+                </p>
+              </div>
 
-             <div>
-                <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-6 italic">Mission Directives</p>
-                <div className="text-base text-slate-600 dark:text-slate-400 leading-relaxed italic whitespace-pre-wrap font-medium">
-                  {homework.description}
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-100 dark:border-slate-800">
+                <span className="text-xs text-slate-500 font-medium flex items-center gap-1.5 mb-1">
+                  <Clock className="h-3.5 w-3.5 text-slate-400" /> Assigned Date
+                </span>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  {new Date(homework.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                </p>
+              </div>
+            </div>
+
+            {/* Description / Instructions */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider text-xs">
+                Assignment Instructions
+              </h3>
+              <div className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap font-normal bg-slate-50/50 dark:bg-slate-800/30 p-4 rounded-xl border border-slate-100 dark:border-slate-800">
+                {homework.description || 'No detailed instructions provided.'}
+              </div>
+            </div>
+
+            {/* Teacher Attachments */}
+            {homework.attachments && homework.attachments.length > 0 && (
+              <div className="space-y-3 pt-2">
+                <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                  Teacher Reference Materials
+                </h3>
+                <div className="flex flex-wrap gap-2.5">
+                  {homework.attachments.map((file, idx) => {
+                    const [name, data] = file.split('::');
+                    return (
+                      <a 
+                        key={idx} 
+                        href={data || '#'} 
+                        download={data ? name : undefined} 
+                        target="_blank" 
+                        rel="noreferrer" 
+                        className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium transition-all shadow-xs"
+                      >
+                        <FileText className="h-4 w-4 text-blue-500" />
+                        <span className="truncate max-w-[200px]">{name}</span>
+                        <Download className="h-3.5 w-3.5 text-slate-400 ml-1" />
+                      </a>
+                    );
+                  })}
                 </div>
-             </div>
+              </div>
+            )}
+          </Card>
 
-             {homework.attachments && homework.attachments.length > 0 && (
-                <div className="pt-8 border-t border-slate-50 dark:border-slate-800">
-                  <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mb-4 italic">Resource Assets</p>
-                  <div className="flex flex-wrap gap-4">
-                     {homework.attachments.map((file, idx) => {
-                       const [name, data] = file.split('::');
-                       return (
-                         <a key={idx} href={data || '#'} download={data ? name : undefined} target="_blank" rel="noreferrer" className="flex items-center px-6 py-3 bg-slate-50 dark:bg-slate-800 border-2 border-slate-100 dark:border-slate-800 rounded-2xl text-slate-900 dark:text-white hover:bg-white dark:hover:bg-slate-700 hover:shadow-lg transition-all text-sm font-black italic tracking-tight">
-                            <FileText className="h-4 w-4 mr-3 text-purple-500" /> {name}
-                         </a>
-                       );
-                     })}
+          {/* Submission Closed Notice */}
+          {isClosed && (!submission || submission.status === 'returned') && (
+            <Card className="p-5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-2xl flex items-center gap-3">
+              <AlertCircle className="h-5 w-5 text-slate-500 shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  Submissions Closed
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  This assignment is closed and no longer accepting submissions.
+                </p>
+              </div>
+            </Card>
+          )}
+
+          {/* Submission Form (When allowed to submit) */}
+          {canSubmit && (
+            <Card className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm space-y-5">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Send className="h-4 w-4 text-indigo-500" /> 
+                  {submission?.status === 'returned' ? 'Resubmit Assignment' : 'Submit Your Solution'}
+                </h3>
+                <span className="text-xs text-slate-400">PDF, Images or Text</span>
+              </div>
+
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                    Written Answer / Notes
+                  </label>
+                  <Textarea 
+                    rows={6} 
+                    value={submissionText} 
+                    onChange={e => setSubmissionText(e.target.value)} 
+                    placeholder="Type your answer, summary, or response here..."
+                    className="text-sm rounded-xl border-slate-200 dark:border-slate-700" 
+                  />
+                </div>
+
+                {/* File Upload Box */}
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                    Attachment (Optional)
+                  </label>
+                  
+                  {!fileName ? (
+                    <label className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 rounded-xl p-5 flex flex-col items-center justify-center cursor-pointer transition-colors bg-slate-50/50 dark:bg-slate-800/40">
+                      <input 
+                        type="file" 
+                        className="hidden" 
+                        onChange={handleFileUpload} 
+                        accept="image/*,.pdf,.doc,.docx,.txt"
+                      />
+                      <Upload className="h-6 w-6 text-slate-400 mb-1.5" />
+                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Click to upload assignment file
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        PDF, DOCX, PNG, JPG (up to 10MB)
+                      </p>
+                    </label>
+                  ) : (
+                    <div className="flex items-center justify-between p-3.5 bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileCheck className="h-5 w-5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                          {fileName.split('::')[0]}
+                        </span>
+                      </div>
+                      <Button 
+                        type="button" 
+                        variant="ghost" 
+                        size="icon" 
+                        onClick={handleRemoveFile}
+                        className="h-8 w-8 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg shrink-0"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2">
+                  <Button 
+                    type="submit" 
+                    disabled={isSubmitting} 
+                    className="w-full sm:w-auto h-11 px-8 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-2"
+                  >
+                    {isSubmitting ? (
+                      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    ) : (
+                      <>
+                        <Send className="h-4 w-4" /> 
+                        {submission?.status === 'returned' ? 'Submit Revision' : 'Submit Assignment'}
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
+        </div>
+
+        {/* Right Column: Status Card & Teacher Feedback */}
+        <div className="space-y-6">
+          <Card className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm space-y-5">
+            <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              Submission Status
+            </h3>
+
+            {!submission ? (
+              <div className="text-center py-8 px-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">
+                <Clock className="h-8 w-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Not Submitted Yet
+                </p>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Complete your work and click Submit before the due date.
+                </p>
+              </div>
+            ) : submission.status === 'checked' ? (
+              <div className="space-y-4">
+                <div className="p-4 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl text-center">
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 mb-1">
+                    Score Received
+                  </p>
+                  <div className="text-3xl font-extrabold text-emerald-700 dark:text-emerald-400">
+                    {submission.marks} <span className="text-base font-medium text-slate-400">/ {homework.totalMarks}</span>
+                  </div>
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400/80 mt-1">
+                    Graded on {new Date(submission.checkedAt || submission.submittedAt).toLocaleDateString()}
+                  </p>
+                </div>
+
+                {submission.feedback && (
+                  <div className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-800 space-y-1.5">
+                    <p className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <MessageSquare className="h-3.5 w-3.5 text-blue-500" /> Teacher Feedback
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 italic leading-relaxed">
+                      "{submission.feedback}"
+                    </p>
+                  </div>
+                )}
+              </div>
+            ) : submission.status === 'returned' ? (
+              <div className="space-y-4">
+                <div className="p-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-xs font-bold text-rose-800 dark:text-rose-300">
+                        Returned for Revision
+                      </p>
+                      <p className="text-[11px] text-rose-700/80 dark:text-rose-400/80 mt-0.5">
+                        The teacher has requested updates to your submission.
+                      </p>
+                    </div>
                   </div>
                 </div>
-             )}
-          </div>
-        </Card>
 
-        {/* Submission Panel */}
-        <div className="space-y-8 lg:col-span-1">
-           {/* Your Work Status */}
-           <Card className={cn("p-8 rounded-2xl border-none shadow-xl transition-all",
-             submission?.status === 'checked' ? 'bg-emerald-50 text-emerald-900 shadow-emerald-200/50' :
-             submission?.status === 'returned' ? 'bg-rose-50 text-rose-900 shadow-rose-200/50' :
-             submission?.status === 'pending' ? 'bg-blue-50 text-blue-900 shadow-blue-200/50' :
-             isOverdue ? 'bg-rose-50 text-rose-900 dark:bg-rose-900/10 dark:text-rose-400' : 'bg-white dark:bg-slate-900'
-           )}>
-              <h3 className="text-xl font-black italic tracking-tight mb-8 uppercase flex items-center gap-3">
-                 Execution Status.
-                 {submission?.status === 'checked' && <ShieldCheck className="h-6 w-6 text-emerald-500" />}
-              </h3>
+                {submission.feedback && (
+                  <div className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-800 space-y-1.5">
+                    <p className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <MessageSquare className="h-3.5 w-3.5 text-rose-500" /> Reason for Return
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 italic leading-relaxed">
+                      "{submission.feedback}"
+                    </p>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="p-4 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl text-center">
+                  <CheckCircle2 className="h-6 w-6 text-blue-600 dark:text-blue-400 mx-auto mb-1.5" />
+                  <p className="text-xs font-bold text-blue-900 dark:text-blue-200">
+                    Submission Received
+                  </p>
+                  <p className="text-[11px] text-blue-700/80 dark:text-blue-400/80 mt-0.5">
+                    Submitted on {new Date(submission.submittedAt).toLocaleDateString()} at {new Date(submission.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </p>
+                </div>
+              </div>
+            )}
 
-              {!submission ? (
-                 <div className="space-y-4">
-                    <div className={cn("flex flex-col items-center justify-center p-10 rounded-3xl border-2 border-dashed", isOverdue ? 'border-rose-200 bg-rose-100/50' : 'border-slate-100 bg-slate-50/50')}>
-                       {isOverdue ? <AlertTriangle className="h-10 w-10 text-rose-500 mb-4 animate-pulse" /> : <Clock className="h-10 w-10 text-slate-300 mb-4" />}
-                       <p className="text-[10px] font-black uppercase tracking-widest italic">{isOverdue ? 'Protocol Overdue' : 'Awaiting Submission'}</p>
-                    </div>
-                 </div>
-              ) : (
-                 <div className="space-y-6">
-                    {submission.status === 'pending' && (
-                      <div className="p-6 rounded-[1.8rem] bg-white/40 border-2 border-white/50 backdrop-blur-sm">
-                        <p className="text-[10px] font-black uppercase tracking-widest italic mb-2">Cycle Logged</p>
-                        <p className="font-black italic tracking-tight text-xl">Pending Evaluation</p>
-                        <p className="text-[10px] font-bold mt-1 opacity-60 uppercase">{new Date(submission.submittedAt).toLocaleString()}</p>
-                      </div>
-                    )}
+            {/* Submitted Answers Preview */}
+            {submission && (
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                  Your Submitted Work
+                </h4>
 
-                    {submission.status === 'checked' && (
-                      <>
-                        <div className="p-8 rounded-[2rem] bg-white/60 border-2 border-white/80 shadow-lg shadow-emerald-500/10">
-                          <p className="text-[10px] font-black uppercase tracking-widest italic mb-2 text-emerald-600">Performance Index</p>
-                          <div className="flex items-baseline gap-2">
-                             <span className="text-6xl font-black italic tracking-tighter text-emerald-700">{submission.marks}</span>
-                             <span className="text-xl font-black text-emerald-300 italic tracking-tighter">/ {homework.totalMarks}</span>
-                          </div>
-                        </div>
-                        {submission.feedback && (
-                          <div className="p-6 bg-emerald-100/50 rounded-[1.8rem] border border-emerald-200 mt-4 relative overflow-hidden">
-                             <div className="absolute top-0 right-0 p-4 opacity-5"><Sparkles className="h-12 w-12" /></div>
-                             <p className="text-[10px] font-black text-emerald-600 uppercase tracking-widest mb-2 italic">Faculty Logic</p>
-                             <p className="text-sm font-medium italic text-emerald-800 leading-relaxed">"{submission.feedback}"</p>
-                          </div>
-                        )}
-                      </>
-                    )}
+                {submission.submissionText && (
+                  <div className="text-xs text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-100 dark:border-slate-800 line-clamp-4">
+                    {submission.submissionText}
+                  </div>
+                )}
 
-                    {submission.status === 'returned' && (
-                      <>
-                        <div className="p-6 rounded-[1.8rem] bg-rose-500 text-white shadow-xl shadow-rose-500/30">
-                          <div className="flex items-start gap-4">
-                             <AlertTriangle className="h-6 w-6 mt-1" />
-                             <div>
-                               <p className="text-[10px] font-black uppercase tracking-widest opacity-60 italic mb-1">Correction Required</p>
-                               <p className="font-black italic tracking-tight text-xl leading-tight">Returned for Revision</p>
-                             </div>
-                          </div>
-                          {submission.feedback && <p className="text-sm italic mt-4 font-medium border-l-2 border-white/30 pl-4 py-2 bg-white/5 rounded-r-lg leading-relaxed">"{submission.feedback}"</p>}
-                        </div>
-                      </>
-                    )}
-                 </div>
-              )}
-           </Card>
-
-           {/* Submission Form */}
-           {canSubmit && (
-             <Card className="p-8 rounded-2xl border-none shadow-2xl shadow-slate-900/10 bg-white dark:bg-slate-900 animate-in zoom-in-95 duration-500">
-                <form onSubmit={handleSubmit} className="space-y-6">
-                   <div>
-                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4 block italic">Intelligence Input</label>
-                      <Textarea 
-                        rows={8} 
-                        value={submissionText} 
-                        onChange={e => setSubmissionText(e.target.value)} 
-                        placeholder="Log your academic response here..."
-                        className="focus:ring-emerald-500/10" 
-                      />
-                   </div>
-
-                   <div className="relative group">
-                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4 block italic">Binary Attachments</label>
-                      <div className="h-24 bg-slate-50 dark:bg-slate-800 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-3xl flex items-center justify-center cursor-pointer group-hover:bg-purple-50 group-hover:border-purple-200 transition-all relative overflow-hidden">
-                        <input type="file" className="absolute inset-0 opacity-0 cursor-pointer" onChange={(e) => {
-                          if (e.target.files && e.target.files.length > 0) {
-                            const file = e.target.files[0];
-                            const reader = new FileReader();
-                            reader.onloadend = () => {
-                              setFileName(`${file.name}::${reader.result}`);
-                            };
-                            reader.readAsDataURL(file);
-                          } else {
-                            setFileName('');
-                          }
-                        }} />
-                        <div className="text-center">
-                           <FileText className="h-6 w-6 text-slate-300 mx-auto group-hover:text-emerald-500 transition-colors" />
-                           <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-2">Binary Upload</p>
-                        </div>
-                      </div>
-                      {fileName && <p className="mt-3 text-xs text-emerald-600 font-bold italic truncate px-2">✓ {fileName.split('::')[0]}</p>}
-                   </div>
-
-                   <Button type="submit" disabled={isSubmitting} className="w-full h-16 rounded-3xl bg-slate-950 hover:bg-purple-600 text-white font-black uppercase tracking-[0.3em] italic text-sm shadow-2xl shadow-slate-900/20 active:scale-95 transition-all group overflow-hidden relative">
-                     {isSubmitting ? (
-                       <div className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                     ) : (
-                       <div className="flex items-center justify-center gap-3">
-                         {submission?.status === 'returned' ? 'Authorize Revision' : 'Commit Submission'}
-                         <Send className="h-5 w-5 group-hover:translate-x-2 group-hover:-translate-y-1 transition-transform" />
-                       </div>
-                     )}
-                   </Button>
-                </form>
-             </Card>
-           )}
+                {submission.attachments && submission.attachments.length > 0 && (
+                  <div className="flex items-center gap-2 p-2.5 bg-slate-50 dark:bg-slate-800/40 rounded-lg border border-slate-100 dark:border-slate-800">
+                    <FileText className="h-4 w-4 text-slate-400" />
+                    <span className="text-xs text-slate-700 dark:text-slate-300 font-medium truncate">
+                      {submission.attachments[0].split('::')[0]}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
         </div>
       </div>
     </div>

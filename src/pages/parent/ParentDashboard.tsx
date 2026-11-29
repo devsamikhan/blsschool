@@ -1,102 +1,335 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
-import { Class, User, Announcement, AttendanceRecord, FeeRecord, ExamResult } from '../../types';
-import { getUserById, getClassById, getAllAnnouncements, getAttendanceByClass, getFeeRecordsByStudent, getAllExamResults, getAllClasses } from '../../lib/api';
-import { BookOpen, CheckCircle, Calendar, AlertTriangle, FileText, IndianRupee, Verified, TrendingUp } from 'lucide-react';
+import {
+  Class,
+  User,
+  AttendanceRecord,
+  FeeRecord,
+  ExamResult,
+  Homework,
+  Submission,
+  ParentNotification,
+  Announcement,
+} from '../../types';
+import {
+  getAllUsers,
+  getAllClasses,
+  getAllAttendance,
+  getAllFeeRecords,
+  getAllHomework,
+  getAllSubmissions,
+  getAllExamResults,
+  getAllParentNotifications,
+  getAllAnnouncements,
+  markParentNotificationRead,
+} from '../../lib/api';
+import { EVENTS, useEventListener } from '../../lib/events';
+import {
+  isPushSupported,
+  getPushEnabled,
+  setPushEnabled,
+  requestPushPermission,
+  triggerParentPushNotification,
+} from '../../lib/notifications/pushNotifier';
+import {
+  Bell,
+  BellOff,
+  BellRing,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  BookOpen,
+  Wallet,
+  Award,
+  Printer,
+  Check,
+  ChevronRight,
+  GraduationCap,
+  MessageSquare,
+  Sparkles,
+  XCircle,
+  Megaphone,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import { Button } from '../../components/ui/button';
-import { toast } from 'sonner';
+import { AppModal } from '../../components/common/AppModal';
+import { ILLUSTRATION_ASSETS, ModuleSpotSvg } from '../../components/ui/RoleIllustration';
 import { FeeVoucherModal } from '@/components/FeeVoucherModal';
-import { Printer, User as UserIcon } from 'lucide-react';
+import { downloadSubjectWiseDiaryPdf } from '../../lib/pdf/diaryPdfGenerator';
+import { toast } from 'sonner';
+
+type ParentPopupKey = 'attendance' | 'absent' | 'fees' | 'diary' | 'results' | null;
+
+const NOTIFICATION_TYPE_CONFIG: Record<
+  ParentNotification['type'],
+  { label: string; badgeClass: string; unreadBgClass: string }
+> = {
+  absent: {
+    label: 'Absent Alert',
+    badgeClass: 'bg-rose-600 text-white',
+    unreadBgClass: 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-800/70',
+  },
+  homework: {
+    label: 'Daily Diary',
+    badgeClass: 'bg-indigo-600 text-white',
+    unreadBgClass: 'bg-indigo-50/70 dark:bg-indigo-950/25 border-indigo-200 dark:border-indigo-800/70',
+  },
+  fee: {
+    label: 'Fee Alert',
+    badgeClass: 'bg-amber-600 text-white',
+    unreadBgClass: 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/70',
+  },
+  result: {
+    label: 'Exam Result',
+    badgeClass: 'bg-emerald-600 text-white',
+    unreadBgClass: 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/70',
+  },
+  general: {
+    label: 'School Alert',
+    badgeClass: 'bg-slate-700 text-white dark:bg-slate-600',
+    unreadBgClass: 'bg-blue-50/70 dark:bg-blue-950/25 border-blue-200 dark:border-blue-800/70',
+  },
+};
+
+interface ChildAttendanceLog {
+  id: string;
+  date: string;
+  status: 'present' | 'absent' | 'late' | 'leave';
+  className: string;
+  markedByName: string;
+}
 
 export function ParentDashboard() {
   const { user } = useAuth();
-  const { t, language } = useLanguage();
+
+  const [linkedChildren, setLinkedChildren] = useState<User[]>([]);
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [student, setStudent] = useState<User | null>(null);
   const [cls, setCls] = useState<Class | null>(null);
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [attendancePercent, setAttendancePercent] = useState(100);
-  const [pendingFees, setPendingFees] = useState(0);
-  const [latestResult, setLatestResult] = useState<ExamResult | null>(null);
-  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
-  const [feeRecords, setFeeRecords] = useState<FeeRecord[]>([]);
-  const [classes, setClasses] = useState<Class[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
 
-  // Modal State
+  const [attendanceLogs, setAttendanceLogs] = useState<ChildAttendanceLog[]>([]);
+  const [allChildrenNotifications, setAllChildrenNotifications] = useState<ParentNotification[]>([]);
+  const [parentAnnouncements, setParentAnnouncements] = useState<Announcement[]>([]);
+  const [feeRecords, setFeeRecords] = useState<FeeRecord[]>([]);
+  const [childHomeworks, setChildHomeworks] = useState<Homework[]>([]);
+  const [childSubmissions, setChildSubmissions] = useState<Submission[]>([]);
+  const [examResults, setExamResults] = useState<ExamResult[]>([]);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [activePopup, setActivePopup] = useState<ParentPopupKey>(null);
+
+  // Fee voucher modal state
   const [isVoucherOpen, setIsVoucherOpen] = useState(false);
   const [activeVoucher, setActiveVoucher] = useState<FeeRecord | null>(null);
 
-  const fetchData = useCallback(async (targetStudentId?: string) => {
-    // Parent can now be linked to multiple studentIds
-    const studentToFetch = targetStudentId || selectedStudentId || (user?.studentIds && user.studentIds[0]);
-    
-    if (!studentToFetch) {
-      setIsLoading(false);
-      return;
-    }
+  // Live Push Notification controls
+  const [pushEnabled, setPushEnabledState] = useState<boolean>(() => getPushEnabled());
+  const [pushPermission, setPushPermission] = useState<'granted' | 'denied' | 'default' | 'unsupported'>(() => {
+    if (!isPushSupported()) return 'unsupported';
+    return window.Notification.permission;
+  });
 
-    setIsLoading(true);
-    try {
-      const child = await getUserById(studentToFetch);
-      
-      if (child) {
-        setStudent(child);
-        const [c, a, att, f, results, allCls] = await Promise.all([
-          getClassById(child.classId),
-          getAllAnnouncements(),
-          getAttendanceByClass(child.classId),
-          getFeeRecordsByStudent(child.id),
-          getAllExamResults(),
-          getAllClasses()
-        ]);
-        setFeeRecords(f);
-        setClasses(allCls);
-
-        setCls(c);
-        setAnnouncements(a.filter(ann => 
-          ann.targetRoles.includes('all') || 
-          ann.targetRoles.includes('student') ||
-          ann.targetClasses.includes(child.classId)
-        ).sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()));
-
-        // Calculate Attendance
-        let totalDays = 0;
-        let presentDays = 0;
-        att.forEach(record => {
-          const myRecord = record.records.find(r => r.studentId === child.id);
-          if (myRecord) {
-            totalDays++;
-            if (myRecord.status === 'present' || myRecord.status === 'late') {
-              presentDays++;
-            }
-          }
-        });
-        setAttendancePercent(totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : 100);
-
-        // Calculate Fees
-        const pdFees = f.filter(fee => fee.status === 'pending' || (fee.status === 'partial' && fee.paid < fee.totalFee));
-        const totalPending = pdFees.reduce((sum, fee) => sum + (fee.totalFee - fee.paid), 0);
-        setPendingFees(totalPending);
-
-        // Get Latest Result
-        const childResults = results.filter(r => r.studentId === child.id);
-        if (childResults.length > 0) {
-          setLatestResult(childResults[childResults.length - 1]);
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load parent dashboard', error);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [user?.studentIds, selectedStudentId]);
+  // Track already-initialized students & alerted IDs across child switches so initial load never spams or re-alerts
+  const initializedStudentsRef = useRef<Set<string>>(new Set());
+  const alertedNotifIdsRef = useRef<Set<string>>(new Set());
+  const alertedAbsentKeysRef = useRef<Set<string>>(new Set());
+  const selectedStudentRef = useRef<string | null>(null);
 
   useEffect(() => {
+    selectedStudentRef.current = selectedStudentId;
+  }, [selectedStudentId]);
+
+  const fetchData = useCallback(
+    async (targetStudentId?: string, options?: { silent?: boolean }) => {
+      const studentIds = user?.studentIds || [];
+      const studentToFetch = targetStudentId || selectedStudentRef.current || studentIds[0];
+
+      if (!studentToFetch) {
+        setIsLoading(false);
+        return;
+      }
+
+      if (!options?.silent) {
+        setIsLoading(true);
+      }
+
+      try {
+        const [
+          allUsers,
+          allClasses,
+          allAttendance,
+          allFees,
+          allHomework,
+          allSubmissions,
+          allResults,
+          allParentNotifs,
+          allAnnouncements,
+        ] = await Promise.all([
+          getAllUsers(),
+          getAllClasses(),
+          getAllAttendance(),
+          getAllFeeRecords(),
+          getAllHomework(),
+          getAllSubmissions(),
+          getAllExamResults(),
+          getAllParentNotifications(),
+          getAllAnnouncements(),
+        ]);
+
+        const childrenList = allUsers.filter((u) => studentIds.includes(u.id));
+        setLinkedChildren(childrenList);
+
+        const studentIdSet = new Set(studentIds);
+        const allMyNotifs = allParentNotifs
+          .filter((n) => studentIdSet.has(n.studentId))
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setAllChildrenNotifications(allMyNotifs);
+
+        const childClassIds = new Set(childrenList.map((c) => c.classId).filter(Boolean));
+        const now = Date.now();
+        const filteredAnnouncements = allAnnouncements
+          .filter((ann) => {
+            if (ann.isActive === false) return false;
+            if (ann.expiresAt) {
+              const expTime = new Date(ann.expiresAt).getTime();
+              if (!Number.isNaN(expTime) && expTime < now) return false;
+            }
+            const roles = ann.targetRoles || [];
+            const classes = ann.targetClasses || [];
+            if (classes.length > 0 && !classes.includes('all')) {
+              const roleAllowed =
+                roles.length === 0 ||
+                roles.includes('all') ||
+                roles.includes('parent') ||
+                roles.includes('student');
+              return classes.some((cid) => childClassIds.has(cid)) && roleAllowed;
+            }
+            return (
+              roles.includes('parent') ||
+              roles.includes('all') ||
+              (classes.includes('all') && roles.length === 0)
+            );
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setParentAnnouncements(filteredAnnouncements);
+
+        const child = allUsers.find((u) => u.id === studentToFetch) || null;
+        setStudent(child);
+
+        if (!child) {
+          setIsLoading(false);
+          return;
+        }
+
+        const childClass = allClasses.find((c) => c.id === child.classId) || null;
+        setCls(childClass);
+
+        // Extract date-by-date attendance logs for this child
+        const logs: ChildAttendanceLog[] = [];
+        allAttendance.forEach((record: AttendanceRecord) => {
+          const entry = record.records?.find((r) => r.studentId === child.id);
+          if (entry) {
+            const matchedCls = allClasses.find((c) => c.id === record.classId);
+            logs.push({
+              id: record.id,
+              date: record.date,
+              status: entry.status,
+              className:
+                record.className ||
+                (matchedCls ? `${matchedCls.name} ${matchedCls.section}`.trim() : 'Class'),
+              markedByName: record.markedByName || 'Class Teacher',
+            });
+          }
+        });
+        logs.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        setAttendanceLogs(logs);
+
+        // Fees (exclude soft-deleted records)
+        const studentFees = allFees
+          .filter((f) => f.studentId === child.id && !f.isDeleted)
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setFeeRecords(studentFees);
+
+        // Homework & Submissions (only Principal-approved or legacy entries reach Parents)
+        const classHw = allHomework
+          .filter(
+            (hw) =>
+              hw.classId === child.classId &&
+              (!hw.approvalStatus ||
+                hw.approvalStatus === 'approved' ||
+                hw.publishedToParents === true)
+          )
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setChildHomeworks(classHw);
+
+        const studentSubs = allSubmissions.filter((s) => s.studentId === child.id);
+        setChildSubmissions(studentSubs);
+
+        // Exam Results
+        const studentResults = allResults
+          .filter((r) => r.studentId === child.id)
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setExamResults(studentResults);
+
+        // Parent Notifications for currently selected child
+        const studentNotifs = allMyNotifs.filter((n) => n.studentId === child.id);
+
+        // Real-time push detection (seed per child once without resetting already-alerted refs)
+        if (!initializedStudentsRef.current.has(child.id)) {
+          studentNotifs.forEach((n) => alertedNotifIdsRef.current.add(n.id));
+          logs
+            .filter((l) => l.status === 'absent')
+            .forEach((l) => alertedAbsentKeysRef.current.add(`${child.id}:${l.date}`));
+          initializedStudentsRef.current.add(child.id);
+        } else {
+          let firedAbsentNotif = false;
+          for (const notif of studentNotifs) {
+            if (!notif.isRead && !alertedNotifIdsRef.current.has(notif.id)) {
+              alertedNotifIdsRef.current.add(notif.id);
+              if (notif.type === 'absent') {
+                firedAbsentNotif = true;
+              }
+              triggerParentPushNotification({
+                title: notif.title,
+                message: notif.message,
+                type: notif.type,
+              });
+            }
+          }
+
+          for (const log of logs) {
+            if (log.status === 'absent') {
+              const key = `${child.id}:${log.date}`;
+              if (!alertedAbsentKeysRef.current.has(key)) {
+                alertedAbsentKeysRef.current.add(key);
+                if (!firedAbsentNotif) {
+                  triggerParentPushNotification({
+                    title: `Absent Alert: ${child.name}`,
+                    message: `${child.name} was marked absent on ${new Date(log.date).toLocaleDateString()}.`,
+                    type: 'absent',
+                  });
+                }
+              }
+            }
+          }
+        }
+      } catch (error) {
+        console.error('Failed to load parent dashboard', error);
+      } finally {
+        if (!options?.silent) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [user?.studentIds]
+  );
+
+  // Initial load
+  useEffect(() => {
     if (user?.studentIds && user.studentIds.length > 0) {
-      const initialId = user.studentIds[0];
+      const initialId = selectedStudentRef.current || user.studentIds[0];
       setSelectedStudentId(initialId);
       fetchData(initialId);
     } else {
@@ -104,207 +337,1168 @@ export function ParentDashboard() {
     }
   }, [user, fetchData]);
 
+  // Real-time reactive event listeners
+  const handleReactiveRefresh = useCallback(() => {
+    if (selectedStudentRef.current) {
+      fetchData(selectedStudentRef.current, { silent: true });
+    }
+  }, [fetchData]);
+
+  useEventListener(EVENTS.PARENT_NOTIFICATION_CHANGE, handleReactiveRefresh);
+  useEventListener(EVENTS.ATTENDANCE_CHANGE, handleReactiveRefresh);
+  useEventListener(EVENTS.FEE_CHANGE, handleReactiveRefresh);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, handleReactiveRefresh);
+  useEventListener(EVENTS.SUBMISSION_CHANGE, handleReactiveRefresh);
+  useEventListener('exam-results-change', handleReactiveRefresh);
+  useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, handleReactiveRefresh);
+  useEventListener(EVENTS.USER_CHANGE, handleReactiveRefresh);
+
   const handleStudentSwitch = (id: string) => {
     setSelectedStudentId(id);
     fetchData(id);
   };
 
-  if (isLoading) return (
-    <div className="flex items-center justify-center py-24">
-      <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-    </div>
+  const handleTogglePush = async () => {
+    const next = !pushEnabled;
+    setPushEnabled(next);
+    setPushEnabledState(next);
+    if (next) {
+      if (isPushSupported() && window.Notification.permission === 'default') {
+        const perm = await requestPushPermission();
+        setPushPermission(perm);
+      }
+      toast.success('Live parent alerts turned on');
+    } else {
+      toast.info('Live parent alerts paused');
+    }
+  };
+
+  const handleEnableAlertsClick = async () => {
+    setPushEnabled(true);
+    setPushEnabledState(true);
+    const result = await requestPushPermission();
+    setPushPermission(result);
+    if (result === 'granted') {
+      toast.success('Push notifications enabled for live school & absent alerts');
+    } else if (result === 'denied') {
+      toast.warning('Browser notifications are blocked; in-app live alerts remain active');
+    } else {
+      toast.info('In-app live alerts active');
+    }
+  };
+
+  const handleMarkNotificationRead = async (notifId: string) => {
+    try {
+      await markParentNotificationRead(notifId);
+      setAllChildrenNotifications((prev) =>
+        prev.map((n) => (n.id === notifId ? { ...n, isRead: true } : n))
+      );
+      toast.success('Notification marked as read');
+    } catch {
+      toast.error('Failed to update notification status');
+    }
+  };
+
+  // Derived metrics
+  const parentNotifications = useMemo(() => {
+    const activeId = selectedStudentId || student?.id;
+    if (!activeId) return [];
+    return allChildrenNotifications.filter((n) => n.studentId === activeId);
+  }, [allChildrenNotifications, selectedStudentId, student?.id]);
+
+  const attendanceStats = useMemo(() => {
+    const present = attendanceLogs.filter((l) => l.status === 'present').length;
+    const absent = attendanceLogs.filter((l) => l.status === 'absent').length;
+    const late = attendanceLogs.filter((l) => l.status === 'late').length;
+    const leave = attendanceLogs.filter((l) => l.status === 'leave').length;
+    const total = attendanceLogs.length;
+    const percent = total > 0 ? Math.round(((present + late) / total) * 100) : 100;
+    return { present, absent, late, leave, total, percent };
+  }, [attendanceLogs]);
+
+  const absentLogs = useMemo(
+    () => attendanceLogs.filter((l) => l.status === 'absent'),
+    [attendanceLogs]
   );
 
-  return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
-      {/* Smart Welcome Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-6 md:p-8 shadow-sm">
-        {!user?.studentIds || user.studentIds.length === 0 ? (
-          <div className="text-center py-10">
-            <div className="w-16 h-16 bg-amber-50 rounded-full flex items-center justify-center mx-auto mb-4 border border-amber-100 dark:bg-amber-500/10 dark:border-amber-500/20">
-              <AlertTriangle className="h-8 w-8 text-amber-500" />
-            </div>
-            <h2 className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white">Account Not Linked</h2>
-            <p className="lms-body mt-2 text-sm md:text-base">Please contact the school office to link your account to your child's student ID.</p>
+  const alertNotifications = useMemo(
+    () =>
+      parentNotifications.filter(
+        (n) =>
+          !n.type ||
+          n.type === 'absent' ||
+          n.type === 'homework' ||
+          n.type === 'fee' ||
+          n.type === 'result' ||
+          n.type === 'general'
+      ),
+    [parentNotifications]
+  );
+
+  const unreadAbsentNotifications = useMemo(
+    () => parentNotifications.filter((n) => !n.isRead && n.type === 'absent'),
+    [parentNotifications]
+  );
+
+  const unreadAlertCount = useMemo(
+    () => alertNotifications.filter((n) => !n.isRead).length,
+    [alertNotifications]
+  );
+
+  const feeStats = useMemo(() => {
+    const totalPaid = feeRecords.reduce((sum, f) => sum + (f.paid || 0), 0);
+    const totalPending = feeRecords.reduce(
+      (sum, f) => sum + Math.max(0, (f.totalFee || 0) - (f.paid || 0)),
+      0
+    );
+    return { totalPaid, totalPending, count: feeRecords.length };
+  }, [feeRecords]);
+
+  const homeworkStats = useMemo(() => {
+    let submitted = 0;
+    let pending = 0;
+    childHomeworks.forEach((hw) => {
+      const sub = childSubmissions.find((s) => s.homeworkId === hw.id);
+      if (sub && (sub.status === 'checked' || sub.status === 'pending')) {
+        submitted++;
+      } else {
+        pending++;
+      }
+    });
+    return { total: childHomeworks.length, submitted, pending };
+  }, [childHomeworks, childSubmissions]);
+
+  const gradedFeedbackItems = useMemo(() => {
+    return childSubmissions
+      .filter((s) => s.status === 'checked' || s.status === 'returned' || Boolean(s.feedback?.trim()))
+      .map((sub) => {
+        const hw = childHomeworks.find((h) => h.id === sub.homeworkId);
+        return { sub, hw };
+      })
+      .sort(
+        (a, b) =>
+          new Date(b.sub.checkedAt || b.sub.submittedAt).getTime() -
+          new Date(a.sub.checkedAt || a.sub.submittedAt).getTime()
+      );
+  }, [childSubmissions, childHomeworks]);
+
+  const latestResult = examResults[0] || null;
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center py-24">
+        <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user?.studentIds || user.studentIds.length === 0) {
+    return (
+      <div className="max-w-2xl mx-auto py-12 animate-in fade-in duration-500">
+        <Card className="p-10 text-center border-slate-200 dark:border-slate-800 rounded-3xl">
+          <div className="w-16 h-16 bg-amber-50 dark:bg-amber-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-amber-200 dark:border-amber-500/20">
+            <AlertTriangle className="h-8 w-8 text-amber-500" />
           </div>
-        ) : (
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-            <div className="text-center md:text-left w-full md:w-auto">
-              <div className="flex justify-center md:justify-start items-center gap-3 mb-2">
-                <span className="px-3 py-1 bg-emerald-100 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-widest rounded-full border border-emerald-500/20">
-                  Guardian Portal
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Account Not Linked</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+            Please contact the school office or sign in using your child&apos;s App Registration ID (e.g. BLS-25-0001).
+          </p>
+        </Card>
+      </div>
+    );
+  }
+
+  const classLabel = cls ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}` : 'Unassigned';
+  const childRegNo = student?.regNo || student?.schoolId || 'N/A';
+
+  return (
+    <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-3 duration-500">
+      {/* Multi-Child Minimalist Switcher Pill */}
+      {linkedChildren.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-2.5">
+            Children
+          </span>
+          {linkedChildren.map((childItem) => {
+            const isActive = childItem.id === selectedStudentId;
+            const childUnreadCount = allChildrenNotifications.filter(
+              (n) => n.studentId === childItem.id && !n.isRead
+            ).length;
+            return (
+              <button
+                key={childItem.id}
+                type="button"
+                onClick={() => handleStudentSwitch(childItem.id)}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
+                  isActive
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                )}
+              >
+                <span>{childItem.name}</span>
+                <span
+                  className={cn(
+                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md',
+                    isActive
+                      ? 'bg-white/20 text-white'
+                      : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400'
+                  )}
+                >
+                  {childItem.regNo || childItem.schoolId}
+                </span>
+                {childUnreadCount > 0 && (
+                  <span
+                    className={cn(
+                      'px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                      isActive
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                    )}
+                  >
+                    {childUnreadCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Serene Minimalist Hero Strip */}
+      <div className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br from-white via-emerald-50/40 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/20 p-5 sm:p-7 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="flex items-center gap-4 sm:gap-5">
+            <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-emerald-200/80 dark:border-emerald-800/60 shadow-sm shrink-0 bg-white dark:bg-slate-950">
+              <img
+                src={ILLUSTRATION_ASSETS.parent}
+                alt="Parent Portal"
+                className="w-full h-full object-cover"
+              />
+            </div>
+
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                  <Sparkles className="h-3 w-3" /> Guardian Desk
+                </span>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono text-[11px] font-bold border border-slate-200/80 dark:border-slate-700">
+                  RegNo: {childRegNo}
                 </span>
               </div>
-              <h1 className="lms-page-title text-xl md:text-3xl">
-                {t('welcome_back')}, {user?.name?.split(' ')[0] || 'Parent'}
+
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
+                {student?.name || 'Student Profile'}
               </h1>
-              <p className="lms-body mt-1 text-sm md:text-base">
-                Viewing <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{student?.name}'s</span> progress.
+
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-semibold">
+                  <GraduationCap className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  Class {classLabel}
+                </span>
+                {student?.fatherName && (
+                  <span className="text-slate-400 dark:text-slate-500">
+                    &bull; S/O {student.fatherName}
+                  </span>
+                )}
               </p>
             </div>
-            <div className="flex flex-col items-center md:items-end gap-3 w-full md:w-auto">
-              {user.studentIds && user.studentIds.length > 1 && (
-                <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 p-2 rounded-xl border border-slate-200 dark:border-slate-700 w-full md:w-auto justify-center">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest pl-2">Child:</span>
-                  <select 
-                    value={selectedStudentId || ''} 
-                    onChange={(e) => handleStudentSwitch(e.target.value)}
-                    className="bg-transparent border-none text-xs font-bold text-emerald-600 focus:ring-0 cursor-pointer"
-                  >
-                    {user.studentIds.map(sid => (
-                      <option key={sid} value={sid}>Child ID: {sid.substring(0, 8).toUpperCase()}</option>
-                    ))}
-                  </select>
-                </div>
+          </div>
+
+          {/* Live Push Notifications Toggle + Enable Alerts */}
+          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center">
+            <button
+              type="button"
+              onClick={handleTogglePush}
+              className={cn(
+                'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all',
+                pushEnabled
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
               )}
-              <div className="bg-slate-50 dark:bg-slate-800/50 p-3 md:p-4 rounded-2xl border border-slate-100 dark:border-slate-800 flex items-center gap-4 w-full md:w-auto justify-center">
-                <div className="w-9 h-9 md:w-10 md:h-10 rounded-xl bg-emerald-500 flex items-center justify-center text-white shadow-sm">
-                   <TrendingUp className="h-5 w-5" />
-                </div>
-                <div>
-                   <p className="lms-meta uppercase text-[10px] leading-none mb-1">{t('active_class')}</p>
-                   <p className="text-sm md:text-base font-bold text-slate-900 dark:text-white">Class {cls?.name} {cls?.section}</p>
-                </div>
+            >
+              {pushEnabled ? (
+                <Bell className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <BellOff className="h-3.5 w-3.5" />
+              )}
+              <span>Live Push: {pushEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleEnableAlertsClick}
+              variant={pushPermission === 'granted' ? 'outline' : 'default'}
+              className={cn(
+                'rounded-xl text-xs font-bold h-9 px-3.5 gap-1.5',
+                pushPermission === 'granted'
+                  ? 'border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-slate-900'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm'
+              )}
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              {pushPermission === 'granted' ? 'Alerts Enabled' : 'Enable Alerts'}
+            </Button>
+
+            <ModuleSpotSvg topic="dashboard" className="hidden xl:block w-14 h-10 opacity-90" />
+          </div>
+        </div>
+      </div>
+
+      {/* Subtle 1-Click Unread Absent Alert Banner */}
+      {unreadAbsentNotifications.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setActivePopup('absent')}
+          className="w-full text-left rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/90 dark:bg-rose-950/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-rose-100/80 dark:hover:bg-rose-950/50 transition-all group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="relative flex h-2.5 w-2.5 shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-rose-800 dark:text-rose-200 truncate">
+                {unreadAbsentNotifications[0].title}
+              </p>
+              <p className="text-[11px] text-rose-600 dark:text-rose-300 truncate">
+                {unreadAbsentNotifications[0].message}
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold group-hover:bg-rose-500 transition-colors">
+            Open Alert <ChevronRight className="h-3 w-3" />
+          </span>
+        </button>
+      )}
+
+      {/* 5 Minimalist Illustrated Action Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        {/* 1. Attendance Summary */}
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => setActivePopup('attendance')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActivePopup('attendance');
+            }
+          }}
+          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-cyan-300 dark:hover:border-cyan-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <ModuleSpotSvg topic="attendance" className="w-14 h-11" />
+            <span
+              className={cn(
+                'px-2.5 py-1 rounded-full text-[11px] font-bold border',
+                attendanceStats.percent >= 75
+                  ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+              )}
+            >
+              {attendanceStats.percent}% Rate
+            </span>
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
+              Attendance Summary
+              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-cyan-500 transition-all" />
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {attendanceStats.present} Present &bull; {attendanceStats.absent} Absent &bull;{' '}
+              {attendanceStats.late} Late
+            </p>
+          </div>
+        </Card>
+
+        {/* 2. Absent Notification */}
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => setActivePopup('absent')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActivePopup('absent');
+            }
+          }}
+          className={cn(
+            'p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 hover:shadow-lg transition-all cursor-pointer group flex flex-col justify-between gap-4',
+            unreadAlertCount > 0
+              ? 'border-rose-300 dark:border-rose-800/80 shadow-sm shadow-rose-500/10'
+              : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700/60'
+          )}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <ModuleSpotSvg topic="announcements" className="w-14 h-11" />
+            {unreadAlertCount > 0 ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600 text-white shadow-md shadow-rose-500/40 animate-pulse">
+                <BellRing className="h-3 w-3" />
+                {unreadAlertCount} Unread
+              </span>
+            ) : (
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                {absentLogs.length + alertNotifications.length} Logged
+              </span>
+            )}
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
+              Alerts &amp; Absent Notices
+              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-rose-500 transition-all" />
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {absentLogs.length} absence {absentLogs.length === 1 ? 'date' : 'dates'} &bull;{' '}
+              {alertNotifications.length} {alertNotifications.length === 1 ? 'alert' : 'alerts'} &bull;{' '}
+              {parentAnnouncements.length} {parentAnnouncements.length === 1 ? 'circular' : 'circulars'}
+            </p>
+          </div>
+        </Card>
+
+        {/* 3. Fee Summary */}
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => setActivePopup('fees')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActivePopup('fees');
+            }
+          }}
+          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-emerald-300 dark:hover:border-emerald-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <ModuleSpotSvg topic="fees" className="w-14 h-11" />
+            <span
+              className={cn(
+                'px-2.5 py-1 rounded-full text-[11px] font-bold border',
+                feeStats.totalPending > 0
+                  ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  : 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+              )}
+            >
+              {feeStats.totalPending > 0 ? `Rs ${feeStats.totalPending.toLocaleString()} Due` : 'All Clear'}
+            </span>
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
+              Fee Summary
+              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-500 transition-all" />
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Paid Rs {feeStats.totalPaid.toLocaleString()} &bull; {feeStats.count}{' '}
+              {feeStats.count === 1 ? 'voucher' : 'vouchers'}
+            </p>
+          </div>
+        </Card>
+
+        {/* 4. Home Diary */}
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => setActivePopup('diary')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActivePopup('diary');
+            }
+          }}
+          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-amber-300 dark:hover:border-amber-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <ModuleSpotSvg topic="diary" className="w-14 h-11" />
+            <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+              {homeworkStats.total} Tasks
+            </span>
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
+              Home Diary
+              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-amber-500 transition-all" />
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {homeworkStats.submitted} Submitted &bull; {homeworkStats.pending} Pending
+            </p>
+          </div>
+        </Card>
+
+        {/* 5. Results & Feedback */}
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => setActivePopup('results')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActivePopup('results');
+            }
+          }}
+          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-indigo-300 dark:hover:border-indigo-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4 sm:col-span-2 lg:col-span-1"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <ModuleSpotSvg topic="results" className="w-14 h-11" />
+            <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              {latestResult?.standing || 'In Progress'}
+            </span>
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
+              Results &amp; Feedback
+              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-indigo-500 transition-all" />
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {examResults.length} report {examResults.length === 1 ? 'card' : 'cards'} &bull;{' '}
+              {gradedFeedbackItems.length} teacher remarks
+            </p>
+          </div>
+        </Card>
+      </div>
+
+      {/* POPUP 1: Attendance Summary */}
+      <AppModal
+        isOpen={activePopup === 'attendance'}
+        onClose={() => setActivePopup(null)}
+        title="Attendance Summary"
+        subtitle={`${student?.name || ''} (${childRegNo}) • Class ${classLabel}`}
+        maxWidth="lg"
+      >
+        <div className="space-y-5">
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Overall Attendance
+              </span>
+              <span className="text-2xl font-extrabold text-slate-900 dark:text-white">
+                {attendanceStats.percent}%
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-all duration-500',
+                  attendanceStats.percent >= 75 ? 'bg-emerald-500' : 'bg-rose-500'
+                )}
+                style={{ width: `${attendanceStats.percent}%` }}
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/50 text-center">
+                <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">
+                  {attendanceStats.present}
+                </p>
+                <p className="text-[10px] font-bold uppercase text-emerald-600/80 dark:text-emerald-400">
+                  Present
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/50 text-center">
+                <p className="text-lg font-bold text-rose-700 dark:text-rose-300">
+                  {attendanceStats.absent}
+                </p>
+                <p className="text-[10px] font-bold uppercase text-rose-600/80 dark:text-rose-400">
+                  Absent
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/50 text-center">
+                <p className="text-lg font-bold text-amber-700 dark:text-amber-300">
+                  {attendanceStats.late}
+                </p>
+                <p className="text-[10px] font-bold uppercase text-amber-600/80 dark:text-amber-400">
+                  Late
+                </p>
               </div>
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Quick Insights Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <Card className="p-6 md:p-8 hover:shadow-md transition-all cursor-default border-slate-100 dark:border-slate-800">
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-blue-50 dark:bg-blue-500/10 rounded-2xl text-blue-600 dark:text-blue-400">
-                <Calendar className="h-6 w-6" />
+          <div className="space-y-2">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Daily Attendance Log
+            </h4>
+            {attendanceLogs.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+                No attendance records logged yet.
               </div>
-              <span className="lms-badge bg-blue-50 text-blue-700 border-blue-100">{t('updated_today')}</span>
-           </div>
-           <p className="lms-stat-label mb-1">Attendance Rate</p>
-           <p className="text-xl md:text-3xl font-bold text-slate-900 dark:text-white">{attendancePercent}%</p>
-           <div className="mt-4 h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-             <div 
-               className={cn("h-full transition-all duration-1000 rounded-full", attendancePercent >= 75 ? "bg-emerald-500" : "bg-red-500")}
-               style={{ width: `${attendancePercent}%` }}
-             />
-           </div>
-        </Card>
-
-        <Card className="p-6 md:p-8 hover:shadow-md transition-all cursor-default border-slate-100 dark:border-slate-800">
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-red-50 dark:bg-red-500/10 rounded-2xl text-red-600 dark:text-red-400">
-                <IndianRupee className="h-6 w-6" />
-              </div>
-              <span className="lms-badge bg-red-50 text-red-700 border-red-100">{pendingFees > 0 ? 'Action Required' : 'Paid'}</span>
-           </div>
-           <p className="lms-stat-label mb-1">Outstanding Fees</p>
-           <p className="text-xl md:text-3xl font-bold text-slate-900 dark:text-white">Rs {pendingFees.toLocaleString()}</p>
-           {pendingFees > 0 ? (
-              <Button 
-                 onClick={() => {
-                   const latest = feeRecords.filter(f => f.status !== 'paid')[0];
-                   if (latest) { setActiveVoucher(latest); setIsVoucherOpen(true); }
-                   else toast.info('No active vouchers found.');
-                 }}
-                 variant="link" 
-                 className="p-0 h-auto text-emerald-600 font-bold text-[10px] uppercase tracking-widest mt-2 flex items-center gap-1"
-              >
-                 Download Voucher <Printer className="h-3 w-3" />
-              </Button>
-           ) : (
-              <p className="lms-meta mt-2">All fees cleared</p>
-           )}
-        </Card>
-
-        <Card className="p-8 hover:shadow-md transition-all cursor-default border-slate-100 dark:border-slate-800">
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-emerald-50 dark:bg-emerald-500/10 rounded-2xl text-emerald-600 dark:text-emerald-400">
-                <Verified className="h-6 w-6" />
-              </div>
-              <span className="lms-badge bg-emerald-50 text-emerald-700 border-emerald-100">Latest Standing</span>
-           </div>
-           <p className="lms-stat-label mb-1">Academic Status</p>
-           <p className="lms-stat-number text-slate-900 dark:text-white">{latestResult?.standing || 'N/A'}</p>
-           <p className="lms-meta mt-2">Session: {latestResult?.session || '2023-24'}</p>
-        </Card>
-
-        <Card className="p-8 hover:shadow-md transition-all cursor-default bg-slate-950 text-white border-none shadow-xl shadow-slate-900/40">
-           <div className="flex justify-between items-start mb-6">
-              <div className="p-3 bg-white/10 rounded-2xl text-white">
-                <Verified className="h-6 w-6" />
-              </div>
-           </div>
-           <p className="text-slate-400 text-sm font-bold uppercase tracking-widest mb-1">Mobile Alerts</p>
-           <h3 className="text-xl font-bold leading-tight">Install app for instant WhatsApp alerts.</h3>
-           <span className="lms-badge bg-white/10 text-white border-white/20 mt-4">Coming Soon</span>
-        </Card>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Announcements Section */}
-        <div className="lg:col-span-2 space-y-6">
-          <div className="flex items-center justify-between px-2">
-            <h2 className="lms-section-title">Announcements</h2>
-            <Button variant="ghost" className="lms-meta uppercase font-bold tracking-widest">View All</Button>
-          </div>
-          <div className="space-y-4">
-            {announcements.length === 0 ? (
-              <Card className="p-12 text-center text-slate-400 italic font-medium">No recent announcements found.</Card>
             ) : (
-              announcements.slice(0, 4).map(ann => (
-                <Card key={ann.id} className="p-6 transition-all border-slate-50 dark:border-slate-800">
-                  <div className="flex items-start gap-5">
-                    <div className={cn(
-                      "w-12 h-12 rounded-2xl flex items-center justify-center shrink-0",
-                      ann.type === 'urgent' ? "bg-red-50 dark:bg-red-500/10 text-red-600" : "bg-blue-50 dark:bg-blue-500/10 text-blue-600"
-                    )}>
-                       {ann.type === 'urgent' ? <AlertTriangle className="h-6 w-6" /> : <FileText className="h-6 w-6" />}
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {attendanceLogs.map((log) => (
+                  <div
+                    key={`${log.id}-${log.date}`}
+                    className="flex items-center justify-between p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900"
+                  >
+                    <div className="flex items-center gap-3">
+                      <Calendar className="h-4 w-4 text-slate-400" />
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          {new Date(log.date).toLocaleDateString(undefined, {
+                            weekday: 'short',
+                            year: 'numeric',
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {log.className} &bull; {log.markedByName}
+                        </p>
+                      </div>
                     </div>
-                    <div className="flex-1 min-w-0">
-                       <div className="flex flex-wrap items-center gap-2 mb-1">
-                          <h3 className="font-bold text-slate-900 dark:text-white truncate">{ann.title}</h3>
-                          {ann.type === 'urgent' && (
-                            <span className="lms-badge bg-red-50 text-red-700 border-red-100">Urgent</span>
-                          )}
-                       </div>
-                       <p className="lms-body text-sm line-clamp-2 leading-relaxed">{ann.message}</p>
-                       <div className="mt-4 flex items-center justify-between lms-meta uppercase">
-                          <span>{ann.createdByName}</span>
-                          <span>{new Date(ann.createdAt).toLocaleDateString()}</span>
-                       </div>
-                    </div>
+                    <span
+                      className={cn(
+                        'px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase',
+                        log.status === 'present' &&
+                          'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+                        log.status === 'absent' &&
+                          'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300',
+                        log.status === 'late' &&
+                          'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+                        log.status === 'leave' &&
+                          'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
+                      )}
+                    >
+                      {log.status}
+                    </span>
                   </div>
-                </Card>
-              ))
+                ))}
+              </div>
             )}
           </div>
         </div>
+      </AppModal>
 
+      {/* POPUP 2: Absent Notification & School Alerts */}
+      <AppModal
+        isOpen={activePopup === 'absent'}
+        onClose={() => setActivePopup(null)}
+        title="Alerts & Absent Notifications"
+        subtitle={`Absence records, diary/fee/result alerts, and school circulars for ${student?.name || ''}`}
+        maxWidth="lg"
+      >
         <div className="space-y-6">
-           <h2 className="lms-section-title px-2">Quick Actions</h2>
-           <Card className="p-8 border-dashed border-2 bg-slate-50/50 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800">
-             <div className="space-y-4">
-               <Button className="w-full h-14 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold transition-all flex items-center justify-center gap-2">
-                  View Results
-                  <TrendingUp className="h-4 w-4" />
-               </Button>
-               <Button variant="outline" className="w-full h-14 rounded-xl font-semibold border-slate-200 dark:border-slate-800">
-                  Fee History
-               </Button>
-               <Button variant="outline" className="w-full h-14 rounded-xl font-semibold border-slate-200 dark:border-slate-800">
-                  Message Office
-               </Button>
-             </div>
-             <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 text-center">
-               <p className="lms-meta uppercase font-bold text-[10px] mb-2 tracking-widest">School Support</p>
-               <p className="text-lg font-bold text-emerald-600">+92-XXX-XXXXXXX</p>
-             </div>
-           </Card>
+          {/* Teacher & Principal Push Messages */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                School Alerts &amp; Messages ({alertNotifications.length})
+              </h4>
+              {unreadAlertCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                  {unreadAlertCount} Unread
+                </span>
+              )}
+            </div>
+
+            {alertNotifications.length === 0 ? (
+              <div className="p-5 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+                No absentee, diary, fee, result, or Principal alerts yet.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {alertNotifications.map((notif) => {
+                  const cfg =
+                    NOTIFICATION_TYPE_CONFIG[notif.type] || NOTIFICATION_TYPE_CONFIG.general;
+                  return (
+                    <div
+                      key={notif.id}
+                      className={cn(
+                        'p-4 rounded-2xl border transition-all space-y-2',
+                        !notif.isRead
+                          ? cfg.unreadBgClass
+                          : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800'
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
+                                cfg.badgeClass
+                              )}
+                            >
+                              {cfg.label}
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {notif.senderName} ({notif.senderRole})
+                            </span>
+                          </div>
+                          <h5 className="text-sm font-bold text-slate-900 dark:text-white">
+                            {notif.title}
+                          </h5>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {notif.message}
+                          </p>
+                        </div>
+
+                        {!notif.isRead ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => handleMarkNotificationRead(notif.id)}
+                            className="shrink-0 h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold gap-1"
+                          >
+                            <Check className="h-3.5 w-3.5" /> Mark as Read
+                          </Button>
+                        ) : (
+                          <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Read
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        {new Date(notif.createdAt).toLocaleString()}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Parent Announcements & School Circulars */}
+          {parentAnnouncements.length > 0 && (
+            <div className="space-y-2.5">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Megaphone className="h-3.5 w-3.5 text-indigo-500" /> School Announcements &amp; Circulars ({parentAnnouncements.length})
+              </h4>
+              <div className="space-y-2">
+                {parentAnnouncements.map((ann) => (
+                  <div
+                    key={ann.id}
+                    className="p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        {ann.title}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                        {ann.type || 'general'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                      {ann.message}
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      {ann.createdByName || 'School Office'} &bull;{' '}
+                      {new Date(ann.createdAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* All Absence Dates from Attendance Logs */}
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              All Recorded Absence Dates ({absentLogs.length})
+            </h4>
+            {absentLogs.length === 0 ? (
+              <div className="p-5 text-center text-xs text-emerald-600 dark:text-emerald-400 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/50 font-medium">
+                No absences recorded in attendance registers.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {absentLogs.map((log) => (
+                  <div
+                    key={`${log.id}-${log.date}`}
+                    className="flex items-center justify-between p-3 rounded-xl border border-rose-200/70 dark:border-rose-900/50 bg-white dark:bg-slate-900"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <XCircle className="h-4 w-4 text-rose-500 shrink-0" />
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          {new Date(log.date).toLocaleDateString(undefined, {
+                            weekday: 'long',
+                            year: 'numeric',
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {log.className} &bull; Marked by {log.markedByName}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                      Absent
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </AppModal>
 
+      {/* POPUP 3: Fee Summary */}
+      <AppModal
+        isOpen={activePopup === 'fees'}
+        onClose={() => setActivePopup(null)}
+        title="Fee Summary & Vouchers"
+        subtitle={`${student?.name || ''} (${childRegNo})`}
+        maxWidth="lg"
+      >
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                Total Paid
+              </p>
+              <p className="text-xl font-extrabold text-emerald-800 dark:text-emerald-200 mt-1 flex items-center gap-1.5">
+                <Wallet className="h-4 w-4" />
+                Rs {feeStats.totalPaid.toLocaleString()}
+              </p>
+            </div>
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                Pending Balance
+              </p>
+              <p className="text-xl font-extrabold text-amber-800 dark:text-amber-200 mt-1 flex items-center gap-1.5">
+                <Wallet className="h-4 w-4" />
+                Rs {feeStats.totalPending.toLocaleString()}
+              </p>
+            </div>
+          </div>
 
-      <FeeVoucherModal 
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Monthly Vouchers / Challans
+            </h4>
+            {feeRecords.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+                No fee vouchers generated for this student yet.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {feeRecords.map((fee) => {
+                  const remaining = Math.max(0, (fee.totalFee || 0) - (fee.paid || 0));
+                  return (
+                    <div
+                      key={fee.id}
+                      className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            {fee.month} {fee.year}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            {fee.feeType}
+                          </span>
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase',
+                              fee.status === 'paid' &&
+                                'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300',
+                              fee.status === 'partial' &&
+                                'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300',
+                              (fee.status === 'pending' || fee.status === 'overdue') &&
+                                'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                            )}
+                          >
+                            {fee.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Total: Rs {(fee.totalFee || 0).toLocaleString()} &bull; Paid: Rs{' '}
+                          {(fee.paid || 0).toLocaleString()} &bull; Due: Rs {remaining.toLocaleString()}
+                        </p>
+                      </div>
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setActivePopup(null);
+                          setActiveVoucher(fee);
+                          setIsVoucherOpen(true);
+                        }}
+                        className="rounded-xl text-xs font-bold gap-1.5 shrink-0 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                      >
+                        <Printer className="h-3.5 w-3.5" /> View / Print Voucher
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </AppModal>
+
+      {/* POPUP 4: Home Diary */}
+      <AppModal
+        isOpen={activePopup === 'diary'}
+        onClose={() => setActivePopup(null)}
+        title="Home Diary & Class Homework"
+        subtitle={`Class ${classLabel} • ${childHomeworks.length} Principal-approved subject tasks`}
+        maxWidth="lg"
+      >
+        <div className="space-y-4">
+          {childHomeworks.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
+              <div className="text-xs text-indigo-800 dark:text-indigo-200 font-semibold">
+                Auto-Generate Subject-Wise PDF Home Diary
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  const filename = downloadSubjectWiseDiaryPdf({
+                    className: classLabel,
+                    studentName: student?.name || 'Student',
+                    studentRegNo: childRegNo,
+                    diaryDate:
+                      childHomeworks[0]?.diaryDate || new Date().toISOString().split('T')[0],
+                    entries: childHomeworks,
+                  });
+                  toast.success(`Downloaded PDF: ${filename}`);
+                }}
+                className="h-8 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1.5"
+              >
+                <Printer className="h-3.5 w-3.5" /> Download Subject-Wise PDF
+              </Button>
+            </div>
+          )}
+
+          {childHomeworks.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+              No homework or diary entries published for Class {classLabel} yet.
+            </div>
+          ) : (
+            [...childHomeworks]
+              .sort((a, b) => (a.subject || '').localeCompare(b.subject || ''))
+              .map((hw) => {
+                const sub = childSubmissions.find((s) => s.homeworkId === hw.id);
+                const isSubmitted = sub?.status === 'checked' || sub?.status === 'pending';
+                const isOverdue =
+                  !isSubmitted && new Date(hw.dueDate).getTime() < new Date().setHours(0, 0, 0, 0);
+                const displayBody = hw.aiSummary?.trim() || hw.description;
+
+                return (
+                  <div
+                    key={hw.id}
+                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                          {hw.subject}
+                        </span>
+                        <h5 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {hw.title}
+                        </h5>
+                      </div>
+
+                      {sub?.status === 'checked' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                          <CheckCircle2 className="h-3 w-3" /> Submitted &bull; {sub.marks ?? '-'}/
+                          {hw.totalMarks}
+                        </span>
+                      ) : sub?.status === 'pending' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                          <CheckCircle2 className="h-3 w-3" /> Submitted
+                        </span>
+                      ) : sub?.status === 'returned' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                          <AlertTriangle className="h-3 w-3" /> Revision Requested
+                        </span>
+                      ) : isOverdue ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                          <Clock className="h-3 w-3" /> Pending (Overdue)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                          <Clock className="h-3 w-3" /> Pending
+                        </span>
+                      )}
+                    </div>
+
+                    {displayBody && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                        {displayBody}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
+                      <span className="inline-flex items-center gap-1">
+                        <BookOpen className="h-3 w-3" /> {hw.teacherName}
+                        {hw.approvedBy ? ` • Verified by ${hw.approvedBy}` : ''}
+                      </span>
+                      <span>Due: {new Date(hw.dueDate).toLocaleDateString()}</span>
+                    </div>
+                  </div>
+                );
+              })
+          )}
+        </div>
+      </AppModal>
+
+      {/* POPUP 5: Results & Teacher Feedback */}
+      <AppModal
+        isOpen={activePopup === 'results'}
+        onClose={() => setActivePopup(null)}
+        title="Results & Teacher Feedback"
+        subtitle={`${student?.name || ''} (${childRegNo})`}
+        maxWidth="xl"
+      >
+        <div className="space-y-6">
+          {/* Exam Report Cards */}
+          <div className="space-y-3">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <Award className="h-3.5 w-3.5 text-amber-500" /> Exam Report Card Breakdown
+            </h4>
+
+            {examResults.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+                No exam results published yet.
+              </div>
+            ) : (
+              examResults.map((res) => {
+                const exams = res.exams || [];
+                const totalMax = exams.reduce((s, e) => s + (e.totalMarks || 0), 0);
+                const totalObt = exams.reduce((s, e) => s + (e.obtainedMarks || 0), 0);
+                const pct = totalMax > 0 ? Math.round((totalObt / totalMax) * 100) : 0;
+
+                return (
+                  <div
+                    key={res.id}
+                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">
+                          Session {res.session}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Total: {totalObt}/{totalMax} ({pct}%) &bull; Rank: {res.rank || 'N/A'}
+                        </p>
+                      </div>
+                      <span
+                        className={cn(
+                          'px-2.5 py-1 rounded-full text-[11px] font-bold uppercase',
+                          res.standing === 'PROMOTED' &&
+                            'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300',
+                          res.standing === 'PROBATION' &&
+                            'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300',
+                          res.standing === 'HELD' &&
+                            'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        )}
+                      >
+                        {res.standing}
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase text-slate-500 dark:text-slate-400">
+                          <tr>
+                            <th className="px-3 py-2 font-bold">Subject</th>
+                            <th className="px-3 py-2 font-bold text-right">Obtained</th>
+                            <th className="px-3 py-2 font-bold text-right">Total</th>
+                            <th className="px-3 py-2 font-bold text-right">Grade</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {exams.map((ex, idx) => (
+                            <tr key={`${res.id}-${ex.subject}-${idx}`}>
+                              <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-200">
+                                {ex.subject}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-slate-700 dark:text-slate-300">
+                                {ex.obtainedMarks}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-slate-500 dark:text-slate-400">
+                                {ex.totalMarks}
+                              </td>
+                              <td className="px-3 py-2 text-right font-bold text-indigo-600 dark:text-indigo-400">
+                                {ex.grade}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {res.remarks && (
+                      <p className="text-xs italic text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200/60 dark:border-slate-800">
+                        <span className="font-semibold not-italic">Exam Remarks: </span>
+                        {res.remarks}
+                      </p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Teacher Homework Grading Feedback */}
+          <div className="space-y-3">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <MessageSquare className="h-3.5 w-3.5 text-indigo-500" /> Teacher Homework Grading
+              Feedback ({gradedFeedbackItems.length})
+            </h4>
+
+            {gradedFeedbackItems.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+                No graded homework feedback recorded yet.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {gradedFeedbackItems.map(({ sub, hw }) => (
+                  <div
+                    key={sub.id}
+                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {hw?.subject && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300">
+                            {hw.subject}
+                          </span>
+                        )}
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {hw?.title || 'Homework Assignment'}
+                        </span>
+                      </div>
+
+                      <span
+                        className={cn(
+                          'px-2.5 py-0.5 rounded-full text-[11px] font-bold',
+                          sub.status === 'checked'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                            : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        )}
+                      >
+                        {sub.status === 'checked'
+                          ? `Score: ${sub.marks ?? '-'} / ${sub.totalMarks ?? hw?.totalMarks ?? '-'}`
+                          : 'Revision Requested'}
+                      </span>
+                    </div>
+
+                    {sub.feedback && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300 italic bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800">
+                        &ldquo;{sub.feedback}&rdquo;
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <span>Checked by {sub.checkedBy || hw?.teacherName || 'Teacher'}</span>
+                      <span>
+                        {new Date(sub.checkedAt || sub.submittedAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </AppModal>
+
+      <FeeVoucherModal
         isOpen={isVoucherOpen}
         onClose={() => setIsVoucherOpen(false)}
         fee={activeVoucher}
