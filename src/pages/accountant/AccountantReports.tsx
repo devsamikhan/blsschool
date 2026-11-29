@@ -21,6 +21,9 @@ import {
   Receipt,
   Users,
   AlertTriangle,
+  Search,
+  X,
+  CheckCircle2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -35,6 +38,7 @@ export function AccountantReports() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [defaulterSearch, setDefaulterSearch] = useState('');
 
   const loadReport = useCallback(async () => {
     setIsLoading(true);
@@ -107,6 +111,18 @@ export function AccountantReports() {
     return Array.from(byStudent.values()).sort((a, b) => b.dueAmount - a.dueAmount);
   }, [fees, students]);
 
+  const filteredDefaulters = useMemo(() => {
+    const q = defaulterSearch.trim().toLowerCase();
+    if (!q) return defaultersList;
+    return defaultersList.filter(
+      (d) =>
+        d.studentName.toLowerCase().includes(q) ||
+        d.regNo.toLowerCase().includes(q) ||
+        d.className.toLowerCase().includes(q) ||
+        d.phone.toLowerCase().includes(q)
+    );
+  }, [defaultersList, defaulterSearch]);
+
   const handleExportCSV = () => {
     if (!report) return;
     const headers = ['Financial Metric', 'Value'];
@@ -146,28 +162,32 @@ export function AccountantReports() {
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
         </div>
+        <Skeleton className="h-64 w-full rounded-2xl" />
+        <Skeleton className="h-72 w-full rounded-2xl" />
+        <Skeleton className="h-52 w-full rounded-2xl" />
+        <Skeleton className="h-14 w-full rounded-xl" />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 pb-16">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
-        <div>
-          <div className="flex items-center gap-2">
+    <div className="space-y-6 pb-16 print:space-y-4 print:pb-0 print:bg-white print:text-slate-900">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 print:hidden">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Institutional Financial Audit &amp; Recovery Report
             </h1>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 shrink-0">
               <Sparkles className="h-3 w-3" /> Live Reconciled
             </span>
           </div>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             Class-wise fee recovery %, defaulters master list, dual-wallet balances, and audit breakdown.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button
             size="sm"
             variant="outline"
@@ -176,7 +196,7 @@ export function AccountantReports() {
               loadReport();
             }}
             disabled={isRefreshing}
-            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
           >
             <RefreshCw className={cn('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
             Refresh
@@ -186,7 +206,7 @@ export function AccountantReports() {
             size="sm"
             variant="outline"
             onClick={handleExportCSV}
-            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
           >
             <Download className="h-3.5 w-3.5" /> Audit CSV
           </Button>
@@ -195,7 +215,7 @@ export function AccountantReports() {
             size="sm"
             variant="outline"
             onClick={handleExportDefaultersCSV}
-            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
           >
             <Download className="h-3.5 w-3.5" /> Defaulters CSV
           </Button>
@@ -203,7 +223,7 @@ export function AccountantReports() {
           <Button
             size="sm"
             onClick={() => window.print()}
-            className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5"
+            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5"
           >
             <Printer className="h-3.5 w-3.5" /> Print Report
           </Button>
@@ -212,68 +232,68 @@ export function AccountantReports() {
 
       {/* 4 Financial KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:grid-cols-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none">
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">Total Invoiced</span>
-            <Receipt className="h-4 w-4 text-indigo-600" />
+            <Receipt className="h-4 w-4 text-indigo-600 dark:text-indigo-400 print:text-indigo-700" />
           </div>
-          <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+          <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2">
             Rs. {(report?.total_invoiced || 0).toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Total Billed Fees</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5">Total Billed Fees</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none">
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">Recovered Fees</span>
-            <TrendingUp className="h-4 w-4 text-emerald-600" />
+            <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400 print:text-emerald-700" />
           </div>
-          <h3 className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-2">
+          <h3 className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 print:text-emerald-700 mt-2">
             Rs. {(report?.total_collected || 0).toLocaleString()}
           </h3>
-          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
+          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold mt-0.5">
             {report?.collection_rate_pct || 0}% Recovery Rate
           </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none">
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">Outstanding Dues</span>
-            <TrendingDown className="h-4 w-4 text-rose-600" />
+            <TrendingDown className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700" />
           </div>
-          <h3 className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 mt-2">
+          <h3 className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 mt-2">
             Rs. {(report?.total_pending || 0).toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">{defaultersList.length} Pending Students</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5">{defaultersList.length} Pending Students</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none">
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">Cash + Bank Net</span>
-            <BarChart3 className="h-4 w-4 text-blue-600" />
+            <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400 print:text-blue-700" />
           </div>
-          <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+          <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2">
             Rs. {dualWallet.netBalance.toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5">
             Cash: {dualWallet.cashBalance.toLocaleString()} | Bank: {dualWallet.bankBalance.toLocaleString()}
           </p>
         </div>
       </div>
 
       {/* Class-Wise Fee Recovery Table */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
-            <Users className="h-4 w-4 text-indigo-600" /> Class-Wise Fee Recovery Audit
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4 print:bg-white print:border-slate-300 print:shadow-none">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 print:text-slate-800 flex items-center gap-2">
+            <Users className="h-4 w-4 text-indigo-600 dark:text-indigo-400 print:text-indigo-700" /> Class-Wise Fee Recovery Audit
           </h2>
-          <span className="text-xs text-slate-400">{classRecoveryRows.length} Classes</span>
+          <span className="text-xs text-slate-500 dark:text-slate-400 print:text-slate-600">{classRecoveryRows.length} Classes</span>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 print:border-slate-300">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
+              <tr className="bg-slate-50 dark:bg-slate-800/80 print:bg-slate-100 border-b border-slate-200 dark:border-slate-700 print:border-slate-300 text-slate-600 dark:text-slate-300 print:text-slate-800 font-bold uppercase text-[10px] tracking-wider">
                 <th className="p-3.5">Class</th>
                 <th className="p-3.5 text-right">Billed (Rs)</th>
                 <th className="p-3.5 text-right">Recovered (Rs)</th>
@@ -281,19 +301,27 @@ export function AccountantReports() {
                 <th className="p-3.5 text-right">Recovery %</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-slate-200">
               {classRecoveryRows.map((row) => (
-                <tr key={row.classId}>
-                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">{row.className}</td>
-                  <td className="p-3.5 text-right font-mono">{row.billed.toLocaleString()}</td>
-                  <td className="p-3.5 text-right font-mono text-emerald-600 font-bold">{row.collected.toLocaleString()}</td>
-                  <td className="p-3.5 text-right font-mono text-rose-600 font-bold">{row.pending.toLocaleString()}</td>
-                  <td className="p-3.5 text-right font-extrabold">{row.rate}%</td>
+                <tr key={row.classId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
+                  <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900">{row.className}</td>
+                  <td className="p-3.5 text-right font-mono text-slate-700 dark:text-slate-200 print:text-slate-800">
+                    {row.billed.toLocaleString()}
+                  </td>
+                  <td className="p-3.5 text-right font-mono text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-bold">
+                    {row.collected.toLocaleString()}
+                  </td>
+                  <td className="p-3.5 text-right font-mono text-rose-600 dark:text-rose-400 print:text-rose-700 font-bold">
+                    {row.pending.toLocaleString()}
+                  </td>
+                  <td className="p-3.5 text-right font-extrabold text-slate-900 dark:text-slate-200 print:text-slate-900">
+                    {row.rate}%
+                  </td>
                 </tr>
               ))}
               {classRecoveryRows.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="p-6 text-center text-slate-400">
+                  <td colSpan={5} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
                     No classes available yet.
                   </td>
                 </tr>
@@ -304,17 +332,39 @@ export function AccountantReports() {
       </div>
 
       {/* Defaulters Master List */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-rose-600" /> Defaulters Master List ({defaultersList.length})
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4 print:bg-white print:border-slate-300 print:shadow-none">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 print:text-slate-800 flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700" /> Defaulters Master List (
+            {defaulterSearch.trim() ? `${filteredDefaulters.length} / ${defaultersList.length}` : defaultersList.length})
           </h2>
+
+          <div className="relative w-full sm:w-72 print:hidden">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={defaulterSearch}
+              onChange={(e) => setDefaulterSearch(e.target.value)}
+              placeholder="Search student, RegNo, class, phone..."
+              className="w-full h-10 pl-9 pr-9 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            {defaulterSearch && (
+              <button
+                type="button"
+                onClick={() => setDefaulterSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                title="Clear search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 print:border-slate-300">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
+              <tr className="bg-slate-50 dark:bg-slate-800/80 print:bg-slate-100 border-b border-slate-200 dark:border-slate-700 print:border-slate-300 text-slate-600 dark:text-slate-300 print:text-slate-800 font-bold uppercase text-[10px] tracking-wider">
                 <th className="p-3.5">RegNo</th>
                 <th className="p-3.5">Student Name</th>
                 <th className="p-3.5">Class</th>
@@ -323,54 +373,67 @@ export function AccountantReports() {
                 <th className="p-3.5 text-right">Balance Due (Rs)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {defaultersList.map((d, i) => (
-                <tr key={`${d.regNo}-${i}`}>
-                  <td className="p-3.5 font-mono text-slate-500">{d.regNo}</td>
-                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">{d.studentName}</td>
-                  <td className="p-3.5 text-slate-600 dark:text-slate-300">{d.className}</td>
-                  <td className="p-3.5 font-mono text-slate-500">{d.phone}</td>
-                  <td className="p-3.5 text-right">{d.unpaidCount}</td>
-                  <td className="p-3.5 text-right font-extrabold text-rose-600">Rs {d.dueAmount.toLocaleString()}</td>
-                </tr>
-              ))}
-              {defaultersList.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="p-6 text-center text-emerald-600 font-semibold">
-                    Zero defaulters — 100% fee clearance!
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-slate-200">
+              {filteredDefaulters.map((d, i) => (
+                <tr key={`${d.regNo}-${i}`} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
+                  <td className="p-3.5 font-mono text-slate-500 dark:text-slate-400 print:text-slate-600">{d.regNo}</td>
+                  <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900">{d.studentName}</td>
+                  <td className="p-3.5 text-slate-700 dark:text-slate-200 print:text-slate-700">{d.className}</td>
+                  <td className="p-3.5 font-mono text-slate-500 dark:text-slate-400 print:text-slate-600">{d.phone}</td>
+                  <td className="p-3.5 text-right text-slate-700 dark:text-slate-200 print:text-slate-800 font-semibold">
+                    {d.unpaidCount}
+                  </td>
+                  <td className="p-3.5 text-right font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700">
+                    Rs {d.dueAmount.toLocaleString()}
                   </td>
                 </tr>
-              )}
+              ))}
+              {defaultersList.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold">
+                    <div className="flex flex-col items-center justify-center gap-1.5">
+                      <CheckCircle2 className="h-6 w-6" />
+                      <span>Zero defaulters — 100% fee clearance!</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredDefaulters.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
+                    No defaulters match &ldquo;{defaulterSearch}&rdquo;.
+                  </td>
+                </tr>
+              ) : null}
             </tbody>
           </table>
         </div>
       </div>
 
       {/* Fee Status Breakdown Table */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
-            <DollarSign className="h-4 w-4 text-emerald-600" /> Fee Collection Breakdown
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4 print:bg-white print:border-slate-300 print:shadow-none">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 print:text-slate-800 flex items-center gap-2">
+            <DollarSign className="h-4 w-4 text-emerald-600 dark:text-emerald-400 print:text-emerald-700" /> Fee Collection Breakdown
           </h2>
-          <span className="text-xs text-slate-400 font-mono">
+          <span className="text-xs text-slate-500 dark:text-slate-400 print:text-slate-600 font-mono">
             Audited: {report?.generated_at ? new Date(report.generated_at).toLocaleTimeString() : 'Now'}
           </span>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 print:border-slate-300">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
+              <tr className="bg-slate-50 dark:bg-slate-800/80 print:bg-slate-100 border-b border-slate-200 dark:border-slate-700 print:border-slate-300 text-slate-600 dark:text-slate-300 print:text-slate-800 font-bold uppercase text-[10px] tracking-wider">
                 <th className="p-3.5">Payment Status Category</th>
                 <th className="p-3.5">Records Count</th>
                 <th className="p-3.5 text-right">Aggregated Amount</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-slate-200 font-medium">
               {report?.fee_status_breakdown && report.fee_status_breakdown.length > 0 ? (
                 report.fee_status_breakdown.map((row) => (
                   <tr key={row.status} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
-                    <td className="p-3.5 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900 flex items-center gap-2">
                       <span
                         className={cn(
                           'w-2 h-2 rounded-full',
@@ -379,15 +442,17 @@ export function AccountantReports() {
                       />
                       {row.status}
                     </td>
-                    <td className="p-3.5 font-semibold text-slate-700 dark:text-slate-300">{row.count} Invoices</td>
-                    <td className="p-3.5 text-right font-extrabold text-slate-900 dark:text-white">
+                    <td className="p-3.5 font-semibold text-slate-700 dark:text-slate-200 print:text-slate-800">
+                      {row.count} Invoices
+                    </td>
+                    <td className="p-3.5 text-right font-extrabold text-slate-900 dark:text-white print:text-slate-900">
                       Rs. {row.total_amount.toLocaleString()}
                     </td>
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={3} className="p-8 text-center text-slate-400">
+                  <td colSpan={3} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
                     No fee records in database.
                   </td>
                 </tr>
@@ -398,12 +463,14 @@ export function AccountantReports() {
       </div>
 
       {/* Official Audit Security Footer */}
-      <div className="p-4 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl flex items-center justify-between text-xs text-slate-500">
+      <div className="p-4 bg-slate-50 dark:bg-slate-800/40 print:bg-slate-50 border border-slate-200 dark:border-slate-800 print:border-slate-300 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 print:text-slate-700">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-emerald-600" />
+          <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 print:text-emerald-700 shrink-0" />
           <span>BLS Institutional Finance Auditor &bull; Supabase Cloud + Local Cache Reconciled</span>
         </div>
-        <span className="font-mono text-[11px]">Ledger Reconciled</span>
+        <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300 print:text-slate-800">
+          Ledger Reconciled
+        </span>
       </div>
     </div>
   );

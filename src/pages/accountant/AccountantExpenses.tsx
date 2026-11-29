@@ -53,6 +53,8 @@ export function AccountantExpenses() {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [trashTargetExpense, setTrashTargetExpense] = useState<Expense | null>(null);
+  const [isDeletingExpense, setIsDeletingExpense] = useState(false);
 
   const [formData, setFormData] = useState({
     date: new Date().toLocaleDateString('en-CA'),
@@ -156,21 +158,24 @@ export function AccountantExpenses() {
     }
   };
 
-  const handleDelete = async (id: string, desc: string) => {
-    if (confirm(`Move expense "${desc}" to soft-deleted audit history?`)) {
-      try {
-        await softDeleteExpense(id);
-        await recordActivityLog({
-          action: `Soft-deleted expense "${desc}"`,
-          user: user?.name || 'Accountant',
-          role: user?.role || 'accountant',
-          type: 'finance',
-        });
-        toast.success('Expenditure moved to soft-deleted audit log.');
-        fetchData();
-      } catch {
-        toast.error('Failed to soft-delete expenditure.');
-      }
+  const handleConfirmDelete = async () => {
+    if (!trashTargetExpense) return;
+    try {
+      setIsDeletingExpense(true);
+      await softDeleteExpense(trashTargetExpense.id);
+      await recordActivityLog({
+        action: `Soft-deleted expense ${trashTargetExpense.receiptNo || trashTargetExpense.id} ("${trashTargetExpense.description}", Rs. ${Number(trashTargetExpense.amount || 0).toLocaleString()})`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
+      });
+      toast.success('Expenditure moved to soft-deleted audit log.');
+      setTrashTargetExpense(null);
+      fetchData();
+    } catch {
+      toast.error('Failed to soft-delete expenditure.');
+    } finally {
+      setIsDeletingExpense(false);
     }
   };
 
@@ -229,7 +234,7 @@ export function AccountantExpenses() {
             <Calendar className="h-3.5 w-3.5 text-slate-400" />
             {new Date(row.date).toLocaleDateString()}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-0.5">{row.receiptNo || 'EXP-REC'}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.receiptNo || 'EXP-REC'}</div>
         </div>
       ),
     },
@@ -264,7 +269,7 @@ export function AccountantExpenses() {
       cell: (row) => (
         <div>
           <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.paidTo || 'Vendor'}</div>
-          <div className="text-[11px] text-slate-400 capitalize mt-0.5">Via {row.paymentMethod}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 capitalize mt-0.5">Via {row.paymentMethod}</div>
         </div>
       ),
     },
@@ -294,7 +299,7 @@ export function AccountantExpenses() {
           <Button
             size="sm"
             onClick={() => handleRestore(row)}
-            className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1 ml-auto"
+            className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
           >
             <RotateCcw className="h-3.5 w-3.5" /> Restore
           </Button>
@@ -302,8 +307,8 @@ export function AccountantExpenses() {
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => handleDelete(row.id, row.description)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"
+            onClick={() => setTrashTargetExpense(row)}
+            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"
             title="Soft-Delete Record"
           >
             <Trash2 className="h-4 w-4" />
@@ -321,6 +326,8 @@ export function AccountantExpenses() {
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
         </div>
+        <Skeleton className="h-16 w-full rounded-2xl" />
+        <Skeleton className="h-96 w-full rounded-2xl" />
       </div>
     );
   }
@@ -332,7 +339,7 @@ export function AccountantExpenses() {
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Expense Registry &amp; Teacher Payroll
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             Track operational expenses, utility bills, building rent, and teacher salary disbursements.
           </p>
         </div>
@@ -341,14 +348,17 @@ export function AccountantExpenses() {
           <Button
             onClick={() => setShowTrash((v) => !v)}
             variant={showTrash ? 'default' : 'outline'}
-            className="h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            className={cn(
+              'h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5',
+              !showTrash && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+            )}
           >
             <Trash2 className="h-4 w-4" /> Trash ({deletedExpenses.length})
           </Button>
           <Button
             variant="outline"
             onClick={handleRunPayrollAudit}
-            className="h-10 px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
           >
             <Bot className="h-4 w-4 text-indigo-500" /> FIN-05 Payroll Preview
           </Button>
@@ -369,35 +379,57 @@ export function AccountantExpenses() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Gross Expenditures</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenditures</p>
           <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
             Rs {totalExpenditure.toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Excludes contra transfers</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Excludes contra transfers</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Payroll &amp; Salaries</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Payroll &amp; Salaries</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
             Rs {salaryExpenditure.toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Staff &amp; teacher disbursements</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Staff &amp; teacher disbursements</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Rent &amp; Utilities</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Rent &amp; Utilities</p>
           <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
             Rs {utilityExpenditure.toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Building &amp; facility bills</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Building &amp; facility bills</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Vouchers Logged</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Vouchers Logged</p>
           <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{expenses.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Active ledger entries</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active ledger entries</p>
         </div>
       </div>
+
+      {showTrash && (
+        <div className="p-4 rounded-2xl bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 text-xs text-rose-900 dark:text-rose-200">
+            <Trash2 className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0" />
+            <div>
+              <p className="font-bold">Trash Audit View Active ({deletedExpenses.length} soft-deleted vouchers)</p>
+              <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
+                Soft-deleted expenditures are excluded from wallet balances. Click Restore on any row to reinstate it.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setShowTrash(false)}
+            className="h-10 px-4 rounded-xl text-xs font-semibold border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
+          >
+            Exit Trash View
+          </Button>
+        </div>
+      )}
 
       <DataTable
         data={showTrash ? deletedExpenses : expenses}
@@ -429,7 +461,7 @@ export function AccountantExpenses() {
         <form onSubmit={handleAddExpense} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Expense Date *
               </label>
               <input
@@ -442,7 +474,7 @@ export function AccountantExpenses() {
             </div>
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Expense Category *
               </label>
               <select
@@ -460,13 +492,13 @@ export function AccountantExpenses() {
 
             {(formData.category === 'salary' || formData.category === 'teachers_pay') && teachers.length > 0 && (
               <div className="sm:col-span-2">
-                <label className="form-label text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                <label className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block mb-1.5">
                   Link Teacher (Auto-fills Monthly Salary)
                 </label>
                 <select
                   value={formData.teacherId}
                   onChange={(e) => handleTeacherSelect(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 px-3 text-xs font-semibold"
+                  className="w-full h-10 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3 text-xs font-semibold text-slate-900 dark:text-white"
                 >
                   <option value="">-- Select Teacher (Optional) --</option>
                   {teachers.map((t) => (
@@ -479,7 +511,7 @@ export function AccountantExpenses() {
             )}
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Amount (Rs) *
               </label>
               <input
@@ -489,12 +521,12 @@ export function AccountantExpenses() {
                 placeholder="e.g. 15000"
                 value={formData.amount}
                 onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white"
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400"
               />
             </div>
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Payment Wallet *
               </label>
               <select
@@ -510,7 +542,7 @@ export function AccountantExpenses() {
             </div>
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Paid To / Payee Name *
               </label>
               <input
@@ -519,12 +551,12 @@ export function AccountantExpenses() {
                 placeholder="e.g. WAPDA, Landlord, or Teacher Name"
                 value={formData.paidTo}
                 onChange={(e) => setFormData({ ...formData, paidTo: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
               />
             </div>
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Vendor Invoice / Bill #
               </label>
               <input
@@ -532,12 +564,12 @@ export function AccountantExpenses() {
                 placeholder="Optional bill reference"
                 value={formData.invoiceNo}
                 onChange={(e) => setFormData({ ...formData, invoiceNo: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Description &amp; Details *
               </label>
               <textarea
@@ -546,13 +578,18 @@ export function AccountantExpenses() {
                 placeholder="Details of expense or salary month..."
                 value={formData.description}
                 onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white resize-none"
+                className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 resize-none"
               />
             </div>
           </div>
 
           <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)} className="h-10 px-4 rounded-xl text-xs font-semibold">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+            >
               Cancel
             </Button>
             <Button
@@ -565,6 +602,63 @@ export function AccountantExpenses() {
             </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Soft-Delete Confirmation Modal */}
+      <AppModal
+        isOpen={!!trashTargetExpense}
+        onClose={() => setTrashTargetExpense(null)}
+        title="Move Expense to Trash?"
+        subtitle="Soft-deleted entries are archived in the audit log and can be restored anytime"
+        maxWidth="sm"
+      >
+        {trashTargetExpense && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Voucher #:</span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  {trashTargetExpense.receiptNo || 'EXP-REC'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Payee / Wallet:</span>
+                <span className="font-semibold text-slate-900 dark:text-white capitalize">
+                  {trashTargetExpense.paidTo || 'Vendor'} ({trashTargetExpense.paymentMethod})
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Amount:</span>
+                <span className="font-extrabold text-rose-600 dark:text-rose-400">
+                  Rs {Number(trashTargetExpense.amount || 0).toLocaleString()}
+                </span>
+              </div>
+              <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                {trashTargetExpense.description}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setTrashTargetExpense(null)}
+                className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={isDeletingExpense}
+                onClick={handleConfirmDelete}
+                className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Trash2 className="h-4 w-4" />
+                {isDeletingExpense ? 'Moving...' : 'Move to Trash'}
+              </Button>
+            </div>
+          </div>
+        )}
       </AppModal>
     </div>
   );

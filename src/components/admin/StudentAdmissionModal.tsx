@@ -89,6 +89,7 @@ export function StudentAdmissionModal({
   });
 
   const [step, setStep] = useState<WizardStep>(1);
+  const [step1Touched, setStep1Touched] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [completedResult, setCompletedResult] = useState<AdmitStudentResult | null>(null);
   const [copiedParentAccess, setCopiedParentAccess] = useState(false);
@@ -139,6 +140,7 @@ export function StudentAdmissionModal({
   const resetForm = () => {
     const initialClass = classes[0];
     setStep(1);
+    setStep1Touched(false);
     setCompletedResult(null);
     setIsSubmitting(false);
     setCopiedParentAccess(false);
@@ -246,13 +248,6 @@ export function StudentAdmissionModal({
   const monthlyConcessionAmount = Math.max(0, parsedMonthly - discountedMonthlyFee);
   const totalInitialPayable =
     parsedAdmission + discountedMonthlyFee + parsedAnnual + parsedOther;
-
-  // Auto-fill counter payment amount when user toggles "Collect Initial Fee Now?"
-  useEffect(() => {
-    if (collectInitialFeeNow && (!initialFeeCollected || initialFeeCollected === '0')) {
-      setInitialFeeCollected(String(Math.round(totalInitialPayable)));
-    }
-  }, [collectInitialFeeNow, totalInitialPayable, initialFeeCollected]);
 
   // Live 4-head waterfall preview when collecting fee at counter
   const parsedCollected = collectInitialFeeNow
@@ -969,19 +964,26 @@ Welcome to the BLS School Community!`;
            ============================================================== */
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* 3-Step Navigation Pills */}
-          <div className="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
             {steps.map((s) => {
               const active = step === s.id;
               return (
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => setStep(s.id)}
+                  onClick={() => {
+                    if (s.id > 1 && step === 1 && !isSection1Valid) {
+                      setStep1Touched(true);
+                      toast.error(missingValidationMessage);
+                      return;
+                    }
+                    setStep(s.id);
+                  }}
                   className={cn(
-                    'flex items-center gap-2 px-3 py-2 rounded-xl text-left transition-all',
+                    'flex items-center gap-2 px-3 py-2 min-h-[40px] rounded-xl text-left transition-all',
                     active
                       ? 'bg-white dark:bg-slate-900 shadow-xs border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
-                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   )}
                 >
                   <span
@@ -998,7 +1000,7 @@ Welcome to the BLS School Community!`;
                     <div className="text-[11px] font-bold truncate">
                       {s.id}. {s.label}
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate">{s.sub}</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{s.sub}</div>
                   </div>
                 </button>
               );
@@ -1126,6 +1128,7 @@ Welcome to the BLS School Community!`;
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
+                    onBlur={() => setStep1Touched(true)}
                     placeholder="e.g. Muhammad Hamza"
                     className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
@@ -1140,6 +1143,7 @@ Welcome to the BLS School Community!`;
                     required
                     value={fatherName}
                     onChange={(e) => setFatherName(e.target.value)}
+                    onBlur={() => setStep1Touched(true)}
                     placeholder="e.g. Tariq Mahmood"
                     className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
@@ -1184,6 +1188,7 @@ Welcome to the BLS School Community!`;
                         setWhatsappPhone(formatted);
                       }
                     }}
+                    onBlur={() => setStep1Touched(true)}
                     placeholder="03XX-XXXXXXX"
                     className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
@@ -1619,7 +1624,13 @@ Welcome to the BLS School Community!`;
                     type="button"
                     role="switch"
                     aria-checked={collectInitialFeeNow}
-                    onClick={() => setCollectInitialFeeNow((prev) => !prev)}
+                    onClick={() => {
+                      const next = !collectInitialFeeNow;
+                      setCollectInitialFeeNow(next);
+                      if (next && (!initialFeeCollected || initialFeeCollected === '0')) {
+                        setInitialFeeCollected(String(Math.round(totalInitialPayable)));
+                      }
+                    }}
                     className={cn(
                       'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors',
                       collectInitialFeeNow ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-600'
@@ -1697,12 +1708,19 @@ Welcome to the BLS School Community!`;
                           className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                         >
                           <div className="font-bold text-slate-700 dark:text-slate-300">{item.label}</div>
-                          <div className="text-[10px] text-slate-500">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
                             Rs. {item.data.paid.toLocaleString()} / {item.data.due.toLocaleString()}
                           </div>
                         </div>
                       ))}
                     </div>
+
+                    {waterfallPreview.excess > 0 && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
+                        <span>Advance / Excess Beyond Initial Package:</span>
+                        <span className="font-mono font-extrabold">Rs. {waterfallPreview.excess.toLocaleString()}</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1710,7 +1728,7 @@ Welcome to the BLS School Community!`;
           )}
 
           {/* Validation Helper Banner */}
-          {!isFormValid && (step === 3 || !isSection1Valid) && (
+          {!isFormValid && (step === 3 || (step === 1 && step1Touched && !isSection1Valid)) && (
             <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-medium">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{missingValidationMessage}</span>
@@ -1718,7 +1736,7 @@ Welcome to the BLS School Community!`;
           )}
 
           {/* Footer Navigation & Submit */}
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <Button
                 type="button"
@@ -1740,11 +1758,22 @@ Welcome to the BLS School Community!`;
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 ml-auto">
               {step < 3 ? (
                 <Button
                   type="button"
-                  onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+                  onClick={() => {
+                    if (step === 1) {
+                      setStep1Touched(true);
+                      if (!isSection1Valid) {
+                        toast.error(missingValidationMessage);
+                        return;
+                      }
+                      setStep(2);
+                    } else {
+                      setStep(3);
+                    }
+                  }}
                   className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5"
                 >
                   Next Step <ArrowRight className="h-3.5 w-3.5" />

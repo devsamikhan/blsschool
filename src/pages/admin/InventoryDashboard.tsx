@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { 
-  Package, Plus, Edit2, Trash2, MapPin, 
-  Tag, AlertTriangle, CheckCircle2, DollarSign, Archive
+import {
+  Package, Plus, Edit2, Trash2, MapPin, Tag, AlertTriangle
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
@@ -11,6 +10,7 @@ import { getAllInventory, createInventoryItem, updateInventoryItem, deleteInvent
 import { EVENTS, useEventListener } from '@/lib/events';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
+import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
 
 const CATEGORIES = [
   { label: 'Furniture', value: 'furniture' },
@@ -24,11 +24,15 @@ const CATEGORIES = [
 export function InventoryDashboard() {
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  
+
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Delete Confirmation Modal State
+  const [deleteTarget, setDeleteTarget] = useState<InventoryItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Form State
   const [formData, setFormData] = useState<Omit<InventoryItem, 'id'>>({
@@ -43,6 +47,8 @@ export function InventoryDashboard() {
     status: 'in-use',
     assignedTo: ''
   });
+  const [quantityInput, setQuantityInput] = useState('1');
+  const [costInput, setCostInput] = useState('0');
 
   const fetchData = useCallback(async () => {
     try {
@@ -77,6 +83,8 @@ export function InventoryDashboard() {
         status: item.status || 'in-use',
         assignedTo: item.assignedTo || ''
       });
+      setQuantityInput(String(item.quantity ?? 1));
+      setCostInput(String(item.cost ?? 0));
     } else {
       setEditingItem(null);
       setFormData({
@@ -91,19 +99,48 @@ export function InventoryDashboard() {
         status: 'in-use',
         assignedTo: ''
       });
+      setQuantityInput('1');
+      setCostInput('0');
     }
     setIsModalOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanName = formData.name.trim();
+    const cleanLocation = formData.location.trim();
+    const parsedQuantity = parseInt(quantityInput, 10);
+    const parsedCost = parseFloat(costInput);
+
+    if (!cleanName) {
+      toast.error('Asset name is required.');
+      return;
+    }
+    if (!cleanLocation) {
+      toast.error('Physical location is required.');
+      return;
+    }
+    if (Number.isNaN(parsedQuantity) || parsedQuantity < 1) {
+      toast.error('Quantity must be at least 1 unit.');
+      return;
+    }
+
+    const payload: Omit<InventoryItem, 'id'> = {
+      ...formData,
+      name: cleanName,
+      location: cleanLocation,
+      assignedTo: formData.assignedTo?.trim() || '',
+      quantity: parsedQuantity,
+      cost: Number.isNaN(parsedCost) ? 0 : Math.max(0, parsedCost),
+    };
+
     setIsSubmitting(true);
     try {
       if (editingItem) {
-        await updateInventoryItem(editingItem.id, formData);
+        await updateInventoryItem(editingItem.id, payload);
         toast.success('Asset record updated successfully.');
       } else {
-        await createInventoryItem(formData);
+        await createInventoryItem(payload);
         toast.success('New asset registered successfully.');
       }
       setIsModalOpen(false);
@@ -115,14 +152,18 @@ export function InventoryDashboard() {
     }
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete asset "${name}"?`)) return;
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await deleteInventoryItem(id);
+      setIsDeleting(true);
+      await deleteInventoryItem(deleteTarget.id);
       toast.success('Asset removed from registry.');
+      setDeleteTarget(null);
       fetchData();
     } catch {
       toast.error('Failed to remove asset.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -142,12 +183,12 @@ export function InventoryDashboard() {
       sortable: true,
       cell: (item) => (
         <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800">
+          <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800 shrink-0">
             <Package className="h-4 w-4" />
           </div>
           <div>
             <div className="font-semibold text-slate-900 dark:text-white text-xs">{item.name || 'Unnamed Asset'}</div>
-            <div className="text-[11px] text-slate-400 font-mono mt-0.5">ID: {item.id?.substring(0, 8)?.toUpperCase()}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">ID: {item.id?.substring(0, 8)?.toUpperCase()}</div>
           </div>
         </div>
       ),
@@ -172,7 +213,7 @@ export function InventoryDashboard() {
           <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
             Qty: <span className="font-bold">{item.quantity || 1} units</span>
           </div>
-          <div className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
             <MapPin className="h-3 w-3" /> {item.location || 'Campus'}
           </div>
         </div>
@@ -195,7 +236,7 @@ export function InventoryDashboard() {
           >
             {item.status || 'in-use'}
           </span>
-          <p className="text-[10px] text-slate-400 font-medium capitalize">
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium capitalize">
             Condition: {item.condition || 'good'}
           </p>
         </div>
@@ -215,29 +256,45 @@ export function InventoryDashboard() {
       header: 'Actions',
       className: 'text-right',
       cell: (item) => (
-        <div className="flex items-center justify-end gap-1.5">
+        <div className="flex items-center justify-end gap-1">
           <Button
             size="sm"
             variant="ghost"
             onClick={() => openModal(item)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Asset"
           >
-            <Edit2 className="h-3.5 w-3.5" />
+            <Edit2 className="h-4 w-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => handleDelete(item.id, item.name)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            onClick={() => setDeleteTarget(item)}
+            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Asset"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4" />
           </Button>
         </div>
       ),
     },
   ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 pb-12">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-2xl" />
+          ))}
+        </div>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+          <TableSkeleton />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">
@@ -245,16 +302,16 @@ export function InventoryDashboard() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Asset & Inventory Management
+            Asset &amp; Inventory Management
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             Track school assets, furniture, laboratory tools, and campus equipment.
           </p>
         </div>
 
         <Button
           onClick={() => openModal()}
-          className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+          className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2 shrink-0"
         >
           <Plus className="h-4 w-4" /> Add Asset Item
         </Button>
@@ -263,29 +320,29 @@ export function InventoryDashboard() {
       {/* Metrics Summary Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Registered Items</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Registered Items</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{items.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-1">Distinct asset entries</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Distinct asset entries</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Quantity</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Quantity</p>
           <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{totalQuantity}</h3>
-          <p className="text-[11px] text-slate-400 mt-1">Physical units tracked</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Physical units tracked</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">In-Use Assets</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">In-Use Assets</p>
           <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {items.filter((i) => i.status === 'in-use').length}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-1">Active on campus</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Active on campus</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Valuation</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Valuation</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">Rs {totalValuation.toLocaleString()}</h3>
-          <p className="text-[11px] text-slate-400 mt-1">Estimated asset worth</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Estimated asset worth</p>
         </div>
       </div>
 
@@ -365,8 +422,9 @@ export function InventoryDashboard() {
                 required
                 type="number"
                 min="1"
-                value={formData.quantity || 1}
-                onChange={(e) => setFormData({ ...formData, quantity: parseInt(e.target.value) || 1 })}
+                value={quantityInput}
+                onChange={(e) => setQuantityInput(e.target.value)}
+                placeholder="1"
                 className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -392,8 +450,10 @@ export function InventoryDashboard() {
               <input
                 type="number"
                 min="0"
-                value={formData.cost || 0}
-                onChange={(e) => setFormData({ ...formData, cost: parseFloat(e.target.value) || 0 })}
+                step="any"
+                value={costInput}
+                onChange={(e) => setCostInput(e.target.value)}
+                placeholder="0"
                 className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -475,6 +535,48 @@ export function InventoryDashboard() {
             </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Delete Asset Confirmation Modal */}
+      <AppModal
+        isOpen={!!deleteTarget}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        title="Delete Asset Item"
+        subtitle="Confirm permanent removal from campus inventory"
+        maxWidth="sm"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p>
+                Are you sure you want to delete asset <span className="font-bold">{deleteTarget.name}</span>?
+              </p>
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+              <div className="flex justify-between">
+                <span>Category:</span>
+                <span className="font-bold capitalize text-slate-900 dark:text-white">{deleteTarget.category}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Quantity:</span>
+                <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.quantity || 1} units</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Location:</span>
+                <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.location || 'Campus'}</span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="h-10 rounded-xl px-4 text-xs font-semibold">
+                Cancel
+              </Button>
+              <Button type="button" disabled={isDeleting} onClick={confirmDelete} className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
+                {isDeleting ? 'Deleting...' : 'Delete Asset'}
+              </Button>
+            </div>
+          </div>
+        )}
       </AppModal>
     </div>
   );

@@ -10,16 +10,20 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { EmptyState } from '@/components/ui/EmptyState';
 import { toast } from 'sonner';
 
 export function PrincipalReports() {
   const [report, setReport] = useState<AcademicSummaryReport | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [viewMode, setViewMode] = useState<'dashboard' | 'printable'>('dashboard');
 
-  const loadReport = useCallback(async () => {
-    setIsLoading(true);
+  const loadReport = useCallback(async (preserveExisting = false) => {
+    if (!preserveExisting) {
+      setIsLoading(true);
+    } else {
+      setIsRefreshing(true);
+    }
     try {
       const data = await fetchAcademicReportFromRust();
       setReport(data);
@@ -32,12 +36,12 @@ export function PrincipalReports() {
   }, []);
 
   useEffect(() => {
-    loadReport();
+    loadReport(false);
   }, [loadReport]);
 
-  useEventListener(EVENTS.USER_CHANGE, loadReport);
-  useEventListener(EVENTS.CLASS_CHANGE, loadReport);
-  useEventListener(EVENTS.HOMEWORK_CHANGE, loadReport);
+  useEventListener(EVENTS.USER_CHANGE, () => loadReport(true));
+  useEventListener(EVENTS.CLASS_CHANGE, () => loadReport(true));
+  useEventListener(EVENTS.HOMEWORK_CHANGE, () => loadReport(true));
 
   const handleExportCSV = () => {
     if (!report) return;
@@ -48,7 +52,7 @@ export function PrincipalReports() {
       c.student_count,
       c.active_homework_count,
     ]);
-    exportToCSV(`academic_report_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    exportToCSV(`academic_report_${new Date().toLocaleDateString('en-CA')}.csv`, headers, rows);
     toast.success('Academic Report CSV Exported');
   };
 
@@ -90,32 +94,26 @@ export function PrincipalReports() {
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            size="sm"
             variant="outline"
-            onClick={() => {
-              setIsRefreshing(true);
-              loadReport();
-            }}
+            onClick={() => loadReport(true)}
             disabled={isRefreshing}
-            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
           >
             <RefreshCw className={cn('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
-            Refresh
+            {isRefreshing ? 'Refreshing...' : 'Refresh'}
           </Button>
 
           <Button
-            size="sm"
             variant="outline"
             onClick={handleExportCSV}
-            className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
           >
             <Download className="h-3.5 w-3.5" /> Export CSV
           </Button>
 
           <Button
-            size="sm"
             onClick={handlePrint}
-            className="h-9 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5"
+            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5"
           >
             <Printer className="h-3.5 w-3.5" /> Print Official Report
           </Button>
@@ -145,7 +143,7 @@ export function PrincipalReports() {
           <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
             {report?.total_teachers || 0}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Assigned Teachers</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Assigned Teachers</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -156,7 +154,7 @@ export function PrincipalReports() {
           <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
             {report?.total_classes || 0}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Academic Sections</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Academic Sections</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -167,7 +165,7 @@ export function PrincipalReports() {
           <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
             {report?.average_class_size || 0}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Pupils per classroom</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Pupils per classroom</p>
         </div>
       </div>
 
@@ -177,7 +175,7 @@ export function PrincipalReports() {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
             <BookOpen className="h-4 w-4 text-indigo-600" /> Classroom Breakdown & Load
           </h2>
-          <span className="text-xs text-slate-400 font-mono">
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
             Generated: {report?.generated_at ? new Date(report.generated_at).toLocaleTimeString() : 'Now'}
           </span>
         </div>
@@ -214,8 +212,14 @@ export function PrincipalReports() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-slate-400">
-                    No classes registered yet. Create classes in Manage Classes module.
+                  <td colSpan={5} className="p-4">
+                    <EmptyState
+                      topic="classes"
+                      icon={BookOpen}
+                      title="No Classes Registered Yet"
+                      description="Create classes in Class Roster to view classroom breakdown analytics."
+                      className="py-6"
+                    />
                   </td>
                 </tr>
               )}

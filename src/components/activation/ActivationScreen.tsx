@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import { useActivation } from '@/contexts/ActivationContext';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
-import { 
-  ShieldCheck, KeyRound, QrCode, Cpu, Lock, 
-  Sparkles, CheckCircle2, ArrowRight, Laptop, Smartphone, AlertCircle, Crown 
+import {
+  ShieldCheck, KeyRound, Cpu, Lock,
+  Sparkles, CheckCircle2, ArrowRight, Laptop, Smartphone, AlertCircle, Crown, ClipboardPaste,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 import { useNavigate } from 'react-router-dom';
 import { ILLUSTRATION_ASSETS } from '@/components/ui/RoleIllustration';
+import { toast } from 'sonner';
+
+type QuickActivationRole = 'admin' | 'teacher' | 'parent' | 'principal' | 'accountant';
 
 export function ActivationScreen() {
   const { activateDevice, generateToken } = useActivation();
@@ -17,33 +19,52 @@ export function ActivationScreen() {
   const [tokenInput, setTokenInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedRole, setSelectedRole] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleActivate = async (tokenToUse?: string) => {
     const raw = tokenToUse || tokenInput;
-    if (!raw.trim()) return;
-
-    setIsSubmitting(true);
-    const success = await activateDevice(raw.trim());
-    if (success) {
-      navigate('/login');
+    if (!raw.trim()) {
+      const msg = 'Please paste a valid provisioning token bundle before unlocking.';
+      setErrorMessage(msg);
+      toast.error(msg);
+      return;
     }
-    setIsSubmitting(false);
+
+    setErrorMessage(null);
+    setIsSubmitting(true);
+    try {
+      const success = await activateDevice(raw.trim());
+      if (success) {
+        navigate('/login');
+      } else {
+        const msg = 'Activation failed. Please verify the provisioning token bundle and try again.';
+        setErrorMessage(msg);
+        toast.error(msg);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unable to verify activation token.';
+      setErrorMessage(msg);
+      toast.error(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleQuickActivate = async (role: 'admin' | 'teacher' | 'student' | 'principal' | 'accountant') => {
+  const handleQuickActivate = async (role: QuickActivationRole) => {
+    setErrorMessage(null);
     setIsSubmitting(true);
     setSelectedRole(role);
-    const mockNames = {
+    const mockNames: Record<QuickActivationRole, string> = {
       admin: 'Institutional Root Administrator',
       teacher: 'Senior Faculty Member',
-      student: 'Demo Scholar',
+      parent: 'Parent Guardian',
       principal: 'School Principal',
       accountant: 'Senior Accountant',
     };
-    const mockIds = {
+    const mockIds: Record<QuickActivationRole, string> = {
       admin: 'ADM001',
       teacher: 'TCH001',
-      student: 'STU001',
+      parent: 'PAR001',
       principal: 'PRN001',
       accountant: 'ACC001',
     };
@@ -67,12 +88,38 @@ export function ActivationScreen() {
         } catch {
           navigate('/login');
         }
+      } else {
+        const msg = `Quick provisioning failed for ${role} node.`;
+        setErrorMessage(msg);
+        toast.error(msg);
       }
     } catch (e) {
       console.error('Quick activation failed:', e);
+      const msg = e instanceof Error ? e.message : 'Quick node provisioning failed.';
+      setErrorMessage(msg);
+      toast.error(msg);
     } finally {
       setIsSubmitting(false);
       setSelectedRole(null);
+    }
+  };
+
+  const handlePasteToken = async () => {
+    setErrorMessage(null);
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip && clip.trim()) {
+        setTokenInput(clip.trim());
+        toast.success('Provisioning token pasted from clipboard.');
+      } else {
+        const msg = 'Clipboard is empty. Copy your activation bundle first or paste manually.';
+        setErrorMessage(msg);
+        toast.error(msg);
+      }
+    } catch {
+      const msg = 'Clipboard access denied. Please paste manually using Ctrl + V.';
+      setErrorMessage(msg);
+      toast.error(msg);
     }
   };
 
@@ -155,41 +202,54 @@ export function ActivationScreen() {
           </Button>
         </div>
 
+        {/* Inline Error Feedback */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="rounded-xl bg-rose-950/60 border border-rose-500/40 px-3.5 py-2.5 flex items-start gap-2.5 text-rose-200 text-xs font-medium"
+          >
+            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
         {/* Token Input Card */}
         <div className="space-y-3 bg-slate-950/60 p-4 rounded-2xl border border-slate-800/80">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="activation-token-input"
+              className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+            >
               <KeyRound className="h-3.5 w-3.5 text-indigo-400" /> Or Paste Provisioning Token
             </label>
             <button
               type="button"
-              onClick={async () => {
-                try {
-                  const clip = await navigator.clipboard.readText();
-                  if (clip) setTokenInput(clip);
-                } catch {
-                  // ignore
-                }
-              }}
-              className="text-[11px] text-indigo-400 hover:text-indigo-300 font-semibold"
+              onClick={handlePasteToken}
+              className="min-h-[40px] px-3 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-xs text-indigo-300 hover:text-indigo-200 font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
+              <ClipboardPaste className="h-3.5 w-3.5" />
               Paste from Clipboard
             </button>
           </div>
 
           <textarea
+            id="activation-token-input"
             rows={3}
             value={tokenInput}
-            onChange={(e) => setTokenInput(e.target.value)}
+            onChange={(e) => {
+              setTokenInput(e.target.value);
+              if (errorMessage) setErrorMessage(null);
+            }}
+            spellCheck={false}
             placeholder='Paste Ed25519 or JSON activation bundle provided by School Admin (e.g. {"payload_b64":"...","signature":"..."})'
-            className="w-full bg-slate-900 border border-slate-700/80 rounded-xl p-3 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500 resize-none transition-colors"
+            className="w-full bg-slate-900 border border-slate-700/80 rounded-xl p-3 text-sm font-mono text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 resize-none transition-colors"
           />
 
           <Button
             type="button"
             onClick={() => handleActivate()}
             disabled={isSubmitting || !tokenInput.trim()}
-            className="w-full h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2"
+            className="w-full min-h-[40px] h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2"
           >
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
             {isSubmitting && !selectedRole ? 'Verifying Ed25519 Signature...' : 'Verify Signature & Unlock Node'}
@@ -198,8 +258,8 @@ export function ActivationScreen() {
 
         {/* Other Role Nodes Quick Provisioning */}
         <div className="space-y-2.5 pt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
               Provision other device roles:
             </span>
             <span className="text-[10px] text-emerald-400 font-mono flex items-center gap-1">
@@ -207,57 +267,57 @@ export function ActivationScreen() {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => handleQuickActivate('teacher')}
               disabled={isSubmitting}
-              className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-98"
+              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-200 group-hover:text-white">Teacher Node</span>
-                <Laptop className="h-3.5 w-3.5 text-slate-500 group-hover:text-indigo-400" />
+                <span className="text-xs font-bold text-slate-100 group-hover:text-white">Teacher Node</span>
+                <Laptop className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
               </div>
-              <p className="text-[10px] text-slate-500 mt-0.5">Attendance &amp; Class Diary</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Attendance &amp; Class Diary</p>
             </button>
 
             <button
               type="button"
               onClick={() => handleQuickActivate('parent')}
               disabled={isSubmitting}
-              className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-98"
+              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-200 group-hover:text-white">Parent Node</span>
-                <Smartphone className="h-3.5 w-3.5 text-slate-500 group-hover:text-indigo-400" />
+                <span className="text-xs font-bold text-slate-100 group-hover:text-white">Parent Node</span>
+                <Smartphone className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
               </div>
-              <p className="text-[10px] text-slate-500 mt-0.5">Diary, Fees &amp; Alerts</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Diary, Fees &amp; Alerts</p>
             </button>
 
             <button
               type="button"
               onClick={() => handleQuickActivate('principal')}
               disabled={isSubmitting}
-              className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-98"
+              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-200 group-hover:text-white">Principal Node</span>
-                <ShieldCheck className="h-3.5 w-3.5 text-slate-500 group-hover:text-indigo-400" />
+                <span className="text-xs font-bold text-slate-100 group-hover:text-white">Principal Node</span>
+                <ShieldCheck className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
               </div>
-              <p className="text-[10px] text-slate-500 mt-0.5">Academic Oversight</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Academic Oversight</p>
             </button>
 
             <button
               type="button"
               onClick={() => handleQuickActivate('accountant')}
               disabled={isSubmitting}
-              className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-98"
+              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-200 group-hover:text-white">Accountant Node</span>
-                <Cpu className="h-3.5 w-3.5 text-slate-500 group-hover:text-indigo-400" />
+                <span className="text-xs font-bold text-slate-100 group-hover:text-white">Accountant Node</span>
+                <Cpu className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
               </div>
-              <p className="text-[10px] text-slate-500 mt-0.5">Fee Ledger & Cash</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Fee Ledger &amp; Cash</p>
             </button>
           </div>
         </div>

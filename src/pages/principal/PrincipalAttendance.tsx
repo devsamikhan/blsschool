@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   AttendanceRecord,
@@ -19,6 +20,8 @@ import {
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { AppModal } from '../../components/common/AppModal';
 import { cn } from '../../lib/utils';
 import { toast } from 'sonner';
 import {
@@ -38,6 +41,7 @@ import {
   ChevronRight,
   UserCheck,
   AlertTriangle,
+  Search,
 } from 'lucide-react';
 
 const DEFAULT_ABSENTEE_TEMPLATE =
@@ -75,10 +79,18 @@ interface EnrichedAbsentStudent extends StudentAttendance {
   callPhone: string;
   waPhone: string;
   fatherName?: string;
+  classId: string;
+  classLabel: string;
 }
+
+const getLocalTodayDate = () => new Date().toLocaleDateString('en-CA');
 
 export function PrincipalAttendance() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const classIdParam = searchParams.get('classId');
+  const detailPanelRef = useRef<HTMLDivElement | null>(null);
+  const autoScrolledClassIdRef = useRef<string | null>(null);
 
   const [attendanceList, setAttendanceList] = useState<AttendanceRecord[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
@@ -87,11 +99,15 @@ export function PrincipalAttendance() {
   const [notifications, setNotifications] = useState<ParentNotification[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
+  const [selectedDate, setSelectedDate] = useState(() => getLocalTodayDate());
+  const [selectedClassId, setSelectedClassId] = useState<string | null>(classIdParam);
+  const [activeTab, setActiveTab] = useState<'classes' | 'all_absent'>('classes');
+  const [absentSearch, setAbsentSearch] = useState('');
   const [messageTemplate, setMessageTemplate] = useState(DEFAULT_ABSENTEE_TEMPLATE);
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [isBulkSending, setIsBulkSending] = useState(false);
+  const [skipAlreadyNotified, setSkipAlreadyNotified] = useState(true);
+  const [isBulkConfirmOpen, setIsBulkConfirmOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -118,6 +134,45 @@ export function PrincipalAttendance() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Support ?classId= query param from Dashboard modal and auto-scroll to detail register
+  useEffect(() => {
+    if (!classIdParam || isLoading || classes.length === 0) return;
+    const match = classes.find((c) => c.id === classIdParam);
+    if (match) {
+      setSelectedClassId(match.id);
+      setActiveTab('classes');
+      if (autoScrolledClassIdRef.current !== match.id) {
+        autoScrolledClassIdRef.current = match.id;
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            detailPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 80);
+        });
+      }
+    }
+  }, [classIdParam, isLoading, classes]);
+
+  const handleSelectClass = useCallback(
+    (classId: string | null) => {
+      setSelectedClassId(classId);
+      const next = new URLSearchParams(searchParams);
+      if (classId) {
+        next.set('classId', classId);
+      } else {
+        next.delete('classId');
+      }
+      setSearchParams(next, { replace: true });
+      if (classId) {
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            detailPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 60);
+        });
+      }
+    },
+    [searchParams, setSearchParams]
+  );
 
   useEventListener(EVENTS.ATTENDANCE_CHANGE, loadData);
   useEventListener(EVENTS.CLASS_CHANGE, loadData);
@@ -214,32 +269,64 @@ export function PrincipalAttendance() {
     return (selectedRecord.records || []).filter((r) => r.status === 'present');
   }, [selectedRecord]);
 
+  const enrichAbsentStudent = useCallback(
+    (r: StudentAttendance, cls: Class): EnrichedAbsentStudent => {
+      const studentUser = users.find((u) => u.id === r.studentId);
+      const parentUser = users.find(
+        (u) => u.role === 'parent' && u.studentIds?.includes(r.studentId)
+      );
+      const callPhone = r.phone || studentUser?.phone || parentUser?.phone || '';
+      const waPhone =
+        r.whatsappPhone ||
+        studentUser?.whatsappPhone ||
+        parentUser?.whatsappPhone ||
+        parentUser?.phone ||
+        callPhone;
+      const regDisplay = r.regNo || studentUser?.regNo || studentUser?.schoolId || 'N/A';
+      const classLabel = `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
+      return {
+        ...r,
+        regDisplay,
+        callPhone,
+        waPhone,
+        fatherName: studentUser?.fatherName || parentUser?.name,
+        classId: cls.id,
+        classLabel,
+      };
+    },
+    [users]
+  );
+
   const absentStudents: EnrichedAbsentStudent[] = useMemo(() => {
-    if (!selectedRecord) return [];
+    if (!selectedRecord || !selectedClass) return [];
     return (selectedRecord.records || [])
       .filter((r) => r.status === 'absent')
-      .map((r) => {
-        const studentUser = users.find((u) => u.id === r.studentId);
-        const parentUser = users.find(
-          (u) => u.role === 'parent' && u.studentIds?.includes(r.studentId)
-        );
-        const callPhone = r.phone || studentUser?.phone || parentUser?.phone || '';
-        const waPhone =
-          r.whatsappPhone ||
-          studentUser?.whatsappPhone ||
-          parentUser?.whatsappPhone ||
-          parentUser?.phone ||
-          callPhone;
-        const regDisplay = r.regNo || studentUser?.regNo || studentUser?.schoolId || 'N/A';
-        return {
-          ...r,
-          regDisplay,
-          callPhone,
-          waPhone,
-          fatherName: studentUser?.fatherName || parentUser?.name,
-        };
-      });
-  }, [selectedRecord, users]);
+      .map((r) => enrichAbsentStudent(r, selectedClass));
+  }, [selectedRecord, selectedClass, enrichAbsentStudent]);
+
+  const allAbsentForDate: EnrichedAbsentStudent[] = useMemo(() => {
+    const list: EnrichedAbsentStudent[] = [];
+    classes.forEach((cls) => {
+      const rec = dateAttendanceByClass.get(cls.id);
+      if (!rec) return;
+      (rec.records || [])
+        .filter((r) => r.status === 'absent')
+        .forEach((r) => list.push(enrichAbsentStudent(r, cls)));
+    });
+    return list;
+  }, [classes, dateAttendanceByClass, enrichAbsentStudent]);
+
+  const filteredAllAbsent = useMemo(() => {
+    const q = absentSearch.trim().toLowerCase();
+    if (!q) return allAbsentForDate;
+    return allAbsentForDate.filter(
+      (s) =>
+        s.studentName.toLowerCase().includes(q) ||
+        s.regDisplay.toLowerCase().includes(q) ||
+        s.classLabel.toLowerCase().includes(q) ||
+        (s.fatherName || '').toLowerCase().includes(q)
+    );
+  }, [allAbsentForDate, absentSearch]);
 
   const getPrincipalSentLogsForStudent = useCallback(
     (studentId: string) =>
@@ -258,14 +345,13 @@ export function PrincipalAttendance() {
       formatMessageTemplate(messageTemplate, {
         studentName: student.studentName,
         regNo: student.regDisplay,
-        className: selectedClassLabel,
+        className: student.classLabel || selectedClassLabel,
         date: selectedDate,
       }),
     [messageTemplate, selectedClassLabel, selectedDate]
   );
 
   const handleSendWhatsAppNotice = async (student: EnrichedAbsentStudent) => {
-    if (!selectedClass) return;
     const digits = formatWhatsAppDigits(student.waPhone || student.callPhone);
     if (!digits) {
       toast.error(`No valid phone/WhatsApp number found for ${student.studentName}.`);
@@ -282,8 +368,8 @@ export function PrincipalAttendance() {
         studentId: student.studentId,
         studentName: student.studentName,
         studentRegNo: student.regDisplay,
-        classId: selectedClass.id,
-        className: selectedClassLabel,
+        classId: student.classId,
+        className: student.classLabel,
         title: 'Principal Absentee Notice (WhatsApp)',
         message: msg,
         type: 'absent',
@@ -302,7 +388,6 @@ export function PrincipalAttendance() {
   };
 
   const handleSendPushNotice = async (student: EnrichedAbsentStudent) => {
-    if (!selectedClass) return;
     const msg = buildStudentNoticeText(student);
     try {
       setSendingKey(`push-${student.studentId}`);
@@ -310,8 +395,8 @@ export function PrincipalAttendance() {
         studentId: student.studentId,
         studentName: student.studentName,
         studentRegNo: student.regDisplay,
-        classId: selectedClass.id,
-        className: selectedClassLabel,
+        classId: student.classId,
+        className: student.classLabel,
         title: 'Principal Absentee Notice',
         message: msg,
         type: 'absent',
@@ -329,13 +414,20 @@ export function PrincipalAttendance() {
     }
   };
 
+  const bulkTargetStudents = useMemo(() => {
+    if (!skipAlreadyNotified) return absentStudents;
+    return absentStudents.filter(
+      (s) => getPrincipalSentLogsForStudent(s.studentId).length === 0
+    );
+  }, [absentStudents, skipAlreadyNotified, getPrincipalSentLogsForStudent]);
+
   const handleBulkPushAbsentParents = async () => {
-    if (!selectedClass || absentStudents.length === 0) return;
+    if (!selectedClass || bulkTargetStudents.length === 0) return;
     try {
       setIsBulkSending(true);
       const nowIso = new Date().toISOString();
       await Promise.all(
-        absentStudents.map((student) =>
+        bulkTargetStudents.map((student) =>
           createParentNotification({
             studentId: student.studentId,
             studentName: student.studentName,
@@ -354,8 +446,9 @@ export function PrincipalAttendance() {
         )
       );
       toast.success(
-        `Sent Principal App Push notices to ${absentStudents.length} absent parent(s) in ${selectedClassLabel}.`
+        `Sent Principal App Push notices to ${bulkTargetStudents.length} absent parent(s) in ${selectedClassLabel}.`
       );
+      setIsBulkConfirmOpen(false);
     } catch {
       toast.error('Failed to dispatch bulk absentee notifications.');
     } finally {
@@ -404,7 +497,7 @@ export function PrincipalAttendance() {
           <input
             type="date"
             value={selectedDate}
-            max={new Date().toISOString().split('T')[0]}
+            max={getLocalTodayDate()}
             onChange={(e) => setSelectedDate(e.target.value)}
             className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
           />
@@ -415,11 +508,11 @@ export function PrincipalAttendance() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Classes</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Classes</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
               {schoolTotals.totalClasses}
             </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Active sections</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active sections</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
             <BookOpen className="h-5 w-5" />
@@ -434,7 +527,7 @@ export function PrincipalAttendance() {
             <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
               {schoolTotals.submittedClasses} / {schoolTotals.totalClasses}
             </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Locked registers</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Locked registers</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
             <Lock className="h-5 w-5" />
@@ -449,14 +542,18 @@ export function PrincipalAttendance() {
             <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
               {schoolTotals.totalPresent}
             </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Marked present today</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Marked present</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
             <UserCheck className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setActiveTab('all_absent')}
+          className="text-left p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400/60 shadow-sm flex items-center justify-between transition-all"
+        >
           <div>
             <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">
               Total Absent
@@ -464,34 +561,216 @@ export function PrincipalAttendance() {
             <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
               {schoolTotals.totalAbsent}
             </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Requires follow-up</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Click to view all absentees</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
             <AlertTriangle className="h-5 w-5" />
           </div>
-        </div>
+        </button>
       </div>
 
+      {/* View Switcher: Classroom Grid vs All Absentees Today */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <button
+            type="button"
+            onClick={() => setActiveTab('classes')}
+            className={cn(
+              'px-3.5 h-10 rounded-lg text-xs font-bold transition-all',
+              activeTab === 'classes'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            )}
+          >
+            Classrooms ({classes.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('all_absent')}
+            className={cn(
+              'px-3.5 h-10 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5',
+              activeTab === 'all_absent'
+                ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            )}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            All Absentees Today ({allAbsentForDate.length})
+          </button>
+        </div>
+
+        {activeTab === 'classes' && selectedClassId && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => handleSelectClass(null)}
+            className="h-10 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <X className="h-3.5 w-3.5" /> Collapse Detail Panel
+          </Button>
+        )}
+      </div>
+
+      {activeTab === 'all_absent' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <XCircle className="h-4 w-4 text-rose-600" />
+                All Absentees Cross-Class Summary ({selectedDate})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                All students marked absent across submitted registers for quick parent outreach.
+              </p>
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search student, reg no, or class..."
+                value={absentSearch}
+                onChange={(e) => setAbsentSearch(e.target.value)}
+                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          </div>
+
+          {filteredAllAbsent.length === 0 ? (
+            <EmptyState
+              topic="attendance"
+              icon={CheckCircle2}
+              title={allAbsentForDate.length === 0 ? 'No Absentees Recorded' : 'No Matching Absentees'}
+              description={
+                allAbsentForDate.length === 0
+                  ? `No absent students found across submitted classes on ${selectedDate}.`
+                  : 'Try adjusting your search query to find a student.'
+              }
+              className="py-8"
+            />
+          ) : (
+            <div className="space-y-3">
+              {filteredAllAbsent.map((student) => {
+                const waDigits = formatWhatsAppDigits(student.waPhone || student.callPhone);
+                const sentLogs = getPrincipalSentLogsForStudent(student.studentId);
+
+                return (
+                  <div
+                    key={`${student.classId}-${student.studentId}`}
+                    className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/10 space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            {student.studentName}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                            {student.classLabel}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                            {student.regDisplay}
+                          </span>
+                          {sentLogs.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-semibold">
+                              Principal Notified ({sentLogs.length})
+                            </span>
+                          )}
+                        </div>
+                        {student.fatherName && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            Father / Guardian: {student.fatherName}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium">
+                          <Phone className="h-3.5 w-3.5 text-slate-500" />
+                          <strong className="font-mono">{student.callPhone || 'N/A'}</strong>
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => {
+                            setActiveTab('classes');
+                            handleSelectClass(student.classId);
+                          }}
+                          className="h-10 px-3 rounded-xl text-xs font-semibold"
+                        >
+                          Open Class Register
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
+                      <Button
+                        type="button"
+                        disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
+                        onClick={() => handleSendWhatsAppNotice(student)}
+                        className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 mr-1.5" />
+                        {sendingKey === `wa-${student.studentId}` ? 'Opening...' : 'Send WhatsApp Notice'}
+                      </Button>
+
+                      {student.callPhone ? (
+                        <Button
+                          asChild
+                          variant="outline"
+                          className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                        >
+                          <a href={`tel:${student.callPhone}`}>
+                            <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600" /> Call Parent
+                          </a>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled
+                          className="h-10 px-3.5 rounded-xl text-xs font-semibold"
+                        >
+                          <Phone className="h-3.5 w-3.5 mr-1.5" /> No Phone
+                        </Button>
+                      )}
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={sendingKey === `push-${student.studentId}`}
+                        onClick={() => handleSendPushNotice(student)}
+                        className="h-10 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                      >
+                        <Send className="h-3.5 w-3.5 mr-1.5" />
+                        {sendingKey === `push-${student.studentId}` ? 'Sending...' : 'Send Push Notice'}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* All Classes Clickable Cards */}
+      {activeTab === 'classes' && (
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
             Classrooms ({classes.length}) — Click a class for details
           </h2>
-          {selectedClassId && (
-            <button
-              type="button"
-              onClick={() => setSelectedClassId(null)}
-              className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1"
-            >
-              <X className="h-3.5 w-3.5" /> Collapse Detail Panel
-            </button>
-          )}
         </div>
 
         {classes.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400">
-            No classes configured yet.
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+            <EmptyState
+              topic="classes"
+              icon={BookOpen}
+              title="No Classrooms Configured"
+              description="Add classroom sections in Class Roster to begin tracking attendance."
+            />
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -508,7 +787,7 @@ export function PrincipalAttendance() {
                 <button
                   key={cls.id}
                   type="button"
-                  onClick={() => setSelectedClassId(isSelected ? null : cls.id)}
+                  onClick={() => handleSelectClass(isSelected ? null : cls.id)}
                   className={cn(
                     'text-left bg-white dark:bg-slate-900 rounded-2xl p-5 border transition-all flex flex-col justify-between gap-4 shadow-sm hover:shadow-md',
                     isSelected
@@ -521,7 +800,7 @@ export function PrincipalAttendance() {
                       <h3 className="text-base font-bold text-slate-900 dark:text-white">
                         Grade {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </h3>
-                      <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1">
                         <Users className="h-3.5 w-3.5" /> Teacher: {teacherName}
                       </p>
                     </div>
@@ -539,7 +818,7 @@ export function PrincipalAttendance() {
 
                   <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 w-full text-center">
                     <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                      <p className="text-[10px] text-slate-400 uppercase font-semibold">Enrolled</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Enrolled</p>
                       <p className="text-sm font-bold text-slate-900 dark:text-white">{enrolledCount}</p>
                     </div>
                     <div className="p-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30">
@@ -570,10 +849,14 @@ export function PrincipalAttendance() {
           </div>
         )}
       </div>
+      )}
 
       {/* Expanded Class Detailed Panel */}
-      {selectedClass && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-md space-y-6">
+      {activeTab === 'classes' && selectedClass && (
+        <div
+          ref={detailPanelRef}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-md space-y-6 scroll-mt-4"
+        >
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
             <div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -611,9 +894,9 @@ export function PrincipalAttendance() {
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
-                onClick={() => setSelectedClassId(null)}
-                className="rounded-xl text-xs"
+                onClick={() => handleSelectClass(null)}
+                className="h-10 w-10 p-0 rounded-xl text-xs"
+                title="Close Detailed Register"
               >
                 <X className="h-4 w-4" />
               </Button>
@@ -646,28 +929,24 @@ export function PrincipalAttendance() {
                       <code className="font-mono">[Date]</code> are auto-filled per student.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       variant="outline"
-                      size="sm"
                       onClick={() => setMessageTemplate(DEFAULT_ABSENTEE_TEMPLATE)}
-                      className="h-8 px-3 rounded-xl text-xs font-semibold"
+                      className="h-10 px-3.5 rounded-xl text-xs font-semibold"
                     >
-                      <RotateCcw className="h-3.5 w-3.5 mr-1" /> Reset Default
+                      <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Reset Default
                     </Button>
                     {absentStudents.length > 0 && (
                       <Button
                         type="button"
-                        size="sm"
                         disabled={isBulkSending}
-                        onClick={handleBulkPushAbsentParents}
-                        className="h-8 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+                        onClick={() => setIsBulkConfirmOpen(true)}
+                        className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
                       >
                         <BellRing className="h-3.5 w-3.5 mr-1.5" />
-                        {isBulkSending
-                          ? 'Notifying...'
-                          : `Notify All Absent Parents (App Push) (${absentStudents.length})`}
+                        Notify Absent Parents (App Push) ({absentStudents.length})
                       </Button>
                     )}
                   </div>
@@ -679,6 +958,18 @@ export function PrincipalAttendance() {
                   onChange={(e) => setMessageTemplate(e.target.value)}
                   className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
+
+                {absentStudents.length > 0 && (
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={skipAlreadyNotified}
+                      onChange={(e) => setSkipAlreadyNotified(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    Skip already notified parents today ({absentStudents.length - bulkTargetStudents.length} already notified)
+                  </label>
+                )}
               </div>
 
               {/* Absent Students (A) & Present Students (P) */}
@@ -751,10 +1042,9 @@ export function PrincipalAttendance() {
                             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
                               <Button
                                 type="button"
-                                size="sm"
                                 disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
                                 onClick={() => handleSendWhatsAppNotice(student)}
-                                className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                                className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                               >
                                 <MessageCircle className="h-3.5 w-3.5 mr-1.5" />
                                 {sendingKey === `wa-${student.studentId}`
@@ -766,8 +1056,7 @@ export function PrincipalAttendance() {
                                 <Button
                                   asChild
                                   variant="outline"
-                                  size="sm"
-                                  className="h-8 px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                                  className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
                                 >
                                   <a href={`tel:${student.callPhone}`}>
                                     <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600" /> Call Parent
@@ -777,9 +1066,8 @@ export function PrincipalAttendance() {
                                 <Button
                                   type="button"
                                   variant="outline"
-                                  size="sm"
                                   disabled
-                                  className="h-8 px-3 rounded-xl text-xs font-semibold"
+                                  className="h-10 px-3.5 rounded-xl text-xs font-semibold"
                                 >
                                   <Phone className="h-3.5 w-3.5 mr-1.5" /> No Phone
                                 </Button>
@@ -788,10 +1076,9 @@ export function PrincipalAttendance() {
                               <Button
                                 type="button"
                                 variant="outline"
-                                size="sm"
                                 disabled={sendingKey === `push-${student.studentId}`}
                                 onClick={() => handleSendPushNotice(student)}
-                                className="h-8 px-3 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                                className="h-10 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
                               >
                                 <Send className="h-3.5 w-3.5 mr-1.5" />
                                 {sendingKey === `push-${student.studentId}`
@@ -814,7 +1101,7 @@ export function PrincipalAttendance() {
 
                   <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 divide-y divide-slate-100 dark:divide-slate-800 max-h-[480px] overflow-y-auto custom-scrollbar">
                     {presentStudents.length === 0 ? (
-                      <p className="p-6 text-center text-xs text-slate-400">
+                      <p className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
                         No students marked present.
                       </p>
                     ) : (
@@ -830,7 +1117,7 @@ export function PrincipalAttendance() {
                               <p className="font-semibold text-slate-900 dark:text-white truncate">
                                 {idx + 1}. {student.studentName}
                               </p>
-                              <p className="text-[11px] text-slate-400 font-mono">{reg}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{reg}</p>
                             </div>
                             <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 font-bold text-[10px] shrink-0">
                               P
@@ -846,6 +1133,67 @@ export function PrincipalAttendance() {
           )}
         </div>
       )}
+
+      {/* Bulk Absentee Push Confirmation Modal */}
+      <AppModal
+        isOpen={isBulkConfirmOpen}
+        onClose={() => !isBulkSending && setIsBulkConfirmOpen(false)}
+        title="Confirm Bulk Absentee Push"
+        subtitle={`${selectedClassLabel} • ${selectedDate}`}
+        maxWidth="md"
+      >
+        <div className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+            <p className="font-bold">
+              Ready to send Parent App Push alerts to {bulkTargetStudents.length} parent(s).
+            </p>
+            {skipAlreadyNotified && absentStudents.length > bulkTargetStudents.length && (
+              <p className="text-amber-700 dark:text-amber-300">
+                Skipping {absentStudents.length - bulkTargetStudents.length} parent(s) already notified today.
+              </p>
+            )}
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={skipAlreadyNotified}
+              onChange={(e) => setSkipAlreadyNotified(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            Skip already notified parents today
+          </label>
+
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
+            <p className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+              Message Template Preview
+            </p>
+            <p className="leading-relaxed">{messageTemplate}</p>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isBulkSending}
+              onClick={() => setIsBulkConfirmOpen(false)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isBulkSending || bulkTargetStudents.length === 0}
+              onClick={handleBulkPushAbsentParents}
+              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+            >
+              {isBulkSending
+                ? 'Sending...'
+                : `Send Push (${bulkTargetStudents.length})`}
+            </Button>
+          </div>
+        </div>
+      </AppModal>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import { useState, useEffect } from 'react';
 import { cn } from '@/lib/utils';
 import { UserRole } from '@/types';
 
@@ -150,18 +150,23 @@ export function RoleIllustrationBanner({
 }: RoleIllustrationCardProps) {
   const src = ILLUSTRATION_ASSETS[illustrationKey] || ILLUSTRATION_ASSETS.admin;
   const meta = TOPIC_META[topic] || TOPIC_META.dashboard;
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
 
   return (
     <div
       className={cn(
-        'relative overflow-hidden rounded-2xl border bg-gradient-to-r p-3.5 sm:p-4 shadow-xs transition-all',
+        'relative overflow-hidden rounded-2xl border bg-gradient-to-r p-3.5 sm:p-4 shadow-sm transition-all',
         meta.accent,
         className
       )}
     >
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
-          <ModuleSpotSvg topic={topic} className="hidden xs:block sm:block" />
+          <ModuleSpotSvg topic={topic} className="hidden sm:block" />
           <div className="min-w-0">
             <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-slate-700">
               {meta.badge}
@@ -172,7 +177,7 @@ export function RoleIllustrationBanner({
               </p>
             )}
             {subtitle && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
                 {subtitle}
               </p>
             )}
@@ -181,16 +186,21 @@ export function RoleIllustrationBanner({
 
         <div
           className={cn(
-            'shrink-0 overflow-hidden rounded-xl border border-white/70 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xs',
-            compact ? 'w-24 h-14 sm:w-32 sm:h-18' : 'w-28 h-16 sm:w-44 sm:h-24'
+            'shrink-0 overflow-hidden rounded-xl border border-white/70 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm flex items-center justify-center',
+            compact ? 'w-24 h-14 sm:w-32 sm:h-[4.5rem]' : 'w-28 h-16 sm:w-44 sm:h-24'
           )}
         >
-          <img
-            src={src}
-            alt={`${illustrationKey} illustration`}
-            className="w-full h-full object-cover"
-            loading="lazy"
-          />
+          {imgFailed ? (
+            <ModuleSpotSvg topic={topic} className="w-14 h-10" />
+          ) : (
+            <img
+              src={src}
+              alt={`${illustrationKey} illustration`}
+              className="w-full h-full object-cover"
+              loading="lazy"
+              onError={() => setImgFailed(true)}
+            />
+          )}
         </div>
       </div>
     </div>

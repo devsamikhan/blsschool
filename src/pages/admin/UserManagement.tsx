@@ -16,16 +16,17 @@ import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal'
 import { QuickAccountGeneratorModal } from '@/components/admin/QuickAccountGeneratorModal';
 import { SchoolLeavingCertificateModal } from '@/components/reports/SchoolLeavingCertificateModal';
 import { Button } from '@/components/ui/button';
-import { 
-  UserPlus, Edit2, Trash2, CheckCircle2, XCircle, 
+import {
+  UserPlus, Edit2, Trash2, CheckCircle2, XCircle,
   GraduationCap, Users, ShieldAlert, Sparkles, FolderOpen,
-  ChevronDown, ChevronRight, Download, QrCode, Share2, Award, KeyRound, Send,
-  Phone, MessageCircle, RefreshCw
+  ChevronDown, ChevronRight, QrCode, Award, KeyRound, Send,
+  Phone, MessageCircle, RefreshCw, AlertTriangle
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
+import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
 import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
 
 const ROLES: UserRole[] = ['admin', 'principal', 'teacher', 'accountant', 'student', 'parent'];
@@ -59,6 +60,10 @@ export function UserManagement() {
   const [isQuickPinModalOpen, setIsQuickPinModalOpen] = useState(false);
   const [userToShareCredentials, setUserToShareCredentials] = useState<User | null>(null);
 
+  // Delete Confirmation Modal State
+  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
   const handleOpenSlc = async (student: User) => {
     try {
       const stuFees = await getFeeRecordsByStudent(student.id);
@@ -87,7 +92,6 @@ export function UserManagement() {
     status: 'active',
     password: ''
   });
-  const [parentData, setParentData] = useState({ name: '', phone: '', email: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleOpenSlip = async (targetUser: User, pass?: string) => {
@@ -155,13 +159,13 @@ export function UserManagement() {
         whatsappPhone: user.whatsappPhone || user.phone || '',
         regNo: user.regNo || '',
         parentAccessPassword: user.parentAccessPassword || '',
+        status: user.status || 'active',
         password: '',
       });
     } else {
       setEditingUser(null);
-      setParentData({ name: '', phone: '', email: '' });
-      const defaultClassName = defaultClassId
-        ? classes.find((c) => c.id === defaultClassId)?.name
+      const defaultClassObj = defaultClassId
+        ? classes.find((c) => c.id === defaultClassId)
         : undefined;
       setFormData({
         name: '',
@@ -171,11 +175,12 @@ export function UserManagement() {
         whatsappPhone: '',
         address: '',
         classId: defaultClassId,
-        regNo: defaultRole === 'student' ? generateNextRegNo(users, defaultClassName) : '',
+        regNo: defaultRole === 'student' ? generateNextRegNo(users, defaultClassObj?.name) : '',
         parentAccessPassword:
           defaultRole === 'student' || defaultRole === 'parent'
             ? generateParentAccessPassword()
             : '',
+        monthlyFee: defaultRole === 'student' ? defaultClassObj?.defaultMonthlyFee : undefined,
         studentIds: [],
         subjects: [],
         status: 'active',
@@ -192,15 +197,16 @@ export function UserManagement() {
       const resolvedWhatsapp = formData.whatsappPhone?.trim() || formData.phone?.trim() || '';
       if (editingUser) {
         await updateUserWithRelations(editingUser.id, {
-          name: formData.name || '',
+          name: formData.name?.trim() || '',
           subjects: formData.subjects,
           newClassId: formData.classId,
           oldClassId: editingUser.classId,
           studentIds: formData.studentIds,
-          email: formData.email,
-          phone: formData.phone,
+          email: formData.email?.trim(),
+          phone: formData.phone?.trim(),
           whatsappPhone: resolvedWhatsapp,
-          regNo: formData.regNo,
+          status: formData.status,
+          regNo: formData.regNo?.trim(),
           parentAccessPassword: formData.parentAccessPassword,
           password:
             editingUser.role === 'parent' && formData.parentAccessPassword?.trim()
@@ -237,15 +243,15 @@ export function UserManagement() {
             : formData.regNo?.trim() || undefined;
 
         const saved = await createUserWithRelations({
-          name: formData.name || '',
+          name: formData.name?.trim() || '',
           role: formData.role || 'student',
           password:
             formData.role === 'parent' && resolvedParentPass ? resolvedParentPass : customPass,
           classId: formData.classId,
           studentIds: formData.studentIds,
           subjects: formData.subjects,
-          email: formData.email,
-          phone: formData.phone,
+          email: formData.email?.trim(),
+          phone: formData.phone?.trim(),
           whatsappPhone: resolvedWhatsapp,
           regNo: resolvedRegNo,
           parentAccessPassword: resolvedParentPass,
@@ -262,19 +268,6 @@ export function UserManagement() {
           monthlySalary: formData.monthlySalary,
         });
 
-        if (formData.role === 'student' && parentData.name) {
-          await createUserWithRelations({
-            name: `${parentData.name} (Parent of ${saved.name})`,
-            role: 'parent',
-            password: resolvedParentPass || 'welcome123',
-            parentAccessPassword: resolvedParentPass,
-            phone: parentData.phone,
-            whatsappPhone: parentData.phone,
-            email: parentData.email,
-            studentIds: [saved.id],
-          });
-        }
-        
         setIsModalOpen(false);
         fetchUsers();
         toast.success(`User ${saved.name} created! Generating access pass...`);
@@ -294,22 +287,28 @@ export function UserManagement() {
     }
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    const targetUser = users.find((u) => u.id === id);
-    if (targetUser?.role === 'admin' || targetUser?.schoolId === 'ADM001' || id === 'user-root-admin') {
+  const requestDelete = (targetUser: User) => {
+    if (targetUser.role === 'admin' || targetUser.schoolId === 'ADM001' || targetUser.id === 'user-root-admin') {
       toast.error('Immutable Account Protection', {
         description: 'The Institutional Root Admin (ADM001) cannot be deleted under any circumstances.',
       });
       return;
     }
+    setDeleteTarget(targetUser);
+  };
 
-    if (!confirm(`Are you sure you want to delete "${name}"? All associated relations will be removed.`)) return;
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await deleteUserWithRelations(id);
-      toast.success('User deleted successfully');
+      setIsDeleting(true);
+      await deleteUserWithRelations(deleteTarget.id);
+      toast.success(`User "${deleteTarget.name}" deleted successfully`);
+      setDeleteTarget(null);
       fetchUsers();
-    } catch (error) {
+    } catch {
       toast.error('Failed to delete user');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -380,16 +379,16 @@ export function UserManagement() {
         <button
           onClick={() => handleToggleStatus(student)}
           className={cn(
-            'inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold rounded-md border transition-colors',
+            'inline-flex items-center gap-1.5 px-2.5 min-h-[40px] py-1 text-[11px] font-semibold rounded-lg border transition-colors',
             student.status === 'active'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
-              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
           )}
         >
           {student.status === 'active' ? (
-            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
           ) : (
-            <XCircle className="h-3 w-3 text-rose-600" />
+            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
           )}
           <span>{student.status === 'active' ? 'Active' : 'Inactive'}</span>
         </button>
@@ -404,38 +403,38 @@ export function UserManagement() {
             size="sm"
             variant="ghost"
             onClick={() => handleOpenSlip(student)}
-            className="h-8 px-2 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
+            className="h-10 min-h-[40px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
             title="Generate & Share Access Pass / QR"
           >
-            <QrCode className="h-3.5 w-3.5" />
+            <QrCode className="h-4 w-4" />
             <span className="hidden sm:inline">Pass / QR</span>
           </Button>
           <Button
             size="sm"
             variant="ghost"
             onClick={() => handleOpenSlc(student)}
-            className="h-8 w-8 p-0 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+            className="h-10 w-10 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
             title="Exit Settlement & School Leaving Certificate (SLC)"
           >
-            <Award className="h-3.5 w-3.5" />
+            <Award className="h-4 w-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
             onClick={() => handleOpenModal(student)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Student"
           >
-            <Edit2 className="h-3.5 w-3.5" />
+            <Edit2 className="h-4 w-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => handleDelete(student.id, student.name)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            onClick={() => requestDelete(student)}
+            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Student"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4" />
           </Button>
         </div>
       ),
@@ -537,16 +536,16 @@ export function UserManagement() {
         <button
           onClick={() => handleToggleStatus(user)}
           className={cn(
-            'inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors',
+            'inline-flex items-center gap-1.5 px-2.5 min-h-[40px] py-1 text-xs font-semibold rounded-lg border transition-colors',
             user.status === 'active'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
-              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
           )}
         >
           {user.status === 'active' ? (
-            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
           ) : (
-            <XCircle className="h-3 w-3 text-rose-600" />
+            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
           )}
           <span>{user.status === 'active' ? 'Active' : 'Inactive'}</span>
         </button>
@@ -561,15 +560,15 @@ export function UserManagement() {
           user.schoolId === 'ADM001' ||
           user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
         return (
-          <div className="flex items-center justify-end gap-1.5">
+          <div className="flex items-center justify-end gap-1">
             <Button
               size="sm"
               variant="ghost"
               onClick={() => handleOpenSlip(user)}
-              className="h-8 px-2 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
+              className="h-10 min-h-[40px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
               title="Generate & Share Access Pass / QR"
             >
-              <QrCode className="h-3.5 w-3.5" />
+              <QrCode className="h-4 w-4" />
               <span className="hidden sm:inline">Pass / QR</span>
             </Button>
             <Button
@@ -579,23 +578,23 @@ export function UserManagement() {
                 setUserToShareCredentials(user);
                 setIsQuickPinModalOpen(true);
               }}
-              className="h-8 w-8 p-0 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              className="h-10 w-10 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
               title="Send PIN / Login Access"
             >
-              <Send className="h-3.5 w-3.5" />
+              <Send className="h-4 w-4" />
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => handleOpenModal(user)}
-              className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               title="Edit User"
             >
-              <Edit2 className="h-3.5 w-3.5" />
+              <Edit2 className="h-4 w-4" />
             </Button>
             {isRootMaster ? (
-              <span 
-                className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border border-purple-200 dark:border-purple-800 cursor-not-allowed"
+              <span
+                className="px-2 py-1 rounded text-[10px] font-bold uppercase bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border border-purple-200 dark:border-purple-800 cursor-not-allowed whitespace-nowrap"
                 title="Root Administrator account is immutable and protected."
               >
                 🔒 Root Master
@@ -604,11 +603,11 @@ export function UserManagement() {
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => handleDelete(user.id, user.name)}
-                className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                onClick={() => requestDelete(user)}
+                className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                 title="Delete User"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-4 w-4" />
               </Button>
             )}
           </div>
@@ -622,22 +621,38 @@ export function UserManagement() {
   const staff = useMemo(() => users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role)), [users]);
   const parents = useMemo(() => users.filter((u) => u.role === 'parent'), [users]);
 
+  if (isLoading) {
+    return (
+      <div className="space-y-6 pb-12">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="flex gap-2 overflow-hidden">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <Skeleton key={i} className="h-10 w-36 rounded-xl shrink-0" />
+          ))}
+        </div>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+          <TableSkeleton />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 pb-12">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            User Accounts & Directory
+            User Accounts &amp; Directory
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             BLS Admission Wizard, 4-Digit PIN Account Generator, class rosters &amp; staff directory.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <Button
             onClick={() => setIsAdmissionWizardOpen(true)}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2 flex-1 sm:flex-initial justify-center"
           >
             <GraduationCap className="h-4 w-4" /> BLS Student Admission
           </Button>
@@ -647,25 +662,25 @@ export function UserManagement() {
               setUserToShareCredentials(null);
               setIsQuickPinModalOpen(true);
             }}
-            className="h-10 px-4 rounded-xl border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 text-xs font-semibold flex items-center gap-2"
+            className="h-10 px-4 rounded-xl border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 text-xs font-semibold flex items-center gap-2 flex-1 sm:flex-initial justify-center"
           >
             <KeyRound className="h-4 w-4" /> Quick PIN Account
           </Button>
           <Button
             onClick={() => handleOpenModal()}
-            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2 w-full sm:w-auto justify-center"
           >
             <UserPlus className="h-4 w-4" /> Add User Account
           </Button>
         </div>
       </div>
 
-      {/* Directory Section Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+      {/* Directory Section Navigation Tabs (Single-row horizontal scroll on mobile) */}
+      <div className="flex flex-nowrap overflow-x-auto gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 no-scrollbar">
         <button
           onClick={() => setActiveTab('by_class')}
           className={cn(
-            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
             activeTab === 'by_class'
               ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -678,7 +693,7 @@ export function UserManagement() {
         <button
           onClick={() => setActiveTab('all')}
           className={cn(
-            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
             activeTab === 'all'
               ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -691,7 +706,7 @@ export function UserManagement() {
         <button
           onClick={() => setActiveTab('teachers')}
           className={cn(
-            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
             activeTab === 'teachers'
               ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -704,27 +719,27 @@ export function UserManagement() {
         <button
           onClick={() => setActiveTab('staff')}
           className={cn(
-            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
             activeTab === 'staff'
               ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
           )}
         >
           <ShieldAlert className="h-4 w-4" />
-          <span>Management & Staff ({staff.length})</span>
+          <span>Management &amp; Staff ({staff.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('parents')}
           className={cn(
-            'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border',
+            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
             activeTab === 'parents'
               ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-700 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
           )}
         >
           <Users className="h-4 w-4" />
-          <span>Parents & Guardians ({parents.length})</span>
+          <span>Parents &amp; Guardians ({parents.length})</span>
         </button>
       </div>
 
@@ -779,11 +794,11 @@ export function UserManagement() {
                           e.stopPropagation();
                           handleOpenModal(undefined, 'student', cls.id);
                         }}
-                        className="h-8 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700"
+                        className="h-10 min-h-[40px] px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700"
                       >
-                        <UserPlus className="h-3.5 w-3.5 mr-1 text-blue-600" /> Add Student to {cls.name}
+                        <UserPlus className="h-3.5 w-3.5 mr-1 text-blue-600 dark:text-blue-400" /> Add Student to {cls.name}
                       </Button>
-                      <div className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                      <div className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
                         {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
                       </div>
                     </div>
@@ -971,10 +986,10 @@ export function UserManagement() {
 
             <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Email Address *
+                {formData.role === 'student' ? 'Email Address (Optional)' : 'Email Address *'}
               </label>
               <input
-                required
+                required={formData.role !== 'student'}
                 type="email"
                 placeholder="e.g. user@blsschool.edu.pk"
                 value={formData.email || ''}
@@ -982,6 +997,24 @@ export function UserManagement() {
                 className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
+
+            {editingUser && (
+              <div>
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Account Status
+                </label>
+                <select
+                  value={formData.status || 'active'}
+                  onChange={(e) =>
+                    setFormData({ ...formData, status: e.target.value as 'active' | 'inactive' })
+                  }
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
@@ -1050,7 +1083,7 @@ export function UserManagement() {
                           parentAccessPassword: generateParentAccessPassword(),
                         })
                       }
-                      className="text-[10px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5"
+                      className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5"
                     >
                       <RefreshCw className="h-2.5 w-2.5" /> Generate
                     </button>
@@ -1073,14 +1106,18 @@ export function UserManagement() {
                     value={formData.classId || ''}
                     onChange={(e) => {
                       const nextClassId = e.target.value;
-                      const nextClassName = classes.find((c) => c.id === nextClassId)?.name;
+                      const nextClassObj = classes.find((c) => c.id === nextClassId);
                       setFormData({
                         ...formData,
                         classId: nextClassId,
                         regNo:
                           !editingUser && nextClassId
-                            ? generateNextRegNo(users, nextClassName)
+                            ? generateNextRegNo(users, nextClassObj?.name)
                             : formData.regNo,
+                        monthlyFee:
+                          !editingUser && nextClassObj?.defaultMonthlyFee !== undefined
+                            ? nextClassObj.defaultMonthlyFee
+                            : formData.monthlyFee,
                       });
                     }}
                     className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
@@ -1102,7 +1139,7 @@ export function UserManagement() {
                     placeholder="e.g. Muhammad Tariq"
                     value={formData.fatherName || ''}
                     onChange={(e) => setFormData({ ...formData, fatherName: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs"
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1114,7 +1151,7 @@ export function UserManagement() {
                     placeholder="e.g. 38302-1234567-1"
                     value={formData.fatherCnic || ''}
                     onChange={(e) => setFormData({ ...formData, fatherCnic: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono"
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1123,10 +1160,16 @@ export function UserManagement() {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     placeholder="2500"
                     value={formData.monthlyFee ?? ''}
-                    onChange={(e) => setFormData({ ...formData, monthlyFee: Number(e.target.value) || 0 })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        monthlyFee: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1136,7 +1179,7 @@ export function UserManagement() {
                   <select
                     value={formData.discountType || 'None'}
                     onChange={(e) => setFormData({ ...formData, discountType: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold"
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   >
                     {DISCOUNT_POLICIES.map((p) => (
                       <option key={p} value={p}>{p}</option>
@@ -1144,17 +1187,17 @@ export function UserManagement() {
                   </select>
                 </div>
                 <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-                  <span className="text-[11px] font-bold uppercase text-slate-500 block mb-2">
+                  <span className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 block mb-2">
                     Verified Admission Documents Checklist
                   </span>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-200">
                     {[
                       { key: 'formBAttached', label: 'Form-B Attached' },
                       { key: 'fatherCnicAttached', label: 'Father CNIC Copy' },
                       { key: 'schoolCertAttached', label: 'Previous School Cert' },
                       { key: 'picsAttached', label: 'Passport Photos' },
                     ].map((doc) => (
-                      <label key={doc.key} className="flex items-center gap-2 cursor-pointer">
+                      <label key={doc.key} className="flex items-center gap-2 cursor-pointer min-h-[36px]">
                         <input
                           type="checkbox"
                           checked={Boolean((formData.documents as any)?.[doc.key])}
@@ -1171,6 +1214,7 @@ export function UserManagement() {
                               },
                             })
                           }
+                          className="h-4 w-4 rounded"
                         />
                         <span>{doc.label}</span>
                       </label>
@@ -1192,7 +1236,7 @@ export function UserManagement() {
                     placeholder="e.g. Senior Science Teacher"
                     value={formData.designation || ''}
                     onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs"
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1201,10 +1245,16 @@ export function UserManagement() {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     placeholder="e.g. 35000"
                     value={formData.monthlySalary ?? ''}
-                    onChange={(e) => setFormData({ ...formData, monthlySalary: Number(e.target.value) || 0 })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        monthlySalary: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -1226,10 +1276,10 @@ export function UserManagement() {
                             });
                           }}
                           className={cn(
-                            'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                            'px-3 py-1.5 min-h-[40px] rounded-lg text-xs font-medium border transition-colors',
                             isSelected
                               ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                           )}
                         >
                           {sub}
@@ -1256,7 +1306,7 @@ export function UserManagement() {
                         parentAccessPassword: generateParentAccessPassword(),
                       })
                     }
-                    className="text-[10px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5"
+                    className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5"
                   >
                     <RefreshCw className="h-2.5 w-2.5" /> Generate
                   </button>
@@ -1308,6 +1358,61 @@ export function UserManagement() {
             </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Delete User Confirmation Modal */}
+      <AppModal
+        isOpen={!!deleteTarget}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        title="Delete User Account"
+        subtitle="Confirm permanent removal of user and associated relations"
+        maxWidth="sm"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p>
+                Are you sure you want to delete <span className="font-bold">{deleteTarget.name}</span>? All associated relations will be removed.
+              </p>
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+              <div className="flex justify-between">
+                <span>Role:</span>
+                <span className="font-bold capitalize text-slate-900 dark:text-white">{deleteTarget.role}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>School ID:</span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white">{deleteTarget.schoolId || '—'}</span>
+              </div>
+              {deleteTarget.regNo && (
+                <div className="flex justify-between">
+                  <span>Reg No:</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white">{deleteTarget.regNo}</span>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="h-10 rounded-xl px-4 text-xs font-semibold"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={isDeleting}
+                onClick={confirmDelete}
+                className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+              >
+                {isDeleting ? 'Deleting...' : 'Delete User'}
+              </Button>
+            </div>
+          </div>
+        )}
       </AppModal>
 
       {/* Official Digital Welcome & Provisioning Slip Modal */}

@@ -1,12 +1,12 @@
 import { useState, useMemo } from 'react';
-import { createPortal } from 'react-dom';
 import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
-import { Printer, X, Landmark, Receipt } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { Printer, Receipt } from 'lucide-react';
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
+import { AppModal } from './common/AppModal';
+import { toast } from 'sonner';
 
 interface FeeVoucherModalProps {
   isOpen: boolean;
@@ -34,32 +34,44 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     return allUsers.find((u) => u.id === fee.studentId) || student || null;
   }, [fee, student]);
 
-  if (!fee) return null;
-
-  const baseDisplayFee = Number(fee.baseFee ?? fee.totalFee) || 0;
-  const concessionDisplay = Number(fee.concessionAmount ?? 0) || 0;
-  const appliedLateFine = Number(fee.lateFine ?? 0) || 0;
+  const concessionDisplay = Number(fee?.concessionAmount ?? 0) || 0;
+  const appliedLateFine = Number(fee?.lateFine ?? 0) || 0;
+  const baseDisplayFee = fee
+    ? fee.baseFee !== undefined && fee.baseFee !== null
+      ? Number(fee.baseFee) || 0
+      : Math.max(0, (Number(fee.totalFee) || 0) + concessionDisplay - appliedLateFine)
+    : 0;
   const standardLateFine = appliedLateFine > 0 ? appliedLateFine : 300;
-  const printableAmount = fee.balance > 0 ? fee.balance : fee.totalFee;
+  const printableAmount = fee ? (fee.balance > 0 ? fee.balance : fee.totalFee) : 0;
   const payableByDueDate = Math.max(0, printableAmount - appliedLateFine);
   const payableAfterDueDate = payableByDueDate + standardLateFine;
-  const isAlreadyOverdue =
-    fee.status === 'overdue' ||
-    appliedLateFine > 0 ||
-    (Boolean(fee.dueDate) && new Date(fee.dueDate) < new Date());
-  const primaryPayableAmount =
-    fee.balance > 0 ? (isAlreadyOverdue ? printableAmount : payableByDueDate) : printableAmount;
+  const isAlreadyOverdue = fee
+    ? fee.status === 'overdue' ||
+      appliedLateFine > 0 ||
+      (Boolean(fee.dueDate) && new Date(fee.dueDate) < new Date())
+    : false;
+  const primaryPayableAmount = fee
+    ? fee.balance > 0
+      ? isAlreadyOverdue
+        ? printableAmount
+        : payableByDueDate
+      : printableAmount
+    : 0;
   const amountInWords = convertNumberToWords(primaryPayableAmount);
   const regNoLabel = resolvedStudent?.regNo || resolvedStudent?.schoolId || 'N/A';
   const fatherLabel = resolvedStudent?.fatherName || 'Guardian';
-  const paymentsList = Array.isArray(fee.payments) ? fee.payments : [];
+  const paymentsList = Array.isArray(fee?.payments) ? fee.payments : [];
 
   const handlePrint = () => {
+    if (!fee) return;
     const printContent = document.getElementById('fee-voucher-print-area');
     if (!printContent) return;
 
     const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
+    if (!printWindow) {
+      toast.error('Print popup was blocked by your browser. Please allow popups and try again.');
+      return;
+    }
 
     const safeTitle = escapeHtml(fee.studentName || 'Student');
     const baseHref = typeof window !== 'undefined' ? escapeHtml(window.location.origin) : '';
@@ -75,12 +87,12 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <style>
             @page {
               size: ${printMode === 'thermal' ? '80mm auto' : 'A4 portrait'};
-              margin: ${printMode === 'thermal' ? '4mm' : '10mm'};
+              margin: ${printMode === 'thermal' ? '3mm' : '6mm'};
             }
             * { box-sizing: border-box; }
             body {
               margin: 0;
-              padding: ${printMode === 'thermal' ? '8px' : '16px'};
+              padding: ${printMode === 'thermal' ? '6px' : '10px'};
               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
               color: #0f172a;
               background: #ffffff;
@@ -89,18 +101,35 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             }
             @media print {
               .no-print { display: none !important; }
-              body { margin: 0; padding: ${printMode === 'thermal' ? '2mm' : '4mm'}; }
+              body { margin: 0; padding: 0; }
+              .voucher-part {
+                padding: 10px 14px !important;
+                margin-bottom: 8px !important;
+                border-radius: 8px !important;
+              }
+              .voucher-part:last-child {
+                margin-bottom: 0 !important;
+              }
+              .voucher-part .mb-4 { margin-bottom: 6px !important; }
+              .voucher-part .py-3 { padding-top: 5px !important; padding-bottom: 5px !important; }
+              .voucher-part .mt-4 { margin-top: 8px !important; }
+              .voucher-part .w-12 { width: 36px !important; height: 36px !important; }
+              .voucher-part .text-xl { font-size: 16px !important; }
+              .voucher-part .text-lg { font-size: 14px !important; }
             }
             .voucher-part {
               border: 2px dashed #cbd5e1;
               border-radius: 12px;
-              padding: 20px;
-              margin-bottom: 18px;
+              padding: 14px 16px;
+              margin-bottom: 12px;
               background: #ffffff;
               position: relative;
               page-break-inside: avoid;
               break-inside: avoid;
               color: #0f172a;
+            }
+            .voucher-part:last-child {
+              margin-bottom: 0;
             }
             .thermal-slip {
               width: 74mm;
@@ -221,8 +250,22 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     printWindow.document.close();
   };
 
+  if (!fee) {
+    return (
+      <AppModal
+        isOpen={false}
+        onClose={onClose}
+        title="Financial Challan & Receipt"
+        subtitle="Official 3-Part Bank Challan & 80mm POS Thermal Slip"
+        maxWidth="2xl"
+      >
+        {null}
+      </AppModal>
+    );
+  }
+
   const VoucherPart = ({ title }: { title: string }) => (
-    <div className="voucher-part p-6 bg-white rounded-xl border-2 border-dashed border-slate-200 mb-6 relative text-slate-900">
+    <div className="voucher-part p-5 bg-white rounded-xl border-2 border-dashed border-slate-200 mb-4 last:mb-0 relative text-slate-900">
       <div className="absolute top-0 right-0 bg-slate-900 text-white px-4 py-1 rounded-bl-xl text-[10px] font-black uppercase tracking-widest">
         {title}
       </div>
@@ -346,6 +389,8 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     </div>
   );
 
+  const latestPaymentMode = paymentsList[paymentsList.length - 1]?.method || fee.paymentMode || 'cash';
+
   const ThermalSlip = () => (
     <div className="thermal-slip p-5 bg-white text-slate-950 border border-slate-300 rounded-xl max-w-xs mx-auto font-mono text-xs space-y-3">
       <div className="text-center border-b border-dashed border-slate-400 pb-3">
@@ -378,22 +423,32 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </div>
         <div className="flex justify-between">
           <span>Mode:</span>
-          <span className="uppercase">{fee.paymentMode || 'cash'}</span>
+          <span className="uppercase">{latestPaymentMode}</span>
         </div>
       </div>
       <div className="space-y-1 border-b border-dashed border-slate-400 pb-3">
         <div className="flex justify-between">
-          <span>Net Billed Fee:</span>
-          <span>Rs {fee.totalFee.toLocaleString()}</span>
+          <span>Gross Fee:</span>
+          <span>Rs {baseDisplayFee.toLocaleString()}</span>
         </div>
-        {appliedLateFine > 0 && (
+        {concessionDisplay > 0 && (
           <div className="flex justify-between">
-            <span>Late Fine:</span>
-            <span>Rs {appliedLateFine.toLocaleString()}</span>
+            <span>Concession:</span>
+            <span>- Rs {concessionDisplay.toLocaleString()}</span>
           </div>
         )}
+        {appliedLateFine > 0 && (
+          <div className="flex justify-between">
+            <span>Late Fine (Incl.):</span>
+            <span>+ Rs {appliedLateFine.toLocaleString()}</span>
+          </div>
+        )}
+        <div className="flex justify-between font-bold border-t border-dashed border-slate-300 pt-1">
+          <span>Net Total Fee:</span>
+          <span>Rs {fee.totalFee.toLocaleString()}</span>
+        </div>
         <div className="flex justify-between font-bold">
-          <span>Paid Amount:</span>
+          <span>Paid Till Date:</span>
           <span>Rs {(fee.paid || 0).toLocaleString()}</span>
         </div>
         <div className="flex justify-between font-bold">
@@ -420,93 +475,81 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     </div>
   );
 
-  const modalTree = (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 sm:p-6 overflow-y-auto bg-slate-950/80 backdrop-blur-md">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 max-w-4xl w-full max-h-[90vh] overflow-y-auto my-auto shadow-2xl border border-slate-200 dark:border-slate-800 relative"
-          >
-            <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
-              <div>
-                <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
-                  <Landmark className="h-6 w-6 text-emerald-500" />
-                  Financial Challan &amp; Receipt
-                </h3>
-                <p className="text-xs font-semibold text-slate-400 mt-0.5">
-                  Official 3-Part Bank Challan &amp; 80mm POS Thermal Slip
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => setPrintMode('challan3')}
-                    className={cn(
-                      'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
-                      printMode === 'challan3'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500'
-                    )}
-                  >
-                    3-Part Challan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPrintMode('thermal')}
-                    className={cn(
-                      'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1',
-                      printMode === 'thermal'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500'
-                    )}
-                  >
-                    <Receipt className="h-3.5 w-3.5" /> 80mm Thermal
-                  </button>
-                </div>
-                <button
-                  onClick={onClose}
-                  className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="max-h-[58vh] overflow-y-auto px-2 scrollbar-hide">
-              <div id="fee-voucher-print-area" className="flex flex-col gap-0">
-                {printMode === 'challan3' ? (
-                  <>
-                    <VoucherPart title="Bank Copy" />
-                    <VoucherPart title="School Copy" />
-                    <VoucherPart title="Student / Parent Copy" />
-                  </>
-                ) : (
-                  <ThermalSlip />
-                )}
-              </div>
-            </div>
-
-            <div className="flex gap-3 mt-6 no-print">
-              <Button
-                onClick={handlePrint}
-                className="flex-1 h-12 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg"
-              >
-                <Printer className="mr-2 h-4 w-4" />
-                Print {printMode === 'challan3' ? '3-Part Official Challan' : '80mm Thermal Slip'}
-              </Button>
-              <Button variant="outline" onClick={onClose} className="px-6 h-12 rounded-xl font-semibold text-xs">
-                Close
-              </Button>
-            </div>
-          </motion.div>
+  return (
+    <AppModal
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Financial Challan & Receipt"
+      subtitle="Official 3-Part Bank Challan & 80mm POS Thermal Slip"
+      maxWidth="2xl"
+    >
+      <div className="space-y-4">
+        {/* Format Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            Student: <strong className="text-slate-900 dark:text-white">{fee.studentName}</strong> &bull; {fee.month} {fee.year}
+          </span>
+          <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setPrintMode('challan3')}
+              className={cn(
+                'h-10 px-3.5 rounded-lg text-xs font-semibold transition-all',
+                printMode === 'challan3'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              )}
+            >
+              3-Part Challan
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrintMode('thermal')}
+              className={cn(
+                'h-10 px-3.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5',
+                printMode === 'thermal'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              )}
+            >
+              <Receipt className="h-3.5 w-3.5" /> 80mm Thermal
+            </button>
+          </div>
         </div>
-      )}
-    </AnimatePresence>
-  );
 
-  return typeof document !== 'undefined' ? createPortal(modalTree, document.body) : modalTree;
+        {/* Print Preview Tray */}
+        <div className="bg-slate-100 dark:bg-slate-950/60 p-3 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[54vh] overflow-y-auto custom-scrollbar">
+          <div id="fee-voucher-print-area" className="flex flex-col gap-0">
+            {printMode === 'challan3' ? (
+              <>
+                <VoucherPart title="Bank Copy" />
+                <VoucherPart title="School Copy" />
+                <VoucherPart title="Student / Parent Copy" />
+              </>
+            ) : (
+              <ThermalSlip />
+            )}
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="flex flex-wrap gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 no-print">
+          <Button
+            onClick={handlePrint}
+            className="flex-1 min-w-[200px] h-10 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-sm"
+          >
+            <Printer className="mr-2 h-4 w-4" />
+            Print {printMode === 'challan3' ? '3-Part Official Challan' : '80mm Thermal Slip'}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={onClose}
+            className="px-6 h-10 rounded-xl font-semibold text-xs border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+          >
+            Close
+          </Button>
+        </div>
+      </div>
+    </AppModal>
+  );
 }

@@ -24,15 +24,21 @@ import {
   Settings2,
   Image as ImageIcon,
   FileText,
+  Pencil,
+  RotateCcw,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 
 const DEFAULT_REQUIRED_SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
+const getLocalDateStr = () => new Date().toLocaleDateString('en-CA');
 
 export function PrincipalDiaries() {
   const { user } = useAuth();
@@ -40,16 +46,25 @@ export function PrincipalDiaries() {
   const [users, setUsers] = useState<User[]>([]);
   const [teacherClasses, setTeacherClasses] = useState<TeacherClass[]>([]);
   const [homeworks, setHomeworks] = useState<Homework[]>([]);
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(() => getLocalDateStr());
   const [isLoading, setIsLoading] = useState(true);
   const [isPublishingId, setIsPublishingId] = useState<string | null>(null);
+  const [isPublishingAll, setIsPublishingAll] = useState(false);
 
   // Subject Checklist Config Modal per class
   const [editingClass, setEditingClass] = useState<Class | null>(null);
   const [subjectsDraft, setSubjectsDraft] = useState('');
 
+  // Inline Edit Summary & Return to Teacher state
+  const [editingHwId, setEditingHwId] = useState<string | null>(null);
+  const [editingSummaryDraft, setEditingSummaryDraft] = useState('');
+  const [isSavingSummary, setIsSavingSummary] = useState(false);
+  const [rejectTarget, setRejectTarget] = useState<Homework | null>(null);
+  const [isRejecting, setIsRejecting] = useState(false);
+
   // Compiled Diary Preview Modal
   const [previewClassId, setPreviewClassId] = useState<string | null>(null);
+  const [copiedPreview, setCopiedPreview] = useState(false);
 
   const fetchData = useCallback(async () => {
     try {
@@ -98,16 +113,24 @@ export function PrincipalDiaries() {
     return classes.map((cls) => {
       const requiredSubjects = getRequiredSubjectsForClass(cls);
       const classHomeworksForDate = homeworks.filter((hw) => {
-        const hwDate = hw.diaryDate || hw.createdAt?.split('T')[0];
+        const hwDate =
+          hw.diaryDate ||
+          (hw.createdAt && !Number.isNaN(Date.parse(hw.createdAt))
+            ? new Date(hw.createdAt).toLocaleDateString('en-CA')
+            : hw.createdAt?.split('T')[0]);
         return hw.classId === cls.id && hwDate === selectedDate;
       });
 
+      const activeEntriesForDate = classHomeworksForDate.filter(
+        (hw) => hw.approvalStatus !== 'rejected'
+      );
+
       const collectedSubjects = new Set(
-        classHomeworksForDate.map((hw) => hw.subject.trim().toLowerCase())
+        activeEntriesForDate.map((hw) => hw.subject.trim().toLowerCase())
       );
 
       const subjectStatus = requiredSubjects.map((subj) => {
-        const matchedEntry = classHomeworksForDate.find(
+        const matchedEntry = activeEntriesForDate.find(
           (hw) => hw.subject.trim().toLowerCase() === subj.trim().toLowerCase()
         );
         return {
@@ -127,19 +150,21 @@ export function PrincipalDiaries() {
 
       const missingSubjects = subjectStatus.filter((s) => !s.submitted).map((s) => s.subject);
       const allSubjectsCollected =
-        requiredSubjects.length > 0 && missingSubjects.length === 0 && classHomeworksForDate.length > 0;
+        requiredSubjects.length > 0 &&
+        missingSubjects.length === 0 &&
+        activeEntriesForDate.length > 0;
 
       const allPublished =
-        classHomeworksForDate.length > 0 &&
-        classHomeworksForDate.every(
+        activeEntriesForDate.length > 0 &&
+        activeEntriesForDate.every(
           (hw) => hw.approvalStatus === 'approved' && hw.publishedToParents
         );
 
-      const pendingCount = classHomeworksForDate.filter(
+      const pendingCount = activeEntriesForDate.filter(
         (hw) => hw.approvalStatus !== 'approved'
       ).length;
 
-      const compiledTextDiary = classHomeworksForDate
+      const compiledTextDiary = activeEntriesForDate
         .map(
           (hw, i) =>
             `${i + 1}. ${hw.subject}: ${hw.title}\n   ${
@@ -154,6 +179,7 @@ export function PrincipalDiaries() {
         subjectStatus,
         extraEntries,
         entries: classHomeworksForDate,
+        activeEntries: activeEntriesForDate,
         collectedCount: requiredSubjects.filter((s) =>
           collectedSubjects.has(s.trim().toLowerCase())
         ).length,
@@ -223,7 +249,7 @@ export function PrincipalDiaries() {
     try {
       const nowIso = new Date().toISOString();
       await Promise.all(
-        pipeline.entries.map((hw) =>
+        pipeline.activeEntries.map((hw) =>
           updateHomework(hw.id, {
             approvalStatus: 'approved',
             publishedToParents: true,
@@ -250,7 +276,7 @@ export function PrincipalDiaries() {
             classId: pipeline.cls.id,
             className: classLabel,
             title: `Daily Home Diary Published (${selectedDate})`,
-            message: `Principal ${user.name} approved & compiled all ${pipeline.entries.length} subjects for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
+            message: `Principal ${user.name} approved & compiled all ${pipeline.activeEntries.length} subjects for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
             type: 'homework',
             senderName: user.name,
             senderRole: 'principal',
@@ -279,10 +305,66 @@ export function PrincipalDiaries() {
       );
       return;
     }
-    for (const p of classPipelines) {
-      if (!p.allPublished && p.allSubjectsCollected) {
-        await handlePublishClassDiary(p);
+    setIsPublishingAll(true);
+    try {
+      for (const p of classPipelines) {
+        if (!p.allPublished && p.allSubjectsCollected) {
+          await handlePublishClassDiary(p);
+        }
       }
+    } finally {
+      setIsPublishingAll(false);
+    }
+  };
+
+  const handleSaveCompiledSummary = async (hw: Homework) => {
+    if (!editingSummaryDraft.trim()) {
+      toast.error('Summary text cannot be empty.');
+      return;
+    }
+    setIsSavingSummary(true);
+    try {
+      await updateHomework(hw.id, {
+        aiSummary: editingSummaryDraft.trim(),
+      });
+      toast.success(`Updated summary for ${hw.subject}.`);
+      setEditingHwId(null);
+      setEditingSummaryDraft('');
+      fetchData();
+    } catch {
+      toast.error('Failed to save compiled summary.');
+    } finally {
+      setIsSavingSummary(false);
+    }
+  };
+
+  const handleConfirmRejectEntry = async () => {
+    if (!rejectTarget) return;
+    setIsRejecting(true);
+    try {
+      await updateHomework(rejectTarget.id, {
+        approvalStatus: 'rejected',
+        publishedToParents: false,
+      });
+      toast.success(`${rejectTarget.subject} returned to ${rejectTarget.teacherName} for revision.`);
+      setRejectTarget(null);
+      fetchData();
+    } catch {
+      toast.error('Failed to return homework entry to teacher.');
+    } finally {
+      setIsRejecting(false);
+    }
+  };
+
+  const handleCopyCompiledDiary = async (text: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPreview(true);
+      toast.success('Compiled diary copied to clipboard.');
+      setTimeout(() => setCopiedPreview(false), 2000);
+    } catch {
+      toast.error('Unable to copy text to clipboard.');
     }
   };
 
@@ -323,8 +405,8 @@ export function PrincipalDiaries() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
-          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700">
-            <Calendar className="h-4 w-4 text-slate-400" />
+          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 h-10 rounded-xl border border-slate-200 dark:border-slate-700">
+            <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400" />
             <input
               type="date"
               value={selectedDate}
@@ -335,7 +417,7 @@ export function PrincipalDiaries() {
 
           <Button
             type="button"
-            disabled={!schoolWideSummary.allClassesReady}
+            disabled={!schoolWideSummary.allClassesReady || isPublishingAll}
             onClick={handlePublishWholeSchool}
             className={cn(
               'h-10 px-4 rounded-xl text-xs font-bold gap-2',
@@ -354,7 +436,9 @@ export function PrincipalDiaries() {
             ) : (
               <Lock className="h-4 w-4" />
             )}
-            Publish All School Diaries ({schoolWideSummary.readyClasses}/{schoolWideSummary.totalClasses})
+            {isPublishingAll
+              ? 'Publishing All...'
+              : `Publish All School Diaries (${schoolWideSummary.readyClasses}/${schoolWideSummary.totalClasses})`}
           </Button>
         </div>
       </div>
@@ -392,12 +476,13 @@ export function PrincipalDiaries() {
 
       {/* Per-Class Subject Collection & Compilation Cards */}
       {classPipelines.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
-          <BookOpen className="h-10 w-10 text-slate-300 mx-auto mb-3" />
-          <p className="text-sm font-bold text-slate-900 dark:text-white">No Classes Created Yet</p>
-          <p className="text-xs text-slate-500 mt-1">
-            Create classes first so Teachers can submit daily subject homework.
-          </p>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+          <EmptyState
+            topic="homework"
+            icon={BookOpen}
+            title="No Classes Created Yet"
+            description="Create classes first so Teachers can submit daily subject homework."
+          />
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -426,10 +511,9 @@ export function PrincipalDiaries() {
                     <div className="flex items-center gap-2">
                       <Button
                         type="button"
-                        size="sm"
-                        variant="ghost"
+                        variant="outline"
                         onClick={() => handleOpenSubjectsEditor(cls)}
-                        className="h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-500 gap-1"
+                        className="h-10 px-3 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 gap-1.5"
                         title="Configure required subjects"
                       >
                         <Settings2 className="h-3.5 w-3.5" /> Subjects
@@ -460,7 +544,7 @@ export function PrincipalDiaries() {
                           'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border',
                           st.submitted
                             ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                            : 'bg-slate-50 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
+                            : 'bg-slate-50 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
                         )}
                       >
                         {st.submitted ? (
@@ -471,37 +555,143 @@ export function PrincipalDiaries() {
                         {st.subject}
                       </span>
                     ))}
+                    {pipeline.extraEntries.map((extra) => (
+                      <span
+                        key={`extra-pill-${extra.id}`}
+                        className={cn(
+                          'inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border',
+                          extra.approvalStatus === 'rejected'
+                            ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                            : 'bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                        )}
+                      >
+                        + {extra.subject} (Extra)
+                      </span>
+                    ))}
                   </div>
 
                   {/* Text Entries Preview */}
                   {pipeline.entries.length > 0 ? (
-                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                      {pipeline.entries.map((hw) => (
-                        <div
-                          key={hw.id}
-                          className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 space-y-1"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-extrabold text-indigo-700 dark:text-indigo-300 uppercase">
-                              {hw.subject} — {hw.title}
+                    <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
+                      {pipeline.entries.map((hw) => {
+                        const isExtra = pipeline.extraEntries.some((ex) => ex.id === hw.id);
+                        const isEditing = editingHwId === hw.id;
+                        const statusBadge =
+                          hw.approvalStatus === 'approved' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                              <CheckCircle2 className="h-3 w-3" /> Approved
                             </span>
-                            <div className="flex items-center gap-1.5">
-                              {hw.imageAttachments && hw.imageAttachments.length > 0 && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300">
-                                  <ImageIcon className="h-3 w-3" /> Gemini Text
+                          ) : hw.approvalStatus === 'rejected' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                              <RotateCcw className="h-3 w-3" /> Returned to Teacher
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                              <Clock className="h-3 w-3" /> Pending Principal
+                            </span>
+                          );
+
+                        return (
+                          <div
+                            key={hw.id}
+                            className={cn(
+                              'p-3.5 rounded-xl border space-y-2',
+                              hw.approvalStatus === 'rejected'
+                                ? 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200 dark:border-rose-900/50'
+                                : 'bg-slate-50 dark:bg-slate-800/50 border-slate-100 dark:border-slate-800'
+                            )}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] font-extrabold text-indigo-700 dark:text-indigo-300 uppercase">
+                                  {hw.subject} — {hw.title}
                                 </span>
-                              )}
-                              <span className="text-[10px] text-slate-400">{hw.teacherName}</span>
+                                {isExtra && (
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                                    Extra Subject
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {statusBadge}
+                                {hw.imageAttachments && hw.imageAttachments.length > 0 && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300">
+                                    <ImageIcon className="h-3 w-3" /> Gemini Text
+                                  </span>
+                                )}
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400">{hw.teacherName}</span>
+                              </div>
                             </div>
+
+                            {isEditing ? (
+                              <div className="space-y-2 pt-1">
+                                <textarea
+                                  rows={3}
+                                  value={editingSummaryDraft}
+                                  onChange={(e) => setEditingSummaryDraft(e.target.value)}
+                                  className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                                />
+                                <div className="flex flex-wrap justify-end gap-2">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    disabled={isSavingSummary}
+                                    onClick={() => {
+                                      setEditingHwId(null);
+                                      setEditingSummaryDraft('');
+                                    }}
+                                    className="h-10 px-3 rounded-xl text-xs font-semibold"
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    disabled={isSavingSummary}
+                                    onClick={() => handleSaveCompiledSummary(hw)}
+                                    className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                                  >
+                                    {isSavingSummary ? 'Saving...' : 'Save Summary'}
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                                  {hw.aiSummary?.trim() || hw.description}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      setEditingHwId(hw.id);
+                                      setEditingSummaryDraft(
+                                        hw.aiSummary?.trim() || hw.description?.trim() || hw.title
+                                      );
+                                    }}
+                                    className="h-10 px-3 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/60"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5 mr-1.5" /> Edit Summary
+                                  </Button>
+                                  {hw.approvalStatus !== 'rejected' && (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      onClick={() => setRejectTarget(hw)}
+                                      className="h-10 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                    >
+                                      <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Return to Teacher
+                                    </Button>
+                                  )}
+                                </div>
+                              </>
+                            )}
                           </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line">
-                            {hw.aiSummary?.trim() || hw.description}
-                          </p>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
-                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-400 text-center">
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400 text-center">
                       No subject homework received for {selectedDate} yet.
                     </div>
                   )}
@@ -521,18 +711,19 @@ export function PrincipalDiaries() {
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <Button
                     type="button"
-                    size="sm"
                     variant="outline"
-                    disabled={pipeline.entries.length === 0}
-                    onClick={() => setPreviewClassId(cls.id)}
-                    className="h-9 px-3 rounded-xl text-xs font-semibold gap-1.5"
+                    disabled={pipeline.activeEntries.length === 0}
+                    onClick={() => {
+                      setCopiedPreview(false);
+                      setPreviewClassId(cls.id);
+                    }}
+                    className="h-10 px-3.5 rounded-xl text-xs font-semibold gap-1.5"
                   >
                     <FileText className="h-3.5 w-3.5" /> Preview Compiled Text
                   </Button>
 
                   <Button
                     type="button"
-                    size="sm"
                     disabled={
                       !pipeline.allSubjectsCollected ||
                       pipeline.allPublished ||
@@ -540,7 +731,7 @@ export function PrincipalDiaries() {
                     }
                     onClick={() => handlePublishClassDiary(pipeline)}
                     className={cn(
-                      'h-9 px-4 rounded-xl text-xs font-bold gap-1.5',
+                      'h-10 px-4 rounded-xl text-xs font-bold gap-1.5',
                       pipeline.allPublished
                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                         : pipeline.allSubjectsCollected
@@ -585,13 +776,13 @@ export function PrincipalDiaries() {
             value={subjectsDraft}
             onChange={(e) => setSubjectsDraft(e.target.value)}
             placeholder="Al-Quran, English, Urdu, Mathematics, Science, Computer, Islamiat, Social Studies, History"
-            className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs font-medium"
+            className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs font-medium text-slate-900 dark:text-white"
           />
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setEditingClass(null)}>
+            <Button type="button" variant="outline" onClick={() => setEditingClass(null)} className="h-10 px-4 rounded-xl text-xs font-semibold">
               Cancel
             </Button>
-            <Button type="submit" className="bg-emerald-600 hover:bg-emerald-500 text-white">
+            <Button type="submit" className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
               Save Subject Checklist
             </Button>
           </div>
@@ -611,13 +802,69 @@ export function PrincipalDiaries() {
             <pre className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap font-sans leading-relaxed max-h-96 overflow-y-auto">
               {previewPipeline.compiledTextDiary || 'No entries.'}
             </pre>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setPreviewClassId(null)}>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!previewPipeline.compiledTextDiary}
+                onClick={() => handleCopyCompiledDiary(previewPipeline.compiledTextDiary)}
+                className="h-10 px-4 rounded-xl text-xs font-semibold gap-1.5"
+              >
+                {copiedPreview ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> Copy Compiled Diary
+                  </>
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPreviewClassId(null)}
+                className="h-10 px-4 rounded-xl text-xs font-semibold"
+              >
                 Close
               </Button>
             </div>
           </div>
         )}
+      </AppModal>
+
+      {/* Return Homework Entry to Teacher Modal */}
+      <AppModal
+        isOpen={Boolean(rejectTarget)}
+        onClose={() => !isRejecting && setRejectTarget(null)}
+        title="Return Entry to Teacher"
+        subtitle={rejectTarget ? `${rejectTarget.subject} • ${rejectTarget.teacherName}` : undefined}
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Returning <strong className="text-slate-900 dark:text-white">{rejectTarget?.subject} — {rejectTarget?.title}</strong> will mark it as returned and lock parent publishing until a revised submission is received.
+          </p>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isRejecting}
+              onClick={() => setRejectTarget(null)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isRejecting}
+              onClick={handleConfirmRejectEntry}
+              className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+            >
+              {isRejecting ? 'Returning...' : 'Return to Teacher'}
+            </Button>
+          </div>
+        </div>
       </AppModal>
     </div>
   );

@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { updateUser } from '../../lib/api';
 import { reactiveStore } from '../../lib/reactiveStore';
 import { User as UserType } from '../../types';
 import { Button } from '../../components/ui/button';
-import { User, Lock, Save, Moon, Sun, ShieldCheck } from 'lucide-react';
+import {
+  User,
+  Lock,
+  Save,
+  Moon,
+  Sun,
+  ShieldCheck,
+  Eye,
+  EyeOff,
+  Info,
+  AlertCircle,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { useTheme } from 'next-themes';
 import { cn } from '../../lib/utils';
@@ -12,35 +23,76 @@ import { cn } from '../../lib/utils';
 export function ProfileSettings() {
   const { user } = useAuth();
   const { theme, setTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<'profile' | 'security' | 'preferences'>('profile');
-  const isStudentReadOnly = user?.role === 'student';
+  const [activeTab, setActiveTab] = useState<'profile' | 'security'>('profile');
+  const isParent = user?.role === 'parent';
+
+  // Detect virtual child-pass guardian session (e.g. `parent-<studentId>` with no persisted parent row)
+  const persistedUser = useMemo(() => {
+    if (!user) return undefined;
+    const rawUsers = reactiveStore.getCollection<UserType>('users');
+    return rawUsers.find(
+      (u) => u.id === user.id || (user.schoolId && u.role === user.role && u.schoolId === user.schoolId)
+    );
+  }, [user]);
+
+  const isVirtualParentSession = Boolean(
+    user?.id?.startsWith('parent-') && !persistedUser
+  );
 
   // Profile State
   const [profileName, setProfileName] = useState(user?.name || '');
   const [profileEmail, setProfileEmail] = useState(user?.email || '');
   const [profilePhone, setProfilePhone] = useState(user?.phone || '');
   const [profilePic, setProfilePic] = useState(user?.profilePic || '');
+  const [avatarError, setAvatarError] = useState(false);
   const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
 
   // Password State
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [profilePic]);
+
+  const passwordsMismatch = Boolean(confirmPassword && newPassword !== confirmPassword);
 
   const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || isStudentReadOnly) return;
+    if (!user) return;
+
+    if (isVirtualParentSession) {
+      toast.info(
+        'Virtual child-pass sessions cannot overwrite school registry rows. Please contact the school office to update guardian details.'
+      );
+      return;
+    }
+
+    if (!profileName.trim()) {
+      toast.error('Full Name is required.');
+      return;
+    }
+
+    if (!isParent && !profileEmail.trim()) {
+      toast.error('Email Address is required.');
+      return;
+    }
+
     try {
       setIsUpdatingProfile(true);
-      await updateUser(user.id, { 
-        name: profileName.trim(), 
-        email: profileEmail.trim(), 
+      await updateUser(persistedUser?.id || user.id, {
+        name: profileName.trim(),
+        email: profileEmail.trim(),
         phone: profilePhone.trim(),
-        profilePic: profilePic.trim() 
+        profilePic: profilePic.trim(),
       });
       toast.success('Profile updated successfully.');
-    } catch (error) {
+    } catch {
       toast.error('Failed to update profile. Please try again.');
     } finally {
       setIsUpdatingProfile(false);
@@ -50,6 +102,13 @@ export function ProfileSettings() {
   const handlePasswordUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+
+    if (isVirtualParentSession) {
+      toast.info(
+        'You are signed in via a child Registration No / Access Pass. Contact the school office to reset the student portal PIN.'
+      );
+      return;
+    }
 
     const trimmedCurrent = currentPassword.trim();
     const trimmedNew = newPassword.trim();
@@ -70,7 +129,7 @@ export function ProfileSettings() {
 
     const rawUsers = reactiveStore.getCollection<UserType>('users');
     const freshUser = rawUsers.find(
-      (u) => u.id === user.id || (user.schoolId && u.schoolId === user.schoolId)
+      (u) => u.id === user.id || (user.schoolId && u.role === user.role && u.schoolId === user.schoolId)
     );
 
     if (freshUser) {
@@ -90,7 +149,7 @@ export function ProfileSettings() {
       toast.error('Current password or PIN is incorrect.');
       return;
     }
-    
+
     try {
       setIsUpdatingPassword(true);
       await updateUser(freshUser?.id || user.id, { password: trimmedNew });
@@ -98,7 +157,7 @@ export function ProfileSettings() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-    } catch (error) {
+    } catch {
       toast.error('Failed to update password.');
     } finally {
       setIsUpdatingPassword(false);
@@ -108,38 +167,38 @@ export function ProfileSettings() {
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Account Settings
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Manage your personal profile, security credentials, and interface preferences.
+          <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm mt-1">
+            Manage your personal profile, security credentials, and interface theme.
           </p>
         </div>
 
         {/* Quick Theme Switcher */}
         <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-          <button 
+          <button
             type="button"
             onClick={() => setTheme('light')}
             className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+              'min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
               theme === 'light'
                 ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             )}
           >
             <Sun className="h-3.5 w-3.5 text-amber-500" /> Light
           </button>
-          <button 
+          <button
             type="button"
             onClick={() => setTheme('dark')}
             className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+              'min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
               theme === 'dark'
                 ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             )}
           >
             <Moon className="h-3.5 w-3.5 text-indigo-400" /> Dark
@@ -148,23 +207,31 @@ export function ProfileSettings() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-        {/* Navigation Sidebar */}
-        <div className="md:col-span-1 space-y-1">
+        {/* Responsive Horizontal Pills (mobile) -> Vertical Sidebar (desktop) */}
+        <div className="md:col-span-1 flex md:flex-col gap-2 overflow-x-auto pb-1 md:pb-0">
           {[
             { id: 'profile', label: 'Profile Details', icon: User },
             { id: 'security', label: 'Security & Password', icon: Lock },
           ].map((tab) => (
-            <button 
+            <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
+              type="button"
+              onClick={() => setActiveTab(tab.id as 'profile' | 'security')}
               className={cn(
-                'w-full flex items-center gap-2.5 px-4 py-3 rounded-xl text-xs font-semibold transition-all text-left border',
-                activeTab === tab.id 
-                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border-slate-200 dark:border-slate-800 shadow-xs' 
-                  : 'text-slate-500 border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/50 hover:text-slate-700'
+                'min-h-[40px] shrink-0 md:w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all text-left border',
+                activeTab === tab.id
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border-slate-200 dark:border-slate-800 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 border-transparent bg-slate-100/70 dark:bg-slate-800/40 md:bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
               )}
             >
-              <tab.icon className={cn('h-4 w-4', activeTab === tab.id ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400')} /> 
+              <tab.icon
+                className={cn(
+                  'h-4 w-4 shrink-0',
+                  activeTab === tab.id
+                    ? 'text-indigo-600 dark:text-indigo-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                )}
+              />
               {tab.label}
             </button>
           ))}
@@ -172,116 +239,146 @@ export function ProfileSettings() {
 
         {/* Content Area Card */}
         <div className="md:col-span-3">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-6 sm:p-8">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-8 space-y-5">
+            {isVirtualParentSession && (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-3">
+                <Info className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1 leading-relaxed">
+                  <p className="font-bold">Child-Pass Guardian Session (Read-Only Credentials)</p>
+                  <p>
+                    You signed in using your child&apos;s Registration No or Access Pass, so there is no separate guardian record in the school directory. Please contact the BLS Esakhel office to update contact info or reset the portal PIN.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {activeTab === 'profile' && (
               <form onSubmit={handleProfileUpdate} className="space-y-6">
                 {/* User Summary Card */}
                 <div className="flex items-center gap-4 border-b border-slate-100 dark:border-slate-800 pb-6">
-                  <div className="h-16 w-16 rounded-2xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-extrabold text-xl border border-indigo-100 dark:border-indigo-800 shadow-xs">
-                    {profilePic ? (
-                      <img src={profilePic} alt="Avatar" className="w-full h-full object-cover rounded-2xl" />
+                  <div className="h-16 w-16 rounded-2xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-extrabold text-xl border border-indigo-100 dark:border-indigo-800 shadow-xs shrink-0 overflow-hidden">
+                    {profilePic && !avatarError ? (
+                      <img
+                        src={profilePic}
+                        alt={user?.name || 'Profile Avatar'}
+                        onError={() => setAvatarError(true)}
+                        className="w-full h-full object-cover"
+                      />
                     ) : (
                       user?.name?.charAt(0)?.toUpperCase() || 'U'
                     )}
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      {user?.name}
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                      <span className="truncate">{user?.name}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
                         {user?.role?.toUpperCase()}
                       </span>
                     </h3>
-                    <p className="text-xs text-slate-400 mt-0.5">School ID: {user?.schoolId || '—'}</p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                      School ID: <span className="font-mono font-semibold">{user?.schoolId || '—'}</span>
+                    </p>
                   </div>
                 </div>
 
                 {/* Form Fields */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label
+                      htmlFor="profile-name"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
                       Full Name *
                     </label>
-                    <input 
+                    <input
+                      id="profile-name"
                       required
                       type="text"
                       value={profileName}
                       onChange={(e) => setProfileName(e.target.value)}
-                      readOnly={user?.role === 'student'}
+                      readOnly={isVirtualParentSession}
                       className={cn(
-                        'w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500',
-                        user?.role === 'student' && 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-900'
+                        'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                        isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                       )}
                     />
                   </div>
 
                   <div>
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Email Address *
+                    <label
+                      htmlFor="profile-email"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
+                      {isParent ? 'Email Address (Optional)' : 'Email Address *'}
                     </label>
-                    <input 
-                      required
+                    <input
+                      id="profile-email"
+                      required={!isParent}
                       type="email"
+                      placeholder={isParent ? 'Optional guardian email' : 'name@blsschool.edu.pk'}
                       value={profileEmail}
                       onChange={(e) => setProfileEmail(e.target.value)}
-                      readOnly={user?.role === 'student'}
+                      readOnly={isVirtualParentSession}
                       className={cn(
-                        'w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500',
-                        user?.role === 'student' && 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-900'
+                        'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                        isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                       )}
                     />
                   </div>
 
                   <div>
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label
+                      htmlFor="profile-phone"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
                       Phone Number
                     </label>
-                    <input 
-                      type="text"
+                    <input
+                      id="profile-phone"
+                      type="tel"
                       placeholder="e.g. +92 300 1234567"
                       value={profilePhone}
                       onChange={(e) => setProfilePhone(e.target.value)}
-                      readOnly={user?.role === 'student'}
+                      readOnly={isVirtualParentSession}
                       className={cn(
-                        'w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500',
-                        user?.role === 'student' && 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-900'
+                        'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                        isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                       )}
                     />
                   </div>
 
                   <div>
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label
+                      htmlFor="profile-pic"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
                       Profile Picture URL
                     </label>
-                    <input 
-                      type="text"
+                    <input
+                      id="profile-pic"
+                      type="url"
                       placeholder="https://..."
                       value={profilePic}
                       onChange={(e) => setProfilePic(e.target.value)}
-                      readOnly={isStudentReadOnly}
+                      readOnly={isVirtualParentSession}
                       className={cn(
-                        'w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500',
-                        isStudentReadOnly && 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-900'
+                        'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                        isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                       )}
                     />
                   </div>
                 </div>
 
-                {!isStudentReadOnly ? (
-                  <div className="pt-4 flex justify-end border-t border-slate-100 dark:border-slate-800">
-                    <Button 
-                      type="submit" 
-                      disabled={isUpdatingProfile}
-                      className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
-                    >
-                      <Save className="h-4 w-4" />
-                      {isUpdatingProfile ? 'Saving...' : 'Save Profile Changes'}
-                    </Button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    Student profile details are managed by school administration.
-                  </p>
-                )}
+                <div className="pt-4 flex justify-end border-t border-slate-100 dark:border-slate-800">
+                  <Button
+                    type="submit"
+                    disabled={isUpdatingProfile || isVirtualParentSession}
+                    className="w-full sm:w-auto min-h-[40px] h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    <Save className="h-4 w-4" />
+                    {isUpdatingProfile ? 'Saving...' : 'Save Profile Changes'}
+                  </Button>
+                </div>
               </form>
             )}
 
@@ -291,7 +388,7 @@ export function ProfileSettings() {
                   <ShieldCheck className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-xs font-bold text-slate-900 dark:text-white">Password Security</h4>
-                    <p className="text-xs text-slate-500 mt-0.5">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                       Choose a secure password of at least 6 characters to protect your account.
                     </p>
                   </div>
@@ -299,55 +396,114 @@ export function ProfileSettings() {
 
                 <div className="space-y-4 max-w-md">
                   <div>
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Current Password *
+                    <label
+                      htmlFor="current-password"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
+                      Current Password or PIN *
                     </label>
-                    <input 
-                      required
-                      type="password"
-                      placeholder="Enter current password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    />
+                    <div className="relative">
+                      <input
+                        id="current-password"
+                        required
+                        type={showCurrentPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        placeholder="Enter current password or PIN"
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                        readOnly={isVirtualParentSession}
+                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-11 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCurrentPassword((v) => !v)}
+                        aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                        className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      >
+                        {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
 
                   <div>
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label
+                      htmlFor="new-password"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
                       New Password *
                     </label>
-                    <input 
-                      required
-                      type="password"
-                      minLength={6}
-                      placeholder="Enter new password (min. 6 chars)"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    />
+                    <div className="relative">
+                      <input
+                        id="new-password"
+                        required
+                        type={showNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        minLength={6}
+                        placeholder="Enter new password (min. 6 chars)"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        readOnly={isVirtualParentSession}
+                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-11 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword((v) => !v)}
+                        aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                        className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      >
+                        {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
 
                   <div>
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label
+                      htmlFor="confirm-password"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
                       Confirm New Password *
                     </label>
-                    <input 
-                      required
-                      type="password"
-                      minLength={6}
-                      placeholder="Re-enter new password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    />
+                    <div className="relative">
+                      <input
+                        id="confirm-password"
+                        required
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        minLength={6}
+                        placeholder="Re-enter new password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        readOnly={isVirtualParentSession}
+                        className={cn(
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border pl-3 pr-11 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2',
+                          passwordsMismatch
+                            ? 'border-rose-400 dark:border-rose-700 focus:ring-rose-500'
+                            : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500'
+                        )}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                        className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      >
+                        {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {passwordsMismatch && (
+                      <p className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        New password and confirmation do not match.
+                      </p>
+                    )}
                   </div>
                 </div>
 
                 <div className="pt-4 flex justify-end border-t border-slate-100 dark:border-slate-800">
-                  <Button 
-                    type="submit" 
-                    disabled={isUpdatingPassword}
-                    className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+                  <Button
+                    type="submit"
+                    disabled={isUpdatingPassword || isVirtualParentSession || passwordsMismatch}
+                    className="w-full sm:w-auto min-h-[40px] h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     <Lock className="h-4 w-4" />
                     {isUpdatingPassword ? 'Updating...' : 'Update Password'}

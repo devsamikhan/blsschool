@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Button } from '../../components/ui/button';
@@ -18,6 +18,21 @@ import {
 import { cn } from '../../lib/utils';
 import { toast } from 'sonner';
 
+function decodeBase64Json(input: string): any {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = normalized.length % 4;
+  const padded = padding === 0 ? normalized : normalized + '='.repeat(4 - padding);
+  return JSON.parse(atob(padded));
+}
+
+function getSafeRedirectPath(target: string | null, role: string): string {
+  const fallback = `/${role}/dashboard`;
+  if (!target) return fallback;
+  if (target.startsWith('/student/') || target === '/admin/provisioning') return fallback;
+  if (target.startsWith(`/${role}/`) || target === '/settings') return target;
+  return fallback;
+}
+
 export function Login() {
   const [authMode, setAuthMode] = useState<'credentials' | 'token'>('credentials');
   
@@ -33,13 +48,38 @@ export function Login() {
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [attempts, setAttempts] = useState(0);
-  const [cooldown, setCooldown] = useState<number | null>(null);
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
 
   const { login, loginWithToken } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
   const from = location.state?.from?.pathname || null;
+
+  useEffect(() => {
+    if (!cooldownUntil) {
+      setCooldownSeconds(0);
+      return;
+    }
+
+    const updateRemaining = () => {
+      const remaining = Math.ceil((cooldownUntil - Date.now()) / 1000);
+      if (remaining <= 0) {
+        setCooldownUntil(null);
+        setCooldownSeconds(0);
+        setError('');
+      } else {
+        setCooldownSeconds(remaining);
+      }
+    };
+
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownUntil]);
+
+  const isCooldownActive = cooldownSeconds > 0;
 
   // Inspect token as user types or pastes
   const handleTokenChange = (text: string) => {
@@ -54,9 +94,9 @@ export function Login() {
       let parsed: any;
       try {
         parsed = JSON.parse(clean);
-        if (parsed.payload_b64) parsed = JSON.parse(atob(parsed.payload_b64));
+        if (parsed.payload_b64) parsed = decodeBase64Json(String(parsed.payload_b64));
       } catch {
-        parsed = JSON.parse(atob(clean));
+        parsed = decodeBase64Json(clean);
       }
       if (parsed && (parsed.school_id || parsed.user_id || parsed.schoolId || parsed.userId)) {
         const rawRole = String(parsed.role || 'student').toLowerCase();
@@ -76,18 +116,40 @@ export function Login() {
   const handlePasteFromClipboard = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) {
+      if (text && text.trim()) {
         handleTokenChange(text);
         toast.success('Token pasted from clipboard');
+      } else {
+        toast.error('Clipboard is empty');
       }
     } catch {
       toast.error('Please paste manually using Ctrl + V');
     }
   };
 
+  const recordFailedAttempt = (fallbackMessage: string) => {
+    const newAttempts = attempts + 1;
+    if (newAttempts >= 5) {
+      const target = Date.now() + 30000;
+      setCooldownUntil(target);
+      setCooldownSeconds(30);
+      setAttempts(0);
+      setError('Security cooldown active. Please wait 30 seconds before trying again.');
+    } else {
+      setAttempts(newAttempts);
+      setError(fallbackMessage);
+    }
+  };
+
   // Standard Credentials Submit
   const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (cooldownUntil && Date.now() < cooldownUntil) {
+      const remaining = Math.max(1, Math.ceil((cooldownUntil - Date.now()) / 1000));
+      setError(`Too many attempts. Please wait ${remaining}s.`);
+      return;
+    }
 
     const sanitizedId = schoolId.trim().toUpperCase();
     const sanitizedPassword = password.trim();
@@ -97,40 +159,20 @@ export function Login() {
       return;
     }
 
-    if (cooldown && Date.now() < cooldown) {
-      const remaining = Math.ceil((cooldown - Date.now()) / 1000);
-      setError(`Too many attempts. Please wait ${remaining}s.`);
-      return;
-    }
-
     setError('');
     setIsLoading(true);
 
     try {
       await login(sanitizedId, sanitizedPassword);
+      setAttempts(0);
       const storedUser = localStorage.getItem('bls_user');
       if (storedUser) {
         const user = JSON.parse(storedUser);
-        if (from && from !== '/' && from !== '/login') {
-          navigate(from, { replace: true });
-        } else {
-          navigate(`/${user.role}/dashboard`, { replace: true });
-        }
+        navigate(getSafeRedirectPath(from, user.role), { replace: true });
       }
     } catch (err: unknown) {
-      const newAttempts = attempts + 1;
-      setAttempts(newAttempts);
-
       const errorMessage = err instanceof Error ? err.message : 'Invalid School ID or Password';
-
-      if (newAttempts >= 5) {
-        const cooldownTime = Date.now() + 30000;
-        setCooldown(cooldownTime);
-        setAttempts(0);
-        setError('Security cooldown active. Please wait 30 seconds.');
-      } else {
-        setError(errorMessage);
-      }
+      recordFailedAttempt(errorMessage);
     } finally {
       setIsLoading(false);
     }
@@ -139,6 +181,13 @@ export function Login() {
   // Token Bundle Instant Login
   const handleTokenSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (cooldownUntil && Date.now() < cooldownUntil) {
+      const remaining = Math.max(1, Math.ceil((cooldownUntil - Date.now()) / 1000));
+      setError(`Too many attempts. Please wait ${remaining}s.`);
+      return;
+    }
+
     if (!tokenInput.trim()) {
       setError('Please enter or paste your Token Bundle.');
       return;
@@ -149,17 +198,14 @@ export function Login() {
 
     try {
       const user = await loginWithToken(tokenInput);
+      setAttempts(0);
       toast.success(`Welcome back, ${user.name}`, {
         description: `Signed in to ${user.role.toUpperCase()} portal`,
       });
-      if (from && from !== '/' && from !== '/login') {
-        navigate(from, { replace: true });
-      } else {
-        navigate(`/${user.role}/dashboard`, { replace: true });
-      }
+      navigate(getSafeRedirectPath(from, user.role), { replace: true });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Invalid or expired Access Pass.';
-      setError(msg);
+      recordFailedAttempt(msg);
     } finally {
       setIsLoading(false);
     }
@@ -198,10 +244,10 @@ export function Login() {
                 setError('');
               }}
               className={cn(
-                'h-8 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                'min-h-[40px] h-10 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
                 authMode === 'credentials'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
               )}
             >
               <KeyRound className="h-3.5 w-3.5" />
@@ -214,10 +260,10 @@ export function Login() {
                 setError('');
               }}
               className={cn(
-                'h-8 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                'min-h-[40px] h-10 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
                 authMode === 'token'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
               )}
             >
               <QrCode className="h-3.5 w-3.5" />
@@ -229,65 +275,89 @@ export function Login() {
           {authMode === 'credentials' && (
             <form onSubmit={handleCredentialsSubmit} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                <label
+                  htmlFor="login-school-id"
+                  className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
+                >
                   ID, Child RegNo or Email
                 </label>
                 <div className="relative">
-                  <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                   <input
+                    id="login-school-id"
                     type="text"
                     required
+                    autoComplete="username"
+                    spellCheck={false}
+                    autoCapitalize="characters"
                     value={schoolId}
                     onChange={(e) => setSchoolId(e.target.value)}
-                    className="w-full h-10 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-3 text-slate-900 dark:text-white text-xs font-medium placeholder-slate-400 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                    className="w-full h-11 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-3 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
                     placeholder="e.g. BLS-25-0001 or email"
                   />
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                <label
+                  htmlFor="login-password"
+                  className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
+                >
                   Password or 4-Digit PIN
                 </label>
                 <div className="relative">
-                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                   <input
+                    id="login-password"
                     type={showPassword ? 'text' : 'password'}
                     required
+                    autoComplete="current-password"
+                    spellCheck={false}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full h-10 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-9 text-slate-900 dark:text-white text-xs font-medium placeholder-slate-400 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                    className="w-full h-11 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-11 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
                     placeholder="Enter password or PIN"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors"
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
               </div>
 
-              {error && (
-                <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 px-3 py-2 rounded-xl flex items-start gap-2 text-rose-600 dark:text-rose-400 text-xs font-medium">
+              {(error || isCooldownActive) && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 px-3 py-2.5 rounded-xl flex items-start gap-2 text-rose-700 dark:text-rose-300 text-xs font-medium"
+                >
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{error}</span>
+                  <span>
+                    {isCooldownActive
+                      ? `Security cooldown active. Please wait ${cooldownSeconds}s before trying again.`
+                      : error}
+                  </span>
                 </div>
               )}
 
               <Button
                 type="submit"
-                disabled={isLoading}
-                className="w-full h-10 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs transition-all flex items-center justify-center gap-2"
+                disabled={isLoading || isCooldownActive}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-semibold text-sm shadow-xs transition-all flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                {isLoading ? 'Signing in...' : 'Sign In'}
-                <ArrowRight className="h-3.5 w-3.5" />
+                {isCooldownActive
+                  ? `Locked (${cooldownSeconds}s)`
+                  : isLoading
+                  ? 'Signing in...'
+                  : 'Sign In'}
+                <ArrowRight className="h-4 w-4" />
               </Button>
 
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed pt-1">
-                Parents can sign in with their child&apos;s RegNo (<span className="font-mono">BLS-25-0001</span>) &amp; PIN, or use Access Pass.
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 text-center leading-relaxed pt-1">
+                Parents can sign in with their child&apos;s RegNo (<span className="font-mono font-semibold">BLS-25-0001</span>) &amp; PIN, or use Access Pass.
               </p>
             </form>
           )}
@@ -296,26 +366,31 @@ export function Login() {
           {authMode === 'token' && (
             <form onSubmit={handleTokenSubmit} className="space-y-4">
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="login-token-input"
+                    className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
                     Access Token Bundle
                   </label>
                   <button
                     type="button"
                     onClick={handlePasteFromClipboard}
-                    className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-semibold flex items-center gap-1"
+                    className="min-h-[40px] px-3 rounded-lg text-xs text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-semibold inline-flex items-center gap-1.5 transition-colors"
                   >
-                    <Copy className="h-3 w-3" /> Paste
+                    <Copy className="h-3.5 w-3.5" /> Paste
                   </button>
                 </div>
 
                 <textarea
+                  id="login-token-input"
                   rows={4}
                   required
+                  spellCheck={false}
                   value={tokenInput}
                   onChange={(e) => handleTokenChange(e.target.value)}
                   placeholder="Paste your Welcome Slip Access Token..."
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-white text-xs font-mono placeholder-slate-400 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none resize-none"
+                  className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-white text-sm font-mono placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none resize-none"
                 />
               </div>
 
@@ -337,35 +412,46 @@ export function Login() {
                       setTokenPreview(null);
                       setError('');
                     }}
-                    className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 shrink-0 transition-colors"
+                    className="min-h-[40px] px-3 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shrink-0 transition-colors"
                   >
                     Clear
                   </button>
                 </div>
               )}
 
-              {error && (
-                <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 px-3 py-2 rounded-xl flex items-start gap-2 text-rose-600 dark:text-rose-400 text-xs font-medium">
+              {(error || isCooldownActive) && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 px-3 py-2.5 rounded-xl flex items-start gap-2 text-rose-700 dark:text-rose-300 text-xs font-medium"
+                >
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{error}</span>
+                  <span>
+                    {isCooldownActive
+                      ? `Security cooldown active. Please wait ${cooldownSeconds}s before trying again.`
+                      : error}
+                  </span>
                 </div>
               )}
 
               <Button
                 type="submit"
-                disabled={isLoading}
-                className="w-full h-10 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs transition-all flex items-center justify-center gap-2"
+                disabled={isLoading || isCooldownActive}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-semibold text-sm shadow-xs transition-all flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                {isLoading ? 'Verifying...' : 'Verify & Sign In'}
-                <ArrowRight className="h-3.5 w-3.5" />
+                {isCooldownActive
+                  ? `Locked (${cooldownSeconds}s)`
+                  : isLoading
+                  ? 'Verifying...'
+                  : 'Verify & Sign In'}
+                <ArrowRight className="h-4 w-4" />
               </Button>
             </form>
           )}
         </div>
 
         {/* Quiet Institutional Footer */}
-        <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+        <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
           <span>Blended Learning School &bull; Secure Cloud Portal</span>
         </div>
       </div>

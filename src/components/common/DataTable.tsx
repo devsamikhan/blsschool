@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Download, ChevronLeft, ChevronRight, ArrowUpDown, Filter } from 'lucide-react';
+import { Search, Download, ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { Button } from '../ui/button';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
@@ -26,6 +26,7 @@ interface DataTableProps<T> {
   pageSize?: number;
   onRowClick?: (row: T) => void;
   actionButton?: React.ReactNode;
+  emptyState?: React.ReactNode;
 }
 
 export function DataTable<T extends Record<string, any>>({
@@ -37,7 +38,8 @@ export function DataTable<T extends Record<string, any>>({
   exportFilename = 'records_export',
   pageSize = 10,
   onRowClick,
-  actionButton
+  actionButton,
+  emptyState,
 }: DataTableProps<T>) {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeFilters, setActiveFilters] = useState<Record<string, string>>({});
@@ -78,7 +80,7 @@ export function DataTable<T extends Record<string, any>>({
       if (valA === valB) return 0;
       if (valA === undefined || valA === null) return 1;
       if (valB === undefined || valB === null) return -1;
-      
+
       const comparison = String(valA).localeCompare(String(valB), undefined, { numeric: true });
       return sortOrder === 'asc' ? comparison : -comparison;
     });
@@ -86,10 +88,12 @@ export function DataTable<T extends Record<string, any>>({
 
   // Pagination Logic
   const totalPages = Math.max(1, Math.ceil(sortedData.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
   const paginatedData = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safePage - 1) * pageSize;
     return sortedData.slice(start, start + pageSize);
-  }, [sortedData, currentPage, pageSize]);
+  }, [sortedData, safePage, pageSize]);
 
   const handleSort = (key?: keyof T) => {
     if (!key) return;
@@ -106,37 +110,45 @@ export function DataTable<T extends Record<string, any>>({
       toast.error('No records available to export');
       return;
     }
-    const headers = columns.map((c) => c.header).join(',');
-    const rows = sortedData.map((row) =>
-      columns.map((c) => {
-        const val = c.accessorKey ? row[c.accessorKey] : '';
-        return typeof val === 'object'
-          ? `"${JSON.stringify(val).replace(/"/g, '""')}"`
-          : `"${String(val ?? '').replace(/"/g, '""')}"`;
-      }).join(',')
-    ).join('\n');
+    const headers = columns.map((c) => `"${String(c.header).replace(/"/g, '""')}"`).join(',');
+    const rows = sortedData
+      .map((row) =>
+        columns
+          .map((c) => {
+            const val = c.accessorKey ? row[c.accessorKey] : '';
+            return typeof val === 'object'
+              ? `"${JSON.stringify(val).replace(/"/g, '""')}"`
+              : `"${String(val ?? '').replace(/"/g, '""')}"`;
+          })
+          .join(',')
+      )
+      .join('\n');
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(headers + '\n' + rows);
+    const csvString = `${headers}\n${rows}`;
+    const blob = new Blob(['\uFEFF' + csvString], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', csvContent);
+    link.href = url;
     link.setAttribute('download', `${exportFilename}_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
     toast.success(`${exportFilename}.csv downloaded successfully!`);
   };
 
   return (
     <div className="space-y-4">
       {/* Search, Filters, and Export Toolbar */}
-      <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="flex flex-1 flex-wrap items-center gap-3">
+      <div className="flex flex-col md:flex-row md:flex-wrap justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="flex flex-1 flex-wrap items-center gap-3 min-w-0">
           {/* Search Input */}
-          <div className="relative flex-1 min-w-[240px]">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <div className="relative flex-1 min-w-[200px] sm:min-w-[240px]">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
             <input
               type="text"
               placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
               value={searchTerm}
               onChange={(e) => {
                 setSearchTerm(e.target.value);
@@ -148,8 +160,9 @@ export function DataTable<T extends Record<string, any>>({
 
           {/* Filter Dropdowns */}
           {filters.map((f) => (
-            <div key={String(f.key)} className="min-w-[140px]">
+            <div key={String(f.key)} className="min-w-[140px] flex-1 sm:flex-initial">
               <select
+                aria-label={f.label}
                 value={activeFilters[String(f.key)] || 'all'}
                 onChange={(e) => {
                   setActiveFilters((prev) => ({ ...prev, [String(f.key)]: e.target.value }));
@@ -169,13 +182,14 @@ export function DataTable<T extends Record<string, any>>({
         </div>
 
         {/* Export and Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button
+            type="button"
             variant="outline"
             onClick={handleExportCSV}
             className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
           >
-            <Download className="h-4 w-4 mr-1.5 text-slate-500" /> Export CSV
+            <Download className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Export CSV
           </Button>
           {actionButton}
         </div>
@@ -183,35 +197,60 @@ export function DataTable<T extends Record<string, any>>({
 
       {/* Table Container */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto scroll-touch">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-slate-500 uppercase tracking-wider font-semibold">
+            <thead className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider font-semibold">
               <tr>
-                {columns.map((col, index) => (
-                  <th
-                    key={index}
-                    onClick={() => col.sortable && handleSort(col.accessorKey)}
-                    className={cn(
-                      'px-5 py-3.5 select-none',
-                      col.sortable ? 'cursor-pointer hover:text-slate-900 dark:hover:text-white' : '',
-                      col.className
-                    )}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span>{col.header}</span>
-                      {col.sortable && (
-                        <ArrowUpDown className="h-3 w-3 text-slate-400" />
+                {columns.map((col, index) => {
+                  const isSortable = Boolean(col.sortable && col.accessorKey);
+                  const isSorted = isSortable && sortKey === col.accessorKey;
+                  const ariaSort: React.AriaAttributes['aria-sort'] = isSortable
+                    ? isSorted
+                      ? sortOrder === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                    : undefined;
+
+                  return (
+                    <th
+                      key={index}
+                      scope="col"
+                      aria-sort={ariaSort}
+                      className={cn('px-5 py-3.5 select-none', col.className)}
+                    >
+                      {isSortable ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSort(col.accessorKey)}
+                          className="inline-flex items-center gap-1.5 uppercase tracking-wider font-semibold text-left hover:text-slate-900 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded px-1 -mx-1 py-0.5 min-h-[32px] transition-colors"
+                        >
+                          <span>{col.header}</span>
+                          {isSorted ? (
+                            sortOrder === 'asc' ? (
+                              <ArrowUp className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                            ) : (
+                              <ArrowDown className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          )}
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <span>{col.header}</span>
+                        </div>
                       )}
-                    </div>
-                  </th>
-                ))}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
               {paginatedData.length === 0 ? (
                 <tr>
-                  <td colSpan={columns.length} className="px-5 py-12 text-center text-slate-400">
-                    No matching records found.
+                  <td colSpan={columns.length} className="px-5 py-12 text-center text-slate-500 dark:text-slate-400">
+                    {emptyState ?? 'No matching records found.'}
                   </td>
                 </tr>
               ) : (
@@ -237,32 +276,36 @@ export function DataTable<T extends Record<string, any>>({
         </div>
 
         {/* Pagination Bar */}
-        <div className="flex items-center justify-between px-5 py-3 bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-200 dark:border-slate-800">
-          <span className="text-xs text-slate-500">
-            Showing <span className="font-semibold text-slate-700 dark:text-slate-200">{sortedData.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}</span> to{' '}
-            <span className="font-semibold text-slate-700 dark:text-slate-200">{Math.min(currentPage * pageSize, sortedData.length)}</span> of{' '}
-            <span className="font-semibold text-slate-700 dark:text-slate-200">{sortedData.length}</span> entries
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-200 dark:border-slate-800">
+          <span className="text-xs text-slate-600 dark:text-slate-400 text-center sm:text-left">
+            Showing <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length === 0 ? 0 : (safePage - 1) * pageSize + 1}</span> to{' '}
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{Math.min(safePage * pageSize, sortedData.length)}</span> of{' '}
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length}</span> entries
           </span>
 
           <div className="flex items-center gap-2">
             <Button
+              type="button"
               variant="outline"
               size="sm"
-              disabled={currentPage === 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="h-8 w-8 p-0 rounded-lg border-slate-200 dark:border-slate-700"
+              disabled={safePage <= 1}
+              aria-label="Previous page"
+              onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+              className="min-h-[40px] min-w-[40px] h-10 w-10 p-0 rounded-lg border-slate-200 dark:border-slate-700"
             >
               <ChevronLeft className="h-4 w-4" />
             </Button>
-            <span className="text-xs font-semibold px-2 text-slate-600 dark:text-slate-300">
-              Page {currentPage} of {totalPages}
+            <span className="text-xs font-semibold px-2 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+              Page {safePage} of {totalPages}
             </span>
             <Button
+              type="button"
               variant="outline"
               size="sm"
-              disabled={currentPage === totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="h-8 w-8 p-0 rounded-lg border-slate-200 dark:border-slate-700"
+              disabled={safePage >= totalPages}
+              aria-label="Next page"
+              onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
+              className="min-h-[40px] min-w-[40px] h-10 w-10 p-0 rounded-lg border-slate-200 dark:border-slate-700"
             >
               <ChevronRight className="h-4 w-4" />
             </Button>

@@ -36,19 +36,26 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
             .app-report-container {
               min-height: 100vh;
               background: #f1f5f9;
-              padding: 40px 20px;
+              padding: clamp(16px, 3vw, 40px) clamp(10px, 3vw, 20px);
               display: flex;
               flex-direction: column;
               align-items: center;
+              border-radius: 1rem;
+            }
+            .dark .app-report-container {
+              background: #0f172a;
             }
             .a4-paper {
-              width: 210mm;
+              width: 100%;
+              max-width: 210mm;
               min-height: 297mm;
-              background: white;
+              background: #ffffff;
+              color: #0f172a;
               box-shadow: 0 0 0 1px rgba(0,0,0,0.05), 0 25px 50px -12px rgba(0, 0, 0, 0.1);
-              padding: 20mm;
+              padding: clamp(16px, 4vw, 20mm);
               position: relative;
               margin: 0 auto;
+              border-radius: 0.5rem;
             }
           }
 
@@ -106,18 +113,18 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
 
       <div className="report-root-container app-report-container printable-zone">
         {/* Floating Print Toolbar */}
-        <div className="print:hidden w-full max-w-[210mm] flex justify-center mb-10 sticky top-0 py-4 z-[100] backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
+        <div className="print:hidden w-full max-w-[210mm] flex justify-center mb-6 sm:mb-10 sticky top-0 py-3 sm:py-4 z-[100] backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
           <Button 
             onClick={handlePrint} 
             size="lg" 
-            className="rounded-xl bg-slate-900 border-2 border-slate-800 shadow-xl px-10 h-14 hover:scale-105 transition-transform"
+            className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white border-2 border-slate-800 shadow-xl px-6 sm:px-10 h-12 sm:h-14 hover:scale-105 transition-transform"
           >
             <Printer className="h-4 w-4 mr-3" />
             <span className="font-bold uppercase tracking-widest text-xs">Print Official Report</span>
           </Button>
         </div>
 
-        <div className="a4-paper font-sans">
+        <div className="a4-paper font-sans bg-white text-slate-900">
           <div className="watermark-bg">BLS SCHOOL</div>
           
           <table className="w-full border-collapse a4-table">
@@ -165,20 +172,20 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
                     <tbody>
                       <tr>
                         <td className="w-1/2 p-4 text-center">
-                          <div className="border-b-2 border-slate-900 mb-2 h-10 w-48 mx-auto" />
+                          <div className="border-b-2 border-slate-900 mb-2 h-10 w-36 sm:w-48 mx-auto" />
                           <p className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Office Signature</p>
-                          <p className="text-[8px] font-medium text-slate-400 uppercase mt-1 italic">Verified Registrar Registry</p>
+                          <p className="text-[8px] font-medium text-slate-500 uppercase mt-1 italic">Verified Registrar Registry</p>
                         </td>
                         <td className="w-1/2 p-4 text-center">
-                          <div className="border-b-2 border-slate-900 mb-2 h-10 w-48 mx-auto" />
+                          <div className="border-b-2 border-slate-900 mb-2 h-10 w-36 sm:w-48 mx-auto" />
                           <p className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Executive Signature</p>
-                          <p className="text-[8px] font-medium text-slate-400 uppercase mt-1 italic">School Principal Approval</p>
+                          <p className="text-[8px] font-medium text-slate-500 uppercase mt-1 italic">School Principal Approval</p>
                         </td>
                       </tr>
                     </tbody>
                   </table>
                   
-                  <div className="flex justify-between items-center text-[7px] font-bold text-slate-300 pt-3 border-t border-slate-50 uppercase tracking-tighter">
+                  <div className="flex flex-wrap justify-between items-center gap-2 text-[7px] font-bold text-slate-500 pt-3 border-t border-slate-200 uppercase tracking-tighter">
                     <p>Institutional Record • Mianwali, Punjab, Pakistan • BLS registry • Digital Archive</p>
                     <p className="font-mono">CID: {Math.random().toString(36).substring(8).toUpperCase()}</p>
                   </div>

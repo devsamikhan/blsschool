@@ -40,7 +40,14 @@ export function PrincipalExamResults() {
         getAllClasses(),
         getAllExamResults(),
       ]);
-      setStudents(u.filter((user) => user.role === 'student'));
+      setStudents(
+        u.filter(
+          (user) =>
+            user.role === 'student' &&
+            user.status !== 'inactive' &&
+            (!user.studentLifecycleStatus || user.studentLifecycleStatus === 'Active')
+        )
+      );
       setClasses(c);
       setAllExamResults(r);
     } catch (error) {
@@ -71,11 +78,13 @@ export function PrincipalExamResults() {
   };
 
   const examKpis = useMemo(() => {
-    if (allExamResults.length === 0) {
+    const activeStudentIds = new Set(students.map((s) => s.id));
+    const activeResults = allExamResults.filter((res) => activeStudentIds.has(res.studentId));
+    if (activeResults.length === 0) {
       return { evaluatedCount: 0, averageScore: '0.0%', passRate: '0.0%', hasData: false };
     }
     const byStudent = new Map<string, { obtained: number; total: number }>();
-    allExamResults.forEach((res) => {
+    activeResults.forEach((res) => {
       const exams = res.exams || [];
       const resTotal = exams.reduce((sum, ex) => sum + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.totalMarks) : 0), 0);
       const resObtained = exams.reduce((sum, ex) => sum + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.obtainedMarks) || 0 : 0), 0);
@@ -106,7 +115,7 @@ export function PrincipalExamResults() {
       passRate: `${passRate.toFixed(1)}%`,
       hasData: true,
     };
-  }, [allExamResults]);
+  }, [allExamResults, students]);
 
   const combinedExams = useMemo(() => {
     return studentResults.flatMap((r) =>
@@ -168,7 +177,7 @@ export function PrincipalExamResults() {
           </div>
           <div>
             <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.name}</div>
-            <div className="text-[11px] text-slate-400 font-mono mt-0.5">{row.schoolId}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.schoolId}</div>
           </div>
         </div>
       ),
@@ -200,7 +209,7 @@ export function PrincipalExamResults() {
         <Button
           size="sm"
           onClick={() => handleSelectStudent(row.rawStudent)}
-          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1.5 ml-auto"
+          className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1.5 ml-auto"
         >
           <Award className="h-3.5 w-3.5" /> View Transcript
         </Button>
@@ -250,9 +259,11 @@ export function PrincipalExamResults() {
           {/* Metrics Row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Evaluated</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Candidates</p>
               <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">Enrolled candidates</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {examKpis.evaluatedCount} evaluated with exam records
+              </p>
             </div>
 
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -260,7 +271,7 @@ export function PrincipalExamResults() {
               <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
                 {examKpis.averageScore}
               </h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 {examKpis.hasData ? `${examKpis.evaluatedCount} students evaluated` : 'No exam results recorded'}
               </p>
             </div>
@@ -268,7 +279,7 @@ export function PrincipalExamResults() {
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Class Sections</p>
               <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{classes.length}</h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">Evaluated classrooms</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Evaluated classrooms</p>
             </div>
 
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -276,7 +287,7 @@ export function PrincipalExamResults() {
               <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
                 {examKpis.passRate}
               </h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 {examKpis.hasData ? 'Overall qualification (>= 40%)' : 'Awaiting exam submissions'}
               </p>
             </div>
@@ -314,14 +325,14 @@ export function PrincipalExamResults() {
               subtitle={`${selectedStudent.name} (School UID: ${selectedStudent.schoolId || 'ID'})`}
               docRef={`RES-${selectedStudent.id.substring(0, 4).toUpperCase()}-${Date.now().toString().slice(-6)}`}
             >
-              <div className="space-y-6 py-4">
+              <div className="space-y-6 py-4 text-slate-900">
                 {combinedExams.length === 0 ? (
-                  <div className="p-10 text-center rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2">
+                  <div className="p-10 text-center rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
                     <AlertCircle className="h-10 w-10 text-amber-500 mx-auto" />
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    <h3 className="text-sm font-bold text-slate-900">
                       No Examination Results Recorded
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                    <p className="text-xs text-slate-600 max-w-md mx-auto">
                       No verified subject marks have been entered for {selectedStudent.name} yet. Once teachers submit exam scores, the official transcript will appear here automatically.
                     </p>
                   </div>
@@ -329,34 +340,34 @@ export function PrincipalExamResults() {
                   <>
                     {/* 3 Metric Badges */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
-                        <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Obtained Marks</p>
-                        <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center">
+                        <p className="text-xs font-semibold text-slate-600 uppercase tracking-wider">Obtained Marks</p>
+                        <h3 className="text-2xl font-bold text-slate-900 mt-1">
                           {calculateTotal().obtained}
                         </h3>
                       </div>
 
-                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
-                        <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Marks</p>
-                        <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center">
+                        <p className="text-xs font-semibold text-slate-600 uppercase tracking-wider">Total Marks</p>
+                        <h3 className="text-2xl font-bold text-slate-900 mt-1">
                           {calculateTotal().total}
                         </h3>
                       </div>
 
-                      <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-center">
-                        <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 uppercase tracking-wider">
+                      <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
+                        <p className="text-xs font-semibold text-emerald-700 uppercase tracking-wider">
                           Overall Percentage
                         </p>
-                        <h3 className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">
+                        <h3 className="text-2xl font-bold text-emerald-700 mt-1">
                           {calculateTotal().percentage}%
                         </h3>
                       </div>
                     </div>
 
                     {/* Subject-Wise Table */}
-                    <div className="overflow-hidden border border-slate-200 dark:border-slate-800 rounded-xl">
-                      <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-xs text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500 uppercase text-[10px]">
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                      <table className="min-w-full divide-y divide-slate-200 text-xs text-left text-slate-900">
+                        <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
                           <tr>
                             <th className="px-4 py-3 font-semibold">Subject Title</th>
                             <th className="px-4 py-3 font-semibold text-center">Obtained</th>
@@ -364,30 +375,30 @@ export function PrincipalExamResults() {
                             <th className="px-4 py-3 font-semibold text-right">Result Status</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+                        <tbody className="divide-y divide-slate-100 font-medium bg-white">
                           {combinedExams.map((exam, idx) => {
                             const totalMarks = Number(exam.totalMarks) || 0;
                             const obtainedMarks = Number(exam.obtainedMarks) || 0;
                             const pass = totalMarks > 0 && (obtainedMarks / totalMarks) >= 0.4;
                             return (
-                              <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
-                                <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">
+                              <tr key={idx} className="hover:bg-slate-50/70">
+                                <td className="px-4 py-3 font-bold text-slate-900">
                                   <div>{exam.subject}</div>
                                   {exam.session && (
-                                    <div className="text-[10px] font-normal text-slate-400">{exam.session}</div>
+                                    <div className="text-[10px] font-normal text-slate-500">{exam.session}</div>
                                   )}
                                 </td>
-                                <td className="px-4 py-3 text-center font-semibold text-slate-800 dark:text-slate-200">
+                                <td className="px-4 py-3 text-center font-semibold text-slate-800">
                                   {obtainedMarks}
                                 </td>
-                                <td className="px-4 py-3 text-center text-slate-400">{totalMarks}</td>
+                                <td className="px-4 py-3 text-center text-slate-600">{totalMarks}</td>
                                 <td className="px-4 py-3 text-right">
                                   <span
                                     className={cn(
                                       'px-2 py-0.5 rounded text-[10px] font-bold uppercase border',
                                       pass
-                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                                        : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-rose-50 text-rose-700 border-rose-200'
                                     )}
                                   >
                                     {pass ? 'Passed' : 'Retake Required'}
@@ -401,7 +412,7 @@ export function PrincipalExamResults() {
                     </div>
 
                     {/* Footer Declaration */}
-                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-500 italic">
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 italic">
                       This official academic transcript is electronically generated by the Principal Office of BLS School. It reflects all verified term examination scores for the current academic session.
                     </div>
                   </>

@@ -1,11 +1,11 @@
 import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTheme } from 'next-themes';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { getAllUsers, getAllClasses, getAllFeeRecords, getAllHomework } from '../../lib/api';
-import { User, Class } from '../../types';
-import { 
-  Users, BookOpen, Plus, TrendingUp, Sparkles, 
-  GraduationCap, Download, Package, Activity, ArrowRight, ShieldCheck 
+import { getAllUsers, getAllClasses, getAllFeeRecords } from '../../lib/api';
+import {
+  Users, BookOpen, Plus, TrendingUp, Settings,
+  GraduationCap, Download, Package, ReceiptText
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
@@ -14,23 +14,42 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { FinancialPulse } from '../../components/dashboard/FinancialPulse';
 import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { toast } from 'sonner';
+
+const SENSITIVE_EXPORT_FIELDS = new Set([
+  'password',
+  'pin',
+  'parentAccessPassword',
+  'passwordHash',
+  'token',
+]);
 
 export function AdminDashboard() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
 
-  const handleExportCSV = (data: any[], filename: string) => {
+  const handleExportCSV = (data: Record<string, any>[], filename: string) => {
     if (!data || data.length === 0) {
       toast.error('No data available to export');
       return;
     }
-    const headers = Object.keys(data[0]).join(',');
-    const rows = data.map((row) =>
-      Object.values(row)
-        .map((v) => (typeof v === 'object' ? `"${JSON.stringify(v).replace(/"/g, '""')}"` : `"${v}"`))
-        .join(',')
-    ).join('\n');
+    const keys = Object.keys(data[0]).filter((k) => !SENSITIVE_EXPORT_FIELDS.has(k));
+    const headers = keys.join(',');
+    const rows = data
+      .map((row) =>
+        keys
+          .map((key) => {
+            const v = row[key];
+            if (v === null || v === undefined) return '""';
+            const raw = typeof v === 'object' ? JSON.stringify(v) : String(v);
+            return `"${raw.replace(/"/g, '""')}"`;
+          })
+          .join(',')
+      )
+      .join('\n');
 
     const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(headers + '\n' + rows);
     const link = document.createElement('a');
@@ -58,27 +77,30 @@ export function AdminDashboard() {
     queryFn: getAllFeeRecords,
   });
 
-  const { data: homeworks = [], isLoading: homeworksLoading } = useQuery({
-    queryKey: ['homework'],
-    queryFn: getAllHomework,
-  });
-
-  const isLoading = usersLoading || classesLoading || feesLoading || homeworksLoading;
+  const isLoading = usersLoading || classesLoading || feesLoading;
 
   // Real-time Event Listeners
   useEventListener(EVENTS.USER_CHANGE, () => queryClient.invalidateQueries({ queryKey: ['users'] }));
   useEventListener(EVENTS.CLASS_CHANGE, () => queryClient.invalidateQueries({ queryKey: ['classes'] }));
   useEventListener(EVENTS.FEE_CHANGE, () => queryClient.invalidateQueries({ queryKey: ['feeRecords'] }));
-  useEventListener(EVENTS.HOMEWORK_CHANGE, () => queryClient.invalidateQueries({ queryKey: ['homework'] }));
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
+      <div className="space-y-6 pb-16">
+        <Skeleton className="h-32 w-full rounded-2xl" />
         <Skeleton className="h-28 w-full rounded-2xl" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Skeleton className="lg:col-span-2 h-80 rounded-2xl" />
+          <Skeleton className="h-80 rounded-2xl" />
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Skeleton className="h-72 rounded-2xl" />
+          <Skeleton className="h-72 rounded-2xl" />
         </div>
       </div>
     );
@@ -88,6 +110,9 @@ export function AdminDashboard() {
   const teachers = users.filter((u) => u.role === 'teacher');
   const parents = users.filter((u) => u.role === 'parent');
   const staff = users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role));
+
+  const activeFees = fees.filter((f) => !f.isDeleted);
+  const pendingFeesCount = activeFees.filter((f) => f.status !== 'paid').length;
 
   const roleData = [
     { name: 'Students', value: students.length },
@@ -106,13 +131,22 @@ export function AdminDashboard() {
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 5);
 
+  const tooltipContentStyle = {
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+    borderColor: isDark ? '#1e293b' : '#e2e8f0',
+    borderRadius: '0.75rem',
+    color: isDark ? '#f8fafc' : '#0f172a',
+    fontSize: '12px',
+    boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.15)',
+  };
+
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
                 System Administration
               </span>
@@ -123,7 +157,7 @@ export function AdminDashboard() {
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Administrative Executive Center
             </h1>
-            <p className="text-slate-500 font-medium text-xs sm:text-sm">
+            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
               Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Real-time school overview, academic enrollment, and operations.
             </p>
           </div>
@@ -144,7 +178,7 @@ export function AdminDashboard() {
               className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
               <Link to="/admin/teacher-assignment">
-                <Users className="h-4 w-4 mr-1.5 text-slate-500" /> Assign Teacher
+                <Users className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Assign Teacher
               </Link>
             </Button>
             <Button
@@ -152,35 +186,16 @@ export function AdminDashboard() {
               onClick={() => handleExportCSV(users, 'school_all_users')}
               className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
-              <Download className="h-4 w-4 mr-1.5 text-slate-500" /> Export CSV
+              <Download className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Export CSV
             </Button>
             <Button
-              onClick={async () => {
-                if (
-                  !window.confirm(
-                    'Run Clean Slate Reset? This will purge all test/mock records and retain only the Root Admin (ADM001).'
-                  )
-                ) {
-                  return;
-                }
-                try {
-                  const { purgeAndBootstrapRootAdminOnly } = await import('../../lib/dummyDataSeeder');
-                  const resetPromise = purgeAndBootstrapRootAdminOnly();
-                  toast.promise(resetPromise, {
-                    loading: 'Running Clean Slate Reset...',
-                    success: 'Clean Slate Reset complete! Root Admin (ADM001) ready.',
-                    error: 'Failed to run Clean Slate Reset.',
-                  });
-                  await resetPromise;
-                  await queryClient.invalidateQueries();
-                } catch (e) {
-                  console.error(e);
-                }
-              }}
+              asChild
               variant="outline"
-              className="h-10 px-3.5 rounded-xl text-xs font-semibold border-rose-200 text-rose-700 dark:border-rose-800 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+              className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
-              <Sparkles className="h-4 w-4 mr-1.5 text-rose-600" /> Clean Slate Reset
+              <Link to="/admin/settings">
+                <Settings className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Settings
+              </Link>
             </Button>
           </div>
         </div>
@@ -193,9 +208,9 @@ export function AdminDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Enrolled Students</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Enrolled Students</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Active pupils</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active pupils</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
             <GraduationCap className="h-5 w-5" />
@@ -204,9 +219,9 @@ export function AdminDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Teaching Faculty</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Teaching Faculty</p>
             <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{teachers.length}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Subject teachers</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Subject teachers</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
             <Users className="h-5 w-5" />
@@ -215,9 +230,9 @@ export function AdminDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Classrooms</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Active Classrooms</p>
             <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Class sections</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Class sections</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
             <BookOpen className="h-5 w-5" />
@@ -226,12 +241,14 @@ export function AdminDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Accounts</p>
-            <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{users.length}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">System registered</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Fee Challans</p>
+            <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{pendingFeesCount}</h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Of {activeFees.length} active invoices
+            </p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
-            <Activity className="h-5 w-5" />
+            <ReceiptText className="h-5 w-5" />
           </div>
         </div>
       </div>
@@ -243,63 +260,98 @@ export function AdminDashboard() {
           <div className="flex items-center justify-between mb-6">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class Enrollment Distribution</h2>
-              <p className="text-xs text-slate-400 mt-0.5">Number of enrolled students per classroom</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Number of enrolled students per classroom</p>
             </div>
             <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-xl">
               <TrendingUp className="h-4 w-4" />
             </div>
           </div>
 
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={classData}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="students" fill="#4f46e5" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {classData.length === 0 ? (
+            <EmptyState
+              icon={BookOpen}
+              topic="classes"
+              title="No Classrooms Configured"
+              description="Create classrooms to visualize student enrollment distribution across sections."
+              className="py-8"
+              action={
+                <Button asChild size="sm" className="h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">
+                  <Link to="/admin/classes">Configure Classes</Link>
+                </Button>
+              }
+            />
+          ) : (
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={classData}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? '#1e293b' : '#f1f5f9'} />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 11 }} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 11 }} allowDecimals={false} />
+                  <Tooltip
+                    cursor={{ fill: isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(15, 23, 42, 0.04)' }}
+                    contentStyle={tooltipContentStyle}
+                    itemStyle={{ color: isDark ? '#e2e8f0' : '#1e293b', fontWeight: 600 }}
+                    labelStyle={{ color: isDark ? '#94a3b8' : '#64748b', fontWeight: 700, marginBottom: '2px' }}
+                  />
+                  <Bar dataKey="students" fill="#4f46e5" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
 
         {/* User Roles Donut Chart */}
         <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">User Directory Composition</h2>
-            <p className="text-xs text-slate-400 mt-0.5">Breakdown by account roles</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Breakdown by account roles</p>
           </div>
 
-          <div className="h-48 relative my-2">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={roleData} cx="50%" cy="50%" innerRadius={55} outerRadius={75} paddingAngle={6} dataKey="value">
-                  {roleData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="text-center">
-                <p className="text-2xl font-bold text-slate-900 dark:text-white">{users.length}</p>
-                <p className="text-[10px] text-slate-400 uppercase font-semibold">Total Users</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            {roleData.map((role, i) => (
-              <div key={i} className="flex items-center justify-between text-xs p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
-                <div className="flex items-center gap-1.5">
-                  <div className="w-2 h-2 rounded-full" style={{ backgroundColor: COLORS[i] }} />
-                  <span className="text-slate-600 dark:text-slate-300 font-medium">{role.name}</span>
+          {users.length === 0 ? (
+            <EmptyState
+              icon={Users}
+              topic="users"
+              title="No Accounts Found"
+              description="Register students, faculty, and staff accounts to populate directory insights."
+              className="py-8"
+            />
+          ) : (
+            <>
+              <div className="h-48 relative my-2">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie data={roleData} cx="50%" cy="50%" innerRadius={55} outerRadius={75} paddingAngle={6} dataKey="value">
+                      {roleData.map((_, index) => (
+                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={tooltipContentStyle}
+                      itemStyle={{ color: isDark ? '#e2e8f0' : '#1e293b', fontWeight: 600 }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <div className="text-center">
+                    <p className="text-2xl font-bold text-slate-900 dark:text-white">{users.length}</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Total Users</p>
+                  </div>
                 </div>
-                <span className="font-bold text-slate-900 dark:text-white">{role.value}</span>
               </div>
-            ))}
-          </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                {roleData.map((role, i) => (
+                  <div key={i} className="flex items-center justify-between text-xs p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                    <div className="flex items-center gap-1.5">
+                      <div className="w-2 h-2 rounded-full" style={{ backgroundColor: COLORS[i] }} />
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">{role.name}</span>
+                    </div>
+                    <span className="font-bold text-slate-900 dark:text-white">{role.value}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -309,20 +361,20 @@ export function AdminDashboard() {
         <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Admin Management Tools</h2>
-            <p className="text-xs text-slate-400 mt-0.5">Quick access to school operational modules</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Quick access to school operational modules</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
-              { title: 'User Management', desc: 'Class-wise student & staff rosters', href: '/admin/users', icon: Users, color: 'text-blue-600 bg-blue-50 dark:bg-blue-900/30' },
-              { title: 'Class Management', desc: 'Create and configure classrooms', href: '/admin/classes', icon: BookOpen, color: 'text-amber-600 bg-amber-50 dark:bg-amber-900/30' },
-              { title: 'Teacher Assignment', desc: 'Allocate faculty to classes', href: '/admin/teacher-assignment', icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30' },
-              { title: 'Asset Inventory', desc: 'Track school tools and equipment', href: '/admin/inventory', icon: Package, color: 'text-indigo-600 bg-indigo-50 dark:bg-indigo-900/30' },
+              { title: 'User Management', desc: 'Class-wise student & staff rosters', href: '/admin/users', icon: Users, color: 'text-blue-600 bg-blue-50 dark:bg-blue-900/30 dark:text-blue-400' },
+              { title: 'Class Management', desc: 'Create and configure classrooms', href: '/admin/classes', icon: BookOpen, color: 'text-amber-600 bg-amber-50 dark:bg-amber-900/30 dark:text-amber-400' },
+              { title: 'Teacher Assignment', desc: 'Allocate faculty to classes', href: '/admin/teacher-assignment', icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400' },
+              { title: 'Asset Inventory', desc: 'Track school tools and equipment', href: '/admin/inventory', icon: Package, color: 'text-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 dark:text-indigo-400' },
             ].map((tool, idx) => (
               <Link
                 key={idx}
                 to={tool.href}
-                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all flex items-start gap-3 group"
+                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all flex items-start gap-3 group min-h-[44px]"
               >
                 <div className={cn('p-2 rounded-lg', tool.color)}>
                   <tool.icon className="h-4 w-4" />
@@ -331,7 +383,7 @@ export function AdminDashboard() {
                   <p className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                     {tool.title}
                   </p>
-                  <p className="text-[11px] text-slate-400 truncate mt-0.5">{tool.desc}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{tool.desc}</p>
                 </div>
               </Link>
             ))}
@@ -343,34 +395,44 @@ export function AdminDashboard() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recently Registered Members</h2>
-              <p className="text-xs text-slate-400 mt-0.5">Latest additions to the school directory</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest additions to the school directory</p>
             </div>
-            <Button asChild variant="ghost" size="sm" className="text-xs text-indigo-600 dark:text-indigo-400">
+            <Button asChild variant="ghost" size="sm" className="text-xs text-indigo-600 dark:text-indigo-400 min-h-[40px]">
               <Link to="/admin/users">View All</Link>
             </Button>
           </div>
 
-          <div className="space-y-2">
-            {recentUsers.map((u, i) => (
-              <div
-                key={i}
-                className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="h-8 w-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-xs">
-                    {u.name.charAt(0).toUpperCase()}
+          {recentUsers.length === 0 ? (
+            <EmptyState
+              icon={Users}
+              topic="users"
+              title="No Registered Members"
+              description="Newly created student, teacher, and staff accounts will appear here."
+              className="py-6"
+            />
+          ) : (
+            <div className="space-y-2">
+              {recentUsers.map((u) => (
+                <div
+                  key={u.id}
+                  className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-8 w-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                      {u.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{u.name}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">{u.schoolId || 'ID'}</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white">{u.name}</p>
-                    <p className="text-[10px] text-slate-400 font-mono">{u.schoolId || 'ID'}</p>
-                  </div>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-300 shrink-0">
+                    {u.role}
+                  </span>
                 </div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
-                  {u.role}
-                </span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

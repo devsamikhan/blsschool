@@ -1,15 +1,22 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Bell, X, AlertTriangle, CheckCircle, MessageSquare, LucideIcon } from 'lucide-react';
+import { Bell, X, AlertTriangle, CheckCircle, MessageSquare, Check, CheckCheck, LucideIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { cn } from '../../lib/utils';
-import { getAllAdmissions, getAllFeeRecords, getParentNotificationsByStudent } from '../../lib/api';
+import {
+  getAllAdmissions,
+  getAllFeeRecords,
+  getParentNotificationsByStudent,
+  markParentNotificationRead,
+} from '../../lib/api';
 
 interface Notification {
   id: string;
+  rawParentNotifId?: string;
   type: 'inquiry' | 'fee' | 'system';
   title: string;
   message: string;
@@ -18,13 +25,43 @@ interface Notification {
   color: string;
 }
 
+function loadStoredReadIds(storageKey: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((x) => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
 export function NotificationCenter() {
   const navigate = useNavigate();
   const { t, dir } = useLanguage();
   const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+
+  const storageKey = `bls_read_notifications_${user?.id || 'guest'}`;
+  const [readIds, setReadIds] = useState<Set<string>>(() => loadStoredReadIds(storageKey));
+
+  useEffect(() => {
+    setReadIds(loadStoredReadIds(storageKey));
+  }, [storageKey]);
+
+  const persistReadIds = useCallback(
+    (next: Set<string>) => {
+      if (typeof window === 'undefined') return;
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(Array.from(next).slice(-100)));
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [storageKey]
+  );
 
   const fetchNotifications = useCallback(async () => {
     if (!user) return;
@@ -36,7 +73,7 @@ export function NotificationCenter() {
 
       const [admissions, fees, parentNotifs] = await Promise.all([
         isAdmin ? getAllAdmissions() : Promise.resolve([]),
-        (isAdmin || isAccountant) ? getAllFeeRecords() : Promise.resolve([]),
+        isAdmin || isAccountant ? getAllFeeRecords() : Promise.resolve([]),
         isParent && user.studentIds?.length
           ? Promise.all(user.studentIds.map((sid) => getParentNotificationsByStudent(sid))).then((r) => r.flat())
           : Promise.resolve([]),
@@ -45,52 +82,62 @@ export function NotificationCenter() {
       const alerts: Notification[] = [];
 
       // 1. New Admissions Alerts
-      admissions.filter(a => a.status === 'pending').slice(0, 3).forEach(a => {
-        alerts.push({
-          id: `adm-${a.id}`,
-          type: 'inquiry',
-          title: t('new_inquiry'),
-          message: `${a.studentName} applied for ${a.gradeAppliedFor}`,
-          time: 'Just now',
-          icon: MessageSquare,
-          color: 'text-blue-500 bg-blue-50 dark:bg-blue-500/10'
+      admissions
+        .filter((a) => a.status === 'pending')
+        .slice(0, 3)
+        .forEach((a) => {
+          alerts.push({
+            id: `adm-${a.id}`,
+            type: 'inquiry',
+            title: t('new_inquiry'),
+            message: `${a.studentName} applied for ${a.gradeAppliedFor}`,
+            time: 'Pending',
+            icon: MessageSquare,
+            color: 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60',
+          });
         });
-      });
 
       // 2. Overdue Fee Alerts
-      fees.filter(f => f.status === 'overdue' || (f.balance > 0 && f.dueDate && new Date(f.dueDate) < new Date())).slice(0, 3).forEach(f => {
-        alerts.push({
-          id: `fee-${f.id}`,
-          type: 'fee',
-          title: t('overdue_fee_alert'),
-          message: `${f.studentName} - Rs ${f.balance.toLocaleString()}`,
-          time: 'Daily check',
-          icon: AlertTriangle,
-          color: 'text-rose-500 bg-rose-50 dark:bg-rose-500/10'
+      fees
+        .filter((f) => f.status === 'overdue' || (f.balance > 0 && f.dueDate && new Date(f.dueDate) < new Date()))
+        .slice(0, 3)
+        .forEach((f) => {
+          alerts.push({
+            id: `fee-${f.id}`,
+            type: 'fee',
+            title: t('overdue_fee_alert'),
+            message: `${f.studentName} - Rs ${f.balance.toLocaleString()}`,
+            time: 'Overdue',
+            icon: AlertTriangle,
+            color: 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60',
+          });
         });
-      });
 
       // 3. Parent Portal Alerts
-      parentNotifs.filter((n) => !n.isRead).slice(0, 5).forEach((n) => {
-        alerts.push({
-          id: `pnotif-${n.id}`,
-          type: n.type === 'fee' ? 'fee' : 'system',
-          title: n.title,
-          message: n.message,
-          time: new Date(n.createdAt).toLocaleDateString(),
-          icon: Bell,
-          color: n.type === 'absent'
-            ? 'text-rose-500 bg-rose-50 dark:bg-rose-500/10'
-            : 'text-indigo-500 bg-indigo-50 dark:bg-indigo-500/10',
+      parentNotifs
+        .filter((n) => !n.isRead)
+        .slice(0, 5)
+        .forEach((n) => {
+          alerts.push({
+            id: `pnotif-${n.id}`,
+            rawParentNotifId: n.id,
+            type: n.type === 'fee' ? 'fee' : 'system',
+            title: n.title,
+            message: n.message,
+            time: new Date(n.createdAt).toLocaleDateString(),
+            icon: Bell,
+            color:
+              n.type === 'absent'
+                ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60'
+                : 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60',
+          });
         });
-      });
 
       setNotifications(alerts);
-      setUnreadCount(alerts.length);
     } catch (error) {
       console.error('Notification Engine Failure', error);
     }
-  }, [t, user]); // Added user as dependency
+  }, [t, user]);
 
   useEffect(() => {
     fetchNotifications();
@@ -98,92 +145,233 @@ export function NotificationCenter() {
     return () => clearInterval(interval);
   }, [fetchNotifications]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !readIds.has(n.id)).length,
+    [notifications, readIds]
+  );
+
+  const handleMarkAsRead = useCallback(
+    async (notif: Notification) => {
+      setReadIds((prev) => {
+        if (prev.has(notif.id)) return prev;
+        const next = new Set(prev);
+        next.add(notif.id);
+        persistReadIds(next);
+        return next;
+      });
+      if (notif.rawParentNotifId) {
+        try {
+          await markParentNotificationRead(notif.rawParentNotifId);
+        } catch (err) {
+          console.error('Failed to mark parent notification as read', err);
+        }
+      }
+    },
+    [persistReadIds]
+  );
+
+  const handleMarkAllRead = useCallback(async () => {
+    const unread = notifications.filter((n) => !readIds.has(n.id));
+    if (unread.length === 0) return;
+
+    setReadIds((prev) => {
+      const next = new Set(prev);
+      notifications.forEach((n) => next.add(n.id));
+      persistReadIds(next);
+      return next;
+    });
+
+    const parentIds = unread
+      .map((n) => n.rawParentNotifId)
+      .filter((id): id is string => Boolean(id));
+
+    if (parentIds.length > 0) {
+      await Promise.allSettled(parentIds.map((id) => markParentNotificationRead(id)));
+    }
+  }, [notifications, persistReadIds, readIds]);
+
+  const handleNavigateNotification = (n: Notification) => {
+    void handleMarkAsRead(n);
+    setIsOpen(false);
+    if (user?.role === 'parent') {
+      navigate('/parent/dashboard');
+      return;
+    }
+    if (n.type === 'inquiry') navigate('/principal/students');
+    if (n.type === 'fee') {
+      navigate(user?.role === 'accountant' ? '/accountant/fees' : '/principal/reports');
+    }
+  };
+
+  const portalContent = isOpen ? (
+    <>
+      <div
+        className="fixed inset-0 z-[90] bg-slate-950/30 backdrop-blur-[1px]"
+        onClick={() => setIsOpen(false)}
+        aria-hidden="true"
+      />
+      <Card
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('notifications') || 'Notifications'}
+        className={cn(
+          'fixed inset-x-3 top-[4.5rem] z-[90] sm:inset-x-auto sm:w-96 p-0 overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col max-h-[calc(100dvh-6rem)] animate-in fade-in slide-in-from-top-2 duration-200',
+          dir === 'rtl' ? 'sm:left-5 lg:left-6 origin-top-left' : 'sm:right-5 lg:right-6 origin-top-right'
+        )}
+      >
+        <div className="bg-slate-900 dark:bg-slate-950 text-white px-5 py-4 flex justify-between items-center gap-3 border-b border-slate-800 shrink-0">
+          <div className="min-w-0">
+            <h3 className="font-bold text-base tracking-tight leading-none truncate">
+              {t('notifications')}
+            </h3>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300 mt-1.5">
+              {unreadCount} {unreadCount === 1 ? 'Unread Alert' : 'Unread Alerts'}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {unreadCount > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void handleMarkAllRead()}
+                className="min-h-[40px] px-2.5 text-[11px] font-semibold text-emerald-300 hover:text-white hover:bg-white/10 rounded-xl gap-1.5"
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                <span>Mark all read</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => setIsOpen(false)}
+              aria-label="Close notifications"
+              className="h-10 w-10 text-slate-300 hover:text-white hover:bg-white/10 rounded-xl"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 scroll-touch flex-1">
+          {notifications.length === 0 ? (
+            <div className="p-12 text-center text-slate-500 dark:text-slate-400">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-4">
+                <CheckCircle className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                {t('no_notifications')}
+              </p>
+            </div>
+          ) : (
+            notifications.map((n) => {
+              const isRead = readIds.has(n.id);
+              return (
+                <div
+                  key={n.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleNavigateNotification(n)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleNavigateNotification(n);
+                    }
+                  }}
+                  className={cn(
+                    'p-4 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500',
+                    isRead && 'opacity-65'
+                  )}
+                >
+                  <div className="flex items-start gap-3.5">
+                    <div
+                      className={cn(
+                        'h-10 w-10 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105',
+                        n.color
+                      )}
+                    >
+                      <n.icon className="h-5 w-5" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {!isRead && (
+                            <span
+                              className="h-2 w-2 rounded-full bg-indigo-600 dark:bg-indigo-400 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate tracking-tight">
+                            {n.title}
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap shrink-0">
+                          {n.time}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 font-medium leading-relaxed">
+                        {n.message}
+                      </p>
+                    </div>
+                    {!isRead && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMarkAsRead(n);
+                        }}
+                        title="Mark as read"
+                        aria-label={`Mark ${n.title} as read`}
+                        className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:text-slate-400 dark:hover:text-emerald-400 dark:hover:bg-emerald-950/50 transition-colors shrink-0"
+                      >
+                        <Check className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </Card>
+    </>
+  ) : null;
+
   return (
     <div className="relative">
       <Button
+        type="button"
         variant="ghost"
         size="icon"
-        className="relative rounded-2xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        onClick={() => setIsOpen(!isOpen)}
+        aria-label={t('notifications') || 'Notifications'}
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
+        className="relative h-10 w-10 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+        onClick={() => setIsOpen((prev) => !prev)}
       >
-        <Bell className="h-5 w-5 text-slate-600 dark:text-slate-400" />
+        <Bell className="h-5 w-5 text-slate-600 dark:text-slate-300" />
         {unreadCount > 0 && (
-          <span className="absolute top-2 right-2 flex h-4 w-4 shrink-0 transition-all">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-4 w-4 bg-rose-500 text-[10px] text-white font-black items-center justify-center">
-              {unreadCount}
+          <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[1rem] px-0.5 shrink-0">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+            <span className="relative inline-flex rounded-full h-4 min-w-[1rem] px-1 bg-rose-600 text-[10px] text-white font-bold items-center justify-center">
+              {unreadCount > 99 ? '99+' : unreadCount}
             </span>
           </span>
         )}
       </Button>
 
-      {isOpen && (
-        <>
-          <div className="fixed inset-0 z-[60]" onClick={() => setIsOpen(false)} />
-          <Card className={cn(
-            "absolute top-14 z-[70] w-80 md:w-96 p-0 overflow-hidden shadow-2xl border-none animate-in fade-in slide-in-from-top-2 duration-300",
-            dir === 'rtl' ? 'left-0 origin-top-left' : 'right-0 origin-top-right'
-          )}>
-            <div className="bg-slate-900 text-white p-6 flex justify-between items-center">
-              <div>
-                <h3 className="font-black italic text-lg tracking-tight leading-none uppercase">{t('notifications')}</h3>
-                <p className="text-[10px] uppercase font-black tracking-widest text-slate-400 mt-2">{unreadCount} Critical Intel Feeds</p>
-              </div>
-              <Button variant="ghost" size="icon" onClick={() => setIsOpen(false)} className="h-10 w-10 text-slate-400 hover:text-white rounded-xl">
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-
-            <div className="max-h-[400px] overflow-y-auto divide-y divide-slate-50 dark:divide-slate-800 bg-white dark:bg-slate-900">
-              {notifications.length === 0 ? (
-                <div className="p-16 text-center text-slate-400 italic">
-                  <div className="w-16 h-16 rounded-3xl bg-slate-50 dark:bg-slate-800 flex items-center justify-center mx-auto mb-6 opacity-40">
-                    <CheckCircle className="h-8 w-8" />
-                  </div>
-                  <p className="text-[10px] font-black uppercase tracking-widest">{t('no_notifications')}</p>
-                </div>
-              ) : (
-                notifications.map((n) => (
-                  <div 
-                    key={n.id} 
-                    className="p-6 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer group"
-                    onClick={() => {
-                      setIsOpen(false);
-                      if (user?.role === 'parent') {
-                        navigate('/parent/dashboard');
-                        return;
-                      }
-                      if (n.type === 'inquiry') navigate('/principal/students');
-                      if (n.type === 'fee') {
-                        navigate(user?.role === 'accountant' ? '/accountant/fees' : '/principal/reports');
-                      }
-                    }}
-                  >
-                    <div className="flex gap-5">
-                      <div className={cn("h-12 w-12 rounded-2xl flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform shadow-sm", n.color)}>
-                        <n.icon className="h-6 w-6" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex justify-between items-start mb-1">
-                          <p className="text-sm font-black text-slate-900 dark:text-white truncate italic uppercase tracking-tight">{n.title}</p>
-                          <span className="text-[9px] font-black text-slate-400 uppercase tracking-tighter whitespace-nowrap ml-3">{n.time}</span>
-                        </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 italic font-medium leading-relaxed">{n.message}</p>
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="p-4 bg-slate-50 dark:bg-slate-800 text-center">
-              <Button variant="ghost" className="w-full text-[10px] font-black uppercase tracking-[0.2em] text-slate-500 hover:text-slate-900 italic">
-                Verified Institutional Ledger →
-              </Button>
-            </div>
-          </Card>
-        </>
-      )}
+      {portalContent &&
+        (typeof document !== 'undefined' ? createPortal(portalContent, document.body) : portalContent)}
     </div>
   );
 }

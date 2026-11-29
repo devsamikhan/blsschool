@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
 import { cn } from '../../lib/utils';
 import {
   LayoutDashboard,
@@ -17,6 +19,7 @@ import {
   FileCheck,
   Newspaper,
   Package,
+  X,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -26,10 +29,23 @@ interface SidebarProps {
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   const { user } = useAuth();
+  const { dir } = useLanguage();
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, setIsOpen]);
 
   if (!user) return null;
 
   const role = user.role;
+  const isRtl = dir === 'rtl';
 
   const navigation = {
     admin: [
@@ -78,69 +94,96 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   const currentNav = navigation[role as keyof typeof navigation] || [];
 
   return (
-    <aside
-      className={cn(
-        'fixed inset-y-0 left-0 z-50 w-72 transform transition-all duration-500 ease-in-out lg:static lg:translate-x-0',
-        isOpen ? 'translate-x-0' : '-translate-x-full',
-        'bg-slate-950 border-r border-slate-900 overflow-hidden'
+    <>
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden transition-opacity"
+          onClick={() => setIsOpen(false)}
+          aria-hidden="true"
+        />
       )}
-    >
-      <div className="relative h-full flex flex-col z-10">
-        <div className="p-6 pb-4">
-          <div className="flex items-center gap-3 mb-6 group cursor-default">
-            <div className="p-2 bg-emerald-500 rounded-xl shadow-sm">
-              <img src="/assets/logo.png" alt="BLS" className="h-6 w-6 object-contain" />
+      <aside
+        aria-label="Sidebar Navigation"
+        className={cn(
+          'fixed inset-y-0 z-50 w-72 max-w-[85vw] transform transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 shrink-0',
+          isRtl
+            ? cn('right-0 border-l border-slate-900', isOpen ? 'translate-x-0' : 'translate-x-full')
+            : cn('left-0 border-r border-slate-900', isOpen ? 'translate-x-0' : '-translate-x-full'),
+          'bg-slate-950 overflow-hidden'
+        )}
+      >
+        <div className="relative h-full flex flex-col z-10">
+          <div className="p-6 pb-4">
+            <div className="flex items-center justify-between gap-3 mb-6">
+              <div className="flex items-center gap-3 min-w-0 cursor-default">
+                <div className="p-2 bg-emerald-500 rounded-xl shadow-sm shrink-0">
+                  <img src="/assets/logo.png" alt="BLS" className="h-6 w-6 object-contain" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-white font-extrabold text-lg tracking-tight leading-none uppercase truncate">BLS Esakhel</p>
+                  <p className="text-emerald-400 text-[10px] font-semibold tracking-wider mt-1 truncate">School Management</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                aria-label="Close navigation menu"
+                className="lg:hidden h-10 w-10 rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                <X className="h-5 w-5" />
+              </button>
             </div>
-            <div>
-              <p className="text-white font-extrabold text-lg tracking-tight leading-none uppercase">BLS Esakhel</p>
-              <p className="text-emerald-400 text-[10px] font-semibold tracking-wider mt-1">School Management</p>
+          </div>
+
+          <nav className="flex-1 overflow-y-auto px-4 py-2 space-y-1 scroll-touch">
+            {currentNav.map((item) => (
+              <NavLink
+                key={item.href}
+                to={item.href}
+                onClick={() => setIsOpen(false)}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl transition-all duration-200 group relative focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500',
+                    isActive
+                      ? 'bg-white/10 text-white font-semibold'
+                      : 'text-slate-400 hover:bg-white/5 hover:text-white font-medium'
+                  )
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <item.icon className={cn(
+                      'h-[18px] w-[18px] shrink-0 transition-colors',
+                      isActive ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'
+                    )} />
+                    <span className="text-xs tracking-wider uppercase truncate">
+                      {item.name}
+                    </span>
+                    {isActive && (
+                      <div
+                        className={cn(
+                          'absolute w-1 h-5 bg-emerald-500',
+                          isRtl ? 'right-0 rounded-l-full' : 'left-0 rounded-r-full'
+                        )}
+                      />
+                    )}
+                  </>
+                )}
+              </NavLink>
+            ))}
+          </nav>
+
+          <div className="p-4 mt-auto border-t border-slate-900">
+            <div className="flex items-center justify-between px-2 py-1">
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">{user.role}</span>
+              </div>
+              <span className="text-[10px] text-slate-500">v2.0</span>
             </div>
           </div>
         </div>
-
-        <nav className="flex-1 overflow-y-auto px-4 py-2 space-y-1 custom-scrollbar">
-          {currentNav.map((item) => (
-            <NavLink
-              key={item.href}
-              to={item.href}
-              onClick={() => setIsOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all duration-200 group relative',
-                  isActive
-                    ? 'bg-white/10 text-white font-semibold'
-                    : 'text-slate-400 hover:bg-white/5 hover:text-white font-medium'
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <item.icon className={cn(
-                    'h-4.5 w-4.5 transition-colors',
-                    isActive ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'
-                  )} />
-                  <span className="text-xs tracking-wider uppercase">
-                    {item.name}
-                  </span>
-                  {isActive && (
-                    <div className="absolute left-0 w-1 h-5 bg-emerald-500 rounded-r-full" />
-                  )}
-                </>
-              )}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="p-4 mt-auto border-t border-slate-900">
-          <div className="flex items-center justify-between px-2 py-1">
-            <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">{user.role}</span>
-            </div>
-            <span className="text-[10px] text-slate-500">v2.0</span>
-          </div>
-        </div>
-      </div>
-    </aside>
+      </aside>
+    </>
   );
 }

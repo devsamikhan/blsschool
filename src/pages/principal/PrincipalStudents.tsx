@@ -6,7 +6,7 @@ import { getAllUsers, getAllClasses } from '../../lib/api';
 import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
 import { 
   Users, GraduationCap, Printer, Plus, Edit2, Trash2, 
-  BookOpen, ShieldCheck, UserCheck, Phone, Mail 
+  BookOpen, ShieldCheck, UserCheck, Phone, Mail, AlertTriangle 
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
@@ -16,6 +16,7 @@ import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
 import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
+import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
 
 interface StudentTableRow {
   id: string;
@@ -61,6 +62,8 @@ export function PrincipalStudents() {
 
   const [parentData, setParentData] = useState({ name: '', phone: '', email: '' });
   const [editingStudent, setEditingStudent] = useState<User | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Queries
   const { data: allUsers = [], isLoading: usersLoading } = useQuery({
@@ -139,6 +142,7 @@ export function PrincipalStudents() {
           await updateUserWithRelations(linkedParent.id, {
             name: parentData.name || linkedParent.name,
             phone: parentData.phone,
+            email: parentData.email || undefined,
           });
         } else if (parentData.name && (parentData.phone || parentData.email)) {
           await createUserWithRelations({
@@ -186,14 +190,18 @@ export function PrincipalStudents() {
     }
   };
 
-  const handleDeleteStudent = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete student "${name}"? This action cannot be undone.`)) return;
+  const handleConfirmDeleteStudent = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
     try {
-      await deleteUserWithRelations(id);
+      await deleteUserWithRelations(deleteTarget.id);
       toast.success('Student record deleted from registry.');
       queryClient.invalidateQueries({ queryKey: ['users'] });
+      setDeleteTarget(null);
     } catch {
       toast.error('Failed to delete student record.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -242,7 +250,7 @@ export function PrincipalStudents() {
           </div>
           <div>
             <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.name}</div>
-            <div className="text-[11px] text-slate-400 font-mono mt-0.5">{row.schoolId}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.schoolId}</div>
           </div>
         </div>
       ),
@@ -274,7 +282,7 @@ export function PrincipalStudents() {
             <Users className="h-3 w-3 text-slate-400" />
             {row.guardianName}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">{row.phone}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{row.phone}</div>
         </div>
       ),
     },
@@ -304,59 +312,77 @@ export function PrincipalStudents() {
             size="sm"
             variant="ghost"
             onClick={() => openEditModal(row.rawStudent)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-10 w-10 p-0 rounded-xl text-slate-500 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Student"
           >
-            <Edit2 className="h-3.5 w-3.5" />
+            <Edit2 className="h-4 w-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => handleDeleteStudent(row.id, row.name)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            onClick={() => setDeleteTarget({ id: row.id, name: row.name })}
+            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Student"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4" />
           </Button>
         </div>
       ),
     },
   ];
 
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-12">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-2xl" />
+          ))}
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+          <TableSkeleton />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 pb-12">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Student Academic Registry
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             Manage student profiles, classroom assignments, and linked guardian credentials.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           {/* Print Report Toggle */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
             <button
+              type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                'px-3 h-9 rounded-lg text-xs font-semibold transition-all',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-400 hover:text-slate-600'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
               )}
             >
               Table View
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('report')}
               className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+                'px-3 h-9 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
                 viewMode === 'report'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-400 hover:text-slate-600'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
               )}
             >
               <Printer className="h-3.5 w-3.5" /> Report Sheet
@@ -385,7 +411,7 @@ export function PrincipalStudents() {
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Enrolled students</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Enrolled students</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -393,19 +419,19 @@ export function PrincipalStudents() {
           <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {students.filter((s) => s.status === 'active').length}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">In regular attendance</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">In regular attendance</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Linked Guardians</p>
           <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{parents.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Verified parent profiles</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Verified parent profiles</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Classes</p>
           <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Assigned sections</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Assigned sections</p>
         </div>
       </div>
 
@@ -461,34 +487,36 @@ export function PrincipalStudents() {
           subtitle="Official student academic enrollment registry"
           docRef={`STU-ROSTER-${Date.now().toString().slice(-6)}`}
         >
-          <div className="space-y-4 py-4">
-            <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl flex justify-between items-center text-xs font-semibold">
+          <div className="space-y-4 py-4 text-slate-900">
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap justify-between items-center gap-2 text-xs font-semibold text-slate-700">
               <span>Total Records: {tableData.length} Students</span>
               <span>Generated on: {new Date().toLocaleDateString()}</span>
             </div>
 
-            <table className="w-full text-xs text-left">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500 uppercase text-[10px]">
-                  <th className="py-2.5">ID</th>
-                  <th className="py-2.5">Student Name</th>
-                  <th className="py-2.5">Class & Section</th>
-                  <th className="py-2.5">Guardian</th>
-                  <th className="py-2.5 text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {tableData.map((row) => (
-                  <tr key={row.id}>
-                    <td className="py-2.5 font-mono">{row.schoolId}</td>
-                    <td className="py-2.5 font-bold text-slate-900 dark:text-white">{row.name}</td>
-                    <td className="py-2.5">{row.className}</td>
-                    <td className="py-2.5">{row.guardianName}</td>
-                    <td className="py-2.5 text-right font-semibold uppercase">{row.status}</td>
+            <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+              <table className="min-w-full text-xs text-left text-slate-900">
+                <thead className="bg-slate-50">
+                  <tr className="border-b border-slate-200 text-slate-600 uppercase text-[10px]">
+                    <th className="py-2.5 px-3">ID</th>
+                    <th className="py-2.5 px-3">Student Name</th>
+                    <th className="py-2.5 px-3">Class & Section</th>
+                    <th className="py-2.5 px-3">Guardian</th>
+                    <th className="py-2.5 px-3 text-right">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {tableData.map((row) => (
+                    <tr key={row.id}>
+                      <td className="py-2.5 px-3 font-mono text-slate-700">{row.schoolId}</td>
+                      <td className="py-2.5 px-3 font-bold text-slate-900">{row.name}</td>
+                      <td className="py-2.5 px-3 text-slate-700">{row.className}</td>
+                      <td className="py-2.5 px-3 text-slate-700">{row.guardianName}</td>
+                      <td className="py-2.5 px-3 text-right font-semibold uppercase text-slate-800">{row.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </ReportTemplate>
       )}
@@ -526,6 +554,7 @@ export function PrincipalStudents() {
                   Classroom Assignment *
                 </label>
                 <select
+                  required
                   value={formData.classId || ''}
                   onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
                   className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
@@ -598,6 +627,19 @@ export function PrincipalStudents() {
                   className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
+
+              <div className="sm:col-span-2">
+                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Guardian Email (Optional)
+                </label>
+                <input
+                  type="email"
+                  placeholder="e.g. guardian@bls.edu.pk"
+                  value={parentData.email}
+                  onChange={(e) => setParentData({ ...parentData, email: e.target.value })}
+                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
             </div>
           </div>
 
@@ -620,6 +662,44 @@ export function PrincipalStudents() {
           </div>
         </form>
       </AppModal>
+      {/* Delete Student Confirmation Modal */}
+      <AppModal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        title="Delete Student Record"
+        subtitle="This action permanently removes the student from the school registry."
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
+            <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+              Are you sure you want to delete student{' '}
+              <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting}
+              onClick={() => setDeleteTarget(null)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isDeleting}
+              onClick={handleConfirmDeleteStudent}
+              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete Student'}
+            </Button>
+          </div>
+        </div>
+      </AppModal>
+
       {/* BLS Cash Record 3-Step Student Admission Wizard */}
       <StudentAdmissionModal
         isOpen={isAdmissionWizardOpen}

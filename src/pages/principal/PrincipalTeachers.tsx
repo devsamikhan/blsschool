@@ -5,13 +5,15 @@ import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelatio
 import { EVENTS, useEventListener } from '../../lib/events';
 import { 
   Users, Mail, Phone, BookOpen, Plus, LayoutGrid, 
-  Table as TableIcon, Edit2, Trash2, GraduationCap, CheckCircle2 
+  Table as TableIcon, Edit2, Trash2, GraduationCap, CheckCircle2, AlertTriangle 
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { EmptyState } from '@/components/ui/EmptyState';
 import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 
 const SUBJECT_LIST = [...BLS_OFFICIAL_SUBJECTS];
@@ -39,6 +41,8 @@ export function PrincipalTeachers() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTeacher, setEditingTeacher] = useState<User | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [formData, setFormData] = useState<{
     name: string;
     email: string;
@@ -158,14 +162,18 @@ export function PrincipalTeachers() {
     }
   };
 
-  const handleDeleteTeacher = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete teacher "${name}"? All course assignments will be removed.`)) return;
+  const handleConfirmDeleteTeacher = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
     try {
-      await deleteUserWithRelations(id);
+      await deleteUserWithRelations(deleteTarget.id);
       toast.success('Teacher record deleted.');
+      setDeleteTarget(null);
       fetchData();
     } catch {
       toast.error('Failed to delete teacher record.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -210,7 +218,7 @@ export function PrincipalTeachers() {
           </div>
           <div>
             <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.name}</div>
-            <div className="text-[11px] text-slate-400 font-mono">{row.schoolId}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{row.schoolId}</div>
           </div>
         </div>
       ),
@@ -221,7 +229,7 @@ export function PrincipalTeachers() {
       cell: (row) => (
         <div>
           <div className="text-xs text-slate-800 dark:text-slate-200">{row.email}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">{row.phone}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{row.phone}</div>
         </div>
       ),
     },
@@ -240,10 +248,10 @@ export function PrincipalTeachers() {
               </span>
             ))
           ) : (
-            <span className="text-[11px] text-slate-400 italic">No subjects assigned</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 italic">No subjects assigned</span>
           )}
           {row.subjects.length > 3 && (
-            <span className="text-[10px] text-slate-400 font-medium self-center">
+            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium self-center">
               +{row.subjects.length - 3} more
             </span>
           )}
@@ -286,24 +294,42 @@ export function PrincipalTeachers() {
             size="sm"
             variant="ghost"
             onClick={() => openEditModal(row.rawTeacher)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-10 w-10 p-0 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Teacher"
           >
-            <Edit2 className="h-3.5 w-3.5" />
+            <Edit2 className="h-4 w-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => handleDeleteTeacher(row.id, row.name)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            onClick={() => setDeleteTarget({ id: row.id, name: row.name })}
+            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Teacher"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4" />
           </Button>
         </div>
       ),
     },
   ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-12">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-2xl" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
+            <Skeleton key={i} className="h-56 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">
@@ -318,28 +344,30 @@ export function PrincipalTeachers() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* View Mode Toggle */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
             <button
+              type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-400 hover:text-slate-600'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
               )}
               title="Grid View"
             >
               <LayoutGrid className="h-4 w-4" />
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-400 hover:text-slate-600'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
               )}
               title="Table View"
             >
@@ -361,7 +389,7 @@ export function PrincipalTeachers() {
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Faculty Teachers</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Teaching personnel</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Teaching personnel</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -369,24 +397,42 @@ export function PrincipalTeachers() {
           <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {teachers.filter((t) => t.status === 'active').length}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">In service</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">In service</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Class Allocations</p>
           <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{assignments.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Active subject assignments</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active subject assignments</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Classrooms</p>
           <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Covered sections</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Covered sections</p>
         </div>
       </div>
 
       {/* Grid View */}
       {viewMode === 'grid' && (
+        teachers.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+            <EmptyState
+              topic="teachers"
+              icon={Users}
+              title="No Faculty Teachers Registered"
+              description="Register teachers to assign classrooms and teaching subjects."
+              action={
+                <Button
+                  onClick={openCreateModal}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
+                >
+                  <Plus className="h-4 w-4" /> Add Teacher
+                </Button>
+              }
+            />
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {teachers.map((teacher) => {
             const tAssignments = assignments.filter(
@@ -408,7 +454,7 @@ export function PrincipalTeachers() {
                         <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
                           {teacher.name}
                         </h3>
-                        <p className="text-[11px] text-slate-400 font-mono">{teacher.schoolId || 'ID'}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{teacher.schoolId || 'ID'}</p>
                       </div>
                     </div>
 
@@ -417,19 +463,19 @@ export function PrincipalTeachers() {
                         size="sm"
                         variant="ghost"
                         onClick={() => openEditModal(teacher)}
-                        className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                         title="Edit Teacher"
                       >
-                        <Edit2 className="h-3.5 w-3.5" />
+                        <Edit2 className="h-4 w-4" />
                       </Button>
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => handleDeleteTeacher(teacher.id, teacher.name)}
-                        className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        onClick={() => setDeleteTarget({ id: teacher.id, name: teacher.name })}
+                        className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                         title="Delete Teacher"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
                   </div>
@@ -437,11 +483,11 @@ export function PrincipalTeachers() {
                   {/* Contact Info */}
                   <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 my-3">
                     <div className="flex items-center gap-2">
-                      <Mail className="h-3.5 w-3.5 text-slate-400" />
+                      <Mail className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                       <span className="truncate">{teacher.email || 'No email registered'}</span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Phone className="h-3.5 w-3.5 text-slate-400" />
+                      <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                       <span>{teacher.phone || 'No phone registered'}</span>
                     </div>
                   </div>
@@ -462,7 +508,7 @@ export function PrincipalTeachers() {
                           </span>
                         ))
                       ) : (
-                        <span className="text-xs text-slate-400 italic">No subject recorded</span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 italic">No subject recorded</span>
                       )}
                     </div>
                   </div>
@@ -490,12 +536,12 @@ export function PrincipalTeachers() {
                           <span className="font-semibold text-slate-800 dark:text-slate-200">
                             {cls?.name} ({cls?.section})
                           </span>
-                          <span className="text-slate-400 font-medium">{a.subject}</span>
+                          <span className="text-slate-500 dark:text-slate-400 font-medium">{a.subject}</span>
                         </div>
                       );
                     })}
                     {tAssignments.length === 0 && (
-                      <p className="text-[11px] text-slate-400 italic">No active class allocation</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 italic">No active class allocation</p>
                     )}
                   </div>
                 </div>
@@ -503,6 +549,7 @@ export function PrincipalTeachers() {
             );
           })}
         </div>
+        )
       )}
 
       {/* Table View */}
@@ -646,6 +693,43 @@ export function PrincipalTeachers() {
             </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Delete Teacher Confirmation Modal */}
+      <AppModal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        title="Delete Teacher Record"
+        subtitle="All classroom and subject allocations for this teacher will be removed."
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
+            <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+              Are you sure you want to delete teacher <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting}
+              onClick={() => setDeleteTarget(null)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isDeleting}
+              onClick={handleConfirmDeleteTeacher}
+              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete Teacher'}
+            </Button>
+          </div>
+        </div>
       </AppModal>
     </div>
   );

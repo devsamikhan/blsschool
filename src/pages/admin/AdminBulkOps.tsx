@@ -23,19 +23,47 @@ import {
 } from '@/lib/pdf/bulkChallanPrinter';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 
+const BILLING_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 export function AdminBulkOps() {
   const [classes, setClasses] = useState<Class[]>([]);
   const [students, setStudents] = useState<User[]>([]);
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  const [month, setMonth] = useState(() =>
-    new Date().toLocaleString('en-US', { month: 'long' })
-  );
+  const [month, setMonth] = useState(() => {
+    const current = new Date().toLocaleString('en-US', { month: 'long' });
+    return BILLING_MONTHS.includes(current) ? current : BILLING_MONTHS[new Date().getMonth()];
+  });
   const [year, setYear] = useState(() => String(new Date().getFullYear()));
-  const [dueDayOfMonth, setDueDayOfMonth] = useState(8);
-  const [lateFine, setLateFine] = useState(300);
+  const [dueDayInput, setDueDayInput] = useState('8');
+  const [lateFineInput, setLateFineInput] = useState('300');
   const [includeAnnualAndOther, setIncludeAnnualAndOther] = useState(false);
+
+  const dueDayOfMonth = useMemo(() => {
+    const parsed = parseInt(dueDayInput, 10);
+    if (Number.isNaN(parsed)) return 8;
+    return Math.min(28, Math.max(1, parsed));
+  }, [dueDayInput]);
+
+  const lateFine = useMemo(() => {
+    const parsed = parseInt(lateFineInput, 10);
+    if (Number.isNaN(parsed)) return 0;
+    return Math.max(0, parsed);
+  }, [lateFineInput]);
 
   const loadData = useCallback(async () => {
     try {
@@ -64,11 +92,12 @@ export function AdminBulkOps() {
   useEventListener(EVENTS.USER_CHANGE, loadData);
   useEventListener(EVENTS.FEE_CHANGE, loadData);
 
-  const monthYearLabel = `${month.trim()} ${year.trim()}`;
+  const resolvedYear = year.trim() || String(new Date().getFullYear());
+  const monthYearLabel = `${month} ${resolvedYear}`;
 
   const classCards = useMemo(() => {
     const targetMonthLower = month.trim().toLowerCase();
-    const targetYearStr = year.trim();
+    const targetYearStr = resolvedYear;
 
     return classes.map((cls) => {
       const classStudents = students.filter((s) => s.classId === cls.id);
@@ -120,7 +149,7 @@ export function AdminBulkOps() {
         challanItems,
       };
     });
-  }, [classes, students, fees, includeAnnualAndOther, month, year]);
+  }, [classes, students, fees, includeAnnualAndOther, month, resolvedYear]);
 
   const allSchoolItems = useMemo(
     () => classCards.flatMap((c) => c.challanItems),
@@ -170,8 +199,8 @@ export function AdminBulkOps() {
     <div className="space-y-6 pb-16">
       {/* Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
               BLS Cash Record 3-Part Standard
             </span>
@@ -182,7 +211,7 @@ export function AdminBulkOps() {
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
             Bulk Operations — Class Fee Challan Printing
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-0.5">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-0.5">
             Print 3-Part Fee Challans (with arrears, discounts, 08th due date &amp; late fine) for any class or all school students.
           </p>
         </div>
@@ -191,7 +220,7 @@ export function AdminBulkOps() {
           type="button"
           disabled={allSchoolItems.length === 0}
           onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
-          className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0"
+          className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center"
         >
           <Printer className="h-4 w-4" />
           Print All School Challans ({allSchoolItems.length} Students)
@@ -201,59 +230,80 @@ export function AdminBulkOps() {
       {/* Challan Batch Settings Strip */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
         <div>
-          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1 flex items-center gap-1">
+          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
             <Calendar className="h-3.5 w-3.5 text-slate-400" /> Billing Month
           </label>
-          <input
-            type="text"
+          <select
             value={month}
             onChange={(e) => setMonth(e.target.value)}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
-          />
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+          >
+            {BILLING_MONTHS.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
         </div>
         <div>
-          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
             Billing Year
           </label>
           <input
             type="text"
+            inputMode="numeric"
+            maxLength={4}
             value={year}
-            onChange={(e) => setYear(e.target.value)}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+            onChange={(e) => setYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            onBlur={() => {
+              if (year.trim().length !== 4) {
+                setYear(String(new Date().getFullYear()));
+              }
+            }}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           />
         </div>
         <div>
-          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
-            Due Cutoff Day
+          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+            Due Cutoff Day (1-28)
           </label>
           <input
             type="number"
             min={1}
             max={28}
-            value={dueDayOfMonth}
-            onChange={(e) => setDueDayOfMonth(parseInt(e.target.value, 10) || 8)}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+            value={dueDayInput}
+            onChange={(e) => setDueDayInput(e.target.value)}
+            onBlur={() => {
+              const clamped = Math.min(28, Math.max(1, parseInt(dueDayInput, 10) || 8));
+              setDueDayInput(String(clamped));
+            }}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           />
         </div>
         <div>
-          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
             Late Fine (Rs)
           </label>
           <input
             type="number"
             min={0}
-            value={lateFine}
-            onChange={(e) => setLateFine(parseInt(e.target.value, 10) || 0)}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold"
+            value={lateFineInput}
+            onChange={(e) => setLateFineInput(e.target.value)}
+            onBlur={() => {
+              const clean = Math.max(0, parseInt(lateFineInput, 10) || 0);
+              setLateFineInput(String(clean));
+            }}
+            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           />
         </div>
-        <label className="flex items-center gap-2 h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">
+        <label className="flex items-center gap-2 min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
           <input
             type="checkbox"
             checked={includeAnnualAndOther}
             onChange={(e) => setIncludeAnnualAndOther(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
           />
-          Include Annual / Other
+          <span>Include Annual / Other</span>
         </label>
       </div>
 
@@ -264,20 +314,20 @@ export function AdminBulkOps() {
           <p className="text-sm font-bold text-slate-900 dark:text-white">
             No Classes Created Yet
           </p>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Create classes and admit students to print class-wise 3-Part Fee Challans here.
           </p>
         </div>
       ) : (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/40">
+          <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40">
             <div className="flex items-center gap-2">
-              <BookOpen className="h-4 w-4 text-emerald-600" />
+              <BookOpen className="h-4 w-4 text-emerald-600 shrink-0" />
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                 All School Classes ({classCards.length}) — {monthYearLabel}
               </h2>
             </div>
-            <span className="text-xs text-slate-500 font-semibold flex items-center gap-1">
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold flex items-center gap-1">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Ready for 3-Part Print
             </span>
           </div>
@@ -290,19 +340,19 @@ export function AdminBulkOps() {
                   key={cls.id}
                   className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors"
                 >
-                  <div className="flex items-center gap-4">
-                    <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-extrabold text-sm border border-emerald-200/80 dark:border-emerald-800">
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-extrabold text-sm border border-emerald-200/80 dark:border-emerald-800 shrink-0">
                       {cls.name.slice(0, 3).toUpperCase()}
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
                         Class {clsName}
                       </h3>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-0.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         <span className="inline-flex items-center gap-1 font-semibold">
                           <Users className="h-3.5 w-3.5 text-indigo-500" /> {studentCount} Active Students
                         </span>
-                        <span>&bull;</span>
+                        <span className="hidden sm:inline">&bull;</span>
                         <span>
                           Est. Payable (incl. Arrears &amp; Discounts):{' '}
                           <strong className="text-slate-800 dark:text-slate-200">
@@ -317,7 +367,7 @@ export function AdminBulkOps() {
                     type="button"
                     disabled={studentCount === 0}
                     onClick={() => handlePrintClassChallans(`Class ${clsName}`, challanItems, cls)}
-                    className="h-10 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40"
+                    className="h-10 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center"
                   >
                     <Printer className="h-4 w-4" /> Print Class Challans ({studentCount})
                   </Button>

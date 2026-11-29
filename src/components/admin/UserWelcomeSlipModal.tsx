@@ -2,9 +2,8 @@ import React, { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { AppModal } from '@/components/common/AppModal';
 import { Button } from '@/components/ui/button';
-import { 
-  Check, Copy, Printer, Share2, ShieldCheck, 
-  Smartphone, User as UserIcon, Lock, Sparkles, KeyRound, QrCode
+import {
+  Check, Copy, Printer, Share2, ShieldCheck, QrCode
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { User } from '@/types';
@@ -34,6 +33,7 @@ export function UserWelcomeSlipModal({
 
   const roleTitle = user.role.charAt(0).toUpperCase() + user.role.slice(1);
   const displayPassword = password || 'welcome123';
+  const contactPhone = user.whatsappPhone || user.phone || '';
 
   // Clean WhatsApp & Share Text
   const shareMessage = `🏫 *BLS ESAKHEL — Official Access Pass*
@@ -70,22 +70,141 @@ ${tokenBundle}
   };
 
   const handleWhatsApp = () => {
-    const cleanPhone = user.phone ? user.phone.replace(/[^0-9]/g, '') : '';
+    const cleanPhone = contactPhone.replace(/[^0-9]/g, '');
     const encoded = encodeURIComponent(shareMessage);
-    const targetUrl = cleanPhone && cleanPhone.length >= 10
-      ? `https://api.whatsapp.com/send?phone=${cleanPhone.startsWith('92') ? cleanPhone : `92${cleanPhone.replace(/^0/, '')}`}&text=${encoded}`
-      : `https://api.whatsapp.com/send?text=${encoded}`;
-    window.open(targetUrl, '_blank');
+    const targetUrl =
+      cleanPhone && cleanPhone.length >= 10
+        ? `https://api.whatsapp.com/send?phone=${
+            cleanPhone.startsWith('92') ? cleanPhone : `92${cleanPhone.replace(/^0/, '')}`
+          }&text=${encoded}`
+        : `https://api.whatsapp.com/send?text=${encoded}`;
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  const handlePrintSlip = () => {
+    const printEl = document.getElementById('printable-slip-card');
+    if (!printEl) return;
+    const win = window.open('', '_blank');
+    if (!win) {
+      toast.error('Please allow pop-ups in your browser to print the Joining Slip.');
+      return;
+    }
+
+    const safeName = (user.name || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeId = (user.schoolId || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <base href="${window.location.origin}/" />
+          <title>Access Pass - ${safeName} (${safeId})</title>
+          <style>
+            @page { size: A5 landscape; margin: 10mm; }
+            * { box-sizing: border-box; }
+            body {
+              margin: 0;
+              padding: 16px;
+              background: #ffffff;
+              color: #0f172a;
+              font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            }
+            #printable-slip-card {
+              max-width: 560px;
+              margin: 0 auto;
+              background: #ffffff !important;
+              color: #0f172a !important;
+              border: 1.5px solid #cbd5e1;
+              border-radius: 16px;
+              padding: 20px;
+            }
+            .flex { display: flex; }
+            .grid { display: grid; }
+            .grid-cols-1 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+            .sm\\:col-span-7 { grid-column: span 7 / span 7; }
+            .sm\\:col-span-5 { grid-column: span 5 / span 5; }
+            .items-center { align-items: center; }
+            .justify-between { justify-content: space-between; }
+            .justify-center { justify-content: center; }
+            .flex-col { flex-direction: column; }
+            .flex-wrap { flex-wrap: wrap; }
+            .gap-1 { gap: 4px; }
+            .gap-1\\.5 { gap: 6px; }
+            .gap-3 { gap: 12px; }
+            .gap-4, .sm\\:gap-5 { gap: 16px; }
+            .gap-x-4 { column-gap: 16px; }
+            .gap-y-1 { row-gap: 4px; }
+            .space-y-4 > * + * { margin-top: 16px; }
+            .space-y-3 > * + * { margin-top: 12px; }
+            .space-y-2 > * + * { margin-top: 8px; }
+            .p-1 { padding: 4px; }
+            .p-2 { padding: 8px; }
+            .p-2\\.5 { padding: 10px; }
+            .p-3\\.5 { padding: 14px; }
+            .px-2\\.5 { padding-left: 10px; padding-right: 10px; }
+            .py-1 { padding-top: 4px; padding-bottom: 4px; }
+            .pb-3 { padding-bottom: 12px; }
+            .pt-2\\.5 { padding-top: 10px; }
+            .mt-0\\.5 { margin-top: 2px; }
+            .mt-2 { margin-top: 8px; }
+            .h-10 { height: 40px; }
+            .w-10 { width: 40px; }
+            .h-full { height: 100%; }
+            .w-full { width: 100%; }
+            .object-contain { object-fit: contain; }
+            .rounded-xl { border-radius: 12px; }
+            .rounded-lg { border-radius: 8px; }
+            .border { border: 1px solid #e2e8f0; }
+            .border-b { border-bottom: 1px solid #e2e8f0; }
+            .border-t { border-top: 1px solid #e2e8f0; }
+            .bg-slate-50 { background: #f8fafc !important; }
+            .bg-white { background: #ffffff !important; }
+            .text-slate-900 { color: #0f172a !important; }
+            .text-slate-800 { color: #1e293b !important; }
+            .text-slate-600 { color: #475569 !important; }
+            .text-slate-500 { color: #64748b !important; }
+            .text-slate-400 { color: #64748b !important; }
+            .text-emerald-600 { color: #059669 !important; }
+            .text-base { font-size: 16px; }
+            .text-sm { font-size: 14px; }
+            .text-xs { font-size: 12px; }
+            .text-\\[11px\\] { font-size: 11px; }
+            .text-\\[10px\\] { font-size: 10px; }
+            .text-\\[9px\\] { font-size: 9px; }
+            .font-extrabold { font-weight: 800; }
+            .font-bold { font-weight: 700; }
+            .font-semibold { font-weight: 600; }
+            .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+            .uppercase { text-transform: uppercase; }
+            .capitalize { text-transform: capitalize; }
+            .tracking-wider { letter-spacing: 0.05em; }
+            .block { display: block; }
+            .text-center { text-align: center; }
+            button { display: none !important; }
+            h4, p { margin: 0; }
+            @media print {
+              body { margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            }
+          </style>
+        </head>
+        <body>
+          <div id="printable-slip-card">${printEl.innerHTML}</div>
+          <script>setTimeout(() => { window.print(); window.close(); }, 300);</script>
+        </body>
+      </html>
+    `);
+    win.document.close();
   };
 
   const roleBadgeStyle = {
-    admin: 'bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300 border-purple-200',
-    teacher: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border-emerald-200',
-    student: 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border-blue-200',
-    principal: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border-amber-200',
-    accountant: 'bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300 border-teal-200',
-    parent: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200',
-  }[user.role] || 'bg-slate-100 text-slate-700 border-slate-200';
+    admin: 'bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300 border-purple-200 dark:border-purple-800',
+    teacher: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    student: 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+    principal: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+    accountant: 'bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300 border-teal-200 dark:border-teal-800',
+    parent: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+  }[user.role] || 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
 
   return (
     <AppModal
@@ -97,7 +216,7 @@ ${tokenBundle}
     >
       <div className="space-y-4 pt-1">
         {/* Printable Pass Card */}
-        <div 
+        <div
           id="printable-slip-card"
           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4 text-slate-900 dark:text-white"
         >
@@ -123,7 +242,7 @@ ${tokenBundle}
 
           {/* Card Content (Details on Left + Compact QR on Right) */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 sm:gap-5 items-center">
-            
+
             {/* User Credentials (Left 7 Cols) */}
             <div className="sm:col-span-7 space-y-3">
               <div>
@@ -165,10 +284,10 @@ ${tokenBundle}
                     <span className="font-bold text-slate-800 dark:text-slate-200">{classNameTitle}</span>
                   </div>
                 )}
-                {user.phone && (
+                {contactPhone && (
                   <div>
-                    <span className="font-semibold text-slate-400">Phone: </span>
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{user.phone}</span>
+                    <span className="font-semibold text-slate-400">Contact: </span>
+                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{contactPhone}</span>
                   </div>
                 )}
               </div>
@@ -199,7 +318,7 @@ ${tokenBundle}
             <button
               type="button"
               onClick={handleCopyToken}
-              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 shrink-0 ml-2"
+              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 shrink-0 ml-2 min-h-[36px] px-1"
             >
               {copiedToken ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedToken ? 'Copied' : 'Copy Token'}
@@ -219,12 +338,12 @@ ${tokenBundle}
           </Button>
 
           {/* Secondary Actions: Copy & Print */}
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <Button
               type="button"
               onClick={handleCopyAll}
               variant="outline"
-              className="h-10 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+              className="h-10 min-h-[40px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
             >
               {copiedAll ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4 text-indigo-500" />}
               {copiedAll ? 'Copied Details!' : 'Copy Full Details'}
@@ -232,11 +351,11 @@ ${tokenBundle}
 
             <Button
               type="button"
-              onClick={() => window.print()}
+              onClick={handlePrintSlip}
               variant="outline"
-              className="h-10 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+              className="h-10 min-h-[40px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
             >
-              <Printer className="h-4 w-4 text-slate-500" /> Print Joining Slip
+              <Printer className="h-4 w-4 text-slate-500 dark:text-slate-400" /> Print Joining Slip
             </Button>
           </div>
         </div>

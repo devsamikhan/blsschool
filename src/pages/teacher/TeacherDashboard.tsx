@@ -104,6 +104,18 @@ export function TeacherDashboard() {
     [diaries]
   );
 
+  const todayDiaryCountByClass = useMemo(() => {
+    const todayStr = new Date().toLocaleDateString('en-CA');
+    const counts = new Map<string, number>();
+    diaries.forEach((d) => {
+      const entryDate = d.diaryDate || (d.createdAt ? d.createdAt.split('T')[0] : '');
+      if (entryDate === todayStr && d.classId) {
+        counts.set(d.classId, (counts.get(d.classId) || 0) + 1);
+      }
+    });
+    return counts;
+  }, [diaries]);
+
   if (isLoading) {
     return (
       <div className="space-y-6 animate-pulse pb-16">
@@ -123,7 +135,7 @@ export function TeacherDashboard() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
                 Faculty Portal
               </span>
@@ -134,7 +146,7 @@ export function TeacherDashboard() {
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Teacher Classroom Hub
             </h1>
-            <p className="text-slate-500 font-medium text-xs sm:text-sm">
+            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
               Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Mark daily class attendance and submit Class Diary entries to the Principal.
             </p>
           </div>
@@ -154,7 +166,7 @@ export function TeacherDashboard() {
               onClick={() => setIsDiaryPopupOpen(true)}
               className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
             >
-              <BookOpen className="h-4 w-4" /> Class Diary &amp; Homework
+              <BookOpen className="h-4 w-4" /> Class Diary
             </Button>
           </div>
         </div>
@@ -164,9 +176,9 @@ export function TeacherDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">My Classes</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">My Classes</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{uniqueClasses.length}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Assigned classroom sections</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Assigned classroom sections</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
             <Users className="h-5 w-5" />
@@ -175,11 +187,11 @@ export function TeacherDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Today Attendance</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Today Attendance</p>
             <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
               {todayAttendanceIds.size} / {uniqueClasses.length}
             </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Classes marked today</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Classes marked today</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
             <Calendar className="h-5 w-5" />
@@ -188,9 +200,9 @@ export function TeacherDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pending Principal</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Principal</p>
             <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{pendingPrincipalCount}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Awaiting Principal approval</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Awaiting Principal approval</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
             <Clock className="h-5 w-5" />
@@ -199,9 +211,9 @@ export function TeacherDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Published Diaries</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Published Diaries</p>
             <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{approvedCount}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Approved &amp; sent to Parents</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Approved &amp; sent to Parents</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
             <CheckCircle2 className="h-5 w-5" />
@@ -214,12 +226,12 @@ export function TeacherDashboard() {
         <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">My Classes</h2>
-            <p className="text-xs text-slate-400 mt-0.5">Quick Attendance &amp; Class Diary per class</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Quick Attendance &amp; Class Diary per class</p>
           </div>
 
           <div className="space-y-2.5">
             {uniqueClasses.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 No teaching classes currently assigned.
               </div>
             ) : (
@@ -231,26 +243,26 @@ export function TeacherDashboard() {
                     key={`${cid}-${idx}`}
                     className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2.5"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-bold text-slate-900 dark:text-white">
                           Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                         </div>
-                        <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
                           <Users className="h-3 w-3" /> {cls.studentCount || 0} students
                         </div>
                       </div>
                       {isAttLocked && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 shrink-0">
                           <Lock className="h-2.5 w-2.5" /> Marked
                         </span>
                       )}
                     </div>
                     <div className="flex gap-2">
-                      <Button asChild size="sm" variant="outline" className="flex-1 h-8 text-[11px] rounded-lg">
-                        <Link to="/teacher/attendance">Attendance</Link>
+                      <Button asChild size="sm" variant="outline" className="flex-1 min-h-[40px] text-xs font-semibold rounded-xl">
+                        <Link to={`/teacher/attendance?classId=${encodeURIComponent(cid)}`}>Attendance</Link>
                       </Button>
-                      <Button asChild size="sm" className="flex-1 h-8 text-[11px] rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">
+                      <Button asChild size="sm" className="flex-1 min-h-[40px] text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white">
                         <Link to={`/teacher/diary?classId=${encodeURIComponent(cid)}`}>Add Diary</Link>
                       </Button>
                     </div>
@@ -262,17 +274,17 @@ export function TeacherDashboard() {
         </div>
 
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Submitted Class Diaries</h2>
-              <p className="text-xs text-slate-400 mt-0.5">Daily subject homework sent to Principal for Parent release</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Daily subject entries sent to Principal for Parent release</p>
             </div>
             <Button
               type="button"
               size="sm"
               variant="outline"
               onClick={() => setIsDiaryPopupOpen(true)}
-              className="rounded-xl text-xs"
+              className="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold shrink-0"
             >
               + New Entry
             </Button>
@@ -280,12 +292,17 @@ export function TeacherDashboard() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {recentDiaries.length === 0 ? (
-              <div className="col-span-full py-12 text-center text-xs text-slate-400">
-                No class diary entries submitted yet. Click &quot;Class Diary &amp; Homework&quot; to begin.
+              <div className="col-span-full py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                No Class Diary entries submitted yet. Click &quot;Class Diary&quot; to begin.
               </div>
             ) : (
               recentDiaries.map((hw) => {
                 const isApproved = hw.approvalStatus === 'approved' || hw.publishedToParents;
+                const formattedClassLabel = hw.className
+                  ? hw.className.startsWith('Class ')
+                    ? hw.className
+                    : `Class ${hw.className}`
+                  : 'Class';
                 return (
                   <div
                     key={hw.id}
@@ -299,18 +316,18 @@ export function TeacherDashboard() {
                         <span
                           className={
                             isApproved
-                              ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300'
-                              : 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
+                              ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                              : 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
                           }
                         >
                           {isApproved ? 'Sent to Parents' : 'Pending Principal'}
                         </span>
                       </div>
                       <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">{hw.title}</p>
-                      <p className="text-[11px] text-slate-500 line-clamp-2 mt-1">{hw.aiSummary || hw.description}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-1">{hw.aiSummary || hw.description}</p>
                     </div>
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
-                      <span>{hw.className || 'Class'}</span>
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>{formattedClassLabel}</span>
                       <span className="font-mono">{hw.diaryDate || new Date(hw.createdAt).toLocaleDateString()}</span>
                     </div>
                   </div>
@@ -331,7 +348,7 @@ export function TeacherDashboard() {
       >
         <div className="space-y-3">
           {uniqueClasses.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-500">
+            <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
               No classes found yet. Ask Admin to create classes first.
             </div>
           ) : (
@@ -339,6 +356,7 @@ export function TeacherDashboard() {
               {uniqueClasses.map((cls) => {
                 const cid = cls.classId || cls.id;
                 const isAttLocked = todayAttendanceIds.has(cid);
+                const todayDiaryCount = todayDiaryCountByClass.get(cid) || 0;
                 return (
                   <button
                     key={cid}
@@ -347,22 +365,31 @@ export function TeacherDashboard() {
                       setIsDiaryPopupOpen(false);
                       navigate(`/teacher/diary?classId=${encodeURIComponent(cid)}`);
                     }}
-                    className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 bg-slate-50/70 dark:bg-slate-800/40 text-left transition-all flex items-center justify-between group"
+                    className="min-h-[44px] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 bg-slate-50/70 dark:bg-slate-800/40 text-left transition-all flex items-center justify-between gap-3 group"
                   >
-                    <div>
-                      <p className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600">
+                    <div className="space-y-1.5">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
                         Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </p>
-                      <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{cls.studentCount || 0} Students</span>
+                        <span
+                          className={
+                            todayDiaryCount > 0
+                              ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800 font-semibold'
+                              : 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium'
+                          }
+                        >
+                          <BookOpen className="h-3 w-3" /> {todayDiaryCount} {todayDiaryCount === 1 ? 'diary' : 'diaries'} today
+                        </span>
                         {isAttLocked && (
-                          <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold">
+                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
                             <Lock className="h-3 w-3" /> Attendance Done
                           </span>
                         )}
                       </div>
                     </div>
-                    <ChevronRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition-all" />
+                    <ChevronRight className="h-4 w-4 text-slate-400 dark:text-slate-500 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />
                   </button>
                 );
               })}

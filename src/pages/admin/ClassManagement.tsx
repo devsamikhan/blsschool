@@ -5,11 +5,25 @@ import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
-import { Search, Plus, Edit2, Trash2, Users, ArrowUpRight } from 'lucide-react';
+import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { Search, Plus, Edit2, Trash2, Users, ArrowUpRight, BookOpen, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 
 const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th'];
 const SECTIONS = ['A', 'B', 'C', 'D'];
+
+interface ClassFormState {
+  name: string;
+  section: string;
+  maxStudents: string;
+  defaultMonthlyFee: string;
+  defaultAdmissionFee: string;
+  defaultAnnualCharges: string;
+  defaultOtherCharges: string;
+  dueDayOfMonth: string;
+  defaultLateFine: string;
+}
 
 export function ClassManagement() {
   const { user } = useAuth();
@@ -20,6 +34,11 @@ export function ClassManagement() {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<Class | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Delete Confirmation Modal State
+  const [deleteTarget, setDeleteTarget] = useState<Class | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Bulk Class Promotion & Session Rollover State
   const [isPromoteOpen, setIsPromoteOpen] = useState(false);
@@ -29,16 +48,16 @@ export function ClassManagement() {
   const [annualChargeAmount, setAnnualChargeAmount] = useState('3000');
   const [isPromoting, setIsPromoting] = useState(false);
 
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState<ClassFormState>({
     name: '1st',
     section: 'A',
-    maxStudents: 30,
-    defaultMonthlyFee: 2500,
-    defaultAdmissionFee: 3000,
-    defaultAnnualCharges: 2000,
-    defaultOtherCharges: 0,
-    dueDayOfMonth: 8,
-    defaultLateFine: 300,
+    maxStudents: '30',
+    defaultMonthlyFee: '2500',
+    defaultAdmissionFee: '3000',
+    defaultAnnualCharges: '2000',
+    defaultOtherCharges: '0',
+    dueDayOfMonth: '8',
+    defaultLateFine: '300',
   });
 
   const fetchData = async () => {
@@ -47,7 +66,7 @@ export function ClassManagement() {
       const [c, u] = await Promise.all([getAllClasses(), getAllUsers()]);
       setClasses(c);
       setUsers(u);
-    } catch (error) {
+    } catch {
       toast.error('Failed to load classes');
     } finally {
       setIsLoading(false);
@@ -59,7 +78,7 @@ export function ClassManagement() {
   }, []);
 
   useEventListener(EVENTS.CLASS_CHANGE, fetchData);
-  useEventListener(EVENTS.USER_CHANGE, fetchData); // since class detail view shows student assigned to the class
+  useEventListener(EVENTS.USER_CHANGE, fetchData);
 
   const handleOpenModal = (cls?: Class) => {
     if (cls) {
@@ -67,26 +86,26 @@ export function ClassManagement() {
       setFormData({
         name: cls.name,
         section: cls.section,
-        maxStudents: cls.maxStudents,
-        defaultMonthlyFee: cls.defaultMonthlyFee ?? 2500,
-        defaultAdmissionFee: cls.defaultAdmissionFee ?? 3000,
-        defaultAnnualCharges: cls.defaultAnnualCharges ?? 2000,
-        defaultOtherCharges: cls.defaultOtherCharges ?? 0,
-        dueDayOfMonth: cls.dueDayOfMonth ?? 8,
-        defaultLateFine: cls.defaultLateFine ?? 300,
+        maxStudents: String(cls.maxStudents ?? 30),
+        defaultMonthlyFee: String(cls.defaultMonthlyFee ?? 2500),
+        defaultAdmissionFee: String(cls.defaultAdmissionFee ?? 3000),
+        defaultAnnualCharges: String(cls.defaultAnnualCharges ?? 2000),
+        defaultOtherCharges: String(cls.defaultOtherCharges ?? 0),
+        dueDayOfMonth: String(cls.dueDayOfMonth ?? 8),
+        defaultLateFine: String(cls.defaultLateFine ?? 300),
       });
     } else {
       setEditingClass(null);
       setFormData({
         name: '1st',
         section: 'A',
-        maxStudents: 30,
-        defaultMonthlyFee: 2500,
-        defaultAdmissionFee: 3000,
-        defaultAnnualCharges: 2000,
-        defaultOtherCharges: 0,
-        dueDayOfMonth: 8,
-        defaultLateFine: 300,
+        maxStudents: '30',
+        defaultMonthlyFee: '2500',
+        defaultAdmissionFee: '3000',
+        defaultAnnualCharges: '2000',
+        defaultOtherCharges: '0',
+        dueDayOfMonth: '8',
+        defaultLateFine: '300',
       });
     }
     setIsModalOpen(true);
@@ -94,57 +113,101 @@ export function ClassManagement() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedMax = Math.min(100, Math.max(1, parseInt(formData.maxStudents, 10) || 30));
+    const parsedDueDay = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
+    const payload = {
+      name: formData.name,
+      section: formData.section,
+      maxStudents: parsedMax,
+      defaultMonthlyFee: Math.max(0, parseInt(formData.defaultMonthlyFee, 10) || 0),
+      defaultAdmissionFee: Math.max(0, parseInt(formData.defaultAdmissionFee, 10) || 0),
+      defaultAnnualCharges: Math.max(0, parseInt(formData.defaultAnnualCharges, 10) || 0),
+      defaultOtherCharges: Math.max(0, parseInt(formData.defaultOtherCharges, 10) || 0),
+      dueDayOfMonth: parsedDueDay,
+      defaultLateFine: Math.max(0, parseInt(formData.defaultLateFine, 10) || 0),
+    };
+
     try {
+      setIsSaving(true);
       if (editingClass) {
-        await updateClass(editingClass.id, formData);
-        toast.success(`Class updated successfully.`);
+        await updateClass(editingClass.id, payload);
+        toast.success('Class updated successfully.');
       } else {
         const newClass = {
-          ...formData,
-          createdAt: new Date().toISOString()
+          ...payload,
+          createdAt: new Date().toISOString(),
         } as Omit<Class, 'id'>;
         await createClass(newClass);
-        toast.success(`Class created successfully.`);
+        toast.success('Class created successfully.');
       }
       setIsModalOpen(false);
-    } catch (error) {
+    } catch {
       toast.error('Failed to save class');
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const handleDelete = async (cls: Class) => {
-    const studentCount = users.filter(u => u.role === 'student' && u.classId === cls.id).length;
+  const requestDelete = (cls: Class) => {
+    const studentCount = users.filter((u) => u.role === 'student' && u.classId === cls.id).length;
     if (studentCount > 0) {
       toast.error(`Cannot delete class because it has ${studentCount} students enrolled.`);
       return;
     }
-    if (window.confirm('Are you sure you want to delete this class?')) {
-      try {
-        await deleteClass(cls.id);
-        toast.success('Class deleted');
-      } catch (error) {
-        toast.error('Failed to delete class');
-      }
+    setDeleteTarget(cls);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      setIsDeleting(true);
+      await deleteClass(deleteTarget.id);
+      toast.success(`Class ${deleteTarget.name} (${deleteTarget.section}) deleted`);
+      setDeleteTarget(null);
+    } catch {
+      toast.error('Failed to delete class');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
-  const filteredClasses = classes.filter(c => 
-    c.name.toLowerCase().includes(search.toLowerCase()) || 
-    c.section.toLowerCase().includes(search.toLowerCase())
+  const filteredClasses = classes.filter(
+    (c) =>
+      c.name.toLowerCase().includes(search.toLowerCase()) ||
+      c.section.toLowerCase().includes(search.toLowerCase())
   );
 
+  const sourceStudentsCount = sourceClassId
+    ? users.filter((u) => u.role === 'student' && u.classId === sourceClassId && u.status === 'active').length
+    : 0;
+  const sourceClassObj = classes.find((c) => c.id === sourceClassId);
+  const targetClassObj = classes.find((c) => c.id === targetClassId);
+  const canConfirmPromotion =
+    Boolean(sourceClassId) &&
+    Boolean(targetClassId) &&
+    sourceClassId !== targetClassId &&
+    sourceStudentsCount > 0 &&
+    !isPromoting;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-12">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Class Management</h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">Manage school classes, capacities, and annual session promotions.</p>
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">Manage school classes, capacities, and annual session promotions.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setIsPromoteOpen(true)} className="flex items-center gap-2 rounded-xl h-11 px-4 border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300">
+          <Button
+            variant="outline"
+            onClick={() => setIsPromoteOpen(true)}
+            className="flex items-center gap-2 rounded-xl h-11 px-4 border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300"
+          >
             <ArrowUpRight className="h-4 w-4" /> Bulk Promote &amp; Rollover
           </Button>
-          <Button onClick={() => handleOpenModal()} className="flex items-center gap-2 rounded-xl h-11 px-6 shadow-lg shadow-blue-500/10">
+          <Button
+            onClick={() => handleOpenModal()}
+            className="flex items-center gap-2 rounded-xl h-11 px-6 shadow-lg shadow-blue-500/10"
+          >
             <Plus className="h-4 w-4" /> Add Class
           </Button>
         </div>
@@ -164,29 +227,70 @@ export function ClassManagement() {
       </div>
 
       {isLoading ? (
-        <div className="flex items-center justify-center py-24">
-          <div className="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-48 rounded-xl" />
+          ))}
+        </div>
+      ) : filteredClasses.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700">
+          <EmptyState
+            icon={BookOpen}
+            topic="classes"
+            title={search ? 'No Matching Classes' : 'No Classes Created Yet'}
+            description={
+              search
+                ? `No classes match "${search}". Clear the search filter or add a new class.`
+                : 'Create your first classroom section to enroll students and assign faculty.'
+            }
+            action={
+              search ? (
+                <Button variant="outline" onClick={() => setSearch('')} className="h-10 rounded-xl px-5 text-xs font-semibold">
+                  Clear Search
+                </Button>
+              ) : (
+                <Button onClick={() => handleOpenModal()} className="h-10 rounded-xl px-5 text-xs font-semibold">
+                  <Plus className="h-4 w-4 mr-1.5" /> Add First Class
+                </Button>
+              )
+            }
+          />
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
           {filteredClasses.map((cls) => {
-            const studentCount = users.filter(u => u.role === 'student' && u.classId === cls.id).length;
+            const studentCount = users.filter((u) => u.role === 'student' && u.classId === cls.id).length;
             const progressPercentage = Math.min(100, Math.round((studentCount / (cls.maxStudents || 30)) * 100));
             return (
               <div key={cls.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow dark:bg-slate-900 dark:border-slate-800">
                 <div className="p-6">
-                  <div className="flex justify-between items-start mb-4">
+                  <div className="flex justify-between items-start gap-2 mb-4">
                     <div>
-                      <h3 className="text-xl font-bold text-gray-900 dark:text-white">{cls.name} <span className="lms-badge">{cls.section}</span></h3>
+                      <h3 className="text-xl font-bold text-gray-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                        <span>{cls.name}</span>
+                        <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                          {cls.section}
+                        </span>
+                      </h3>
                       <p className="text-xs text-gray-500 mt-1 dark:text-slate-400">
                         Created: {cls.createdAt && !Number.isNaN(new Date(cls.createdAt).getTime()) ? new Date(cls.createdAt).toLocaleDateString() : '—'}
                       </p>
                     </div>
-                    <div className="flex bg-gray-50 rounded-lg border border-gray-100 p-1 dark:bg-slate-800/50 dark:border-slate-800">
-                      <button onClick={() => handleOpenModal(cls)} className="p-1.5 text-gray-500 hover:text-blue-600 hover:bg-white rounded dark:text-slate-400">
+                    <div className="flex bg-gray-50 rounded-lg border border-gray-100 p-0.5 dark:bg-slate-800/60 dark:border-slate-700 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenModal(cls)}
+                        className="h-10 w-10 flex items-center justify-center text-gray-500 hover:text-blue-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-blue-400 dark:hover:bg-slate-700 transition-colors"
+                        title="Edit Class"
+                      >
                         <Edit2 className="h-4 w-4" />
                       </button>
-                      <button onClick={() => handleDelete(cls)} className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-white rounded dark:text-slate-400">
+                      <button
+                        type="button"
+                        onClick={() => requestDelete(cls)}
+                        className="h-10 w-10 flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-slate-700 transition-colors"
+                        title="Delete Class"
+                      >
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
@@ -197,14 +301,14 @@ export function ClassManagement() {
                       <div className="flex items-center text-gray-600 dark:text-slate-300">
                         <Users className="h-4 w-4 mr-2" /> Students
                       </div>
-                      <span className="font-medium">{studentCount} / {cls.maxStudents}</span>
+                      <span className="font-medium text-slate-900 dark:text-white">{studentCount} / {cls.maxStudents}</span>
                     </div>
-                    
-                    <div className="w-full bg-gray-100 rounded-full h-2">
-                       <div 
-                         className={`h-2 rounded-full ${progressPercentage >= 90 ? 'bg-red-500' : progressPercentage >= 75 ? 'bg-yellow-500' : 'bg-green-500'}`} 
-                         style={{ width: `${progressPercentage}%` }}
-                       ></div>
+
+                    <div className="w-full bg-gray-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                      <div
+                        className={`h-2 rounded-full transition-all ${progressPercentage >= 90 ? 'bg-red-500' : progressPercentage >= 75 ? 'bg-yellow-500' : 'bg-green-500'}`}
+                        style={{ width: `${progressPercentage}%` }}
+                      />
                     </div>
 
                     <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
@@ -218,11 +322,6 @@ export function ClassManagement() {
               </div>
             );
           })}
-          {filteredClasses.length === 0 && (
-            <div className="col-span-full text-center py-12 text-gray-500 bg-white rounded-xl border border-dashed border-gray-300 dark:text-slate-400 dark:bg-slate-900">
-              No classes found.
-            </div>
-          )}
         </div>
       )}
 
@@ -238,7 +337,7 @@ export function ClassManagement() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="form-label">Class Name</label>
-              <select required value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="form-select">
+              <select required value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} className="form-select">
                 {editingClass?.name && !CLASS_NAMES.includes(editingClass.name) && (
                   <option value={editingClass.name}>{editingClass.name}</option>
                 )}
@@ -247,7 +346,7 @@ export function ClassManagement() {
             </div>
             <div>
               <label className="form-label">Academic Section</label>
-              <select required value={formData.section} onChange={e => setFormData({...formData, section: e.target.value})} className="form-select">
+              <select required value={formData.section} onChange={e => setFormData({ ...formData, section: e.target.value })} className="form-select">
                 {SECTIONS.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
@@ -255,46 +354,144 @@ export function ClassManagement() {
 
           <div>
             <label className="form-label">Maximum Enrollment Capacity</label>
-            <input required type="number" min="1" max="100" value={formData.maxStudents} onChange={e => setFormData({...formData, maxStudents: parseInt(e.target.value) || 30})} className="form-input" placeholder="e.g. 30" />
+            <input
+              required
+              type="number"
+              min="1"
+              max="100"
+              value={formData.maxStudents}
+              onChange={e => setFormData({ ...formData, maxStudents: e.target.value })}
+              className="form-input"
+              placeholder="e.g. 30"
+            />
           </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700 space-y-3">
             <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
               Class Fee Structure Template (Auto-fills Admissions &amp; Challans)
             </p>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Monthly Tuition (Rs)</label>
-                <input type="number" min="0" value={formData.defaultMonthlyFee} onChange={e => setFormData({...formData, defaultMonthlyFee: parseInt(e.target.value, 10) || 0})} className="form-input h-9 text-xs" />
+                <input
+                  type="number"
+                  min="0"
+                  value={formData.defaultMonthlyFee}
+                  onChange={e => setFormData({ ...formData, defaultMonthlyFee: e.target.value })}
+                  className="form-input h-10 text-xs"
+                  placeholder="2500"
+                />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Admission Fee (Rs)</label>
-                <input type="number" min="0" value={formData.defaultAdmissionFee} onChange={e => setFormData({...formData, defaultAdmissionFee: parseInt(e.target.value, 10) || 0})} className="form-input h-9 text-xs" />
+                <input
+                  type="number"
+                  min="0"
+                  value={formData.defaultAdmissionFee}
+                  onChange={e => setFormData({ ...formData, defaultAdmissionFee: e.target.value })}
+                  className="form-input h-10 text-xs"
+                  placeholder="3000"
+                />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Annual Charges (Rs)</label>
-                <input type="number" min="0" value={formData.defaultAnnualCharges} onChange={e => setFormData({...formData, defaultAnnualCharges: parseInt(e.target.value, 10) || 0})} className="form-input h-9 text-xs" />
+                <input
+                  type="number"
+                  min="0"
+                  value={formData.defaultAnnualCharges}
+                  onChange={e => setFormData({ ...formData, defaultAnnualCharges: e.target.value })}
+                  className="form-input h-10 text-xs"
+                  placeholder="2000"
+                />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Other Charges (Rs)</label>
-                <input type="number" min="0" value={formData.defaultOtherCharges} onChange={e => setFormData({...formData, defaultOtherCharges: parseInt(e.target.value, 10) || 0})} className="form-input h-9 text-xs" />
+                <input
+                  type="number"
+                  min="0"
+                  value={formData.defaultOtherCharges}
+                  onChange={e => setFormData({ ...formData, defaultOtherCharges: e.target.value })}
+                  className="form-input h-10 text-xs"
+                  placeholder="0"
+                />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Fee Due Day (1-28)</label>
-                <input type="number" min="1" max="28" value={formData.dueDayOfMonth} onChange={e => setFormData({...formData, dueDayOfMonth: Math.min(28, Math.max(1, parseInt(e.target.value, 10) || 8))})} className="form-input h-9 text-xs" />
+                <input
+                  type="number"
+                  min="1"
+                  max="28"
+                  value={formData.dueDayOfMonth}
+                  onChange={e => setFormData({ ...formData, dueDayOfMonth: e.target.value })}
+                  onBlur={() => {
+                    const clamped = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
+                    setFormData(prev => ({ ...prev, dueDayOfMonth: String(clamped) }));
+                  }}
+                  className="form-input h-10 text-xs"
+                  placeholder="8"
+                />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Late Fine After Day {formData.dueDayOfMonth}</label>
-                <input type="number" min="0" value={formData.defaultLateFine} onChange={e => setFormData({...formData, defaultLateFine: parseInt(e.target.value, 10) || 0})} className="form-input h-9 text-xs" />
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                  Late Fine After Day {Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8))}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={formData.defaultLateFine}
+                  onChange={e => setFormData({ ...formData, defaultLateFine: e.target.value })}
+                  className="form-input h-10 text-xs"
+                  placeholder="300"
+                />
               </div>
             </div>
           </div>
 
           <div className="flex justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)} className="rounded-xl h-10 px-5 font-semibold">Cancel</Button>
-            <Button type="submit" className="rounded-xl h-10 px-6 bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-lg shadow-indigo-600/20">Save Class</Button>
+            <Button type="submit" disabled={isSaving} className="rounded-xl h-10 px-6 bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-lg shadow-indigo-600/20">
+              {isSaving ? 'Saving...' : 'Save Class'}
+            </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Delete Confirmation Modal */}
+      <AppModal
+        isOpen={!!deleteTarget}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        title="Delete Classroom"
+        subtitle="Confirm permanent removal of empty class section"
+        maxWidth="sm"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p>
+                Are you sure you want to delete <span className="font-bold">{deleteTarget.name} ({deleteTarget.section})</span>? This action cannot be undone.
+              </p>
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+              <div className="flex justify-between">
+                <span>Capacity:</span>
+                <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.maxStudents} students</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Default Monthly Fee:</span>
+                <span className="font-bold text-slate-900 dark:text-white">Rs {(deleteTarget.defaultMonthlyFee ?? 2500).toLocaleString()}</span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="h-10 rounded-xl px-4 text-xs font-semibold">
+                Cancel
+              </Button>
+              <Button type="button" disabled={isDeleting} onClick={confirmDelete} className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
+                {isDeleting ? 'Deleting...' : 'Delete Class'}
+              </Button>
+            </div>
+          </div>
+        )}
       </AppModal>
 
       {/* Bulk Class Promotion & Annual Session Rollover Modal */}
@@ -306,7 +503,7 @@ export function ClassManagement() {
         maxWidth="md"
       >
         <div className="space-y-4">
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             Promote all active students from one class to the next and optionally bill Annual Session Charges.
           </p>
           <div className="space-y-3">
@@ -328,25 +525,52 @@ export function ClassManagement() {
                 ))}
               </select>
             </div>
-            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer pt-1">
-              <input type="checkbox" checked={applyAnnualCharges} onChange={(e) => setApplyAnnualCharges(e.target.checked)} />
+
+            {sourceClassId && (
+              <div
+                className={
+                  sourceStudentsCount > 0
+                    ? 'p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 font-medium'
+                    : 'p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 font-medium'
+                }
+              >
+                {sourceStudentsCount > 0 ? (
+                  <>
+                    <strong>{sourceStudentsCount}</strong> active student{sourceStudentsCount === 1 ? '' : 's'} in{' '}
+                    <strong>{sourceClassObj?.name} ({sourceClassObj?.section})</strong> will be promoted
+                    {targetClassObj && targetClassId !== sourceClassId
+                      ? ` to ${targetClassObj.name} (${targetClassObj.section})`
+                      : ''}.
+                  </>
+                ) : (
+                  <>No active students found in {sourceClassObj?.name} ({sourceClassObj?.section}) to promote.</>
+                )}
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-1 min-h-[40px]">
+              <input type="checkbox" checked={applyAnnualCharges} onChange={(e) => setApplyAnnualCharges(e.target.checked)} className="h-4 w-4 rounded" />
               Apply Annual Session Charges Challan on Rollover
             </label>
             {applyAnnualCharges && (
               <div>
                 <label className="form-label">Annual Charge Amount (Rs)</label>
-                <input type="number" value={annualChargeAmount} onChange={(e) => setAnnualChargeAmount(e.target.value)} className="form-input" />
+                <input type="number" min="0" value={annualChargeAmount} onChange={(e) => setAnnualChargeAmount(e.target.value)} className="form-input" />
               </div>
             )}
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={() => setIsPromoteOpen(false)} className="rounded-xl">Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setIsPromoteOpen(false)} className="h-10 rounded-xl">Cancel</Button>
             <Button
               type="button"
-              disabled={isPromoting}
+              disabled={!canConfirmPromotion}
               onClick={async () => {
                 if (!sourceClassId || !targetClassId || sourceClassId === targetClassId) {
                   toast.error('Please select distinct source and target classes.');
+                  return;
+                }
+                if (sourceStudentsCount === 0) {
+                  toast.error('No active students in the selected source class.');
                   return;
                 }
                 try {
@@ -367,9 +591,9 @@ export function ClassManagement() {
                   setIsPromoting(false);
                 }
               }}
-              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white"
+              className="h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
             >
-              {isPromoting ? 'Promoting...' : 'Confirm Promotion'}
+              {isPromoting ? 'Promoting...' : `Confirm Promotion (${sourceStudentsCount})`}
             </Button>
           </div>
         </div>

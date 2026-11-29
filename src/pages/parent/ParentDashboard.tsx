@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   Class,
@@ -44,16 +45,19 @@ import {
   Award,
   Printer,
   Check,
+  CheckCheck,
   ChevronRight,
   GraduationCap,
   MessageSquare,
   Sparkles,
   XCircle,
   Megaphone,
+  ExternalLink,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import { Button } from '../../components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { AppModal } from '../../components/common/AppModal';
 import { ILLUSTRATION_ASSETS, ModuleSpotSvg } from '../../components/ui/RoleIllustration';
 import { FeeVoucherModal } from '@/components/FeeVoucherModal';
@@ -61,6 +65,22 @@ import { downloadSubjectWiseDiaryPdf } from '../../lib/pdf/diaryPdfGenerator';
 import { toast } from 'sonner';
 
 type ParentPopupKey = 'attendance' | 'absent' | 'fees' | 'diary' | 'results' | null;
+
+function parseLocalDate(dateStr?: string): Date | null {
+  if (!dateStr) return null;
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (ymd) {
+    return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+  }
+  const parsed = new Date(dateStr);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function formatLocalDate(dateStr?: string, options?: Intl.DateTimeFormatOptions): string {
+  const d = parseLocalDate(dateStr);
+  if (!d) return '—';
+  return d.toLocaleDateString(undefined, options);
+}
 
 const NOTIFICATION_TYPE_CONFIG: Record<
   ParentNotification['type'],
@@ -105,6 +125,7 @@ export function ParentDashboard() {
   const { user } = useAuth();
 
   const [linkedChildren, setLinkedChildren] = useState<User[]>([]);
+  const [allClassesList, setAllClassesList] = useState<Class[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [student, setStudent] = useState<User | null>(null);
   const [cls, setCls] = useState<Class | null>(null);
@@ -119,6 +140,8 @@ export function ParentDashboard() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [activePopup, setActivePopup] = useState<ParentPopupKey>(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
 
   // Fee voucher modal state
   const [isVoucherOpen, setIsVoucherOpen] = useState(false);
@@ -178,6 +201,7 @@ export function ParentDashboard() {
           getAllAnnouncements(),
         ]);
 
+        setAllClassesList(allClasses);
         const childrenList = allUsers.filter((u) => studentIds.includes(u.id));
         setLinkedChildren(childrenList);
 
@@ -243,7 +267,10 @@ export function ParentDashboard() {
             });
           }
         });
-        logs.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        logs.sort(
+          (a, b) =>
+            (parseLocalDate(b.date)?.getTime() || 0) - (parseLocalDate(a.date)?.getTime() || 0)
+        );
         setAttendanceLogs(logs);
 
         // Fees (exclude soft-deleted records)
@@ -307,7 +334,7 @@ export function ParentDashboard() {
                 if (!firedAbsentNotif) {
                   triggerParentPushNotification({
                     title: `Absent Alert: ${child.name}`,
-                    message: `${child.name} was marked absent on ${new Date(log.date).toLocaleDateString()}.`,
+                    message: `${child.name} was marked absent on ${formatLocalDate(log.date)}.`,
                     type: 'absent',
                   });
                 }
@@ -354,36 +381,36 @@ export function ParentDashboard() {
   useEventListener(EVENTS.USER_CHANGE, handleReactiveRefresh);
 
   const handleStudentSwitch = (id: string) => {
+    if (id === selectedStudentId) return;
     setSelectedStudentId(id);
-    fetchData(id);
+    fetchData(id, { silent: true });
   };
 
-  const handleTogglePush = async () => {
+  const handleNotificationBannerClick = async () => {
+    if (pushPermission === 'default' && isPushSupported()) {
+      setPushEnabled(true);
+      setPushEnabledState(true);
+      const result = await requestPushPermission();
+      setPushPermission(result);
+      if (result === 'granted') {
+        toast.success('OS & In-App notifications enabled for live school alerts');
+      } else if (result === 'denied') {
+        toast.warning('Browser notifications are blocked; In-App alerts remain active');
+      } else {
+        toast.info('In-App alerts active');
+      }
+      return;
+    }
+
     const next = !pushEnabled;
     setPushEnabled(next);
     setPushEnabledState(next);
     if (next) {
-      if (isPushSupported() && window.Notification.permission === 'default') {
-        const perm = await requestPushPermission();
-        setPushPermission(perm);
-      }
-      toast.success('Live parent alerts turned on');
+      toast.success(
+        pushPermission === 'granted' ? 'OS + In-App alerts active' : 'In-App alerts active'
+      );
     } else {
       toast.info('Live parent alerts paused');
-    }
-  };
-
-  const handleEnableAlertsClick = async () => {
-    setPushEnabled(true);
-    setPushEnabledState(true);
-    const result = await requestPushPermission();
-    setPushPermission(result);
-    if (result === 'granted') {
-      toast.success('Push notifications enabled for live school & absent alerts');
-    } else if (result === 'denied') {
-      toast.warning('Browser notifications are blocked; in-app live alerts remain active');
-    } else {
-      toast.info('In-app live alerts active');
     }
   };
 
@@ -396,6 +423,23 @@ export function ParentDashboard() {
       toast.success('Notification marked as read');
     } catch {
       toast.error('Failed to update notification status');
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async (unreadIds: string[]) => {
+    if (unreadIds.length === 0) return;
+    setIsMarkingAllRead(true);
+    try {
+      await Promise.all(unreadIds.map((id) => markParentNotificationRead(id)));
+      const idSet = new Set(unreadIds);
+      setAllChildrenNotifications((prev) =>
+        prev.map((n) => (idSet.has(n.id) ? { ...n, isRead: true } : n))
+      );
+      toast.success('All alerts marked as read');
+    } catch {
+      toast.error('Failed to mark all alerts as read');
+    } finally {
+      setIsMarkingAllRead(false);
     }
   };
 
@@ -486,23 +530,69 @@ export function ParentDashboard() {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center py-24">
-        <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+      <div className="space-y-6 max-w-6xl mx-auto">
+        <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <Skeleton className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl shrink-0" />
+              <div className="space-y-2">
+                <Skeleton className="h-4 w-36 rounded-full" />
+                <Skeleton className="h-7 w-52 rounded-lg" />
+                <Skeleton className="h-4 w-44 rounded-lg" />
+              </div>
+            </div>
+            <Skeleton className="h-10 w-44 rounded-xl" />
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5">
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className={cn(
+                'p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-5',
+                idx < 3 ? 'lg:col-span-2' : idx === 3 ? 'lg:col-span-3' : 'sm:col-span-2 lg:col-span-3'
+              )}
+            >
+              <div className="flex items-start justify-between">
+                <Skeleton className="w-14 h-11 rounded-xl" />
+                <Skeleton className="h-6 w-20 rounded-full" />
+              </div>
+              <div className="space-y-2">
+                <Skeleton className="h-5 w-40 rounded-md" />
+                <Skeleton className="h-3.5 w-52 rounded-md" />
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
 
-  if (!user?.studentIds || user.studentIds.length === 0) {
+  if (!user?.studentIds || user.studentIds.length === 0 || !student) {
     return (
       <div className="max-w-2xl mx-auto py-12 animate-in fade-in duration-500">
-        <Card className="p-10 text-center border-slate-200 dark:border-slate-800 rounded-3xl">
-          <div className="w-16 h-16 bg-amber-50 dark:bg-amber-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-amber-200 dark:border-amber-500/20">
+        <Card className="p-8 sm:p-10 text-center border-slate-200 dark:border-slate-800 rounded-3xl space-y-4">
+          <div className="w-16 h-16 bg-amber-50 dark:bg-amber-500/10 rounded-full flex items-center justify-center mx-auto border border-amber-200 dark:border-amber-500/20">
             <AlertTriangle className="h-8 w-8 text-amber-500" />
           </div>
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Account Not Linked</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
-            Please contact the school office or sign in using your child&apos;s App Registration ID (e.g. BLS-25-0001).
-          </p>
+          <div className="space-y-2">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+              {!user?.studentIds || user.studentIds.length === 0
+                ? 'No Child Linked to This Account'
+                : 'Linked Child Profile Unavailable'}
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+              Please contact the BLS Esakhel school office to link your child&apos;s registration, or sign in directly using your child&apos;s App Registration ID (e.g. <span className="font-mono font-semibold">BLS-25-0001</span>) and PIN.
+            </p>
+          </div>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <Button asChild variant="outline" className="min-h-[40px] rounded-xl text-xs font-semibold">
+              <Link to="/parent/diary">Open Diary Hub</Link>
+            </Button>
+            <Button asChild className="min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
+              <Link to="/settings">Account Settings</Link>
+            </Button>
+          </div>
         </Card>
       </div>
     );
@@ -511,16 +601,38 @@ export function ParentDashboard() {
   const classLabel = cls ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}` : 'Unassigned';
   const childRegNo = student?.regNo || student?.schoolId || 'N/A';
 
+  const notifLabel =
+    pushPermission === 'default' && isPushSupported()
+      ? 'Enable OS Alerts'
+      : !pushEnabled
+      ? 'Alerts Paused'
+      : pushPermission === 'granted'
+      ? 'OS + In-App ON'
+      : 'In-App Alerts Active';
+
+  const standingBadgeClass =
+    latestResult?.standing === 'PROMOTED'
+      ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+      : latestResult?.standing === 'PROBATION'
+      ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+      : latestResult?.standing === 'HELD'
+      ? 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+
   return (
     <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-3 duration-500">
       {/* Multi-Child Minimalist Switcher Pill */}
       {linkedChildren.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-2.5">
+        <div className="flex items-center gap-2 overflow-x-auto bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-2.5 shrink-0">
             Children
           </span>
           {linkedChildren.map((childItem) => {
             const isActive = childItem.id === selectedStudentId;
+            const childCls = allClassesList.find((c) => c.id === childItem.classId);
+            const childClsLabel = childCls
+              ? `${childCls.name}${childCls.section ? ` (${childCls.section})` : ''}`
+              : 'Unassigned';
             const childUnreadCount = allChildrenNotifications.filter(
               (n) => n.studentId === childItem.id && !n.isRead
             ).length;
@@ -530,19 +642,29 @@ export function ParentDashboard() {
                 type="button"
                 onClick={() => handleStudentSwitch(childItem.id)}
                 className={cn(
-                  'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
+                  'min-h-[40px] shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
                   isActive
                     ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
               >
                 <span>{childItem.name}</span>
                 <span
                   className={cn(
-                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md',
+                    'text-[10px] font-semibold px-1.5 py-0.5 rounded-md',
                     isActive
                       ? 'bg-white/20 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                  )}
+                >
+                  {childClsLabel}
+                </span>
+                <span
+                  className={cn(
+                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md hidden sm:inline',
+                    isActive
+                      ? 'bg-white/15 text-white'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
                   )}
                 >
                   {childItem.regNo || childItem.schoolId}
@@ -567,8 +689,8 @@ export function ParentDashboard() {
 
       {/* Serene Minimalist Hero Strip */}
       <div className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br from-white via-emerald-50/40 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/20 p-5 sm:p-7 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="flex items-center gap-4 sm:gap-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="flex items-center gap-4 sm:gap-5 min-w-0">
             <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-emerald-200/80 dark:border-emerald-800/60 shadow-sm shrink-0 bg-white dark:bg-slate-950">
               <img
                 src={ILLUSTRATION_ASSETS.parent}
@@ -587,17 +709,20 @@ export function ParentDashboard() {
                 </span>
               </div>
 
-              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
+              <h1
+                title={student?.name || 'Student Profile'}
+                className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words line-clamp-2"
+              >
                 {student?.name || 'Student Profile'}
               </h1>
 
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-semibold">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-medium flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1.5 text-slate-800 dark:text-slate-200 font-semibold">
                   <GraduationCap className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                   Class {classLabel}
                 </span>
                 {student?.fatherName && (
-                  <span className="text-slate-400 dark:text-slate-500">
+                  <span className="text-slate-600 dark:text-slate-300">
                     &bull; S/O {student.fatherName}
                   </span>
                 )}
@@ -605,41 +730,29 @@ export function ParentDashboard() {
             </div>
           </div>
 
-          {/* Live Push Notifications Toggle + Enable Alerts */}
-          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center">
+          {/* Unified Live Notification Control */}
+          <div className="flex flex-wrap items-center gap-3 self-start lg:self-center shrink-0">
             <button
               type="button"
-              onClick={handleTogglePush}
+              onClick={handleNotificationBannerClick}
               className={cn(
-                'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all',
-                pushEnabled
-                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                'min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-bold transition-all',
+                pushPermission === 'default' && isPushSupported()
+                  ? 'bg-indigo-600 hover:bg-indigo-500 border-indigo-600 text-white shadow-sm'
+                  : pushEnabled
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/60'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               )}
             >
-              {pushEnabled ? (
-                <Bell className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              {pushPermission === 'default' && isPushSupported() ? (
+                <BellRing className="h-4 w-4" />
+              ) : pushEnabled ? (
+                <Bell className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               ) : (
-                <BellOff className="h-3.5 w-3.5" />
+                <BellOff className="h-4 w-4" />
               )}
-              <span>Live Push: {pushEnabled ? 'ON' : 'OFF'}</span>
+              <span>{notifLabel}</span>
             </button>
-
-            <Button
-              type="button"
-              size="sm"
-              onClick={handleEnableAlertsClick}
-              variant={pushPermission === 'granted' ? 'outline' : 'default'}
-              className={cn(
-                'rounded-xl text-xs font-bold h-9 px-3.5 gap-1.5',
-                pushPermission === 'granted'
-                  ? 'border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-slate-900'
-                  : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm'
-              )}
-            >
-              <BellRing className="h-3.5 w-3.5" />
-              {pushPermission === 'granted' ? 'Alerts Enabled' : 'Enable Alerts'}
-            </Button>
 
             <ModuleSpotSvg topic="dashboard" className="hidden xl:block w-14 h-10 opacity-90" />
           </div>
@@ -651,30 +764,27 @@ export function ParentDashboard() {
         <button
           type="button"
           onClick={() => setActivePopup('absent')}
-          className="w-full text-left rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/90 dark:bg-rose-950/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-rose-100/80 dark:hover:bg-rose-950/50 transition-all group"
+          className="w-full min-h-[44px] text-left rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/90 dark:bg-rose-950/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-rose-100/80 dark:hover:bg-rose-950/50 transition-all group"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <span className="relative flex h-2.5 w-2.5 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
-            </span>
+            <span className="inline-flex rounded-full h-2.5 w-2.5 bg-rose-600 shrink-0" />
             <div className="min-w-0">
-              <p className="text-xs font-bold text-rose-800 dark:text-rose-200 truncate">
+              <p className="text-xs font-bold text-rose-900 dark:text-rose-200 truncate">
                 {unreadAbsentNotifications[0].title}
               </p>
-              <p className="text-[11px] text-rose-600 dark:text-rose-300 truncate">
+              <p className="text-[11px] text-rose-700 dark:text-rose-300 truncate">
                 {unreadAbsentNotifications[0].message}
               </p>
             </div>
           </div>
-          <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold group-hover:bg-rose-500 transition-colors">
+          <span className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold group-hover:bg-rose-500 transition-colors">
             Open Alert <ChevronRight className="h-3 w-3" />
           </span>
         </button>
       )}
 
-      {/* 5 Minimalist Illustrated Action Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      {/* 5 Minimalist Illustrated Action Cards (Symmetrical 3 + 2 Bento Grid) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5">
         {/* 1. Attendance Summary */}
         <Card
           role="button"
@@ -686,7 +796,7 @@ export function ParentDashboard() {
               setActivePopup('attendance');
             }
           }}
-          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-cyan-300 dark:hover:border-cyan-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+          className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-cyan-300 dark:hover:border-cyan-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="attendance" className="w-14 h-11" />
@@ -704,11 +814,12 @@ export function ParentDashboard() {
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
               Attendance Summary
-              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-cyan-500 transition-all" />
+              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-cyan-500 transition-all" />
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {attendanceStats.present} Present &bull; {attendanceStats.absent} Absent &bull;{' '}
               {attendanceStats.late} Late
+              {attendanceStats.leave > 0 ? ` • ${attendanceStats.leave} Leave` : ''}
             </p>
           </div>
         </Card>
@@ -725,7 +836,7 @@ export function ParentDashboard() {
             }
           }}
           className={cn(
-            'p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 hover:shadow-lg transition-all cursor-pointer group flex flex-col justify-between gap-4',
+            'lg:col-span-2 p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 hover:shadow-lg transition-all cursor-pointer group flex flex-col justify-between gap-4',
             unreadAlertCount > 0
               ? 'border-rose-300 dark:border-rose-800/80 shadow-sm shadow-rose-500/10'
               : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700/60'
@@ -734,12 +845,12 @@ export function ParentDashboard() {
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="announcements" className="w-14 h-11" />
             {unreadAlertCount > 0 ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600 text-white shadow-md shadow-rose-500/40 animate-pulse">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600 text-white shadow-sm">
                 <BellRing className="h-3 w-3" />
                 {unreadAlertCount} Unread
               </span>
             ) : (
-              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                 {absentLogs.length + alertNotifications.length} Logged
               </span>
             )}
@@ -747,9 +858,9 @@ export function ParentDashboard() {
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
               Alerts &amp; Absent Notices
-              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-rose-500 transition-all" />
+              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-rose-500 transition-all" />
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {absentLogs.length} absence {absentLogs.length === 1 ? 'date' : 'dates'} &bull;{' '}
               {alertNotifications.length} {alertNotifications.length === 1 ? 'alert' : 'alerts'} &bull;{' '}
               {parentAnnouncements.length} {parentAnnouncements.length === 1 ? 'circular' : 'circulars'}
@@ -768,7 +879,7 @@ export function ParentDashboard() {
               setActivePopup('fees');
             }
           }}
-          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-emerald-300 dark:hover:border-emerald-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+          className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-emerald-300 dark:hover:border-emerald-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="fees" className="w-14 h-11" />
@@ -786,9 +897,9 @@ export function ParentDashboard() {
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
               Fee Summary
-              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-500 transition-all" />
+              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-500 transition-all" />
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               Paid Rs {feeStats.totalPaid.toLocaleString()} &bull; {feeStats.count}{' '}
               {feeStats.count === 1 ? 'voucher' : 'vouchers'}
             </p>
@@ -806,7 +917,7 @@ export function ParentDashboard() {
               setActivePopup('diary');
             }
           }}
-          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-amber-300 dark:hover:border-amber-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+          className="lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-amber-300 dark:hover:border-amber-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="diary" className="w-14 h-11" />
@@ -817,9 +928,9 @@ export function ParentDashboard() {
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
               Home Diary
-              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-amber-500 transition-all" />
+              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-amber-500 transition-all" />
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {homeworkStats.submitted} Submitted &bull; {homeworkStats.pending} Pending
             </p>
           </div>
@@ -836,20 +947,25 @@ export function ParentDashboard() {
               setActivePopup('results');
             }
           }}
-          className="p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-indigo-300 dark:hover:border-indigo-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4 sm:col-span-2 lg:col-span-1"
+          className="sm:col-span-2 lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-indigo-300 dark:hover:border-indigo-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="results" className="w-14 h-11" />
-            <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+            <span
+              className={cn(
+                'px-2.5 py-1 rounded-full text-[11px] font-bold border uppercase',
+                standingBadgeClass
+              )}
+            >
               {latestResult?.standing || 'In Progress'}
             </span>
           </div>
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
               Results &amp; Feedback
-              <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-indigo-500 transition-all" />
+              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-indigo-500 transition-all" />
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {examResults.length} report {examResults.length === 1 ? 'card' : 'cards'} &bull;{' '}
               {gradedFeedbackItems.length} teacher remarks
             </p>
@@ -868,7 +984,7 @@ export function ParentDashboard() {
         <div className="space-y-5">
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                 Overall Attendance
               </span>
               <span className="text-2xl font-extrabold text-slate-900 dark:text-white">
@@ -884,12 +1000,12 @@ export function ParentDashboard() {
                 style={{ width: `${attendanceStats.percent}%` }}
               />
             </div>
-            <div className="grid grid-cols-3 gap-2 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
               <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/50 text-center">
                 <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">
                   {attendanceStats.present}
                 </p>
-                <p className="text-[10px] font-bold uppercase text-emerald-600/80 dark:text-emerald-400">
+                <p className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
                   Present
                 </p>
               </div>
@@ -897,7 +1013,7 @@ export function ParentDashboard() {
                 <p className="text-lg font-bold text-rose-700 dark:text-rose-300">
                   {attendanceStats.absent}
                 </p>
-                <p className="text-[10px] font-bold uppercase text-rose-600/80 dark:text-rose-400">
+                <p className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-300">
                   Absent
                 </p>
               </div>
@@ -905,19 +1021,27 @@ export function ParentDashboard() {
                 <p className="text-lg font-bold text-amber-700 dark:text-amber-300">
                   {attendanceStats.late}
                 </p>
-                <p className="text-[10px] font-bold uppercase text-amber-600/80 dark:text-amber-400">
+                <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">
                   Late
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-800/50 text-center">
+                <p className="text-lg font-bold text-blue-700 dark:text-blue-300">
+                  {attendanceStats.leave}
+                </p>
+                <p className="text-[10px] font-bold uppercase text-blue-700 dark:text-blue-300">
+                  Leave
                 </p>
               </div>
             </div>
           </div>
 
           <div className="space-y-2">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Daily Attendance Log
             </h4>
             {attendanceLogs.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                 No attendance records logged yet.
               </div>
             ) : (
@@ -925,27 +1049,27 @@ export function ParentDashboard() {
                 {attendanceLogs.map((log) => (
                   <div
                     key={`${log.id}-${log.date}`}
-                    className="flex items-center justify-between p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900"
+                    className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900"
                   >
-                    <div className="flex items-center gap-3">
-                      <Calendar className="h-4 w-4 text-slate-400" />
-                      <div>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <div className="min-w-0">
                         <p className="text-xs font-bold text-slate-900 dark:text-white">
-                          {new Date(log.date).toLocaleDateString(undefined, {
+                          {formatLocalDate(log.date, {
                             weekday: 'short',
                             year: 'numeric',
                             month: 'short',
                             day: 'numeric',
                           })}
                         </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                           {log.className} &bull; {log.markedByName}
                         </p>
                       </div>
                     </div>
                     <span
                       className={cn(
-                        'px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase',
+                        'px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase shrink-0',
                         log.status === 'present' &&
                           'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
                         log.status === 'absent' &&
@@ -977,19 +1101,36 @@ export function ParentDashboard() {
         <div className="space-y-6">
           {/* Teacher & Principal Push Messages */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                 School Alerts &amp; Messages ({alertNotifications.length})
               </h4>
               {unreadAlertCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
-                  {unreadAlertCount} Unread
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                    {unreadAlertCount} Unread
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isMarkingAllRead}
+                    onClick={() =>
+                      handleMarkAllNotificationsRead(
+                        alertNotifications.filter((n) => !n.isRead).map((n) => n.id)
+                      )
+                    }
+                    className="min-h-[40px] px-3 rounded-xl text-xs font-semibold gap-1.5 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5" />
+                    {isMarkingAllRead ? 'Marking...' : 'Mark All Read'}
+                  </Button>
+                </div>
               )}
             </div>
 
             {alertNotifications.length === 0 ? (
-              <div className="p-5 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+              <div className="p-5 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                 No absentee, diary, fee, result, or Principal alerts yet.
               </div>
             ) : (
@@ -1001,13 +1142,13 @@ export function ParentDashboard() {
                     <div
                       key={notif.id}
                       className={cn(
-                        'p-4 rounded-2xl border transition-all space-y-2',
+                        'p-4 rounded-2xl border transition-all space-y-2.5',
                         !notif.isRead
                           ? cfg.unreadBgClass
                           : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800'
                       )}
                     >
-                      <div className="flex items-start justify-between gap-3">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                         <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span
@@ -1018,14 +1159,14 @@ export function ParentDashboard() {
                             >
                               {cfg.label}
                             </span>
-                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                               {notif.senderName} ({notif.senderRole})
                             </span>
                           </div>
                           <h5 className="text-sm font-bold text-slate-900 dark:text-white">
                             {notif.title}
                           </h5>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                             {notif.message}
                           </p>
                         </div>
@@ -1035,17 +1176,17 @@ export function ParentDashboard() {
                             type="button"
                             size="sm"
                             onClick={() => handleMarkNotificationRead(notif.id)}
-                            className="shrink-0 h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold gap-1"
+                            className="shrink-0 w-full sm:w-auto min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
                           >
                             <Check className="h-3.5 w-3.5" /> Mark as Read
                           </Button>
                         ) : (
-                          <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          <span className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                             <CheckCircle2 className="h-3.5 w-3.5" /> Read
                           </span>
                         )}
                       </div>
-                      <p className="text-[10px] text-slate-400">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {new Date(notif.createdAt).toLocaleString()}
                       </p>
                     </div>
@@ -1058,7 +1199,7 @@ export function ParentDashboard() {
           {/* Parent Announcements & School Circulars */}
           {parentAnnouncements.length > 0 && (
             <div className="space-y-2.5">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                 <Megaphone className="h-3.5 w-3.5 text-indigo-500" /> School Announcements &amp; Circulars ({parentAnnouncements.length})
               </h4>
               <div className="space-y-2">
@@ -1071,14 +1212,14 @@ export function ParentDashboard() {
                       <span className="text-xs font-bold text-slate-900 dark:text-white">
                         {ann.title}
                       </span>
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300 shrink-0">
                         {ann.type || 'general'}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
                       {ann.message}
                     </p>
-                    <p className="text-[10px] text-slate-400">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {ann.createdByName || 'School Office'} &bull;{' '}
                       {new Date(ann.createdAt).toLocaleDateString()}
                     </p>
@@ -1090,11 +1231,11 @@ export function ParentDashboard() {
 
           {/* All Absence Dates from Attendance Logs */}
           <div className="space-y-2.5">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               All Recorded Absence Dates ({absentLogs.length})
             </h4>
             {absentLogs.length === 0 ? (
-              <div className="p-5 text-center text-xs text-emerald-600 dark:text-emerald-400 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/50 font-medium">
+              <div className="p-5 text-center text-xs text-emerald-700 dark:text-emerald-400 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/50 font-medium">
                 No absences recorded in attendance registers.
               </div>
             ) : (
@@ -1102,25 +1243,25 @@ export function ParentDashboard() {
                 {absentLogs.map((log) => (
                   <div
                     key={`${log.id}-${log.date}`}
-                    className="flex items-center justify-between p-3 rounded-xl border border-rose-200/70 dark:border-rose-900/50 bg-white dark:bg-slate-900"
+                    className="flex items-center justify-between gap-2 p-3 rounded-xl border border-rose-200/70 dark:border-rose-900/50 bg-white dark:bg-slate-900"
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <XCircle className="h-4 w-4 text-rose-500 shrink-0" />
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-xs font-bold text-slate-900 dark:text-white">
-                          {new Date(log.date).toLocaleDateString(undefined, {
+                          {formatLocalDate(log.date, {
                             weekday: 'long',
                             year: 'numeric',
                             month: 'short',
                             day: 'numeric',
                           })}
                         </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                           {log.className} &bull; Marked by {log.markedByName}
                         </p>
                       </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 shrink-0">
                       Absent
                     </span>
                   </div>
@@ -1140,7 +1281,7 @@ export function ParentDashboard() {
         maxWidth="lg"
       >
         <div className="space-y-5">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60">
               <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
                 Total Paid
@@ -1162,11 +1303,11 @@ export function ParentDashboard() {
           </div>
 
           <div className="space-y-2.5">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Monthly Vouchers / Challans
             </h4>
             {feeRecords.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                 No fee vouchers generated for this student yet.
               </div>
             ) : (
@@ -1183,7 +1324,7 @@ export function ParentDashboard() {
                           <span className="text-sm font-bold text-slate-900 dark:text-white">
                             {fee.month} {fee.year}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                             {fee.feeType}
                           </span>
                           <span
@@ -1200,7 +1341,7 @@ export function ParentDashboard() {
                             {fee.status}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
                           Total: Rs {(fee.totalFee || 0).toLocaleString()} &bull; Paid: Rs{' '}
                           {(fee.paid || 0).toLocaleString()} &bull; Due: Rs {remaining.toLocaleString()}
                         </p>
@@ -1215,7 +1356,7 @@ export function ParentDashboard() {
                           setActiveVoucher(fee);
                           setIsVoucherOpen(true);
                         }}
-                        className="rounded-xl text-xs font-bold gap-1.5 shrink-0 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                        className="w-full sm:w-auto min-h-[40px] rounded-xl text-xs font-bold gap-1.5 shrink-0 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                       >
                         <Printer className="h-3.5 w-3.5" /> View / Print Voucher
                       </Button>
@@ -1237,34 +1378,56 @@ export function ParentDashboard() {
         maxWidth="lg"
       >
         <div className="space-y-4">
-          {childHomeworks.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
-              <div className="text-xs text-indigo-800 dark:text-indigo-200 font-semibold">
-                Auto-Generate Subject-Wise PDF Home Diary
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => {
-                  const filename = downloadSubjectWiseDiaryPdf({
-                    className: classLabel,
-                    studentName: student?.name || 'Student',
-                    studentRegNo: childRegNo,
-                    diaryDate:
-                      childHomeworks[0]?.diaryDate || new Date().toISOString().split('T')[0],
-                    entries: childHomeworks,
-                  });
-                  toast.success(`Downloaded PDF: ${filename}`);
-                }}
-                className="h-8 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1.5"
-              >
-                <Printer className="h-3.5 w-3.5" /> Download Subject-Wise PDF
-              </Button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
+            <div className="text-xs text-indigo-900 dark:text-indigo-200 font-semibold">
+              Daily Home Diary &amp; Subject PDF
             </div>
-          )}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <Button
+                asChild
+                size="sm"
+                variant="outline"
+                className="min-h-[40px] px-3 rounded-xl text-xs font-semibold gap-1.5 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900"
+              >
+                <Link to="/parent/diary" onClick={() => setActivePopup(null)}>
+                  <ExternalLink className="h-3.5 w-3.5" /> Full Diary Hub
+                </Link>
+              </Button>
+              {childHomeworks.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isDownloadingPdf}
+                  onClick={() => {
+                    setIsDownloadingPdf(true);
+                    try {
+                      const filename = downloadSubjectWiseDiaryPdf({
+                        className: classLabel,
+                        studentName: student?.name || 'Student',
+                        studentRegNo: childRegNo,
+                        diaryDate:
+                          childHomeworks[0]?.diaryDate || new Date().toISOString().split('T')[0],
+                        entries: childHomeworks,
+                      });
+                      toast.success(`Downloaded PDF: ${filename}`);
+                    } catch (err) {
+                      console.error('Failed to generate diary PDF:', err);
+                      toast.error('Could not generate diary PDF. Please try again.');
+                    } finally {
+                      setIsDownloadingPdf(false);
+                    }
+                  }}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1.5"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  {isDownloadingPdf ? 'Generating PDF...' : 'Download Subject-Wise PDF'}
+                </Button>
+              )}
+            </div>
+          </div>
 
           {childHomeworks.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
               No homework or diary entries published for Class {classLabel} yet.
             </div>
           ) : (
@@ -1273,8 +1436,12 @@ export function ParentDashboard() {
               .map((hw) => {
                 const sub = childSubmissions.find((s) => s.homeworkId === hw.id);
                 const isSubmitted = sub?.status === 'checked' || sub?.status === 'pending';
+                const todayStart = new Date();
+                todayStart.setHours(0, 0, 0, 0);
+                const dueLocal = parseLocalDate(hw.dueDate);
+                if (dueLocal) dueLocal.setHours(0, 0, 0, 0);
                 const isOverdue =
-                  !isSubmitted && new Date(hw.dueDate).getTime() < new Date().setHours(0, 0, 0, 0);
+                  !isSubmitted && Boolean(dueLocal && dueLocal.getTime() < todayStart.getTime());
                 const displayBody = hw.aiSummary?.trim() || hw.description;
 
                 return (
@@ -1283,11 +1450,11 @@ export function ParentDashboard() {
                     className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
                           {hw.subject}
                         </span>
-                        <h5 className="text-sm font-bold text-slate-900 dark:text-white">
+                        <h5 className="text-sm font-bold text-slate-900 dark:text-white break-words">
                           {hw.title}
                         </h5>
                       </div>
@@ -1317,17 +1484,17 @@ export function ParentDashboard() {
                     </div>
 
                     {displayBody && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
                         {displayBody}
                       </p>
                     )}
 
-                    <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-100 dark:border-slate-800">
                       <span className="inline-flex items-center gap-1">
                         <BookOpen className="h-3 w-3" /> {hw.teacherName}
                         {hw.approvedBy ? ` • Verified by ${hw.approvedBy}` : ''}
                       </span>
-                      <span>Due: {new Date(hw.dueDate).toLocaleDateString()}</span>
+                      <span>Due: {formatLocalDate(hw.dueDate)}</span>
                     </div>
                   </div>
                 );
@@ -1347,12 +1514,12 @@ export function ParentDashboard() {
         <div className="space-y-6">
           {/* Exam Report Cards */}
           <div className="space-y-3">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
               <Award className="h-3.5 w-3.5 text-amber-500" /> Exam Report Card Breakdown
             </h4>
 
             {examResults.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                 No exam results published yet.
               </div>
             ) : (
@@ -1372,7 +1539,7 @@ export function ParentDashboard() {
                         <p className="text-sm font-bold text-slate-900 dark:text-white">
                           Session {res.session}
                         </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
                           Total: {totalObt}/{totalMax} ({pct}%) &bull; Rank: {res.rank || 'N/A'}
                         </p>
                       </div>
@@ -1393,7 +1560,7 @@ export function ParentDashboard() {
 
                     <div className="overflow-x-auto rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
                       <table className="w-full text-xs text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase text-slate-500 dark:text-slate-400">
+                        <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase text-slate-600 dark:text-slate-300">
                           <tr>
                             <th className="px-3 py-2 font-bold">Subject</th>
                             <th className="px-3 py-2 font-bold text-right">Obtained</th>
@@ -1410,7 +1577,7 @@ export function ParentDashboard() {
                               <td className="px-3 py-2 text-right font-mono text-slate-700 dark:text-slate-300">
                                 {ex.obtainedMarks}
                               </td>
-                              <td className="px-3 py-2 text-right font-mono text-slate-500 dark:text-slate-400">
+                              <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-slate-300">
                                 {ex.totalMarks}
                               </td>
                               <td className="px-3 py-2 text-right font-bold text-indigo-600 dark:text-indigo-400">
@@ -1423,7 +1590,7 @@ export function ParentDashboard() {
                     </div>
 
                     {res.remarks && (
-                      <p className="text-xs italic text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200/60 dark:border-slate-800">
+                      <p className="text-xs italic text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200/60 dark:border-slate-800">
                         <span className="font-semibold not-italic">Exam Remarks: </span>
                         {res.remarks}
                       </p>
@@ -1436,13 +1603,13 @@ export function ParentDashboard() {
 
           {/* Teacher Homework Grading Feedback */}
           <div className="space-y-3">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
               <MessageSquare className="h-3.5 w-3.5 text-indigo-500" /> Teacher Homework Grading
               Feedback ({gradedFeedbackItems.length})
             </h4>
 
             {gradedFeedbackItems.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                 No graded homework feedback recorded yet.
               </div>
             ) : (
@@ -1479,12 +1646,12 @@ export function ParentDashboard() {
                     </div>
 
                     {sub.feedback && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 italic bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800">
+                      <p className="text-xs text-slate-700 dark:text-slate-300 italic bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800">
                         &ldquo;{sub.feedback}&rdquo;
                       </p>
                     )}
 
-                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                       <span>Checked by {sub.checkedBy || hw?.teacherName || 'Teacher'}</span>
                       <span>
                         {new Date(sub.checkedAt || sub.submittedAt).toLocaleDateString()}

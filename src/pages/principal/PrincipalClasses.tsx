@@ -4,7 +4,7 @@ import { Class, User } from '../../types';
 import { getAllClasses, getAllUsers, createClass, deleteClass } from '../../lib/api';
 import { 
   Users, BookOpen, Plus, LayoutGrid, Table as TableIcon, 
-  GraduationCap, ArrowRight, Trash2, Edit2 
+  GraduationCap, ArrowRight, Trash2, AlertTriangle 
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Link } from 'react-router-dom';
@@ -13,6 +13,8 @@ import { cn } from '../../lib/utils';
 import { useEventListener, EVENTS } from '../../lib/events';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { EmptyState } from '@/components/ui/EmptyState';
 
 interface ClassRow {
   id: string;
@@ -27,11 +29,13 @@ export function PrincipalClasses() {
   const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [formData, setFormData] = useState<Partial<Class>>({
+  const [formData, setFormData] = useState<{ name: string; section: string }>({
     name: '',
     section: '',
-    maxStudents: 40,
   });
+  const [maxStudentsInput, setMaxStudentsInput] = useState('40');
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Queries
   const { data: classes = [], isLoading: classesLoading } = useQuery({
@@ -58,30 +62,40 @@ export function PrincipalClasses() {
       queryClient.invalidateQueries({ queryKey: ['classes'] });
       toast.success('Class successfully added to school registry.');
       setIsModalOpen(false);
-      setFormData({ name: '', section: '', maxStudents: 40 });
+      setFormData({ name: '', section: '' });
+      setMaxStudentsInput('40');
     },
     onError: () => toast.error('Failed to create class entry.'),
   });
 
   const handleCreateClass = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedMax = parseInt(maxStudentsInput, 10);
+    if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 200) {
+      toast.error('Maximum student capacity must be between 1 and 200.');
+      return;
+    }
     createMutation.mutate({
-      name: formData.name || '',
-      section: formData.section || '',
-      maxStudents: formData.maxStudents || 40,
+      name: formData.name.trim(),
+      section: formData.section.trim(),
+      maxStudents: parsedMax,
       studentIds: [],
       createdAt: new Date().toISOString(),
     });
   };
 
-  const handleDeleteClass = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete "${name}"?`)) return;
+  const handleConfirmDeleteClass = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
     try {
-      await deleteClass(id);
+      await deleteClass(deleteTarget.id);
       toast.success('Class removed successfully.');
       queryClient.invalidateQueries({ queryKey: ['classes'] });
+      setDeleteTarget(null);
     } catch {
       toast.error('Failed to delete class.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -119,7 +133,7 @@ export function PrincipalClasses() {
           </div>
           <div>
             <div className="font-semibold text-slate-900 dark:text-white text-xs">Grade {row.name}</div>
-            <div className="text-[11px] text-slate-400">Section {row.section}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Section {row.section}</div>
           </div>
         </div>
       ),
@@ -165,24 +179,42 @@ export function PrincipalClasses() {
       className: 'text-right',
       cell: (row) => (
         <div className="flex items-center justify-end gap-1.5">
-          <Button asChild size="sm" variant="ghost" className="h-8 px-2.5 rounded-lg text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30">
+          <Button asChild size="sm" variant="ghost" className="h-10 px-3 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30">
             <Link to={`/principal/students?classId=${row.id}`}>
-              Students <ArrowRight className="h-3 w-3 ml-1" />
+              Students <ArrowRight className="h-3.5 w-3.5 ml-1" />
             </Link>
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => handleDeleteClass(row.id, `${row.name} (${row.section})`)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})` })}
+            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Class"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4" />
           </Button>
         </div>
       ),
     },
   ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 animate-pulse pb-12">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 rounded-2xl" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-48 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">
@@ -197,28 +229,30 @@ export function PrincipalClasses() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* View Mode Toggle */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
             <button
+              type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-400 hover:text-slate-600'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
               )}
               title="Grid View"
             >
               <LayoutGrid className="h-4 w-4" />
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-400 hover:text-slate-600'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
               )}
               title="Table View"
             >
@@ -227,7 +261,11 @@ export function PrincipalClasses() {
           </div>
 
           <Button
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => {
+              setFormData({ name: '', section: '' });
+              setMaxStudentsInput('40');
+              setIsModalOpen(true);
+            }}
             className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
           >
             <Plus className="h-4 w-4" /> Add Classroom
@@ -240,19 +278,19 @@ export function PrincipalClasses() {
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Classrooms</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Active sections</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active sections</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Enrolled Students</p>
           <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{totalEnrolled}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Assigned to classes</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Assigned to classes</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Capacity</p>
           <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{totalSeats}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Max student capacity</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Max student capacity</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -260,12 +298,30 @@ export function PrincipalClasses() {
           <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
             {totalSeats > 0 ? Math.round((totalEnrolled / totalSeats) * 100) : 0}%
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Overall utilization</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Overall utilization</p>
         </div>
       </div>
 
       {/* Grid View */}
       {viewMode === 'grid' && (
+        classes.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+            <EmptyState
+              topic="classes"
+              icon={BookOpen}
+              title="No Classrooms Registered"
+              description="Add your first classroom grade and section to organize students and capacity."
+              action={
+                <Button
+                  onClick={() => setIsModalOpen(true)}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
+                >
+                  <Plus className="h-4 w-4" /> Add Classroom
+                </Button>
+              }
+            />
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
           {classes.map((cls) => {
             const studentCount = students.filter((s) => s.classId === cls.id).length;
@@ -283,7 +339,7 @@ export function PrincipalClasses() {
                       <h3 className="text-base font-bold text-slate-900 dark:text-white">
                         Class {cls.name}
                       </h3>
-                      <p className="text-xs text-slate-400 font-medium">Section {cls.section}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Section {cls.section}</p>
                     </div>
                     <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
                       {cls.name.charAt(0)}
@@ -292,7 +348,7 @@ export function PrincipalClasses() {
 
                   <div className="space-y-3 my-4">
                     <div className="flex justify-between items-center text-xs">
-                      <span className="text-slate-500 font-medium">Enrollment</span>
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">Enrollment</span>
                       <span className="font-bold text-slate-900 dark:text-white">
                         {studentCount} / {max} students
                       </span>
@@ -318,7 +374,7 @@ export function PrincipalClasses() {
                   <Button
                     asChild
                     variant="outline"
-                    className="flex-1 h-9 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 hover:text-emerald-600"
+                    className="flex-1 h-10 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 hover:text-emerald-600"
                   >
                     <Link to={`/principal/students?classId=${cls.id}`}>
                       View Roster <ArrowRight className="h-3.5 w-3.5 ml-1" />
@@ -328,8 +384,8 @@ export function PrincipalClasses() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => handleDeleteClass(cls.id, `Class ${cls.name} (${cls.section})`)}
-                    className="h-9 w-9 p-0 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                    onClick={() => setDeleteTarget({ id: cls.id, name: `Class ${cls.name} (${cls.section})` })}
+                    className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                     title="Delete Class"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -339,6 +395,7 @@ export function PrincipalClasses() {
             );
           })}
         </div>
+        )
       )}
 
       {/* Table View */}
@@ -392,14 +449,15 @@ export function PrincipalClasses() {
 
           <div>
             <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Maximum Student Capacity
+              Maximum Student Capacity *
             </label>
             <input
+              required
               type="number"
               min="1"
-              max="100"
-              value={formData.maxStudents || 40}
-              onChange={(e) => setFormData({ ...formData, maxStudents: parseInt(e.target.value) || 40 })}
+              max="200"
+              value={maxStudentsInput}
+              onChange={(e) => setMaxStudentsInput(e.target.value)}
               className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
             />
           </div>
@@ -408,6 +466,7 @@ export function PrincipalClasses() {
             <Button
               type="button"
               variant="outline"
+              disabled={createMutation.isPending}
               onClick={() => setIsModalOpen(false)}
               className="h-10 px-4 rounded-xl text-xs font-semibold"
             >
@@ -415,12 +474,50 @@ export function PrincipalClasses() {
             </Button>
             <Button
               type="submit"
+              disabled={createMutation.isPending}
               className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
             >
-              Create Classroom
+              {createMutation.isPending ? 'Creating...' : 'Create Classroom'}
             </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Delete Classroom Confirmation Modal */}
+      <AppModal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        title="Delete Classroom"
+        subtitle="Confirm permanent removal of this classroom section."
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
+            <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+              Are you sure you want to delete <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting}
+              onClick={() => setDeleteTarget(null)}
+              className="h-10 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isDeleting}
+              onClick={handleConfirmDeleteClass}
+              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete Classroom'}
+            </Button>
+          </div>
+        </div>
       </AppModal>
     </div>
   );

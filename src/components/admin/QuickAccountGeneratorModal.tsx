@@ -259,7 +259,15 @@ export function QuickAccountGeneratorModal({
 
   const handleShareWhatsApp = () => {
     if (!shareMessage) return;
-    const url = `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
+    const targetWa = createdUser?.whatsappPhone || createdUser?.phone || '';
+    const digits = targetWa.replace(/\D/g, '');
+    const normalized = digits.startsWith('92')
+      ? digits
+      : `92${digits.replace(/^0/, '')}`;
+    const url =
+      digits.length >= 10
+        ? `https://wa.me/${normalized}?text=${encodeURIComponent(shareMessage)}`
+        : `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -366,7 +374,7 @@ export function QuickAccountGeneratorModal({
             <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               System Role
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {SYSTEM_ROLES.map((item) => {
                 const selected = role === item.value;
                 return (
@@ -380,7 +388,7 @@ export function QuickAccountGeneratorModal({
                       }
                     }}
                     className={cn(
-                      'px-3 py-2 rounded-xl border text-left transition-all',
+                      'px-3 py-2 min-h-[44px] rounded-xl border text-left transition-all',
                       selected
                         ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 text-indigo-700 dark:text-indigo-300 shadow-xs'
                         : 'bg-slate-50/70 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
@@ -405,8 +413,8 @@ export function QuickAccountGeneratorModal({
               <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                 4-Digit Secret PIN <span className="text-rose-500">*</span>
               </label>
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                <div className="relative flex-1 min-w-[130px]">
                   <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-indigo-500" />
                   <input
                     type="text"
@@ -478,7 +486,7 @@ export function QuickAccountGeneratorModal({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button type="button" variant="outline" onClick={onClose} className="h-10 rounded-xl text-xs font-bold">
               Cancel
             </Button>

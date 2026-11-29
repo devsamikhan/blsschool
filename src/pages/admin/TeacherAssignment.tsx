@@ -1,9 +1,12 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { User, Class, TeacherClass } from '../../types';
 import { getAllUsers, getAllClasses, getAllTeacherClasses, assignTeacherToClass, removeTeacherFromClass } from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
-import { Plus, Trash2, AlertCircle, CheckCircle2, Users, BookOpen, Tag, GraduationCap, Check } from 'lucide-react';
+import { AppModal } from '../../components/common/AppModal';
+import { Skeleton, TableSkeleton } from '../../components/ui/SkeletonLoader';
+import { Plus, Trash2, AlertCircle, BookOpen, Tag, AlertTriangle, ArrowRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
@@ -25,6 +28,10 @@ export function TeacherAssignment() {
   const [allUsers, setAllUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Delete Confirmation Modal State
+  const [deleteTarget, setDeleteTarget] = useState<AssignmentRow | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Form State
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
@@ -99,15 +106,19 @@ export function TeacherAssignment() {
     }
   };
 
-  const handleRemove = async (id: string, teacherName: string, cls: string, subject: string) => {
-    if (!window.confirm(`Remove ${teacherName} from ${cls} (${subject})?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await removeTeacherFromClass(id);
+      setIsDeleting(true);
+      await removeTeacherFromClass(deleteTarget.id);
       toast.success('Assignment removed successfully');
+      setDeleteTarget(null);
       const a = await getAllTeacherClasses();
       setAssignments(a);
     } catch {
       toast.error('Failed to remove assignment');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -142,12 +153,12 @@ export function TeacherAssignment() {
       sortable: true,
       cell: (row) => (
         <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+          <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
             {row.teacherName.charAt(0).toUpperCase()}
           </div>
           <div>
             <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.teacherName}</div>
-            <div className="text-[11px] text-slate-400 font-mono mt-0.5">{row.teacherSchoolId}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.teacherSchoolId}</div>
           </div>
         </div>
       ),
@@ -181,15 +192,29 @@ export function TeacherAssignment() {
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => handleRemove(row.id, row.teacherName, row.className, row.subject)}
-          className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+          onClick={() => setDeleteTarget(row)}
+          className="h-10 w-10 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
           title="Remove assignment"
         >
-          <Trash2 className="h-3.5 w-3.5" />
+          <Trash2 className="h-4 w-4" />
         </Button>
       ),
     },
   ];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6 pb-12">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Skeleton className="h-96 rounded-2xl" />
+          <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+            <TableSkeleton />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">
@@ -197,16 +222,16 @@ export function TeacherAssignment() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Faculty Class & Subject Assignments
+            Faculty Class &amp; Subject Assignments
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             Link teachers to their specific subjects and classrooms to delegate homework, attendance, and grading.
           </p>
         </div>
 
         <div className="flex items-center gap-3">
           <div className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
-            <span className="text-slate-400">Total Allocations:</span>{' '}
+            <span className="text-slate-500 dark:text-slate-400">Total Allocations:</span>{' '}
             <span className="font-bold text-slate-900 dark:text-white">{assignments.length}</span>
           </div>
         </div>
@@ -215,12 +240,12 @@ export function TeacherAssignment() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* ─── Left Column: Direct Assignment Form Card ─── */}
         <div className="lg:col-span-1">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden sticky top-6">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden lg:sticky lg:top-6">
             <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3 bg-slate-50/50 dark:bg-slate-800/50">
               <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               <div>
                 <h2 className="font-bold text-slate-900 dark:text-white text-sm">Create New Allocation</h2>
-                <p className="text-slate-500 text-xs">Select faculty, subject, and classrooms</p>
+                <p className="text-slate-500 dark:text-slate-400 text-xs">Select faculty, subject, and classrooms</p>
               </div>
             </div>
 
@@ -245,9 +270,17 @@ export function TeacherAssignment() {
                   ))}
                 </select>
                 {selectedTeacher && teacherSubjects.length === 0 && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 flex items-start gap-1.5 text-amber-700 dark:text-amber-400 text-xs">
-                    <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                    <p>This teacher has no registered subjects. Edit this teacher in User Management to add subjects first.</p>
+                  <div className="mt-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 space-y-2 text-amber-800 dark:text-amber-300 text-xs">
+                    <div className="flex items-start gap-1.5">
+                      <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                      <p>This teacher has no registered subjects. Edit this teacher in User Management to add subjects first.</p>
+                    </div>
+                    <Link
+                      to="/admin/users"
+                      className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200 hover:underline min-h-[32px]"
+                    >
+                      Open User Management <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
                   </div>
                 )}
               </div>
@@ -266,10 +299,10 @@ export function TeacherAssignment() {
                         type="button"
                         onClick={() => handleSubjectChange(sub)}
                         className={cn(
-                          'px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors',
+                          'px-3 py-1.5 min-h-[40px] rounded-lg text-xs font-medium border transition-colors',
                           selectedSubject === sub
                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                         )}
                       >
                         {sub}
@@ -304,12 +337,12 @@ export function TeacherAssignment() {
                         <label
                           key={cls.id}
                           className={cn(
-                            'flex items-center justify-between px-3 py-2 cursor-pointer transition-colors text-xs',
+                            'flex items-center justify-between px-3 py-2 min-h-[40px] cursor-pointer transition-colors text-xs',
                             alreadyAssigned
                               ? 'bg-slate-100/70 dark:bg-slate-800/50 cursor-not-allowed opacity-50'
                               : isChecked
                               ? 'bg-indigo-50 dark:bg-indigo-950/40 font-semibold text-indigo-700 dark:text-indigo-300'
-                              : 'hover:bg-slate-100/50 dark:hover:bg-slate-800/30 text-slate-700 dark:text-slate-300'
+                              : 'hover:bg-slate-100/50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
                           )}
                         >
                           <div className="flex items-center gap-2.5">
@@ -318,7 +351,7 @@ export function TeacherAssignment() {
                               disabled={alreadyAssigned}
                               checked={isChecked}
                               onChange={() => toggleClass(cls.id)}
-                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5"
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
                             />
                             <span>{cls.name} ({cls.section})</span>
                           </div>
@@ -329,7 +362,7 @@ export function TeacherAssignment() {
                                 Assigned
                               </span>
                             ) : (
-                              <span className="text-[10px] text-slate-400">
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400">
                                 {studentCount} students
                               </span>
                             )}
@@ -372,6 +405,35 @@ export function TeacherAssignment() {
           />
         </div>
       </div>
+
+      {/* Delete Assignment Confirmation Modal */}
+      <AppModal
+        isOpen={!!deleteTarget}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        title="Remove Faculty Assignment"
+        subtitle="Confirm unlinking teacher from classroom subject"
+        maxWidth="sm"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p>
+                Remove <span className="font-bold">{deleteTarget.teacherName}</span> from{' '}
+                <span className="font-bold">{deleteTarget.className}</span> ({deleteTarget.subject})?
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="h-10 rounded-xl px-4 text-xs font-semibold">
+                Cancel
+              </Button>
+              <Button type="button" disabled={isDeleting} onClick={confirmRemove} className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
+                {isDeleting ? 'Removing...' : 'Remove Assignment'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </AppModal>
     </div>
   );
 }

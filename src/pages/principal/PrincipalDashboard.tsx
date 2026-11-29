@@ -1,10 +1,9 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { 
-  getAllUsers, getAllClasses, getAllFeeRecords, getAllExpenses, 
-  getAllExamResults, getAverageResultByClass, getAllAttendance 
+  getAllUsers, getAllClasses, getAllExamResults, getAllAttendance 
 } from '../../lib/api';
-import { User, Class, FeeRecord, Expense, ExamResult, AttendanceRecord } from '../../types';
+import { User, Class, ExamResult, AttendanceRecord } from '../../types';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { AppModal } from '../../components/common/AppModal';
 import { 
@@ -12,21 +11,46 @@ import {
 } from 'recharts';
 import { 
   Users, GraduationCap, Award, BookOpen, 
-  TrendingUp, FileText, CheckCircle2, ArrowRight, ShieldCheck, PieChart,
-  Calendar, Lock, Clock, XCircle
+  TrendingUp, FileText, CheckCircle2, ArrowRight, ShieldCheck,
+  Calendar, Lock, Clock, XCircle, ChevronRight
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { EmptyState } from '../../components/ui/EmptyState';
+
+function AcademicChartTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: Array<{ value?: number; payload?: { students?: number } }>;
+  label?: string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const item = payload[0];
+  return (
+    <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 shadow-lg text-xs">
+      <p className="font-bold text-slate-900 dark:text-white">{label}</p>
+      <p className="text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
+        Exam Avg: {item.value ?? 0}%
+      </p>
+      {typeof item.payload?.students === 'number' && (
+        <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+          {item.payload.students} enrolled student{item.payload.students === 1 ? '' : 's'}
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function PrincipalDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [users, setUsers] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
-  const [fees, setFees] = useState<FeeRecord[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
   const [examResults, setExamResults] = useState<ExamResult[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
@@ -35,18 +59,14 @@ export function PrincipalDashboard() {
   const fetchData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [u, c, f, e, r, att] = await Promise.all([
+      const [u, c, r, att] = await Promise.all([
         getAllUsers(), 
         getAllClasses(), 
-        getAllFeeRecords(), 
-        getAllExpenses(), 
         getAllExamResults(),
         getAllAttendance(),
       ]);
       setUsers(u); 
       setClasses(c); 
-      setFees(f); 
-      setExpenses(e); 
       setExamResults(r);
       setAttendanceRecords(att);
     } catch (error) { 
@@ -71,7 +91,7 @@ export function PrincipalDashboard() {
 
   useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchAttendanceOnly);
 
-  const todayDate = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const todayDate = useMemo(() => new Date().toLocaleDateString('en-CA'), []);
 
   const todayAttendanceSummary = useMemo(() => {
     const todayRecords = attendanceRecords.filter((a) => a.date === todayDate);
@@ -233,9 +253,9 @@ export function PrincipalDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrollment</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Enrollment</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{studentsCount}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Enrolled students</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Enrolled students</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
             <GraduationCap className="h-5 w-5" />
@@ -244,9 +264,9 @@ export function PrincipalDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Teaching Faculty</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Teaching Faculty</p>
             <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{teachersCount}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Academic teachers</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Academic teachers</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
             <Users className="h-5 w-5" />
@@ -255,9 +275,9 @@ export function PrincipalDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Classrooms</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Active Classrooms</p>
             <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Class sections</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Class sections</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
             <BookOpen className="h-5 w-5" />
@@ -266,9 +286,9 @@ export function PrincipalDashboard() {
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">School Exam Avg</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">School Exam Avg</p>
             <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{schoolAverage}%</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">Overall performance</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Overall performance</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
             <Award className="h-5 w-5" />
@@ -321,24 +341,34 @@ export function PrincipalDashboard() {
         <div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class-wise Academic Performance Index</h2>
-            <p className="text-xs text-slate-400 mt-0.5">Average examination results score across each class</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Average examination results score across each class</p>
           </div>
-          <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-xl">
+          <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl">
             <TrendingUp className="h-4 w-4" />
           </div>
         </div>
 
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={performanceData}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-              <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-              <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-              <Tooltip />
-              <Bar dataKey="score" fill="#059669" radius={[6, 6, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        {performanceData.length === 0 ? (
+          <EmptyState
+            topic="exams"
+            icon={TrendingUp}
+            title="No Class Performance Data"
+            description="Create classrooms and record term exam results to visualize class-wise averages."
+            className="py-8"
+          />
+        ) : (
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={performanceData}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-slate-200 dark:text-slate-800" />
+                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 11 }} />
+                <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 11 }} />
+                <Tooltip content={<AcademicChartTooltip />} cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }} />
+                <Bar dataKey="score" fill="#059669" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </div>
 
       {/* Classroom Academic Standing & Principal Tools */}
@@ -348,39 +378,49 @@ export function PrincipalDashboard() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Classroom Standing Roster</h2>
-              <p className="text-xs text-slate-400 mt-0.5">Academic breakdown by classroom section</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Academic breakdown by classroom section</p>
             </div>
-            <Button asChild variant="ghost" size="sm" className="text-xs text-emerald-600 dark:text-emerald-400">
+            <Button asChild variant="ghost" size="sm" className="h-10 px-3 text-xs text-emerald-600 dark:text-emerald-400">
               <Link to="/principal/classes">View All</Link>
             </Button>
           </div>
 
           <div className="space-y-2">
-            {classes.slice(0, 5).map((cls) => {
-              const count = users.filter((u) => u.role === 'student' && u.classId === cls.id).length;
-              return (
-                <div
-                  key={cls.id}
-                  className="flex items-center justify-between p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-xs">
-                      {(cls.name || '?').charAt(0)}
+            {classes.length === 0 ? (
+              <EmptyState
+                topic="classes"
+                icon={BookOpen}
+                title="No Classrooms Yet"
+                description="Add classrooms in Class Roster to view enrollment standings here."
+                className="py-6"
+              />
+            ) : (
+              classes.slice(0, 5).map((cls) => {
+                const count = users.filter((u) => u.role === 'student' && u.classId === cls.id).length;
+                return (
+                  <div
+                    key={cls.id}
+                    className="flex items-center justify-between p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="h-8 w-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-xs">
+                        {(cls.name || '?').charAt(0)}
+                      </div>
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                          {cls.name} ({cls.section})
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">{count} enrolled students</p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                        {cls.name} ({cls.section})
-                      </p>
-                      <p className="text-[11px] text-slate-400">{count} enrolled students</p>
-                    </div>
-                  </div>
 
-                  <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                    Grade {cls.name}
-                  </span>
-                </div>
-              );
-            })}
+                    <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      Grade {cls.name}
+                    </span>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
 
@@ -388,7 +428,7 @@ export function PrincipalDashboard() {
         <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Principal Administrative Oversight</h2>
-            <p className="text-xs text-slate-400 mt-0.5">Direct shortcuts to key leadership modules</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Direct shortcuts to key leadership modules</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -401,7 +441,7 @@ export function PrincipalDashboard() {
               <Link
                 key={idx}
                 to={tool.href}
-                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all flex items-start gap-3 group"
+                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all flex items-start gap-3 group min-h-[56px]"
               >
                 <div className={cn('p-2 rounded-lg', tool.color)}>
                   <tool.icon className="h-4 w-4" />
@@ -410,7 +450,7 @@ export function PrincipalDashboard() {
                   <p className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                     {tool.title}
                   </p>
-                  <p className="text-[11px] text-slate-400 truncate mt-0.5">{tool.desc}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{tool.desc}</p>
                 </div>
               </Link>
             ))}
@@ -464,46 +504,54 @@ export function PrincipalDashboard() {
           {/* Class-by-Class Status */}
           <div className="space-y-2">
             <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-              Classroom Submission Status
+              Classroom Submission Status — Click a class to inspect register
             </h4>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-64 overflow-y-auto custom-scrollbar">
               {todayAttendanceSummary.classRows.length === 0 ? (
-                <p className="p-6 text-center text-xs text-slate-400">No classes found.</p>
+                <p className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">No classes found.</p>
               ) : (
                 todayAttendanceSummary.classRows.map(({ cls, rec, present, absent }) => (
-                  <div
+                  <button
                     key={cls.id}
-                    className="px-4 py-3 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 text-xs"
+                    type="button"
+                    onClick={() => {
+                      setIsAttendanceModalOpen(false);
+                      navigate(`/principal/attendance?classId=${encodeURIComponent(cls.id)}`);
+                    }}
+                    className="w-full text-left px-4 py-3 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-xs min-h-[48px]"
                   >
                     <div>
                       <p className="font-bold text-slate-900 dark:text-white">
                         Grade {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </p>
-                      <p className="text-[11px] text-slate-400">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {rec
                           ? `Submitted${rec.markedByName ? ` by ${rec.markedByName}` : ''}`
                           : 'Awaiting teacher roll call'}
                       </p>
                     </div>
 
-                    {rec ? (
-                      <div className="flex items-center gap-2">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-bold">
-                          <CheckCircle2 className="h-3 w-3" /> P: {present}
+                    <div className="flex items-center gap-2">
+                      {rec ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-bold">
+                            <CheckCircle2 className="h-3 w-3" /> P: {present}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 font-bold">
+                            <XCircle className="h-3 w-3" /> A: {absent}
+                          </span>
+                          <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-bold">
+                            <Lock className="h-2.5 w-2.5" /> Locked
+                          </span>
+                        </>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 text-[11px] font-bold border border-amber-200 dark:border-amber-800">
+                          <Clock className="h-3 w-3" /> Pending
                         </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 font-bold">
-                          <XCircle className="h-3 w-3" /> A: {absent}
-                        </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-bold">
-                          <Lock className="h-2.5 w-2.5" /> Locked
-                        </span>
-                      </div>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 text-[11px] font-bold border border-amber-200 dark:border-amber-800">
-                        <Clock className="h-3 w-3" /> Pending
-                      </span>
-                    )}
-                  </div>
+                      )}
+                      <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+                    </div>
+                  </button>
                 ))
               )}
             </div>
