@@ -27,9 +27,10 @@ interface DataTableProps<T> {
   onRowClick?: (row: T) => void;
   actionButton?: React.ReactNode;
   emptyState?: React.ReactNode;
+  mobileCardRender?: (row: T) => React.ReactNode;
 }
 
-export function DataTable<T extends Record<string, any>>({
+export function DataTable<T extends object>({
   data,
   columns,
   searchPlaceholder = 'Search records...',
@@ -40,6 +41,7 @@ export function DataTable<T extends Record<string, any>>({
   onRowClick,
   actionButton,
   emptyState,
+  mobileCardRender,
 }: DataTableProps<T>) {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeFilters, setActiveFilters] = useState<Record<string, string>>({});
@@ -62,7 +64,8 @@ export function DataTable<T extends Record<string, any>>({
 
       // 2. Active filter dropdowns match
       for (const [key, filterVal] of Object.entries(activeFilters)) {
-        if (filterVal && filterVal !== 'all' && String(item[key]) !== filterVal) {
+        const rawVal = (item as Record<string, unknown>)[key];
+        if (filterVal && filterVal !== 'all' && String(rawVal) !== filterVal) {
           return false;
         }
       }
@@ -137,13 +140,28 @@ export function DataTable<T extends Record<string, any>>({
     toast.success(`${exportFilename}.csv downloaded successfully!`);
   };
 
+  const renderCellContent = (col: Column<T>, row: T) =>
+    col.cell ? col.cell(row) : col.accessorKey ? String(row[col.accessorKey] ?? '') : null;
+
+  const primaryColumn = columns[0];
+  const lastColumn = columns.length > 1 ? columns[columns.length - 1] : undefined;
+  const hasActionColumn = Boolean(
+    lastColumn &&
+      (lastColumn.header.toLowerCase().includes('action') ||
+        (lastColumn.className?.includes('text-right') && !lastColumn.accessorKey))
+  );
+  const actionColumn = hasActionColumn ? lastColumn : undefined;
+  const detailColumns = columns.filter(
+    (col) => col !== primaryColumn && col !== actionColumn
+  );
+
   return (
     <div className="space-y-4">
       {/* Search, Filters, and Export Toolbar */}
-      <div className="flex flex-col md:flex-row md:flex-wrap justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="flex flex-1 flex-wrap items-center gap-3 min-w-0">
+      <div className="flex flex-col md:flex-row md:flex-wrap justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap flex-1 items-stretch sm:items-center gap-2.5 sm:gap-3 min-w-0">
           {/* Search Input */}
-          <div className="relative flex-1 min-w-[200px] sm:min-w-[240px]">
+          <div className="relative flex-1 min-w-0 sm:min-w-[220px]">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
             <input
               type="text"
@@ -154,13 +172,13 @@ export function DataTable<T extends Record<string, any>>({
                 setSearchTerm(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full pl-10 pr-4 h-10 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+              className="w-full pl-10 pr-4 h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
             />
           </div>
 
           {/* Filter Dropdowns */}
           {filters.map((f) => (
-            <div key={String(f.key)} className="min-w-[140px] flex-1 sm:flex-initial">
+            <div key={String(f.key)} className="w-full sm:w-auto sm:min-w-[140px]">
               <select
                 aria-label={f.label}
                 value={activeFilters[String(f.key)] || 'all'}
@@ -168,7 +186,7 @@ export function DataTable<T extends Record<string, any>>({
                   setActiveFilters((prev) => ({ ...prev, [String(f.key)]: e.target.value }));
                   setCurrentPage(1);
                 }}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+                className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
               >
                 <option value="all">{f.label}: All</option>
                 {f.options.map((opt) => (
@@ -182,22 +200,92 @@ export function DataTable<T extends Record<string, any>>({
         </div>
 
         {/* Export and Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0">
           <Button
             type="button"
             variant="outline"
             onClick={handleExportCSV}
-            className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+            className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
           >
             <Download className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Export CSV
           </Button>
-          {actionButton}
+          {actionButton && (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 [&>*]:min-h-[44px]">
+              {actionButton}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Table Container */}
+      {/* Table / Responsive Mobile Cards Container */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto scroll-touch">
+        {/* Mobile Stacked Card View (< md) */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {paginatedData.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              {emptyState ?? 'No matching records found.'}
+            </div>
+          ) : (
+            paginatedData.map((row, rIdx) =>
+              mobileCardRender ? (
+                <div
+                  key={rIdx}
+                  onClick={() => onRowClick && onRowClick(row)}
+                  className={cn(
+                    'p-3.5 transition-colors',
+                    onRowClick && 'cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                  )}
+                >
+                  {mobileCardRender(row)}
+                </div>
+              ) : (
+                <div
+                  key={rIdx}
+                  onClick={() => onRowClick && onRowClick(row)}
+                  className={cn(
+                    'p-3.5 space-y-2.5 transition-colors',
+                    onRowClick && 'cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                  )}
+                >
+                  {primaryColumn && (
+                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800/80">
+                      <div className="min-w-0 flex-1 text-slate-900 dark:text-white font-semibold text-sm">
+                        {renderCellContent(primaryColumn, row)}
+                      </div>
+                    </div>
+                  )}
+
+                  {detailColumns.length > 0 && (
+                    <div className="space-y-2">
+                      {detailColumns.map((col, cIdx) => (
+                        <div key={cIdx} className="flex items-start justify-between gap-3 text-xs">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0 pt-0.5">
+                            {col.header}
+                          </span>
+                          <div className="text-right text-slate-700 dark:text-slate-200 min-w-0 break-words">
+                            {renderCellContent(col, row)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {actionColumn && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-end gap-1.5 [&>*]:flex-wrap [&>*]:justify-end"
+                    >
+                      {renderCellContent(actionColumn, row)}
+                    </div>
+                  )}
+                </div>
+              )
+            )
+          )}
+        </div>
+
+        {/* Desktop Table View (md+) */}
+        <div className="hidden md:block overflow-x-auto scroll-touch">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider font-semibold">
               <tr>
@@ -291,7 +379,7 @@ export function DataTable<T extends Record<string, any>>({
               disabled={safePage <= 1}
               aria-label="Previous page"
               onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
-              className="min-h-[40px] min-w-[40px] h-10 w-10 p-0 rounded-lg border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl border-slate-200 dark:border-slate-700"
             >
               <ChevronLeft className="h-4 w-4" />
             </Button>
@@ -305,7 +393,7 @@ export function DataTable<T extends Record<string, any>>({
               disabled={safePage >= totalPages}
               aria-label="Next page"
               onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
-              className="min-h-[40px] min-w-[40px] h-10 w-10 p-0 rounded-lg border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl border-slate-200 dark:border-slate-700"
             >
               <ChevronRight className="h-4 w-4" />
             </Button>

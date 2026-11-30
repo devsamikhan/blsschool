@@ -178,7 +178,7 @@ export function PrincipalDashboard() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -188,20 +188,20 @@ export function PrincipalDashboard() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
                 Academic Leadership
               </span>
               <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Principal Portal
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" /> Principal Portal
               </span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Principal Executive Desk
             </h1>
             <p className="text-slate-500 font-medium text-xs sm:text-sm">
@@ -214,35 +214,35 @@ export function PrincipalDashboard() {
             <Button
               type="button"
               onClick={() => setIsAttendanceModalOpen(true)}
-              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm w-full sm:w-auto justify-center"
             >
-              <Calendar className="h-4 w-4 mr-1.5" /> Today&apos;s Attendance ({todayAttendanceSummary.submittedCount}/{classes.length})
+              <Calendar className="h-4 w-4 mr-1.5 shrink-0" /> Today&apos;s Attendance ({todayAttendanceSummary.submittedCount}/{classes.length})
             </Button>
             <Button
               asChild
               variant="outline"
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex-1 sm:flex-initial justify-center"
             >
               <Link to="/principal/exam-results">
-                <Award className="h-4 w-4 mr-1.5 text-slate-500" /> Exam Results
+                <Award className="h-4 w-4 mr-1.5 text-slate-500 shrink-0" /> Exam Results
               </Link>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex-1 sm:flex-initial justify-center"
             >
               <Link to="/principal/classes">
-                <BookOpen className="h-4 w-4 mr-1.5 text-slate-500" /> Class Roster
+                <BookOpen className="h-4 w-4 mr-1.5 text-slate-500 shrink-0" /> Class Roster
               </Link>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex-1 sm:flex-initial justify-center"
             >
               <Link to="/principal/reports">
-                <FileText className="h-4 w-4 mr-1.5 text-slate-500" /> Academic Reports
+                <FileText className="h-4 w-4 mr-1.5 text-slate-500 shrink-0" /> Academic Reports
               </Link>
             </Button>
           </div>
@@ -250,47 +250,47 @@ export function PrincipalDashboard() {
       </div>
 
       {/* 4 Core Academic Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Enrollment</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{studentsCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Enrolled students</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
             <GraduationCap className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Teaching Faculty</p>
             <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{teachersCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Academic teachers</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
             <Users className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Active Classrooms</p>
             <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Class sections</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
             <BookOpen className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">School Exam Avg</p>
             <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{schoolAverage}%</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Overall performance</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
             <Award className="h-5 w-5" />
           </div>
         </div>
@@ -300,13 +300,13 @@ export function PrincipalDashboard() {
       <button
         type="button"
         onClick={() => setIsAttendanceModalOpen(true)}
-        className="w-full text-left p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 shadow-sm hover:shadow-md transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 group"
+        className="w-full text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 shadow-sm hover:shadow-md transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 group"
       >
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
           <div className="h-12 w-12 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center border border-emerald-100 dark:border-emerald-800 shrink-0">
             <Calendar className="h-6 w-6" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                 Today&apos;s Attendance
@@ -322,7 +322,7 @@ export function PrincipalDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-between md:justify-end">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold border border-emerald-200 dark:border-emerald-800">
               Present: {todayAttendanceSummary.totalPresent}
             </span>
@@ -337,13 +337,13 @@ export function PrincipalDashboard() {
       </button>
 
       {/* Academic Performance Chart */}
-      <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="flex items-center justify-between mb-6">
-          <div>
+      <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6">
+          <div className="min-w-0">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class-wise Academic Performance Index</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Average examination results score across each class</p>
           </div>
-          <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl">
+          <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl shrink-0">
             <TrendingUp className="h-4 w-4" />
           </div>
         </div>
@@ -357,12 +357,21 @@ export function PrincipalDashboard() {
             className="py-8"
           />
         ) : (
-          <div className="h-64 w-full">
+          <div className="h-64 sm:h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={performanceData}>
+              <BarChart data={performanceData} margin={{ top: 8, right: 8, left: -12, bottom: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-slate-200 dark:text-slate-800" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 11 }} />
-                <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 11 }} />
+                <XAxis
+                  dataKey="name"
+                  axisLine={false}
+                  tickLine={false}
+                  angle={-35}
+                  textAnchor="end"
+                  height={50}
+                  interval={0}
+                  tick={{ fill: '#64748b', fontSize: 10 }}
+                />
+                <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} width={36} />
                 <Tooltip content={<AcademicChartTooltip />} cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }} />
                 <Bar dataKey="score" fill="#059669" radius={[6, 6, 0, 0]} />
               </BarChart>
@@ -372,15 +381,15 @@ export function PrincipalDashboard() {
       </div>
 
       {/* Classroom Academic Standing & Principal Tools */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
         {/* Class Overview Roster */}
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Classroom Standing Roster</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Academic breakdown by classroom section</p>
             </div>
-            <Button asChild variant="ghost" size="sm" className="h-10 px-3 text-xs text-emerald-600 dark:text-emerald-400">
+            <Button asChild variant="ghost" size="sm" className="min-h-[44px] px-3 text-xs text-emerald-600 dark:text-emerald-400">
               <Link to="/principal/classes">View All</Link>
             </Button>
           </div>
@@ -425,7 +434,7 @@ export function PrincipalDashboard() {
         </div>
 
         {/* Quick Principal Administrative Oversight */}
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Principal Administrative Oversight</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Direct shortcuts to key leadership modules</p>
@@ -443,7 +452,7 @@ export function PrincipalDashboard() {
                 to={tool.href}
                 className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all flex items-start gap-3 group min-h-[56px]"
               >
-                <div className={cn('p-2 rounded-lg', tool.color)}>
+                <div className={cn('p-2 rounded-lg shrink-0', tool.color)}>
                   <tool.icon className="h-4 w-4" />
                 </div>
                 <div className="flex-1 min-w-0">
@@ -468,7 +477,7 @@ export function PrincipalDashboard() {
       >
         <div className="space-y-5">
           {/* School-wide KPIs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
               <p className="text-[11px] font-semibold text-slate-500 uppercase">Submitted</p>
               <p className="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">
@@ -518,20 +527,20 @@ export function PrincipalDashboard() {
                       setIsAttendanceModalOpen(false);
                       navigate(`/principal/attendance?classId=${encodeURIComponent(cls.id)}`);
                     }}
-                    className="w-full text-left px-4 py-3 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-xs min-h-[48px]"
+                    className="w-full text-left px-3 sm:px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-xs min-h-[48px]"
                   >
-                    <div>
-                      <p className="font-bold text-slate-900 dark:text-white">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">
                         Grade {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {rec
                           ? `Submitted${rec.markedByName ? ` by ${rec.markedByName}` : ''}`
                           : 'Awaiting teacher roll call'}
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       {rec ? (
                         <>
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-bold">
@@ -563,7 +572,7 @@ export function PrincipalDashboard() {
               type="button"
               variant="outline"
               onClick={() => setIsAttendanceModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
             >
               Close
             </Button>
@@ -573,7 +582,7 @@ export function PrincipalDashboard() {
                 setIsAttendanceModalOpen(false);
                 navigate('/principal/attendance');
               }}
-              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm"
+              className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm w-full sm:w-auto text-center"
             >
               Open Full Attendance &amp; Absentee Messaging →
             </Button>

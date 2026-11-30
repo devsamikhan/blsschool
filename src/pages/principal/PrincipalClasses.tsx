@@ -127,12 +127,12 @@ export function PrincipalClasses() {
       accessorKey: 'name',
       sortable: true,
       cell: (row) => (
-        <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-8 w-8 shrink-0 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
             {row.name.charAt(0)}
           </div>
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white text-xs">Grade {row.name}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">Grade {row.name}</div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">Section {row.section}</div>
           </div>
         </div>
@@ -143,7 +143,7 @@ export function PrincipalClasses() {
       accessorKey: 'studentCount',
       sortable: true,
       cell: (row) => (
-        <span className="font-bold text-xs text-slate-900 dark:text-white">
+        <span className="font-bold text-xs text-slate-900 dark:text-white whitespace-nowrap">
           {row.studentCount} Students
         </span>
       ),
@@ -153,7 +153,7 @@ export function PrincipalClasses() {
       accessorKey: 'occupancyRate',
       sortable: true,
       cell: (row) => (
-        <div className="space-y-1 w-44">
+        <div className="space-y-1 w-36 sm:w-44">
           <div className="flex justify-between text-xs font-medium">
             <span className="text-slate-500">{row.studentCount} / {row.maxStudents} seats</span>
             <span className="font-bold text-slate-700 dark:text-slate-300">{row.occupancyRate}%</span>
@@ -179,7 +179,7 @@ export function PrincipalClasses() {
       className: 'text-right',
       cell: (row) => (
         <div className="flex items-center justify-end gap-1.5">
-          <Button asChild size="sm" variant="ghost" className="h-10 px-3 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30">
+          <Button asChild size="sm" variant="ghost" className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap">
             <Link to={`/principal/students?classId=${row.id}`}>
               Students <ArrowRight className="h-3.5 w-3.5 ml-1" />
             </Link>
@@ -188,7 +188,7 @@ export function PrincipalClasses() {
             size="sm"
             variant="ghost"
             onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})` })}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Class"
           >
             <Trash2 className="h-4 w-4" />
@@ -202,7 +202,7 @@ export function PrincipalClasses() {
     return (
       <div className="space-y-6 animate-pulse pb-12">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -217,12 +217,12 @@ export function PrincipalClasses() {
   }
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 pb-12 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Academic Class Roster & Capacity
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Academic Class Roster &amp; Capacity
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
             Manage classroom sections, student capacities, and class enrollment rosters.
@@ -236,7 +236,7 @@ export function PrincipalClasses() {
               type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
+                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
@@ -249,7 +249,7 @@ export function PrincipalClasses() {
               type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
+                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
@@ -266,15 +266,15 @@ export function PrincipalClasses() {
               setMaxStudentsInput('40');
               setIsModalOpen(true);
             }}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
           >
-            <Plus className="h-4 w-4" /> Add Classroom
+            <Plus className="h-4 w-4 shrink-0" /> Add Classroom
           </Button>
         </div>
       </div>
 
       {/* Capacity Overview Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Classrooms</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{classes.length}</h3>
@@ -314,7 +314,7 @@ export function PrincipalClasses() {
               action={
                 <Button
                   onClick={() => setIsModalOpen(true)}
-                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
+                  className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
                 >
                   <Plus className="h-4 w-4" /> Add Classroom
                 </Button>
@@ -322,7 +322,7 @@ export function PrincipalClasses() {
             />
           </div>
         ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
           {classes.map((cls) => {
             const studentCount = students.filter((s) => s.classId === cls.id).length;
             const max = cls.maxStudents || 40;
@@ -331,7 +331,7 @@ export function PrincipalClasses() {
             return (
               <div
                 key={cls.id}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between min-w-0"
               >
                 <div>
                   <div className="flex justify-between items-start mb-4">
@@ -374,7 +374,7 @@ export function PrincipalClasses() {
                   <Button
                     asChild
                     variant="outline"
-                    className="flex-1 h-10 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 hover:text-emerald-600"
+                    className="flex-1 min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 hover:text-emerald-600"
                   >
                     <Link to={`/principal/students?classId=${cls.id}`}>
                       View Roster <ArrowRight className="h-3.5 w-3.5 ml-1" />
@@ -385,7 +385,7 @@ export function PrincipalClasses() {
                     size="sm"
                     variant="ghost"
                     onClick={() => setDeleteTarget({ id: cls.id, name: `Class ${cls.name} (${cls.section})` })}
-                    className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                    className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                     title="Delete Class"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -429,7 +429,7 @@ export function PrincipalClasses() {
               placeholder="e.g. 5"
               value={formData.name || ''}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
@@ -443,7 +443,7 @@ export function PrincipalClasses() {
               placeholder="e.g. Blue"
               value={formData.section || ''}
               onChange={(e) => setFormData({ ...formData, section: e.target.value })}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
@@ -458,24 +458,24 @@ export function PrincipalClasses() {
               max="200"
               value={maxStudentsInput}
               onChange={(e) => setMaxStudentsInput(e.target.value)}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={createMutation.isPending}
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={createMutation.isPending}
-              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
             >
               {createMutation.isPending ? 'Creating...' : 'Create Classroom'}
             </Button>
@@ -498,13 +498,13 @@ export function PrincipalClasses() {
               Are you sure you want to delete <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
             </p>
           </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -512,7 +512,7 @@ export function PrincipalClasses() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDeleteClass}
-              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
             >
               {isDeleting ? 'Deleting...' : 'Delete Classroom'}
             </Button>

@@ -9,8 +9,11 @@ use db::SyncMutation;
 use reports::{AcademicSummaryReport, FinancialAuditReport, StudentProgressReport};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{command, Manager, State};
+use tauri::{command, Emitter, Manager, State};
+use tokio::io::AsyncWriteExt;
 
 #[derive(Serialize, Deserialize, Debug)]
 struct SystemInfo {
@@ -40,7 +43,7 @@ fn get_system_info(state: State<'_, AppState>) -> SystemInfo {
 
     SystemInfo {
         app_name: "BLS School Distributed P2P System — Desktop & Mobile Core".to_string(),
-        version: "2.0.0".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         device_id: dev_id,
         native_db_status: db_status,
@@ -275,6 +278,175 @@ async fn request_lan_sync(
     Ok(())
 }
 
+#[derive(Serialize, Clone, Debug)]
+struct InstallerDownloadProgress {
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    percent: u8,
+    stage: String,
+}
+
+#[derive(Serialize, Debug)]
+struct InstallerLaunchResult {
+    file_path: String,
+    sha256: String,
+    verified: bool,
+    launched: bool,
+}
+
+fn sanitize_installer_filename(raw: Option<String>) -> String {
+    let fallback = "BLS-School-Setup.exe".to_string();
+    let candidate = match raw {
+        Some(v) if !v.trim().is_empty() => v,
+        _ => return fallback,
+    };
+    let clean: String = candidate
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .collect();
+    let base = PathBuf::from(&clean)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("BLS-School-Setup.exe")
+        .to_string();
+    if base.is_empty() {
+        fallback
+    } else if base.ends_with(".exe") || base.ends_with(".msi") {
+        base
+    } else {
+        format!("{}.exe", base)
+    }
+}
+
+#[command]
+async fn download_and_launch_installer(
+    app: tauri::AppHandle,
+    url: String,
+    expected_sha256: Option<String>,
+    filename: Option<String>,
+) -> Result<InstallerLaunchResult, String> {
+    let trimmed_url = url.trim().to_string();
+    if !(trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://")) {
+        return Err("Invalid installer download URL: must use http:// or https://".to_string());
+    }
+
+    let safe_name = sanitize_installer_filename(filename);
+    let updates_dir = std::env::temp_dir().join("bls-school-updates");
+    tokio::fs::create_dir_all(&updates_dir)
+        .await
+        .map_err(|e| format!("Failed to prepare updates directory: {}", e))?;
+
+    let dest_path = updates_dir.join(&safe_name);
+    let _ = app.emit(
+        "updater-download-progress",
+        InstallerDownloadProgress {
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 0,
+            stage: "connecting".to_string(),
+        },
+    );
+
+    let client = reqwest::Client::builder()
+        .user_agent(format!("BLS-School-Updater/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+
+    let mut response = client
+        .get(&trimmed_url)
+        .send()
+        .await
+        .map_err(|e| format!("Download request failed: {}", e))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "Installer server returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+
+    let total_bytes = response.content_length();
+    let mut file = tokio::fs::File::create(&dest_path)
+        .await
+        .map_err(|e| format!("Failed to create installer file: {}", e))?;
+
+    let mut hasher = Sha256::new();
+    let mut downloaded_bytes: u64 = 0;
+    let mut last_percent: u8 = 0;
+
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Error reading download stream: {}", e))?
+    {
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Failed writing installer chunk: {}", e))?;
+        hasher.update(&chunk);
+        downloaded_bytes += chunk.len() as u64;
+
+        let percent = match total_bytes {
+            Some(total) if total > 0 => ((downloaded_bytes.saturating_mul(100)) / total).min(100) as u8,
+            _ => 0,
+        };
+
+        if percent != last_percent || total_bytes.is_none() {
+            last_percent = percent;
+            let _ = app.emit(
+                "updater-download-progress",
+                InstallerDownloadProgress {
+                    downloaded_bytes,
+                    total_bytes,
+                    percent,
+                    stage: "downloading".to_string(),
+                },
+            );
+        }
+    }
+
+    file.flush()
+        .await
+        .map_err(|e| format!("Failed to flush installer file: {}", e))?;
+    drop(file);
+
+    let actual_sha256 = hex::encode(hasher.finalize());
+    let mut verified = false;
+    if let Some(expected) = expected_sha256 {
+        let normalized = expected.trim().to_lowercase();
+        if !normalized.is_empty() {
+            if actual_sha256 != normalized {
+                let _ = tokio::fs::remove_file(&dest_path).await;
+                return Err(format!(
+                    "SHA-256 verification failed. Expected {}, got {}",
+                    normalized, actual_sha256
+                ));
+            }
+            verified = true;
+        }
+    }
+
+    let _ = app.emit(
+        "updater-download-progress",
+        InstallerDownloadProgress {
+            downloaded_bytes,
+            total_bytes: total_bytes.or(Some(downloaded_bytes)),
+            percent: 100,
+            stage: "launching".to_string(),
+        },
+    );
+
+    std::process::Command::new(&dest_path)
+        .spawn()
+        .map_err(|e| format!("Failed to launch installer {}: {}", dest_path.display(), e))?;
+
+    Ok(InstallerLaunchResult {
+        file_path: dest_path.to_string_lossy().to_string(),
+        sha256: actual_sha256,
+        verified,
+        launched: true,
+    })
+}
+
 fn main() {
     println!("[Rust Core] Initializing BLS School Engine (SQLite + Cloud Sync)...");
 
@@ -322,6 +494,8 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
         .setup(|app| {
             let handle = app.handle().clone();
@@ -349,7 +523,8 @@ fn main() {
             request_lan_sync,
             get_academic_report,
             get_financial_report,
-            get_student_card_report
+            get_student_card_report,
+            download_and_launch_installer
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri distributed application");

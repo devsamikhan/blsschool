@@ -151,13 +151,14 @@ export function TeacherAssignment() {
       header: 'Faculty Member',
       accessorKey: 'teacherName',
       sortable: true,
+      className: 'min-w-[170px]',
       cell: (row) => (
         <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
+          <div className="h-9 w-9 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
             {row.teacherName.charAt(0).toUpperCase()}
           </div>
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.teacherName}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{row.teacherName}</div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.teacherSchoolId}</div>
           </div>
         </div>
@@ -167,9 +168,10 @@ export function TeacherAssignment() {
       header: 'Assigned Classroom',
       accessorKey: 'className',
       sortable: true,
+      className: 'min-w-[140px] whitespace-nowrap',
       cell: (row) => (
-        <span className="inline-flex items-center px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800">
-          <BookOpen className="h-3 w-3 mr-1 text-blue-500" />
+        <span className="inline-flex items-center px-2.5 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 whitespace-nowrap">
+          <BookOpen className="h-3 w-3 mr-1 text-blue-500 shrink-0" />
           {row.className}
         </span>
       ),
@@ -178,22 +180,23 @@ export function TeacherAssignment() {
       header: 'Teaching Subject',
       accessorKey: 'subject',
       sortable: true,
+      className: 'min-w-[130px] whitespace-nowrap',
       cell: (row) => (
-        <span className="inline-flex items-center px-2 py-0.5 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 text-xs font-medium rounded-md border border-purple-200 dark:border-purple-800">
-          <Tag className="h-3 w-3 mr-1 text-purple-500" />
+        <span className="inline-flex items-center px-2.5 py-1 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 text-xs font-medium rounded-md border border-purple-200 dark:border-purple-800 whitespace-nowrap">
+          <Tag className="h-3 w-3 mr-1 text-purple-500 shrink-0" />
           {row.subject}
         </span>
       ),
     },
     {
       header: 'Action',
-      className: 'text-right',
+      className: 'text-right whitespace-nowrap',
       cell: (row) => (
         <Button
           size="sm"
           variant="ghost"
           onClick={() => setDeleteTarget(row)}
-          className="h-10 w-10 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+          className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
           title="Remove assignment"
         >
           <Trash2 className="h-4 w-4" />
@@ -206,9 +209,9 @@ export function TeacherAssignment() {
     return (
       <div className="space-y-6 pb-12">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <Skeleton className="h-96 rounded-2xl" />
-          <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Skeleton className="lg:col-span-4 h-96 rounded-2xl" />
+          <div className="lg:col-span-8 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
             <TableSkeleton />
           </div>
         </div>
@@ -219,8 +222,8 @@ export function TeacherAssignment() {
   return (
     <div className="space-y-6 pb-12">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Faculty Class &amp; Subject Assignments
           </h1>
@@ -229,17 +232,17 @@ export function TeacherAssignment() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="px-3.5 py-2 min-h-[44px] flex items-center rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
             <span className="text-slate-500 dark:text-slate-400">Total Allocations:</span>{' '}
-            <span className="font-bold text-slate-900 dark:text-white">{assignments.length}</span>
+            <span className="font-bold text-slate-900 dark:text-white ml-1">{assignments.length}</span>
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* ─── Left Column: Direct Assignment Form Card ─── */}
-        <div className="lg:col-span-1">
+        <div className="lg:col-span-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden lg:sticky lg:top-6">
             <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3 bg-slate-50/50 dark:bg-slate-800/50">
               <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
@@ -260,7 +263,7 @@ export function TeacherAssignment() {
                   required
                   value={selectedTeacherId}
                   onChange={(e) => handleTeacherChange(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="">— Choose Teacher —</option>
                   {teachers.map((t) => (
@@ -277,7 +280,7 @@ export function TeacherAssignment() {
                     </div>
                     <Link
                       to="/admin/users"
-                      className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200 hover:underline min-h-[32px]"
+                      className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200 hover:underline min-h-[44px]"
                     >
                       Open User Management <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
@@ -299,7 +302,7 @@ export function TeacherAssignment() {
                         type="button"
                         onClick={() => handleSubjectChange(sub)}
                         className={cn(
-                          'px-3 py-1.5 min-h-[40px] rounded-lg text-xs font-medium border transition-colors',
+                          'px-3 py-2 min-h-[44px] rounded-lg text-xs font-medium border transition-colors',
                           selectedSubject === sub
                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                             : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -337,7 +340,7 @@ export function TeacherAssignment() {
                         <label
                           key={cls.id}
                           className={cn(
-                            'flex items-center justify-between px-3 py-2 min-h-[40px] cursor-pointer transition-colors text-xs',
+                            'flex items-center justify-between px-3 py-2.5 min-h-[44px] cursor-pointer transition-colors text-xs',
                             alreadyAssigned
                               ? 'bg-slate-100/70 dark:bg-slate-800/50 cursor-not-allowed opacity-50'
                               : isChecked
@@ -377,7 +380,7 @@ export function TeacherAssignment() {
               <Button
                 type="submit"
                 disabled={isSubmitting || !selectedTeacherId || !selectedSubject || selectedClassIds.length === 0}
-                className="w-full h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm disabled:opacity-40 mt-2"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm disabled:opacity-40 mt-2"
               >
                 <Plus className="w-4 h-4 mr-1.5" />
                 {isSubmitting ? 'Saving Allocation...' : 'Confirm Class Allocation'}
@@ -387,7 +390,7 @@ export function TeacherAssignment() {
         </div>
 
         {/* ─── Right Column: Active Assignments Master DataTable ─── */}
-        <div className="lg:col-span-2">
+        <div className="lg:col-span-8 min-w-0">
           <DataTable
             data={assignmentRows}
             columns={columns}
@@ -423,11 +426,11 @@ export function TeacherAssignment() {
                 <span className="font-bold">{deleteTarget.className}</span> ({deleteTarget.subject})?
               </p>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="h-10 rounded-xl px-4 text-xs font-semibold">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold">
                 Cancel
               </Button>
-              <Button type="button" disabled={isDeleting} onClick={confirmRemove} className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
+              <Button type="button" disabled={isDeleting} onClick={confirmRemove} className="min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
                 {isDeleting ? 'Removing...' : 'Remove Assignment'}
               </Button>
             </div>

@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { User } from '../types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { toast } from 'sonner';
+import { SaaSTenant, User } from '../types';
 import {
   loginUser as apiLoginUser,
   getAllUsers,
@@ -13,21 +14,116 @@ import { Cookies } from '../lib/CookieManager';
 import { AuthContext } from './AuthContext/AuthContext';
 import { syncEngine } from '../lib/p2p/syncEngine';
 import { tauriP2PEngine } from '../lib/p2p/tauriP2P';
+import {
+  DEFAULT_TENANT_ID,
+  SUPERADMIN_TENANT_ID,
+  assertTenantIsolation,
+  fetchAllSaasTenants,
+  getActiveTenantId,
+  getActiveTenantRecord,
+  getDefaultTenantRecord,
+  getImpersonatedTenantId,
+  normalizeTenantId,
+  setActiveTenantId as persistActiveTenantId,
+  setImpersonatedTenantId as persistImpersonatedTenantId,
+} from '../lib/saas/tenantManager';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isResumedSession, setIsResumedSession] = useState(false);
+  const [activeTenantId, setActiveTenantIdState] = useState<string>(() => getActiveTenantId());
+  const [activeTenant, setActiveTenant] = useState<SaaSTenant | null>(() => getActiveTenantRecord());
+  const [impersonatedTenantId, setImpersonatedTenantIdState] = useState<string | null>(() =>
+    getImpersonatedTenantId()
+  );
+
+  const logout = useCallback(() => {
+    setUser(null);
+    localStorage.removeItem('bls_user');
+    localStorage.removeItem('bls_session');
+    localStorage.removeItem('bls_last_path');
+    sessionStorage.removeItem('bls_initial_redirect');
+    Cookies.remove('bls_user');
+    Cookies.remove('bls_session');
+    persistImpersonatedTenantId(null);
+    persistActiveTenantId(null);
+    setImpersonatedTenantIdState(null);
+    setActiveTenantIdState(DEFAULT_TENANT_ID);
+    setActiveTenant(getDefaultTenantRecord(DEFAULT_TENANT_ID));
+    reactiveStore.resetTenantRuntime(DEFAULT_TENANT_ID);
+    dispatchCustomEvent(EVENTS.USER_CHANGE);
+  }, []);
+
+  const refreshTenantConfig = useCallback(async (): Promise<SaaSTenant | null> => {
+    const currentTenantId = getActiveTenantId();
+    setActiveTenantIdState(currentTenantId);
+    setImpersonatedTenantIdState(getImpersonatedTenantId());
+
+    try {
+      const tenants = await fetchAllSaasTenants();
+      const matched =
+        tenants.find((t) => normalizeTenantId(t.id) === currentTenantId) ||
+        getActiveTenantRecord();
+      setActiveTenant(matched);
+
+      const stored = localStorage.getItem('bls_user');
+      if (stored) {
+        const parsed = JSON.parse(stored) as User;
+        if (
+          parsed &&
+          parsed.role !== 'superadmin' &&
+          (matched.status === 'suspended' || matched.status === 'archived')
+        ) {
+          toast.error(
+            `Campus "${matched.schoolName}" has been ${matched.status}. You have been signed out.`
+          );
+          logout();
+          return matched;
+        }
+      }
+      return matched;
+    } catch {
+      const fallback = getActiveTenantRecord();
+      setActiveTenant(fallback);
+      return fallback;
+    }
+  }, [logout]);
+
+  const impersonateTenant = useCallback(
+    async (tenantId: string) => {
+      if (user?.role !== 'superadmin') {
+        throw new Error('Only Platform SuperAdmin can impersonate a school campus.');
+      }
+      const normalized = normalizeTenantId(tenantId);
+      persistImpersonatedTenantId(normalized);
+      setImpersonatedTenantIdState(normalized);
+      setActiveTenantIdState(normalized);
+      reactiveStore.resetTenantRuntime(normalized);
+      await reactiveStore.initSupabaseCloudSync().catch(() => {});
+      await refreshTenantConfig();
+    },
+    [refreshTenantConfig, user?.role]
+  );
+
+  const exitImpersonation = useCallback(async () => {
+    persistImpersonatedTenantId(null);
+    setImpersonatedTenantIdState(null);
+    const fallbackTenantId = getActiveTenantId();
+    setActiveTenantIdState(fallbackTenantId);
+    reactiveStore.resetTenantRuntime(fallbackTenantId);
+    await reactiveStore.initSupabaseCloudSync().catch(() => {});
+    await refreshTenantConfig();
+  }, [refreshTenantConfig]);
 
   useEffect(() => {
     const initAuth = async () => {
-      // Dual-layer check: LocalStorage or Cookies
       const storedUser = localStorage.getItem('bls_user') || Cookies.get('bls_user');
       const storedSession = localStorage.getItem('bls_session') || Cookies.get('bls_session');
-      
+
       if (storedUser && storedSession) {
         try {
-          const parsed = JSON.parse(storedUser);
+          const parsed = JSON.parse(storedUser) as User;
           if (parsed && parsed.id) {
             if (parsed.role === 'student') {
               localStorage.removeItem('bls_user');
@@ -37,20 +133,60 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setIsLoading(false);
               return;
             }
+
+            // Resolve active tenant before starting Supabase Realtime sync
+            if (parsed.role === 'superadmin') {
+              const imp = getImpersonatedTenantId();
+              const resolvedId = imp || getActiveTenantId();
+              setImpersonatedTenantIdState(imp);
+              setActiveTenantIdState(resolvedId);
+            } else {
+              const userTenantId = normalizeTenantId(parsed.tenantId);
+              persistImpersonatedTenantId(null);
+              persistActiveTenantId(userTenantId);
+              setImpersonatedTenantIdState(null);
+              setActiveTenantIdState(userTenantId);
+            }
+
             // Restore user immediately
             setUser(parsed);
             setIsResumedSession(true);
-            
+
             // Sync both layers if one was missing
-            if (!localStorage.getItem('bls_user')) localStorage.setItem('bls_user', storedUser!);
-            if (!Cookies.get('bls_user')) Cookies.set('bls_user', storedUser!);
-            
+            if (!localStorage.getItem('bls_user')) localStorage.setItem('bls_user', storedUser);
+            if (!Cookies.get('bls_user')) Cookies.set('bls_user', storedUser);
+
+            // Check campus lifecycle status & sync cloud database
+            const resolvedTenant = await refreshTenantConfig();
+            if (
+              parsed.role !== 'superadmin' &&
+              resolvedTenant &&
+              (resolvedTenant.status === 'suspended' || resolvedTenant.status === 'archived')
+            ) {
+              setIsLoading(false);
+              return;
+            }
+
+            await reactiveStore.initSupabaseCloudSync().catch(() => {});
+
             // Background Integrity Check: Sync latest user status from Supabase Cloud DB
             try {
-              const latestUsers = await syncResourceFromSupabase<User>('users');
+              const targetSyncTenant =
+                parsed.role === 'superadmin'
+                  ? SUPERADMIN_TENANT_ID
+                  : normalizeTenantId(parsed.tenantId);
+              const latestUsers = await reactiveStore
+                .syncResource<User>('users', targetSyncTenant)
+                .catch(() => syncResourceFromSupabase<User>('users'));
               const latestUser = latestUsers.find((u) => u.id === parsed.id);
               if (latestUser && latestUser.status === 'active') {
-                const clean = sanitizeUser(latestUser);
+                const clean = sanitizeUser({
+                  ...latestUser,
+                  tenantId:
+                    parsed.role === 'superadmin'
+                      ? SUPERADMIN_TENANT_ID
+                      : normalizeTenantId(latestUser.tenantId || parsed.tenantId),
+                });
                 setUser(clean);
                 const userStr = JSON.stringify(clean);
                 localStorage.setItem('bls_user', userStr);
@@ -79,6 +215,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch (e) {
           console.error('Session Integrity Corrupted', e);
         }
+      } else {
+        await refreshTenantConfig().catch(() => null);
+        await reactiveStore.initSupabaseCloudSync().catch(() => {});
       }
       setIsLoading(false);
     };
@@ -90,7 +229,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const stored = localStorage.getItem('bls_user');
         if (!stored) return;
         const parsed = JSON.parse(stored) as User;
-        const fresh = reactiveStore.getCollection<User>('users').find((u) => u.id === parsed.id);
+        const currentTenantId = getActiveTenantId();
+        const lookupTenant =
+          parsed.role === 'superadmin' ? SUPERADMIN_TENANT_ID : normalizeTenantId(parsed.tenantId || currentTenantId);
+        const fresh = reactiveStore
+          .getCollection<User>('users', lookupTenant)
+          .find((u) => u.id === parsed.id);
         if (fresh) {
           if (fresh.status === 'inactive') {
             logout();
@@ -108,20 +252,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener(EVENTS.USER_CHANGE, handleUserChange);
     return () => window.removeEventListener(EVENTS.USER_CHANGE, handleUserChange);
-  }, []);
+  }, [logout, refreshTenantConfig]);
 
-  const login = async (schoolId: string, password: string) => {
-    const loggedInUser = await apiLoginUser(schoolId, password);
+  const login = async (schoolId: string, password: string, tenantCode?: string) => {
+    const previousTenantId = getActiveTenantId();
+    const loggedInUser = await apiLoginUser(schoolId, password, tenantCode);
+
+    let nextTenantId = previousTenantId;
+    if (loggedInUser.role === 'superadmin') {
+      persistImpersonatedTenantId(null);
+      setImpersonatedTenantIdState(null);
+      nextTenantId = getActiveTenantId();
+    } else {
+      nextTenantId = normalizeTenantId(loggedInUser.tenantId);
+      persistImpersonatedTenantId(null);
+      persistActiveTenantId(nextTenantId);
+      setImpersonatedTenantIdState(null);
+    }
+
+    setActiveTenantIdState(nextTenantId);
+
     setUser(loggedInUser);
     const userStr = JSON.stringify(loggedInUser);
     localStorage.setItem('bls_user', userStr);
-    Cookies.set('bls_user', userStr, 7); // Default 7 days
-    
-    // Generate session token
+    Cookies.set('bls_user', userStr, 7);
+
     const sessionToken = btoa(`${loggedInUser.id}-${Date.now()}`);
     localStorage.setItem('bls_session', sessionToken);
     Cookies.set('bls_session', sessionToken, 7);
-    
+
+    if (nextTenantId !== previousTenantId) {
+      reactiveStore.resetTenantRuntime(nextTenantId);
+    }
+    await reactiveStore.initSupabaseCloudSync().catch(() => {});
+    await refreshTenantConfig().catch(() => null);
+
     syncEngine.start(loggedInUser.id);
     tauriP2PEngine.init({
       id: loggedInUser.id,
@@ -135,7 +300,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithToken = async (tokenBundle: string): Promise<User> => {
     let payload: any = null;
     const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-    
+
     if (isTauri) {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
@@ -147,6 +312,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             name: session.name,
             role: session.role,
             permissions: session.permissions,
+            tenant_id: session.tenant_id,
           };
         }
       } catch (e) {
@@ -155,7 +321,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (!payload) {
-      // Direct cryptographic JSON or Base64 decoding
       try {
         const clean = tokenBundle.trim();
         const parsed = JSON.parse(clean);
@@ -180,17 +345,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const schoolId = (payload.school_id || payload.schoolId || payload.user_id || payload.userId || '').toUpperCase();
     const name = payload.name || payload.userName || 'Authenticated Member';
     const role = (payload.role || 'student').toLowerCase();
+    const tokenTenantId = normalizeTenantId(payload.tenant_id || payload.tenantId || getActiveTenantId());
 
-    // Check if user exists in local/Supabase database
+    persistImpersonatedTenantId(null);
+    persistActiveTenantId(tokenTenantId);
+    setImpersonatedTenantIdState(null);
+    setActiveTenantIdState(tokenTenantId);
+
+    const tenants = await fetchAllSaasTenants().catch(() => []);
+    const matchedTenant = tenants.find((t) => t.id === tokenTenantId);
+    if (matchedTenant?.status === 'suspended' || matchedTenant?.status === 'archived') {
+      throw new Error(`Campus "${matchedTenant.schoolName}" is currently ${matchedTenant.status}.`);
+    }
+
     let allUsers: User[] = [];
     let matchedUser: User | undefined;
     try {
-      await reactiveStore.syncResource('users').catch(() => {});
-      allUsers = await getAllUsers();
-      matchedUser = allUsers.find(u => 
-        (u.schoolId && u.schoolId.toUpperCase() === schoolId) || 
-        (u.regNo && u.regNo.toUpperCase() === schoolId) ||
-        (u.id && u.id.toLowerCase() === schoolId.toLowerCase())
+      await reactiveStore.syncResource('users', tokenTenantId).catch(() => {});
+      allUsers = (await getAllUsers()).filter((u) =>
+        assertTenantIsolation(u.tenantId, tokenTenantId)
+      );
+      matchedUser = allUsers.find(
+        (u) =>
+          (u.schoolId && u.schoolId.toUpperCase() === schoolId) ||
+          (u.regNo && u.regNo.toUpperCase() === schoolId) ||
+          (u.id && u.id.toLowerCase() === schoolId.toLowerCase())
       );
       if (matchedUser && matchedUser.status === 'inactive') {
         throw new Error('Account has been deactivated by Administrator.');
@@ -201,20 +380,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    // Student Role is disabled -> Route any Student Token / QR Pass directly into the linked Parent Portal
     if ((matchedUser?.role || role) === 'student') {
-      matchedUser = resolveStudentToParentSession(matchedUser, allUsers, schoolId, name);
+      matchedUser = resolveStudentToParentSession(
+        matchedUser ? { ...matchedUser, tenantId: tokenTenantId } : undefined,
+        allUsers,
+        schoolId,
+        name
+      );
     }
 
     if (!matchedUser) {
-      // Auto-create local user session object
       matchedUser = {
         id: `user-${schoolId.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
         schoolId: schoolId,
         name: name,
-        role: role as any,
+        role: role as User['role'],
+        password: '',
         email: `${schoolId.toLowerCase()}@blsschool.edu.pk`,
+        phone: '',
+        address: '',
+        classId: '',
+        subjects: [],
+        profilePic: '',
         status: 'active',
+        tenantId: tokenTenantId,
         createdAt: new Date().toISOString(),
       };
     }
@@ -222,13 +411,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(matchedUser);
     const userStr = JSON.stringify(matchedUser);
     localStorage.setItem('bls_user', userStr);
-    Cookies.set('bls_user', userStr, 30); // 30 days retention for token credentials
+    Cookies.set('bls_user', userStr, 30);
 
     const sessionToken = btoa(`${matchedUser.id}-${Date.now()}`);
     localStorage.setItem('bls_session', sessionToken);
     Cookies.set('bls_session', sessionToken, 30);
 
-    // Boot Tailored Networking Daemon
+    await reactiveStore.initSupabaseCloudSync().catch(() => {});
+    await refreshTenantConfig().catch(() => null);
+
     syncEngine.start(matchedUser.id);
     tauriP2PEngine.init({
       id: matchedUser.id,
@@ -241,19 +432,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return matchedUser;
   };
 
-  const logout = () => {
-    setUser(null);
-    localStorage.removeItem('bls_user');
-    localStorage.removeItem('bls_session');
-    localStorage.removeItem('bls_last_path');
-    sessionStorage.removeItem('bls_initial_redirect');
-    Cookies.remove('bls_user');
-    Cookies.remove('bls_session');
-    dispatchCustomEvent(EVENTS.USER_CHANGE);
-  };
-
   return (
-    <AuthContext.Provider value={{ user, isAuthenticated: !!user, login, loginWithToken, logout, isLoading, isResumedSession }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        isAuthenticated: !!user,
+        login,
+        loginWithToken,
+        logout,
+        isLoading,
+        isResumedSession,
+        activeTenantId,
+        activeTenant,
+        impersonatedTenantId,
+        impersonateTenant,
+        exitImpersonation,
+        refreshTenantConfig,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

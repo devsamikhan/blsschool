@@ -7,6 +7,7 @@ import { AuthProvider } from './contexts/AuthContext'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import './lib/socket' // Force socket initialization
 import { registerSW } from 'virtual:pwa-register'
+import { capturePwaUpdateHook } from './lib/updater/updateService'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -19,9 +20,10 @@ const queryClient = new QueryClient({
 })
 
 // Advanced PWA registration with update detection
-registerSW({
+const updateSW = registerSW({
   onNeedRefresh() {
     console.log('New content available, user will be prompted to refresh.');
+    capturePwaUpdateHook(updateSW);
     window.dispatchEvent(new CustomEvent('pwa-update-available'));
   },
   onOfflineReady() {

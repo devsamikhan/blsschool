@@ -460,7 +460,7 @@ export function PrincipalAttendance() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -475,14 +475,14 @@ export function PrincipalAttendance() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-16 min-w-0">
       {/* Header + Date Picker */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div className="min-w-0">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 mb-2">
             Live Principal Oversight
           </span>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             School Attendance &amp; Absentee Control
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
@@ -490,7 +490,7 @@ export function PrincipalAttendance() {
           </p>
         </div>
 
-        <div className="w-full md:w-64">
+        <div className="w-full md:w-64 shrink-0">
           <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
             <CalendarIcon className="h-3.5 w-3.5 text-emerald-600" /> Attendance Date
           </label>
@@ -499,28 +499,28 @@ export function PrincipalAttendance() {
             value={selectedDate}
             max={getLocalTodayDate()}
             onChange={(e) => setSelectedDate(e.target.value)}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
           />
         </div>
       </div>
 
       {/* School-Wide Totals Banner */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Classes</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
               {schoolTotals.totalClasses}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active sections</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
             <BookOpen className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
               Submitted
             </p>
@@ -529,13 +529,13 @@ export function PrincipalAttendance() {
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Locked registers</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
             <Lock className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">
               Total Present
             </p>
@@ -544,7 +544,7 @@ export function PrincipalAttendance() {
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Marked present</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
             <UserCheck className="h-5 w-5" />
           </div>
         </div>
@@ -552,9 +552,9 @@ export function PrincipalAttendance() {
         <button
           type="button"
           onClick={() => setActiveTab('all_absent')}
-          className="text-left p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400/60 shadow-sm flex items-center justify-between transition-all"
+          className="w-full min-h-[44px] text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400/60 shadow-sm flex items-center justify-between gap-2 transition-all"
         >
-          <div>
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">
               Total Absent
             </p>
@@ -563,7 +563,7 @@ export function PrincipalAttendance() {
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Click to view all absentees</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+          <div className="h-11 w-11 shrink-0 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
             <AlertTriangle className="h-5 w-5" />
           </div>
         </button>
@@ -571,12 +571,12 @@ export function PrincipalAttendance() {
 
       {/* View Switcher: Classroom Grid vs All Absentees Today */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+        <div className="flex flex-wrap items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setActiveTab('classes')}
             className={cn(
-              'px-3.5 h-10 rounded-lg text-xs font-bold transition-all',
+              'flex-1 sm:flex-initial px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all text-center',
               activeTab === 'classes'
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -588,14 +588,14 @@ export function PrincipalAttendance() {
             type="button"
             onClick={() => setActiveTab('all_absent')}
             className={cn(
-              'px-3.5 h-10 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5',
+              'flex-1 sm:flex-initial px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5',
               activeTab === 'all_absent'
                 ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             )}
           >
-            <AlertTriangle className="h-3.5 w-3.5" />
-            All Absentees Today ({allAbsentForDate.length})
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>All Absentees Today ({allAbsentForDate.length})</span>
           </button>
         </div>
 
@@ -604,7 +604,7 @@ export function PrincipalAttendance() {
             type="button"
             variant="outline"
             onClick={() => handleSelectClass(null)}
-            className="h-10 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+            className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 w-full sm:w-auto"
           >
             <X className="h-3.5 w-3.5" /> Collapse Detail Panel
           </Button>
@@ -612,26 +612,26 @@ export function PrincipalAttendance() {
       </div>
 
       {activeTab === 'all_absent' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                <XCircle className="h-4 w-4 text-rose-600" />
-                All Absentees Cross-Class Summary ({selectedDate})
+                <XCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                <span>All Absentees Cross-Class Summary ({selectedDate})</span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 All students marked absent across submitted registers for quick parent outreach.
               </p>
             </div>
 
-            <div className="relative w-full sm:w-72">
+            <div className="relative w-full sm:w-72 shrink-0">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 placeholder="Search student, reg no, or class..."
                 value={absentSearch}
                 onChange={(e) => setAbsentSearch(e.target.value)}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           </div>
@@ -660,7 +660,7 @@ export function PrincipalAttendance() {
                     className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/10 space-y-3"
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm font-bold text-slate-900 dark:text-white">
                             {student.studentName}
@@ -684,9 +684,9 @@ export function PrincipalAttendance() {
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3 text-xs">
-                        <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium">
-                          <Phone className="h-3.5 w-3.5 text-slate-500" />
+                      <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
+                        <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium break-all">
+                          <Phone className="h-3.5 w-3.5 text-slate-500 shrink-0" />
                           <strong className="font-mono">{student.callPhone || 'N/A'}</strong>
                         </span>
                         <Button
@@ -696,7 +696,7 @@ export function PrincipalAttendance() {
                             setActiveTab('classes');
                             handleSelectClass(student.classId);
                           }}
-                          className="h-10 px-3 rounded-xl text-xs font-semibold"
+                          className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold"
                         >
                           Open Class Register
                         </Button>
@@ -708,9 +708,9 @@ export function PrincipalAttendance() {
                         type="button"
                         disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
                         onClick={() => handleSendWhatsAppNotice(student)}
-                        className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                        className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex-1 sm:flex-initial justify-center"
                       >
-                        <MessageCircle className="h-3.5 w-3.5 mr-1.5" />
+                        <MessageCircle className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                         {sendingKey === `wa-${student.studentId}` ? 'Opening...' : 'Send WhatsApp Notice'}
                       </Button>
 
@@ -718,10 +718,10 @@ export function PrincipalAttendance() {
                         <Button
                           asChild
                           variant="outline"
-                          className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                          className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex-1 sm:flex-initial justify-center"
                         >
                           <a href={`tel:${student.callPhone}`}>
-                            <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600" /> Call Parent
+                            <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600 shrink-0" /> Call Parent
                           </a>
                         </Button>
                       ) : (
@@ -729,9 +729,9 @@ export function PrincipalAttendance() {
                           type="button"
                           variant="outline"
                           disabled
-                          className="h-10 px-3.5 rounded-xl text-xs font-semibold"
+                          className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex-1 sm:flex-initial justify-center"
                         >
-                          <Phone className="h-3.5 w-3.5 mr-1.5" /> No Phone
+                          <Phone className="h-3.5 w-3.5 mr-1.5 shrink-0" /> No Phone
                         </Button>
                       )}
 
@@ -740,9 +740,9 @@ export function PrincipalAttendance() {
                         variant="outline"
                         disabled={sendingKey === `push-${student.studentId}`}
                         onClick={() => handleSendPushNotice(student)}
-                        className="h-10 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                        className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center"
                       >
-                        <Send className="h-3.5 w-3.5 mr-1.5" />
+                        <Send className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                         {sendingKey === `push-${student.studentId}` ? 'Sending...' : 'Send Push Notice'}
                       </Button>
                     </div>
@@ -789,19 +789,20 @@ export function PrincipalAttendance() {
                   type="button"
                   onClick={() => handleSelectClass(isSelected ? null : cls.id)}
                   className={cn(
-                    'text-left bg-white dark:bg-slate-900 rounded-2xl p-5 border transition-all flex flex-col justify-between gap-4 shadow-sm hover:shadow-md',
+                    'text-left bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border transition-all flex flex-col justify-between gap-4 shadow-sm hover:shadow-md min-w-0',
                     isSelected
                       ? 'border-emerald-500 ring-2 ring-emerald-500/20'
                       : 'border-slate-200 dark:border-slate-800 hover:border-emerald-400/60'
                   )}
                 >
-                  <div className="flex items-start justify-between gap-2 w-full">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  <div className="flex items-start justify-between gap-2 w-full min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
                         Grade {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1">
-                        <Users className="h-3.5 w-3.5" /> Teacher: {teacherName}
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 min-w-0">
+                        <Users className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">Teacher: {teacherName}</span>
                       </p>
                     </div>
 
@@ -841,7 +842,7 @@ export function PrincipalAttendance() {
 
                   <div className="flex items-center justify-between text-xs w-full text-emerald-600 dark:text-emerald-400 font-semibold">
                     <span>{isSelected ? 'Viewing Details' : 'Inspect Students & Notify Parents'}</span>
-                    <ChevronRight className={cn('h-4 w-4 transition-transform', isSelected && 'rotate-90')} />
+                    <ChevronRight className={cn('h-4 w-4 transition-transform shrink-0', isSelected && 'rotate-90')} />
                   </div>
                 </button>
               );
@@ -855,12 +856,12 @@ export function PrincipalAttendance() {
       {activeTab === 'classes' && selectedClass && (
         <div
           ref={detailPanelRef}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-md space-y-6 scroll-mt-4"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-md space-y-6 scroll-mt-4"
         >
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
                   {selectedClassLabel} — Detailed Register
                 </h2>
                 {selectedRecord ? (
@@ -884,18 +885,20 @@ export function PrincipalAttendance() {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
-              <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                Present: {selectedRecord ? presentStudents.length : 0}
-              </div>
-              <div className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
-                Absent: {selectedRecord ? absentStudents.length : 0}
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end">
+              <div className="flex items-center gap-2">
+                <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  Present: {selectedRecord ? presentStudents.length : 0}
+                </div>
+                <div className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                  Absent: {selectedRecord ? absentStudents.length : 0}
+                </div>
               </div>
               <Button
                 type="button"
                 variant="ghost"
                 onClick={() => handleSelectClass(null)}
-                className="h-10 w-10 p-0 rounded-xl text-xs"
+                className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-xs"
                 title="Close Detailed Register"
               >
                 <X className="h-4 w-4" />
@@ -904,7 +907,7 @@ export function PrincipalAttendance() {
           </div>
 
           {!selectedRecord ? (
-            <div className="p-8 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-center space-y-2">
+            <div className="p-6 sm:p-8 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-center space-y-2">
               <Clock className="h-8 w-8 text-amber-500 mx-auto" />
               <p className="text-sm font-bold text-amber-900 dark:text-amber-200">
                 Attendance not yet submitted for {selectedClassLabel} on {selectedDate}
@@ -917,8 +920,8 @@ export function PrincipalAttendance() {
             <div className="space-y-6">
               {/* Principal Built-In Absentee Message Template */}
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
                     <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
                       Principal Built-In Absentee Message Template
                     </h3>
@@ -929,24 +932,24 @@ export function PrincipalAttendance() {
                       <code className="font-mono">[Date]</code> are auto-filled per student.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <Button
                       type="button"
                       variant="outline"
                       onClick={() => setMessageTemplate(DEFAULT_ABSENTEE_TEMPLATE)}
-                      className="h-10 px-3.5 rounded-xl text-xs font-semibold"
+                      className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center"
                     >
-                      <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Reset Default
+                      <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Reset Default
                     </Button>
                     {absentStudents.length > 0 && (
                       <Button
                         type="button"
                         disabled={isBulkSending}
                         onClick={() => setIsBulkConfirmOpen(true)}
-                        className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+                        className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto justify-center text-center whitespace-normal"
                       >
-                        <BellRing className="h-3.5 w-3.5 mr-1.5" />
-                        Notify Absent Parents (App Push) ({absentStudents.length})
+                        <BellRing className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+                        <span>Notify Absent Parents (App Push) ({absentStudents.length})</span>
                       </Button>
                     )}
                   </div>
@@ -960,25 +963,27 @@ export function PrincipalAttendance() {
                 />
 
                 {absentStudents.length > 0 && (
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                  <label className="inline-flex items-center gap-2.5 min-h-[44px] text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={skipAlreadyNotified}
                       onChange={(e) => setSkipAlreadyNotified(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
                     />
-                    Skip already notified parents today ({absentStudents.length - bulkTargetStudents.length} already notified)
+                    <span>
+                      Skip already notified parents today ({absentStudents.length - bulkTargetStudents.length} already notified)
+                    </span>
                   </label>
                 )}
               </div>
 
               {/* Absent Students (A) & Present Students (P) */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 sm:gap-6">
                 {/* Absent Students Column (2/3 width on desktop) */}
-                <div className="lg:col-span-2 space-y-3">
+                <div className="lg:col-span-2 space-y-3 min-w-0">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-bold text-rose-700 dark:text-rose-400 flex items-center gap-1.5">
-                      <XCircle className="h-4 w-4" /> Absent Students (A) — {absentStudents.length}
+                      <XCircle className="h-4 w-4 shrink-0" /> Absent Students (A) — {absentStudents.length}
                     </h3>
                   </div>
 
@@ -1001,7 +1006,7 @@ export function PrincipalAttendance() {
                             className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/10 space-y-3"
                           >
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              <div>
+                              <div className="min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="text-sm font-bold text-slate-900 dark:text-white">
                                     {student.studentName}
@@ -1025,13 +1030,13 @@ export function PrincipalAttendance() {
                                 )}
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-3 text-xs">
-                                <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium">
-                                  <Phone className="h-3.5 w-3.5 text-slate-400" />
+                              <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
+                                <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium break-all">
+                                  <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                                   Call: <strong className="font-mono">{student.callPhone || 'N/A'}</strong>
                                 </span>
-                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
-                                  <MessageCircle className="h-3.5 w-3.5" />
+                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium break-all">
+                                  <MessageCircle className="h-3.5 w-3.5 shrink-0" />
                                   WhatsApp:{' '}
                                   <strong className="font-mono">{student.waPhone || 'N/A'}</strong>
                                 </span>
@@ -1044,9 +1049,9 @@ export function PrincipalAttendance() {
                                 type="button"
                                 disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
                                 onClick={() => handleSendWhatsAppNotice(student)}
-                                className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                                className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex-1 sm:flex-initial justify-center"
                               >
-                                <MessageCircle className="h-3.5 w-3.5 mr-1.5" />
+                                <MessageCircle className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                                 {sendingKey === `wa-${student.studentId}`
                                   ? 'Opening...'
                                   : 'Send WhatsApp Notice'}
@@ -1056,10 +1061,10 @@ export function PrincipalAttendance() {
                                 <Button
                                   asChild
                                   variant="outline"
-                                  className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                                  className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex-1 sm:flex-initial justify-center"
                                 >
                                   <a href={`tel:${student.callPhone}`}>
-                                    <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600" /> Call Parent
+                                    <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600 shrink-0" /> Call Parent
                                   </a>
                                 </Button>
                               ) : (
@@ -1067,9 +1072,9 @@ export function PrincipalAttendance() {
                                   type="button"
                                   variant="outline"
                                   disabled
-                                  className="h-10 px-3.5 rounded-xl text-xs font-semibold"
+                                  className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex-1 sm:flex-initial justify-center"
                                 >
-                                  <Phone className="h-3.5 w-3.5 mr-1.5" /> No Phone
+                                  <Phone className="h-3.5 w-3.5 mr-1.5 shrink-0" /> No Phone
                                 </Button>
                               )}
 
@@ -1078,9 +1083,9 @@ export function PrincipalAttendance() {
                                 variant="outline"
                                 disabled={sendingKey === `push-${student.studentId}`}
                                 onClick={() => handleSendPushNotice(student)}
-                                className="h-10 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                                className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center"
                               >
-                                <Send className="h-3.5 w-3.5 mr-1.5" />
+                                <Send className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                                 {sendingKey === `push-${student.studentId}`
                                   ? 'Sending...'
                                   : 'Send Push Notice to Parent App'}
@@ -1094,9 +1099,9 @@ export function PrincipalAttendance() {
                 </div>
 
                 {/* Present Students Column */}
-                <div className="space-y-3">
+                <div className="space-y-3 min-w-0">
                   <h3 className="text-sm font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                    <CheckCircle2 className="h-4 w-4" /> Present Students (P) — {presentStudents.length}
+                    <CheckCircle2 className="h-4 w-4 shrink-0" /> Present Students (P) — {presentStudents.length}
                   </h3>
 
                   <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 divide-y divide-slate-100 dark:divide-slate-800 max-h-[480px] overflow-y-auto custom-scrollbar">
@@ -1111,7 +1116,7 @@ export function PrincipalAttendance() {
                         return (
                           <div
                             key={student.studentId}
-                            className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+                            className="px-4 py-2.5 min-h-[44px] flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900 dark:text-white truncate">
@@ -1154,14 +1159,14 @@ export function PrincipalAttendance() {
             )}
           </div>
 
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-2.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={skipAlreadyNotified}
               onChange={(e) => setSkipAlreadyNotified(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
             />
-            Skip already notified parents today
+            <span>Skip already notified parents today</span>
           </label>
 
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
@@ -1171,13 +1176,13 @@ export function PrincipalAttendance() {
             <p className="leading-relaxed">{messageTemplate}</p>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isBulkSending}
               onClick={() => setIsBulkConfirmOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -1185,7 +1190,7 @@ export function PrincipalAttendance() {
               type="button"
               disabled={isBulkSending || bulkTargetStudents.length === 0}
               onClick={handleBulkPushAbsentParents}
-              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
             >
               {isBulkSending
                 ? 'Sending...'

@@ -214,7 +214,7 @@ export function TeacherDiary() {
           size="sm"
           variant="ghost"
           onClick={() => handleDelete(row.id)}
-          className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"
+          className="min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"
           title="Delete Entry"
         >
           <Trash2 className="h-4 w-4" />
@@ -227,7 +227,7 @@ export function TeacherDiary() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -239,9 +239,9 @@ export function TeacherDiary() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
             Academic Daily Class Diary
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
@@ -250,11 +250,12 @@ export function TeacherDiary() {
         </div>
 
         {/* View Switcher */}
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
           <button
+            type="button"
             onClick={() => setViewMode('grid')}
             className={cn(
-              'p-1.5 rounded-lg transition-all',
+              'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
               viewMode === 'grid'
                 ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                 : 'text-slate-400 hover:text-slate-600'
@@ -264,9 +265,10 @@ export function TeacherDiary() {
             <LayoutGrid className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={() => setViewMode('table')}
             className={cn(
-              'p-1.5 rounded-lg transition-all',
+              'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
               viewMode === 'table'
                 ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                 : 'text-slate-400 hover:text-slate-600'
@@ -279,7 +281,7 @@ export function TeacherDiary() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Diary Logs</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{diaries.length}</h3>
@@ -309,10 +311,10 @@ export function TeacherDiary() {
       {viewMode === 'grid' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Post Diary Composer Form */}
-          <div className="lg:col-span-1 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+          <div className="lg:col-span-1 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <BookOpen className="h-4 w-4 text-emerald-600" /> Post Daily Lesson Diary
+                <BookOpen className="h-4 w-4 text-emerald-600 shrink-0" /> Post Daily Lesson Diary
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">Share today's classwork and homework with students</p>
             </div>
@@ -326,7 +328,7 @@ export function TeacherDiary() {
                   required
                   value={selectedClass}
                   onChange={(e) => setSelectedClass(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 >
                   <option value="">Select Target Class</option>
                   {classes.map((c) => (
@@ -347,7 +349,7 @@ export function TeacherDiary() {
                   placeholder="e.g. Mathematics, General Science"
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -360,7 +362,7 @@ export function TeacherDiary() {
                   placeholder="e.g. Chapter 4 Multiplication Introduction"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -381,9 +383,9 @@ export function TeacherDiary() {
               <Button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-2"
+                className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-2"
               >
-                <Send className="h-4 w-4" />
+                <Send className="h-4 w-4 shrink-0" />
                 {isSubmitting ? 'Broadcasting...' : 'Broadcast Diary Log'}
               </Button>
             </form>
@@ -391,7 +393,7 @@ export function TeacherDiary() {
 
           {/* Recent Lesson Diaries Stream */}
           <div className="lg:col-span-2 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Diary Broadcasts</h2>
                 <p className="text-xs text-slate-400 mt-0.5">Previous lesson summaries and homework logs</p>
@@ -421,11 +423,11 @@ export function TeacherDiary() {
                   return (
                     <div
                       key={entry.id}
-                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between"
+                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between min-w-0"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex items-start justify-between gap-2 mb-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                               {entry.subject}
                             </span>
@@ -437,26 +439,26 @@ export function TeacherDiary() {
                             size="sm"
                             variant="ghost"
                             onClick={() => handleDelete(entry.id)}
-                            className="h-7 w-7 p-0 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0 -mr-2 -mt-2"
                             title="Delete Entry"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>
 
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug break-words">
                           {entry.title}
                         </h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 mt-2 leading-relaxed">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 mt-2 leading-relaxed break-words">
                           {entry.description}
                         </p>
                       </div>
 
-                      <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 font-mono">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">
                           {cls ? `Grade ${cls.name} (${cls.section})` : entry.className || 'Class Section'}
                         </span>
-                        <span className="flex items-center gap-1">
+                        <span className="flex items-center gap-1 shrink-0">
                           <Calendar className="h-3 w-3" /> {entryDate}
                         </span>
                       </div>

@@ -219,7 +219,7 @@ export function TeacherHomeworkList() {
           <Button
             size="sm"
             onClick={() => navigate(`/teacher/homework/${row.id}`)}
-            className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs"
+            className="min-h-[44px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs"
           >
             Review & Grade
           </Button>
@@ -227,7 +227,7 @@ export function TeacherHomeworkList() {
             size="sm"
             variant="ghost"
             onClick={(e) => handleDelete(e, row.id, row.title)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Homework"
           >
             <Trash2 className="h-4 w-4" />
@@ -241,7 +241,7 @@ export function TeacherHomeworkList() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -253,11 +253,11 @@ export function TeacherHomeworkList() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div className="flex items-center gap-4">
-          <ModuleSpotSvg topic="homework" className="hidden sm:block" />
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <ModuleSpotSvg topic="homework" className="hidden sm:block shrink-0" />
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
               Academic Homework Tasks Roster
             </h1>
             <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
@@ -266,13 +266,14 @@ export function TeacherHomeworkList() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* View Mode Toggle */}
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
             <button
+              type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -282,9 +283,10 @@ export function TeacherHomeworkList() {
               <LayoutGrid className="h-4 w-4" />
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -297,17 +299,17 @@ export function TeacherHomeworkList() {
 
           <Button
             asChild
-            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-2"
+            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-2"
           >
             <Link to="/teacher/homework/create">
-              <Plus className="h-4 w-4" /> Assign New Homework
+              <Plus className="h-4 w-4 shrink-0" /> Assign New Homework
             </Link>
           </Button>
         </div>
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Tasks</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{homeworks.length}</h3>
@@ -341,7 +343,7 @@ export function TeacherHomeworkList() {
 
       {/* Grid View */}
       {viewMode === 'grid' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {tableData.length === 0 ? (
             <EmptyState
               topic="homework"
@@ -352,7 +354,7 @@ export function TeacherHomeworkList() {
               action={
                 <Button
                   asChild
-                  className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-2"
+                  className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-2"
                 >
                   <Link to="/teacher/homework/create">
                     <Plus className="h-4 w-4" /> Assign New Homework
@@ -371,11 +373,11 @@ export function TeacherHomeworkList() {
                 <div
                   key={hw.id}
                   onClick={() => navigate(`/teacher/homework/${hw.id}`)}
-                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm hover:border-indigo-500/40 transition-all flex flex-col justify-between cursor-pointer group"
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm hover:border-indigo-500/40 transition-all flex flex-col justify-between cursor-pointer group min-w-0"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-start justify-between gap-2 mb-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                           {hw.subject}
                         </span>
@@ -385,24 +387,24 @@ export function TeacherHomeworkList() {
                         size="sm"
                         variant="ghost"
                         onClick={(e) => handleDelete(e, hw.id, hw.title)}
-                        className="h-7 w-7 p-0 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0 -mr-2 -mt-2"
                         title="Delete Task"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
 
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 transition-colors line-clamp-1">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 transition-colors line-clamp-1 break-words">
                       {hw.title}
                     </h3>
-                    <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed">
+                    <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed break-words">
                       {hw.description}
                     </p>
 
                     <div className="mt-4 space-y-2 text-xs">
-                      <div className="flex items-center justify-between text-slate-500">
-                        <span className="font-semibold text-slate-700 dark:text-slate-300">{hw.className}</span>
-                        <span className={cn('flex items-center gap-1 font-mono text-[11px]', hw.isOverdue ? 'text-rose-600 font-bold' : 'text-slate-400')}>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-slate-500">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">{hw.className}</span>
+                        <span className={cn('flex items-center gap-1 font-mono text-[11px] shrink-0', hw.isOverdue ? 'text-rose-600 font-bold' : 'text-slate-400')}>
                           <Calendar className="h-3 w-3" /> Due: {new Date(hw.dueDate).toLocaleDateString()}
                         </span>
                       </div>

@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import {
   Save, Globe, Download, Upload, Trash2, RefreshCw,
-  CheckCircle2, AlertTriangle, Database
+  CheckCircle2, AlertTriangle, Database, ShieldCheck, Layers
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ProfileSettings } from '../shared/ProfileSettings';
@@ -12,6 +12,24 @@ import { ALL_SYNCED_RESOURCES, pushMutationToSupabase } from '../../lib/supabase
 import { isSupabaseConfigured } from '../../lib/supabase/client';
 import { reactiveStore } from '../../lib/reactiveStore';
 import { cn } from '../../lib/utils';
+import { useAuth } from '../../contexts/AuthContext/AuthContext';
+import {
+  getTenantUsageMetrics,
+  saveTenantConfig,
+  upsertSaasTenant,
+} from '../../lib/saas/tenantManager';
+import type { SaaSModuleKey } from '../../types';
+
+const MODULE_LABELS: { key: SaaSModuleKey; label: string }[] = [
+  { key: 'fees', label: 'Fee Ledger & Challans' },
+  { key: 'diaries', label: 'Daily Class Diaries' },
+  { key: 'attendance', label: 'Attendance Register' },
+  { key: 'inventory', label: 'Asset Inventory' },
+  { key: 'p2p_mesh', label: 'LAN P2P Mesh Sync' },
+  { key: 'cloud_sync', label: 'Cloud Postgres Sync' },
+  { key: 'ai_agents', label: 'AI Governance Agents' },
+  { key: 'pro_print', label: '3-Part Pro Printing' },
+];
 
 interface PendingBackupSummary {
   fileName: string;
@@ -23,21 +41,31 @@ interface PendingBackupSummary {
 }
 
 export function AdminSettings() {
+  const { activeTenant, activeTenantId, refreshTenantConfig } = useAuth();
   const [activeTab, setActiveTab] = useState<'profile' | 'school' | 'backup'>('profile');
 
-  // School Info State with Persistence
+  // School Info State with Tenant & LocalStorage Persistence
   const [schoolName, setSchoolName] = useState(() => {
-    return localStorage.getItem('bls_school_name') || 'BLS Esakhel (Blended Learning School)';
+    return activeTenant?.schoolName || localStorage.getItem('bls_school_name') || 'BLS Esakhel (Blended Learning School)';
   });
   const [schoolAddress, setSchoolAddress] = useState(() => {
-    return localStorage.getItem('bls_school_address') || 'Main Campus, Isakhel, Mianwali, Punjab';
+    return activeTenant?.address || localStorage.getItem('bls_school_address') || 'Main Campus, Isakhel, Mianwali, Punjab';
   });
   const [academicYear, setAcademicYear] = useState(() => {
-    return localStorage.getItem('bls_academic_year') || '2026-2027';
+    return activeTenant?.academicYear || localStorage.getItem('bls_academic_year') || '2026-2027';
   });
   const [schoolPhone, setSchoolPhone] = useState(() => {
-    return localStorage.getItem('bls_school_phone') || '+92 300 0000000';
+    return activeTenant?.phone || localStorage.getItem('bls_school_phone') || '+92 300 0000000';
   });
+  const [isSavingSchool, setIsSavingSchool] = useState(false);
+
+  useEffect(() => {
+    if (!activeTenant) return;
+    if (activeTenant.schoolName) setSchoolName(activeTenant.schoolName);
+    if (activeTenant.address !== undefined) setSchoolAddress(activeTenant.address || '');
+    if (activeTenant.academicYear) setAcademicYear(activeTenant.academicYear);
+    if (activeTenant.phone !== undefined) setSchoolPhone(activeTenant.phone || '');
+  }, [activeTenant]);
 
   const [isPurging, setIsPurging] = useState(false);
   const [purgeConfirm, setPurgeConfirm] = useState('');
@@ -46,14 +74,39 @@ export function AdminSettings() {
   const [isRestoring, setIsRestoring] = useState(false);
 
   const supabaseReady = isSupabaseConfigured();
+  const usageMetrics = getTenantUsageMetrics();
 
-  const handleSchoolUpdate = (e: React.FormEvent) => {
+  const handleSchoolUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    localStorage.setItem('bls_school_name', schoolName);
-    localStorage.setItem('bls_school_address', schoolAddress);
-    localStorage.setItem('bls_academic_year', academicYear);
-    localStorage.setItem('bls_school_phone', schoolPhone);
-    toast.success('Official School Identity Updated & Saved!');
+    setIsSavingSchool(true);
+    try {
+      const cleanName = schoolName.trim();
+      const cleanAddress = schoolAddress.trim();
+      const cleanPhone = schoolPhone.trim();
+      localStorage.setItem('bls_school_name', cleanName);
+      localStorage.setItem('bls_school_address', cleanAddress);
+      localStorage.setItem('bls_academic_year', academicYear);
+      localStorage.setItem('bls_school_phone', cleanPhone);
+
+      const targetTenantId = activeTenant?.id || activeTenantId;
+      await upsertSaasTenant({
+        id: targetTenantId,
+        schoolName: cleanName,
+        address: cleanAddress,
+        phone: cleanPhone,
+        academicYear,
+      });
+      saveTenantConfig({
+        tenantId: targetTenantId,
+        schoolName: cleanName,
+      });
+      await refreshTenantConfig().catch(() => null);
+      toast.success('Official School Identity Updated & Synced!');
+    } catch {
+      toast.error('Failed to sync campus identity.');
+    } finally {
+      setIsSavingSchool(false);
+    }
   };
 
   // 1-Click Complete Database Backup Export
@@ -247,7 +300,7 @@ export function AdminSettings() {
             <button
               type="button"
               className={cn(
-                'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all',
+                'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all',
                 activeTab === 'profile'
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -259,19 +312,19 @@ export function AdminSettings() {
             <button
               type="button"
               className={cn(
-                'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all',
+                'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all',
                 activeTab === 'school'
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               )}
               onClick={() => setActiveTab('school')}
             >
-              School Identity
+              School Identity &amp; SaaS Plan
             </button>
             <button
               type="button"
               className={cn(
-                'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all',
+                'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all',
                 activeTab === 'backup'
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -288,80 +341,208 @@ export function AdminSettings() {
         {activeTab === 'profile' && <ProfileSettings />}
 
         {activeTab === 'school' && (
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 shadow-xs space-y-6">
-            <div className="flex items-center gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
-              <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-                <Globe className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">Official School Profile</h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">This information will appear on official student passes, slips, and fee vouchers.</p>
-              </div>
-            </div>
-
-            <form onSubmit={handleSchoolUpdate} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                  School Name
-                </label>
-                <input
-                  required
-                  type="text"
-                  value={schoolName}
-                  onChange={e => setSchoolName(e.target.value)}
-                  className="w-full h-11 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
-                />
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 shadow-xs space-y-6">
+              <div className="flex items-center gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Globe className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Official School Profile</h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">This information syncs with your SaaS campus tenant and appears on passes, slips, and fee vouchers.</p>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <form onSubmit={handleSchoolUpdate} className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                    Official Phone / WhatsApp
+                    School Name
                   </label>
                   <input
                     required
                     type="text"
-                    value={schoolPhone}
-                    onChange={e => setSchoolPhone(e.target.value)}
-                    className="w-full h-11 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                    value={schoolName}
+                    onChange={e => setSchoolName(e.target.value)}
+                    className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                      Official Phone / WhatsApp
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={schoolPhone}
+                      onChange={e => setSchoolPhone(e.target.value)}
+                      className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                      Active Academic Session
+                    </label>
+                    <select
+                      value={academicYear}
+                      onChange={e => setAcademicYear(e.target.value)}
+                      className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                    >
+                      <option value="2025-2026">Session 2025 - 2026</option>
+                      <option value="2026-2027">Session 2026 - 2027</option>
+                      <option value="2027-2028">Session 2027 - 2028</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                    Active Academic Session
+                    Campus Address
                   </label>
-                  <select
-                    value={academicYear}
-                    onChange={e => setAcademicYear(e.target.value)}
-                    className="w-full h-11 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
-                  >
-                    <option value="2025-2026">Session 2025 - 2026</option>
-                    <option value="2026-2027">Session 2026 - 2027</option>
-                    <option value="2027-2028">Session 2027 - 2028</option>
-                  </select>
+                  <textarea
+                    required
+                    rows={2}
+                    value={schoolAddress}
+                    onChange={e => setSchoolAddress(e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
+                  />
+                </div>
+
+                <div className="pt-3 flex justify-end">
+                  <Button type="submit" disabled={isSavingSchool} className="min-h-[44px] h-11 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 w-full sm:w-auto justify-center">
+                    <Save className="h-4 w-4" /> {isSavingSchool ? 'Saving...' : 'Save School Identity'}
+                  </Button>
+                </div>
+              </form>
+            </div>
+
+            {/* SaaS Subscription & Module Entitlements (Read-Only) */}
+            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 shadow-xs space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-violet-50 dark:bg-violet-950 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+                    <Layers className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      SaaS Subscription &amp; Module Entitlements
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Read-only campus plan limits, quota utilization, and active feature flags.
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase border shrink-0',
+                    (activeTenant?.status || usageMetrics.status) === 'active'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                      : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                  )}
+                >
+                  Status: {(activeTenant?.status || usageMetrics.status).replace('_', ' ')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                    Subscribed Plan
+                  </span>
+                  <span className="text-sm font-extrabold text-slate-900 dark:text-white mt-1 block">
+                    {usageMetrics.tier.name}
+                  </span>
+                  <span className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 mt-0.5 block">
+                    {activeTenant?.planId || usageMetrics.tier.id}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Student Quota
+                    </span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {usageMetrics.activeStudents} / {usageMetrics.tier.maxStudents}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <div
+                      className={cn(
+                        'h-full rounded-full transition-all',
+                        usageMetrics.studentUtilizationPct >= 90 ? 'bg-rose-500' : 'bg-emerald-500'
+                      )}
+                      style={{ width: `${usageMetrics.studentUtilizationPct}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                    {usageMetrics.studentUtilizationPct}% utilized
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      AI Monthly Quota
+                    </span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {usageMetrics.aiCallsUsed} / {usageMetrics.aiMonthlyQuota}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <div
+                      className={cn(
+                        'h-full rounded-full transition-all',
+                        usageMetrics.aiUtilizationPct >= 90 ? 'bg-amber-500' : 'bg-indigo-500'
+                      )}
+                      style={{ width: `${usageMetrics.aiUtilizationPct}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                    {usageMetrics.aiUtilizationPct}% used this month
+                  </span>
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                  Campus Address
-                </label>
-                <textarea
-                  required
-                  rows={2}
-                  value={schoolAddress}
-                  onChange={e => setSchoolAddress(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
-                />
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Module Entitlements
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {MODULE_LABELS.map((mod) => {
+                    const enabled = activeTenant?.enabledModules?.[mod.key] ?? true;
+                    return (
+                      <div
+                        key={mod.key}
+                        className={cn(
+                          'flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs',
+                          enabled
+                            ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/60 text-slate-800 dark:text-slate-200'
+                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-400'
+                        )}
+                      >
+                        <span className="font-semibold flex items-center gap-2">
+                          <ShieldCheck className={cn('h-3.5 w-3.5 shrink-0', enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400')} />
+                          {mod.label}
+                        </span>
+                        <span
+                          className={cn(
+                            'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
+                            enabled
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-400'
+                          )}
+                        >
+                          {enabled ? 'Enabled' : 'Locked'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-
-              <div className="pt-3 flex justify-end">
-                <Button type="submit" className="h-10 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5">
-                  <Save className="h-4 w-4" /> Save School Identity
-                </Button>
-              </div>
-            </form>
+            </div>
           </div>
         )}
 
@@ -554,7 +735,7 @@ export function AdminSettings() {
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Record Counts by Collection
                 </p>
-                <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
                   {pendingBackup.resourceCounts.map((item) => (
                     <div
                       key={item.resource}
@@ -574,7 +755,7 @@ export function AdminSettings() {
                 variant="outline"
                 disabled={isRestoring}
                 onClick={() => setPendingBackup(null)}
-                className="h-10 px-4 rounded-xl text-xs font-semibold"
+                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
               >
                 Cancel
               </Button>
@@ -582,7 +763,7 @@ export function AdminSettings() {
                 type="button"
                 disabled={isRestoring}
                 onClick={handleConfirmRestoreBackup}
-                className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+                className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
               >
                 {isRestoring ? 'Restoring...' : 'Confirm & Restore Database'}
               </Button>

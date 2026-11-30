@@ -1,0 +1,1250 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Building2,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  ExternalLink,
+  Copy,
+  Check,
+  ShieldCheck,
+  Eye,
+  EyeOff,
+  RefreshCw,
+  LayoutGrid,
+  Table as TableIcon,
+  Cpu,
+  Phone,
+  Mail,
+  MapPin,
+  Calendar,
+  KeyRound,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+import {
+  fetchAllSaasTenants,
+  fetchSaasPlans,
+  getDefaultSaasPlans,
+  onboardNewSchool,
+  upsertSaasTenant,
+  SAAS_TIERS,
+  type SaaSTierId,
+} from '@/lib/saas/tenantManager';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import { DataTable, type Column } from '@/components/common/DataTable';
+import { AppModal } from '@/components/common/AppModal';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { cn } from '@/lib/utils';
+import type { SaaSModuleKey, SaaSTenant, TenantStatus, User } from '@/types';
+
+const MODULE_DEFINITIONS: Array<{
+  key: SaaSModuleKey;
+  label: string;
+  description: string;
+}> = [
+  { key: 'fees', label: 'Fee Challans & Ledger', description: 'Billing, concessions & cash book' },
+  { key: 'diaries', label: 'Daily Class Diaries', description: 'Homework & parent diary dispatch' },
+  { key: 'attendance', label: 'Attendance Register', description: 'Daily student roll-call & alerts' },
+  { key: 'inventory', label: 'Campus Inventory', description: 'Asset tracking & stock control' },
+  { key: 'p2p_mesh', label: 'LAN P2P Mesh Sync', description: 'Offline local network peer sync' },
+  { key: 'cloud_sync', label: 'Cloud Postgres Sync', description: 'Multi-device Supabase realtime' },
+  { key: 'ai_agents', label: 'AI Governance Agents', description: 'Smart insights & automation' },
+  { key: 'pro_print', label: 'Pro 3-Part Print Engine', description: 'Thermal & A4 challan printing' },
+];
+
+const STATUS_BADGE_MAP: Record<TenantStatus, string> = {
+  active: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-800/60',
+  trial: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-400 dark:border-indigo-800/60',
+  grace_period: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-800/60',
+  suspended: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-800/60',
+  archived: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+};
+
+const STATUS_LABEL_MAP: Record<TenantStatus, string> = {
+  active: 'Active',
+  trial: 'Trial',
+  grace_period: 'Grace Period',
+  suspended: 'Suspended',
+  archived: 'Archived',
+};
+
+type FilterTab = 'all' | 'active' | 'trial' | 'grace_period' | 'suspended';
+
+const FILTER_TABS: Array<{ id: FilterTab; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Active' },
+  { id: 'trial', label: 'Trial' },
+  { id: 'grace_period', label: 'Grace Period' },
+  { id: 'suspended', label: 'Suspended' },
+];
+
+function generateSchoolCodeSuggestion(name: string): string {
+  const words = name
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return '';
+  if (words.length === 1) return words[0].slice(0, 10);
+  const initials = words.slice(0, 3).map((w) => w[0]).join('');
+  const suffix = words[words.length - 1].slice(0, 5);
+  return `${initials}-${suffix}`.slice(0, 14);
+}
+
+function generateTempPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  let result = 'BLS@';
+  for (let i = 0; i < 6; i += 1) {
+    result += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return result;
+}
+
+export function SuperAdminTenants() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
+  const { impersonateTenant } = useAuth();
+
+  const [statusFilter, setStatusFilter] = useState<FilterTab>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
+  );
+  const [impersonatingId, setImpersonatingId] = useState<string | null>(null);
+
+  // Onboard New School Modal State
+  const [isOnboardOpen, setIsOnboardOpen] = useState(false);
+  const [schoolName, setSchoolName] = useState('');
+  const [schoolCode, setSchoolCode] = useState('');
+  const [codeManuallyEdited, setCodeManuallyEdited] = useState(false);
+  const [planId, setPlanId] = useState<string>('finance_pro');
+  const [campusStatus, setCampusStatus] = useState<'active' | 'trial'>('active');
+  const [adminName, setAdminName] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState(() => generateTempPassword());
+  const [showPassword, setShowPassword] = useState(false);
+  const [campusPhone, setCampusPhone] = useState('');
+  const [campusAddress, setCampusAddress] = useState('');
+  const [academicYear, setAcademicYear] = useState('2026-2027');
+  const [isOnboarding, setIsOnboarding] = useState(false);
+  const [onboardResult, setOnboardResult] = useState<{
+    tenant: SaaSTenant;
+    adminUser: User;
+    password: string;
+  } | null>(null);
+  const [copiedSlip, setCopiedSlip] = useState(false);
+
+  // Governance Controls Modal State
+  const [editingTenant, setEditingTenant] = useState<SaaSTenant | null>(null);
+  const [govStatus, setGovStatus] = useState<TenantStatus>('active');
+  const [govPlanId, setGovPlanId] = useState<string>('ai_enterprise');
+  const [govMaxStudents, setGovMaxStudents] = useState<string>('');
+  const [govMaxTeachers, setGovMaxTeachers] = useState<string>('');
+  const [govAiQuota, setGovAiQuota] = useState<string>('');
+  const [govModules, setGovModules] = useState<Partial<Record<SaaSModuleKey, boolean>>>({});
+  const [isSavingGov, setIsSavingGov] = useState(false);
+
+  const { data: tenants = [], isLoading: tenantsLoading } = useQuery({
+    queryKey: ['saas-tenants'],
+    queryFn: fetchAllSaasTenants,
+  });
+
+  const { data: plans = [] } = useQuery({
+    queryKey: ['saas-plans'],
+    queryFn: fetchSaasPlans,
+  });
+
+  const effectivePlans = useMemo(
+    () => (plans.length > 0 ? plans : getDefaultSaasPlans()),
+    [plans]
+  );
+
+  const planNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of effectivePlans) {
+      map.set(p.id, p.name);
+    }
+    return map;
+  }, [effectivePlans]);
+
+  // Auto-open Onboard Modal if navigated with ?action=onboard
+  useEffect(() => {
+    if (searchParams.get('action') === 'onboard') {
+      setIsOnboardOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('action');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const statusCounts = useMemo(() => {
+    return {
+      all: tenants.length,
+      active: tenants.filter((t) => t.status === 'active').length,
+      trial: tenants.filter((t) => t.status === 'trial').length,
+      grace_period: tenants.filter((t) => t.status === 'grace_period').length,
+      suspended: tenants.filter((t) => t.status === 'suspended').length,
+    };
+  }, [tenants]);
+
+  const filteredTenants = useMemo(() => {
+    return tenants.filter((tenant) => {
+      if (statusFilter !== 'all' && tenant.status !== statusFilter) {
+        return false;
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const planLabel = (planNameMap.get(tenant.planId) || tenant.planId).toLowerCase();
+        const match =
+          tenant.schoolName.toLowerCase().includes(q) ||
+          tenant.schoolCode.toLowerCase().includes(q) ||
+          tenant.id.toLowerCase().includes(q) ||
+          (tenant.email || '').toLowerCase().includes(q) ||
+          (tenant.phone || '').toLowerCase().includes(q) ||
+          planLabel.includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [tenants, statusFilter, searchQuery, planNameMap]);
+
+  const resetOnboardForm = () => {
+    setSchoolName('');
+    setSchoolCode('');
+    setCodeManuallyEdited(false);
+    setPlanId('finance_pro');
+    setCampusStatus('active');
+    setAdminName('');
+    setAdminEmail('');
+    setAdminPassword(generateTempPassword());
+    setShowPassword(false);
+    setCampusPhone('');
+    setCampusAddress('');
+    setAcademicYear('2026-2027');
+    setOnboardResult(null);
+    setCopiedSlip(false);
+  };
+
+  const openOnboardModal = () => {
+    resetOnboardForm();
+    setIsOnboardOpen(true);
+  };
+
+  const handleSchoolNameChange = (val: string) => {
+    setSchoolName(val);
+    if (!codeManuallyEdited) {
+      setSchoolCode(generateSchoolCodeSuggestion(val));
+    }
+  };
+
+  const handleOnboardSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!schoolName.trim() || !schoolCode.trim() || !adminName.trim() || !adminEmail.trim() || !adminPassword) {
+      toast.error('Please fill all required campus and Root Admin fields.');
+      return;
+    }
+
+    setIsOnboarding(true);
+    try {
+      const { tenant, adminUser } = await onboardNewSchool({
+        schoolName: schoolName.trim(),
+        schoolCode: schoolCode.trim(),
+        planId,
+        adminName: adminName.trim(),
+        adminEmail: adminEmail.trim(),
+        adminPassword,
+        address: campusAddress.trim(),
+        phone: campusPhone.trim(),
+        academicYear: academicYear.trim() || '2026-2027',
+      });
+
+      let finalTenant = tenant;
+      if (campusStatus === 'trial') {
+        const trialEnd = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+        finalTenant = await upsertSaasTenant({
+          ...tenant,
+          status: 'trial',
+          trialEndsAt: trialEnd,
+        });
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
+      setOnboardResult({ tenant: finalTenant, adminUser, password: adminPassword });
+      toast.success(`Campus "${finalTenant.schoolName}" onboarded successfully!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to onboard campus.');
+    } finally {
+      setIsOnboarding(false);
+    }
+  };
+
+  const handleCopyCredentials = async () => {
+    if (!onboardResult) return;
+    const { tenant, adminUser, password } = onboardResult;
+    const slipText = [
+      'BLS SCHOOL SAAS — CAMPUS CREDENTIALS SLIP',
+      `School Name: ${tenant.schoolName}`,
+      `School Code: ${tenant.schoolCode}`,
+      `Tenant ID: ${tenant.id}`,
+      `Plan Tier: ${planNameMap.get(tenant.planId) || tenant.planId}`,
+      `Status: ${STATUS_LABEL_MAP[tenant.status] || tenant.status}`,
+      `Root Admin Name: ${adminUser.name}`,
+      `Login School ID: ${adminUser.schoolId}`,
+      `Admin Email: ${adminUser.email}`,
+      `Temporary Password: ${password}`,
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(slipText);
+      setCopiedSlip(true);
+      toast.success('Credentials slip copied to clipboard!');
+      setTimeout(() => setCopiedSlip(false), 2500);
+    } catch {
+      toast.error('Clipboard access unavailable. Please copy manually.');
+    }
+  };
+
+  const openGovernanceModal = (tenant: SaaSTenant) => {
+    setEditingTenant(tenant);
+    setGovStatus(tenant.status);
+    setGovPlanId(tenant.planId);
+    setGovMaxStudents(
+      tenant.quotaOverrides?.maxStudents !== undefined
+        ? String(tenant.quotaOverrides.maxStudents)
+        : ''
+    );
+    setGovMaxTeachers(
+      tenant.quotaOverrides?.maxTeachers !== undefined
+        ? String(tenant.quotaOverrides.maxTeachers)
+        : ''
+    );
+    setGovAiQuota(
+      tenant.quotaOverrides?.aiMonthlyCallQuota !== undefined
+        ? String(tenant.quotaOverrides.aiMonthlyCallQuota)
+        : ''
+    );
+
+    const planDefaults =
+      effectivePlans.find((p) => p.id === tenant.planId)?.defaultModules || {};
+    const mergedModules: Partial<Record<SaaSModuleKey, boolean>> = {};
+    for (const def of MODULE_DEFINITIONS) {
+      const explicit = tenant.enabledModules?.[def.key];
+      mergedModules[def.key] =
+        typeof explicit === 'boolean'
+          ? explicit
+          : typeof planDefaults[def.key] === 'boolean'
+            ? Boolean(planDefaults[def.key])
+            : true;
+    }
+    setGovModules(mergedModules);
+  };
+
+  const handleSaveGovernance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTenant) return;
+
+    setIsSavingGov(true);
+    try {
+      const quotaOverrides: SaaSTenant['quotaOverrides'] = {
+        ...editingTenant.quotaOverrides,
+      };
+      if (govMaxStudents.trim() !== '') {
+        quotaOverrides.maxStudents = Math.max(0, Number(govMaxStudents));
+      } else {
+        delete quotaOverrides.maxStudents;
+      }
+      if (govMaxTeachers.trim() !== '') {
+        quotaOverrides.maxTeachers = Math.max(0, Number(govMaxTeachers));
+      } else {
+        delete quotaOverrides.maxTeachers;
+      }
+      if (govAiQuota.trim() !== '') {
+        quotaOverrides.aiMonthlyCallQuota = Math.max(0, Number(govAiQuota));
+      } else {
+        delete quotaOverrides.aiMonthlyCallQuota;
+      }
+
+      await upsertSaasTenant({
+        ...editingTenant,
+        status: govStatus,
+        planId: govPlanId,
+        quotaOverrides,
+        enabledModules: govModules,
+        cloudSyncMode:
+          govPlanId === 'campus_offline' ? 'lan_only' : editingTenant.cloudSyncMode || 'saas_postgres_gateway',
+      });
+
+      await queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
+      toast.success(`Governance settings saved for ${editingTenant.schoolName}.`);
+      setEditingTenant(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update campus governance.');
+    } finally {
+      setIsSavingGov(false);
+    }
+  };
+
+  const handleImpersonate = async (tenant: SaaSTenant) => {
+    setImpersonatingId(tenant.id);
+    try {
+      await impersonateTenant(tenant.id);
+      toast.success(`Switched workspace to ${tenant.schoolName} (${tenant.schoolCode})`);
+      navigate('/admin/dashboard');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to impersonate campus.');
+    } finally {
+      setImpersonatingId(null);
+    }
+  };
+
+  const columns: Column<SaaSTenant>[] = [
+    {
+      header: 'School & Code',
+      accessorKey: 'schoolName',
+      sortable: true,
+      cell: (row) => (
+        <div className="min-w-[180px] max-w-[260px]">
+          <p className="font-bold text-slate-900 dark:text-white truncate">{row.schoolName || row.schoolCode}</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            Code: <span className="font-semibold text-indigo-600 dark:text-indigo-400">{row.schoolCode}</span> • {row.academicYear}
+          </p>
+        </div>
+      ),
+    },
+    {
+      header: 'Plan Tier',
+      accessorKey: 'planId',
+      sortable: true,
+      cell: (row) => (
+        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold whitespace-nowrap">
+          {planNameMap.get(row.planId) || row.planId}
+        </span>
+      ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (row) => (
+        <span
+          className={cn(
+            'inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-bold whitespace-nowrap',
+            STATUS_BADGE_MAP[row.status]
+          )}
+        >
+          {STATUS_LABEL_MAP[row.status] || row.status}
+        </span>
+      ),
+    },
+    {
+      header: 'AI Usage',
+      accessorKey: 'aiCallsThisMonth',
+      sortable: true,
+      cell: (row) => {
+        const plan = effectivePlans.find((p) => p.id === row.planId);
+        const tier = SAAS_TIERS[row.planId as SaaSTierId];
+        const quota = row.quotaOverrides?.aiMonthlyCallQuota ?? plan?.aiMonthlyCallQuota ?? tier?.aiMonthlyCallQuota ?? 200;
+        return (
+          <div className="text-xs whitespace-nowrap">
+            <span className="font-bold text-slate-900 dark:text-white">{row.aiCallsThisMonth || 0}</span>
+            <span className="text-slate-400"> / {quota.toLocaleString()}</span>
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Contact',
+      accessorKey: 'email',
+      cell: (row) => (
+        <div className="min-w-[140px] max-w-[200px] text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="truncate">{row.email || '—'}</p>
+          <p className="truncate">{row.phone || '—'}</p>
+        </div>
+      ),
+    },
+    {
+      header: 'Actions',
+      cell: (row) => (
+        <div className="flex items-center gap-2 whitespace-nowrap">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={(e) => {
+              e.stopPropagation();
+              openGovernanceModal(row);
+            }}
+            className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5" />
+            Controls
+          </Button>
+          <Button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleImpersonate(row);
+            }}
+            disabled={impersonatingId === row.id}
+            className="min-h-[44px] h-11 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+          >
+            <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+            {impersonatingId === row.id ? 'Opening...' : 'View as School'}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  if (tenantsLoading) {
+    return (
+      <div className="space-y-6 pb-16">
+        <Skeleton className="h-32 w-full rounded-2xl" />
+        <Skeleton className="h-14 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-48 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5 pb-16 min-w-0">
+      {/* Header Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div className="space-y-1 min-w-0">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
+              <Building2 className="h-3.5 w-3.5" />
+              Campus Tenant Directory
+            </span>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Schools &amp; Multi-Tenant Governance
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+              Onboard campuses, manage feature flags &amp; quotas, or impersonate any school admin workspace.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => queryClient.invalidateQueries({ queryKey: ['saas-tenants'] })}
+              className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+            >
+              <RefreshCw className="h-4 w-4 mr-1.5" />
+              Sync
+            </Button>
+            <Button
+              type="button"
+              onClick={openOnboardModal}
+              className="flex-1 sm:flex-initial min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
+            >
+              <Plus className="h-4 w-4 mr-1.5" />
+              Onboard New School
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Search + Status Filter Tabs + View Switcher */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <div className="relative flex-1 min-w-0">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search school name, code, email, or plan..."
+              aria-label="Search schools"
+              className="w-full min-h-[44px] h-11 pl-10 pr-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={cn(
+                'inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-all',
+                viewMode === 'cards'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              )}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Cards
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={cn(
+                'inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-all',
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              )}
+            >
+              <TableIcon className="h-3.5 w-3.5" />
+              Table
+            </button>
+          </div>
+        </div>
+
+        {/* Status Filter Tabs (wrapping cleanly at 360px) */}
+        <div className="flex flex-wrap gap-2">
+          {FILTER_TABS.map((tab) => {
+            const active = statusFilter === tab.id;
+            const count = statusCounts[tab.id];
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all',
+                  active
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                    : 'bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                )}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded-md text-[10px] font-bold',
+                    active
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                  )}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Directory Content: Cards or DataTable */}
+      {viewMode === 'cards' ? (
+        filteredTenants.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+            <EmptyState
+              icon={Building2}
+              title="No Campuses Match Filter"
+              description="Adjust your search query or onboard a new school campus to get started."
+              action={
+                <Button
+                  type="button"
+                  onClick={openOnboardModal}
+                  className="min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4"
+                >
+                  <Plus className="h-4 w-4 mr-1.5" />
+                  Onboard New School
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredTenants.map((tenant) => {
+              const plan = effectivePlans.find((p) => p.id === tenant.planId);
+              const tier = SAAS_TIERS[tenant.planId as SaaSTierId];
+              const aiQuota =
+                tenant.quotaOverrides?.aiMonthlyCallQuota ??
+                plan?.aiMonthlyCallQuota ??
+                tier?.aiMonthlyCallQuota ??
+                200;
+              const enabledCount = MODULE_DEFINITIONS.filter(
+                (m) => tenant.enabledModules?.[m.key] !== false
+              ).length;
+
+              return (
+                <div
+                  key={tenant.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-4 min-w-0"
+                >
+                  <div className="space-y-3 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 text-[11px] font-bold">
+                            {tenant.schoolCode}
+                          </span>
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded-md border text-[11px] font-bold',
+                              STATUS_BADGE_MAP[tenant.status]
+                            )}
+                          >
+                            {STATUS_LABEL_MAP[tenant.status] || tenant.status}
+                          </span>
+                        </div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white mt-2 truncate">
+                          {tenant.schoolName || tenant.schoolCode}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {planNameMap.get(tenant.planId) || tenant.planId} • AY {tenant.academicYear}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-100 dark:border-slate-800">
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          AI Calls / Mo
+                        </span>
+                        <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1 mt-0.5">
+                          <Cpu className="h-3.5 w-3.5 text-violet-500 shrink-0" />
+                          {tenant.aiCallsThisMonth || 0} / {aiQuota.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          Active Modules
+                        </span>
+                        <span className="font-bold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                          {enabledCount} / {MODULE_DEFINITIONS.length} enabled
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 text-xs text-slate-500 dark:text-slate-400">
+                      {tenant.email && (
+                        <p className="flex items-center gap-1.5 truncate">
+                          <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span className="truncate">{tenant.email}</span>
+                        </p>
+                      )}
+                      {tenant.phone && (
+                        <p className="flex items-center gap-1.5 truncate">
+                          <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span className="truncate">{tenant.phone}</span>
+                        </p>
+                      )}
+                      {tenant.address && (
+                        <p className="flex items-center gap-1.5 truncate">
+                          <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span className="truncate">{tenant.address}</span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => openGovernanceModal(tenant)}
+                      className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2.5"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+                      <span className="truncate">Governance</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={() => handleImpersonate(tenant)}
+                      disabled={impersonatingId === tenant.id}
+                      className="min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-2.5"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+                      <span className="truncate">
+                        {impersonatingId === tenant.id ? 'Opening...' : 'View as School'}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        <DataTable
+          data={filteredTenants}
+          columns={columns}
+          searchKeys={['schoolName', 'schoolCode', 'email', 'planId', 'status']}
+          searchPlaceholder="Filter table rows..."
+          exportFilename="bls_saas_tenants"
+          pageSize={10}
+          emptyState={
+            <EmptyState
+              icon={Building2}
+              title="No Campuses Found"
+              description="Adjust your filters or onboard a new school campus."
+            />
+          }
+        />
+      )}
+
+      {/* Onboard New School Modal */}
+      <AppModal
+        isOpen={isOnboardOpen}
+        onClose={() => setIsOnboardOpen(false)}
+        title={onboardResult ? 'Campus Onboarding Complete' : 'Onboard New School Campus'}
+        subtitle={
+          onboardResult
+            ? 'Share this credentials slip securely with the campus Root Admin.'
+            : 'Provision isolated tenant workspace, quota plan, and Root Admin account.'
+        }
+        maxWidth="xl"
+      >
+        {onboardResult ? (
+          <div className="space-y-5">
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 sm:p-5 space-y-3">
+              <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-bold text-sm">
+                <ShieldCheck className="h-5 w-5 shrink-0" />
+                <span>Onboarding Credentials Slip</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">School Name</span>
+                  <span className="font-bold text-slate-900 dark:text-white break-words">
+                    {onboardResult.tenant.schoolName}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">School Code / Tenant ID</span>
+                  <span className="font-bold text-indigo-600 dark:text-indigo-400 break-all">
+                    {onboardResult.tenant.schoolCode} ({onboardResult.tenant.id})
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Root Admin Login ID</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {onboardResult.adminUser.schoolId}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Admin Email</span>
+                  <span className="font-bold text-slate-900 dark:text-white break-all">
+                    {onboardResult.adminUser.email}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800 sm:col-span-2">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Temporary Password</span>
+                  <span className="font-mono font-bold text-sm text-slate-900 dark:text-white select-all">
+                    {onboardResult.password}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleCopyCredentials}
+                className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              >
+                {copiedSlip ? <Check className="h-4 w-4 mr-1.5 text-emerald-500" /> : <Copy className="h-4 w-4 mr-1.5" />}
+                {copiedSlip ? 'Copied!' : 'Copy Credentials'}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  const t = onboardResult.tenant;
+                  setIsOnboardOpen(false);
+                  void handleImpersonate(t);
+                }}
+                className="min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              >
+                <ExternalLink className="h-4 w-4 mr-1.5" />
+                View as School
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsOnboardOpen(false)}
+                className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              >
+                Done
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleOnboardSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="sm:col-span-2">
+                <label className="form-label" htmlFor="onboard-school-name">
+                  School Name *
+                </label>
+                <input
+                  id="onboard-school-name"
+                  type="text"
+                  required
+                  value={schoolName}
+                  onChange={(e) => handleSchoolNameChange(e.target.value)}
+                  placeholder="e.g. Beacon Light School (Mianwali)"
+                  className="form-input"
+                />
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-school-code">
+                  Unique School Code *
+                </label>
+                <input
+                  id="onboard-school-code"
+                  type="text"
+                  required
+                  value={schoolCode}
+                  onChange={(e) => {
+                    setCodeManuallyEdited(true);
+                    setSchoolCode(e.target.value.toUpperCase());
+                  }}
+                  placeholder="e.g. BLS-MIANWALI"
+                  className="form-input uppercase"
+                />
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-academic-year">
+                  Academic Year
+                </label>
+                <div className="relative">
+                  <Calendar className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                  <input
+                    id="onboard-academic-year"
+                    type="text"
+                    value={academicYear}
+                    onChange={(e) => setAcademicYear(e.target.value)}
+                    placeholder="2026-2027"
+                    className="form-input pl-10"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-plan">
+                  Plan Tier *
+                </label>
+                <select
+                  id="onboard-plan"
+                  value={planId}
+                  onChange={(e) => setPlanId(e.target.value)}
+                  className="form-select"
+                >
+                  {effectivePlans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} (PKR {p.monthlyPricePkr.toLocaleString()}/mo)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-status">
+                  Initial Campus Status *
+                </label>
+                <select
+                  id="onboard-status"
+                  value={campusStatus}
+                  onChange={(e) => setCampusStatus(e.target.value as 'active' | 'trial')}
+                  className="form-select"
+                >
+                  <option value="active">Active (Full Access)</option>
+                  <option value="trial">Trial (14-Day Evaluation)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-admin-name">
+                  Root Admin Name *
+                </label>
+                <input
+                  id="onboard-admin-name"
+                  type="text"
+                  required
+                  value={adminName}
+                  onChange={(e) => setAdminName(e.target.value)}
+                  placeholder="Principal / Owner Name"
+                  className="form-input"
+                />
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-admin-email">
+                  Root Admin Email *
+                </label>
+                <input
+                  id="onboard-admin-email"
+                  type="email"
+                  required
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="admin@campus.edu.pk"
+                  className="form-input"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="form-label" htmlFor="onboard-admin-password">
+                  Temporary Password *
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      id="onboard-admin-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      className="form-input pr-11 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((p) => !p)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setAdminPassword(generateTempPassword())}
+                    className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-semibold shrink-0 border-slate-200 dark:border-slate-700"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 mr-1" />
+                    Generate
+                  </Button>
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-phone">
+                  Campus Phone
+                </label>
+                <input
+                  id="onboard-phone"
+                  type="tel"
+                  value={campusPhone}
+                  onChange={(e) => setCampusPhone(e.target.value)}
+                  placeholder="+92 300 0000000"
+                  className="form-input"
+                />
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="onboard-address">
+                  Campus Address
+                </label>
+                <input
+                  id="onboard-address"
+                  type="text"
+                  value={campusAddress}
+                  onChange={(e) => setCampusAddress(e.target.value)}
+                  placeholder="City, District"
+                  className="form-input"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsOnboardOpen(false)}
+                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={isOnboarding}
+                className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              >
+                {isOnboarding ? 'Provisioning Campus...' : 'Provision Campus & Admin'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </AppModal>
+
+      {/* Per-Tenant Governance Controls Modal */}
+      <AppModal
+        isOpen={Boolean(editingTenant)}
+        onClose={() => setEditingTenant(null)}
+        title={editingTenant ? `Governance: ${editingTenant.schoolName || editingTenant.schoolCode}` : 'Campus Governance'}
+        subtitle={editingTenant ? `Code: ${editingTenant.schoolCode} • Tenant ID: ${editingTenant.id}` : undefined}
+        maxWidth="2xl"
+      >
+        {editingTenant && (
+          <form onSubmit={handleSaveGovernance} className="space-y-5">
+            {/* Lifecycle & Plan */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="form-label" htmlFor="gov-status">
+                  Lifecycle Status
+                </label>
+                <select
+                  id="gov-status"
+                  value={govStatus}
+                  onChange={(e) => setGovStatus(e.target.value as TenantStatus)}
+                  className="form-select"
+                >
+                  <option value="active">Active</option>
+                  <option value="trial">Trial</option>
+                  <option value="grace_period">Grace Period</option>
+                  <option value="suspended">Suspended</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="form-label" htmlFor="gov-plan">
+                  Subscription Plan Tier
+                </label>
+                <select
+                  id="gov-plan"
+                  value={govPlanId}
+                  onChange={(e) => setGovPlanId(e.target.value)}
+                  className="form-select"
+                >
+                  {effectivePlans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} (PKR {p.monthlyPricePkr.toLocaleString()}/mo)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Quota Overrides */}
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                Custom Quota Overrides (leave blank to use plan default)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="form-label" htmlFor="gov-max-students">
+                    Max Students
+                  </label>
+                  <input
+                    id="gov-max-students"
+                    type="number"
+                    min={0}
+                    value={govMaxStudents}
+                    onChange={(e) => setGovMaxStudents(e.target.value)}
+                    placeholder="Plan default"
+                    className="form-input"
+                  />
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="gov-max-teachers">
+                    Max Teachers
+                  </label>
+                  <input
+                    id="gov-max-teachers"
+                    type="number"
+                    min={0}
+                    value={govMaxTeachers}
+                    onChange={(e) => setGovMaxTeachers(e.target.value)}
+                    placeholder="Plan default"
+                    className="form-input"
+                  />
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="gov-ai-quota">
+                    AI Calls / Month
+                  </label>
+                  <input
+                    id="gov-ai-quota"
+                    type="number"
+                    min={0}
+                    value={govAiQuota}
+                    onChange={(e) => setGovAiQuota(e.target.value)}
+                    placeholder="Plan default"
+                    className="form-input"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Module Feature Toggles */}
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                Module Feature Toggles (8 SaaS Modules)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {MODULE_DEFINITIONS.map((mod) => {
+                  const checked = Boolean(govModules[mod.key]);
+                  return (
+                    <label
+                      key={mod.key}
+                      className="flex items-center justify-between gap-3 p-3 min-h-[56px] rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-800 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {mod.label}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {mod.description}
+                        </p>
+                      </div>
+                      <Switch
+                        checked={checked}
+                        onCheckedChange={(val) =>
+                          setGovModules((prev) => ({ ...prev, [mod.key]: val }))
+                        }
+                        aria-label={`Toggle ${mod.label}`}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="flex flex-col-reverse sm:flex-row justify-between items-stretch sm:items-center gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const target = editingTenant;
+                  setEditingTenant(null);
+                  void handleImpersonate(target);
+                }}
+                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-400"
+              >
+                <ExternalLink className="h-4 w-4 mr-1.5" />
+                View as School
+              </Button>
+
+              <div className="flex flex-col-reverse sm:flex-row gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditingTenant(null)}
+                  className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isSavingGov}
+                  className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                >
+                  {isSavingGov ? 'Saving...' : 'Save Governance Rules'}
+                </Button>
+              </div>
+            </div>
+          </form>
+        )}
+      </AppModal>
+    </div>
+  );
+}

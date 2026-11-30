@@ -17,6 +17,7 @@ export type IllustrationKey =
   | 'mesh';
 
 export const ILLUSTRATION_ASSETS: Record<IllustrationKey, string> = {
+  superadmin: roleAdminImg,
   admin: roleAdminImg,
   principal: rolePrincipalImg,
   teacher: roleTeacherImg,
@@ -30,12 +31,15 @@ export const ILLUSTRATION_ASSETS: Record<IllustrationKey, string> = {
 export type ModuleTopic =
   | 'dashboard'
   | 'users'
+  | 'teachers'
   | 'classes'
   | 'homework'
   | 'attendance'
   | 'diary'
   | 'announcements'
+  | 'news'
   | 'results'
+  | 'exams'
   | 'fees'
   | 'expenses'
   | 'reports'
@@ -49,12 +53,15 @@ export type ModuleTopic =
 const TOPIC_META: Record<ModuleTopic, { badge: string; accent: string }> = {
   dashboard: { badge: 'Command Overview', accent: 'from-indigo-500/10 to-emerald-500/10 border-indigo-200/70 dark:border-indigo-800/60' },
   users: { badge: 'People & Admissions', accent: 'from-blue-500/10 to-indigo-500/10 border-blue-200/70 dark:border-blue-800/60' },
+  teachers: { badge: 'Faculty Directory', accent: 'from-blue-500/10 to-emerald-500/10 border-blue-200/70 dark:border-blue-800/60' },
   classes: { badge: 'Classrooms & Promotion', accent: 'from-emerald-500/10 to-teal-500/10 border-emerald-200/70 dark:border-emerald-800/60' },
   homework: { badge: 'Assignments & Grading', accent: 'from-emerald-500/10 to-indigo-500/10 border-emerald-200/70 dark:border-emerald-800/60' },
   attendance: { badge: 'Attendance Tracking', accent: 'from-cyan-500/10 to-emerald-500/10 border-cyan-200/70 dark:border-cyan-800/60' },
   diary: { badge: 'Digital Class Diary', accent: 'from-amber-500/10 to-emerald-500/10 border-amber-200/70 dark:border-amber-800/60' },
   announcements: { badge: 'Campus Broadcasts', accent: 'from-indigo-500/10 to-purple-500/10 border-indigo-200/70 dark:border-indigo-800/60' },
+  news: { badge: 'Campus News Feed', accent: 'from-indigo-500/10 to-amber-500/10 border-indigo-200/70 dark:border-indigo-800/60' },
   results: { badge: 'Exams & Report Cards', accent: 'from-amber-500/10 to-indigo-500/10 border-amber-200/70 dark:border-amber-800/60' },
+  exams: { badge: 'Exams & Assessments', accent: 'from-amber-500/10 to-indigo-500/10 border-amber-200/70 dark:border-amber-800/60' },
   fees: { badge: 'Fee Ledger & Challans', accent: 'from-emerald-500/10 to-blue-500/10 border-emerald-200/70 dark:border-emerald-800/60' },
   expenses: { badge: 'Expenses & Payroll', accent: 'from-rose-500/10 to-amber-500/10 border-rose-200/70 dark:border-rose-800/60' },
   reports: { badge: 'Institutional Audits', accent: 'from-indigo-500/10 to-cyan-500/10 border-indigo-200/70 dark:border-indigo-800/60' },
@@ -67,6 +74,9 @@ const TOPIC_META: Record<ModuleTopic, { badge: string; accent: string }> = {
 };
 
 export function inferModuleTopicFromPath(pathname: string): ModuleTopic {
+  if (pathname.includes('/superadmin/tenants')) return 'provisioning';
+  if (pathname.includes('/superadmin/plans')) return 'fees';
+  if (pathname.includes('/superadmin/releases')) return 'network';
   if (pathname.includes('/homework')) return 'homework';
   if (pathname.includes('/attendance')) return 'attendance';
   if (pathname.includes('/diary') || pathname.includes('/diaries')) return 'diary';
@@ -92,12 +102,15 @@ export function ModuleSpotSvg({ topic, className }: { topic: ModuleTopic; classN
   const palette: Record<ModuleTopic, { primary: string; secondary: string }> = {
     dashboard: { primary: '#4F46E5', secondary: '#10B981' },
     users: { primary: '#2563EB', secondary: '#4F46E5' },
+    teachers: { primary: '#2563EB', secondary: '#10B981' },
     classes: { primary: '#10B981', secondary: '#0D9488' },
     homework: { primary: '#10B981', secondary: '#4F46E5' },
     attendance: { primary: '#06B6D4', secondary: '#10B981' },
     diary: { primary: '#F59E0B', secondary: '#10B981' },
     announcements: { primary: '#4F46E5', secondary: '#8B5CF6' },
+    news: { primary: '#4F46E5', secondary: '#F59E0B' },
     results: { primary: '#F59E0B', secondary: '#4F46E5' },
+    exams: { primary: '#F59E0B', secondary: '#4F46E5' },
     fees: { primary: '#10B981', secondary: '#1565C0' },
     expenses: { primary: '#E11D48', secondary: '#F59E0B' },
     reports: { primary: '#4F46E5', secondary: '#06B6D4' },
@@ -156,28 +169,33 @@ export function RoleIllustrationBanner({
     setImgFailed(false);
   }, [src]);
 
+  const isSuperAdmin = illustrationKey === 'superadmin';
+  const accentClasses = isSuperAdmin
+    ? 'from-violet-500/10 to-indigo-500/10 border-violet-200/70 dark:border-violet-800/60'
+    : meta.accent;
+
   return (
     <div
       className={cn(
-        'relative overflow-hidden rounded-2xl border bg-gradient-to-r p-3.5 sm:p-4 shadow-sm transition-all',
-        meta.accent,
+        'relative overflow-hidden rounded-xl sm:rounded-2xl border bg-gradient-to-r px-3 py-2 sm:p-4 shadow-sm transition-all',
+        accentClasses,
         className
       )}
     >
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center justify-between gap-2 sm:gap-4 min-h-[26px] sm:min-h-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <ModuleSpotSvg topic={topic} className="hidden sm:block" />
-          <div className="min-w-0">
-            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-slate-700">
-              {meta.badge}
+          <div className="flex sm:block items-center gap-2 min-w-0 flex-1">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-slate-700 shrink-0">
+              {isSuperAdmin && topic === 'dashboard' ? 'SaaS Control Plane' : meta.badge}
             </span>
             {title && (
-              <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-1">
+              <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate sm:mt-1 min-w-0">
                 {title}
               </p>
             )}
             {subtitle && (
-              <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+              <p className={cn('text-[11px] text-slate-600 dark:text-slate-400 truncate', compact ? 'hidden sm:block' : 'hidden sm:block')}>
                 {subtitle}
               </p>
             )}
@@ -186,8 +204,8 @@ export function RoleIllustrationBanner({
 
         <div
           className={cn(
-            'shrink-0 overflow-hidden rounded-xl border border-white/70 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm flex items-center justify-center',
-            compact ? 'w-24 h-14 sm:w-32 sm:h-[4.5rem]' : 'w-28 h-16 sm:w-44 sm:h-24'
+            'hidden sm:flex shrink-0 overflow-hidden rounded-xl border border-white/70 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm items-center justify-center',
+            compact ? 'w-32 h-[4.5rem]' : 'w-44 h-24'
           )}
         >
           {imgFailed ? (

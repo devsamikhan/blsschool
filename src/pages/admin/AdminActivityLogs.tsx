@@ -110,23 +110,23 @@ export function AdminActivityLogs() {
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {deletedFees.map((f) => (
-              <div key={f.id} className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 flex items-center justify-between text-xs">
-                <div>
-                  <p className="font-bold">{f.studentName} — Rs {f.totalFee.toLocaleString()}</p>
+              <div key={f.id} className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <p className="font-bold truncate">{f.studentName} — Rs {f.totalFee.toLocaleString()}</p>
                   <p className="text-[11px] text-slate-500">Fee ({f.month} {f.year})</p>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => handleRestoreFee(f)} className="h-8 text-xs rounded-lg">
+                <Button size="sm" variant="outline" onClick={() => handleRestoreFee(f)} className="min-h-[44px] h-11 px-4 text-xs rounded-lg shrink-0 w-full sm:w-auto">
                   Restore
                 </Button>
               </div>
             ))}
             {deletedExpenses.map((e) => (
-              <div key={e.id} className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 flex items-center justify-between text-xs">
-                <div>
-                  <p className="font-bold">{e.description} — Rs {e.amount.toLocaleString()}</p>
+              <div key={e.id} className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <p className="font-bold truncate">{e.description} — Rs {e.amount.toLocaleString()}</p>
                   <p className="text-[11px] text-slate-500">Expense ({e.receiptNo})</p>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => handleRestoreExpense(e)} className="h-8 text-xs rounded-lg">
+                <Button size="sm" variant="outline" onClick={() => handleRestoreExpense(e)} className="min-h-[44px] h-11 px-4 text-xs rounded-lg shrink-0 w-full sm:w-auto">
                   Restore
                 </Button>
               </div>
@@ -135,8 +135,8 @@ export function AdminActivityLogs() {
         </div>
       )}
 
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm dark:bg-slate-900 dark:border-slate-800">
-        <div className="flex flex-col sm:flex-row gap-4 justify-between mb-6">
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-sm dark:bg-slate-900 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 justify-between mb-6">
           <div className="relative flex-1 max-w-md group">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-blue-500 transition-colors" />
             <input
@@ -144,12 +144,12 @@ export function AdminActivityLogs() {
               placeholder="Search actions or users..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="form-input pl-12 h-11"
+              className="form-input pl-12 h-11 min-h-[44px]"
             />
           </div>
-          <div className="flex items-center gap-2">
-            <Filter className="h-4 w-4 text-slate-400" />
-            <select value={filterType} onChange={(e) => setFilterType(e.target.value)} className="form-select h-11">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <Filter className="h-4 w-4 text-slate-400 shrink-0" />
+            <select value={filterType} onChange={(e) => setFilterType(e.target.value)} className="form-select h-11 min-h-[44px] flex-1 sm:flex-initial">
               <option value="all">All Event Types</option>
               <option value="finance">Finance &amp; Closing</option>
               <option value="security">Security &amp; Auth</option>
@@ -160,7 +160,57 @@ export function AdminActivityLogs() {
           </div>
         </div>
 
-        <div className="overflow-hidden border border-slate-100 dark:border-slate-800 rounded-xl">
+        {/* Mobile Stacked Audit Cards (< md) */}
+        <div className="md:hidden space-y-3">
+          {filteredLogs.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+              No audit logs recorded yet in this session.
+            </div>
+          ) : (
+            filteredLogs.map((log) => (
+              <div
+                key={log.id}
+                className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2.5"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="p-2 bg-white dark:bg-slate-800 rounded-lg border border-slate-200/80 dark:border-slate-700 shrink-0">
+                    {getIconForType(log.type)}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-slate-900 dark:text-white text-xs leading-snug break-words">
+                      {log.action}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="flex flex-col min-w-0">
+                    <span className="font-bold text-slate-700 dark:text-slate-300 uppercase text-[10px] tracking-wider truncate">
+                      {log.user}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono italic">{log.role}</span>
+                  </div>
+                  <span
+                    className={cn(
+                      'px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border shrink-0',
+                      log.type === 'security' ? 'bg-red-50 text-red-700 border-red-100 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/50' :
+                      log.type === 'finance' ? 'bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900/50' :
+                      log.type === 'user_management' ? 'bg-blue-50 text-blue-700 border-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900/50' :
+                      'bg-purple-50 text-purple-700 border-purple-100 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-900/50'
+                    )}
+                  >
+                    {log.type.replace('_', ' ')}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 font-mono">
+                  {new Date(log.timestamp).toLocaleString()}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table (>= md) */}
+        <div className="hidden md:block overflow-hidden border border-slate-100 dark:border-slate-800 rounded-xl">
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800">
               <thead className="bg-slate-50 dark:bg-slate-800/50">

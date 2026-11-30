@@ -303,54 +303,75 @@ export default function TeacherResultsEntry() {
   );
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
-      <div className="flex items-center gap-4 mb-4">
-        <Button variant="ghost" onClick={() => navigate('/teacher/dashboard')} className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800">
+    <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto pb-20 md:pb-16">
+      <div className="flex flex-wrap items-center gap-3 sm:gap-4 mb-2 sm:mb-4">
+        <Button
+          variant="ghost"
+          onClick={() => (selectedClass ? setSelectedClass('') : navigate('/teacher/dashboard'))}
+          className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 shrink-0"
+        >
           <ArrowLeft className="h-4 w-4 mr-1.5" /> Back
         </Button>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Exam Results Entry</h1>
+        <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
+          Exam Results Entry
+        </h1>
       </div>
 
       {!selectedClass ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {assignedClasses.map((cls, idx) => (
-            <div key={idx} className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm hover:shadow-md transition-all cursor-pointer group dark:bg-slate-900 dark:border-slate-800" onClick={() => handleClassSelect(cls.id, cls.subject)}>
-              <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center text-primary mb-5 group-hover:bg-primary group-hover:text-white transition-colors">
-                 <Trophy className="h-6 w-6" />
+            <button
+              key={idx}
+              type="button"
+              onClick={() => handleClassSelect(cls.id, cls.subject)}
+              className="text-left min-h-[44px] bg-white p-5 sm:p-6 rounded-2xl border border-slate-100 shadow-sm hover:shadow-md hover:border-primary/40 transition-all cursor-pointer group dark:bg-slate-900 dark:border-slate-800"
+            >
+              <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center text-primary mb-4 sm:mb-5 group-hover:bg-primary group-hover:text-white transition-colors">
+                <Trophy className="h-6 w-6" />
               </div>
-              <h3 className="lms-card-title">{cls.name} <span className="text-sm font-normal text-slate-400">({cls.section})</span></h3>
-              <p className="lms-meta mt-1.5">Subject: {cls.subject}</p>
-              <div className="mt-5 flex items-center gap-2 text-primary font-semibold text-sm">
+              <h3 className="lms-card-title break-words">
+                {cls.name} <span className="text-sm font-normal text-slate-400">({cls.section})</span>
+              </h3>
+              <p className="lms-meta mt-1.5 break-words">Subject: {cls.subject}</p>
+              <div className="mt-4 sm:mt-5 flex items-center gap-2 text-primary font-semibold text-sm">
                 Enter Marks <ArrowLeft className="h-4 w-4 rotate-180" />
               </div>
-            </div>
+            </button>
           ))}
         </div>
       ) : (
         <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden dark:bg-slate-900 dark:border-slate-800">
-          <div className="p-6 border-b border-slate-100 flex flex-col lg:flex-row justify-between lg:items-center gap-4 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-800/30">
-            <div>
-              <h2 className="lms-section-title">Class {assignedClasses.find(c => c.id === selectedClass)?.name} — {selectedSubject}</h2>
-              <p className="lms-meta mt-0.5">Enter marks for students in this class. Blank rows are skipped.</p>
+          <div className="p-4 sm:p-6 border-b border-slate-100 flex flex-col lg:flex-row justify-between lg:items-center gap-4 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-800/30">
+            <div className="min-w-0">
+              <h2 className="lms-section-title break-words">
+                Class {assignedClasses.find(c => c.id === selectedClass)?.name} — {selectedSubject}
+              </h2>
+              <p className="lms-meta mt-0.5 break-words">
+                Enter marks for students in this class. Blank rows are skipped.
+              </p>
             </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <div>
-                <Label className="text-[11px] font-semibold text-slate-500 block mb-1">Term / Session</Label>
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-end gap-3 w-full lg:w-auto">
+              <div className="w-full sm:w-44">
+                <Label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                  Term / Session
+                </Label>
                 <Input
                   type="text"
                   value={session}
                   onChange={(e) => setSession(e.target.value)}
                   placeholder="e.g. Final Term 2026"
-                  className="h-10 w-44 text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] w-full text-xs font-semibold rounded-xl"
                 />
               </div>
               {(!assignedSubject || assignedSubject === 'All Subjects') && (
-                <div>
-                  <Label className="text-[11px] font-semibold text-slate-500 block mb-1">Subject</Label>
+                <div className="w-full sm:w-auto">
+                  <Label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                    Subject
+                  </Label>
                   <select
                     value={selectedSubject}
                     onChange={(e) => setSelectedSubject(e.target.value)}
-                    className="h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                    className="min-h-[44px] w-full sm:w-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
                   >
                     {availableSubjects.map((subj) => (
                       <option key={subj} value={subj}>
@@ -360,21 +381,128 @@ export default function TeacherResultsEntry() {
                   </select>
                 </div>
               )}
-              <Button onClick={handleSaveResults} disabled={isLoading || students.length === 0} className="font-semibold text-sm px-7 h-10">
-                 <Save className="h-4 w-4 mr-2" /> Submit to Principal
+              <Button
+                onClick={handleSaveResults}
+                disabled={isLoading || students.length === 0}
+                className="font-semibold text-sm px-6 min-h-[44px] w-full sm:w-auto rounded-xl"
+              >
+                <Save className="h-4 w-4 mr-2 shrink-0" /> Submit to Principal
               </Button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Stacked Student Mark Cards (< md) */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+            {students.length === 0 ? (
+              <div className="px-4 py-12 text-center text-sm text-slate-400">
+                No active students enrolled in this class yet.
+              </div>
+            ) : (
+              students.map((s) => {
+                const rowData = marksData[s.id] || { obtained: '', total: '100', grade: '-', remarks: '' };
+                const rollLabel = s.regNo || s.schoolId || 'STU-ID';
+
+                return (
+                  <div key={s.id} className="p-4 space-y-3 bg-white dark:bg-slate-900">
+                    {/* Student Header + Auto Grade Badge */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white break-words">
+                          {s.name}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5 break-all">
+                          ID: {rollLabel}
+                        </div>
+                      </div>
+                      <div className="flex flex-col items-center shrink-0">
+                        <span
+                          className={`inline-flex items-center justify-center w-11 h-11 rounded-full font-black text-xs border-2 ${
+                            rowData.grade === 'F'
+                              ? 'bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800'
+                              : rowData.grade === '-'
+                              ? 'bg-slate-50 text-slate-400 border-slate-200 dark:bg-slate-800 dark:text-slate-500 dark:border-slate-700'
+                              : 'bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800'
+                          }`}
+                        >
+                          {rowData.grade || '-'}
+                        </span>
+                        <span className="text-[10px] font-semibold text-slate-400 mt-0.5">Grade</span>
+                      </div>
+                    </div>
+
+                    {/* Side-by-side Obtained / Total Marks */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                          Obtained Marks
+                        </Label>
+                        <Input
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          value={rowData.obtained}
+                          onChange={(e) => handleMarkChange(s.id, 'obtained', e.target.value)}
+                          className="min-h-[44px] w-full text-center font-bold rounded-xl"
+                          placeholder="--"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                          Total Marks
+                        </Label>
+                        <Input
+                          type="number"
+                          inputMode="decimal"
+                          min={1}
+                          value={rowData.total}
+                          onChange={(e) => handleMarkChange(s.id, 'total', e.target.value)}
+                          className="min-h-[44px] w-full text-center font-semibold rounded-xl opacity-85"
+                          placeholder="100"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Full-width Remarks */}
+                    <div>
+                      <Label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                        Remarks
+                      </Label>
+                      <Input
+                        value={rowData.remarks}
+                        onChange={(e) => handleMarkChange(s.id, 'remarks', e.target.value)}
+                        className="min-h-[44px] w-full rounded-xl"
+                        placeholder="e.g. Excellent progress..."
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Mobile Bottom Submit Bar */}
+          {students.length > 0 && (
+            <div className="md:hidden p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
+              <Button
+                onClick={handleSaveResults}
+                disabled={isLoading || students.length === 0}
+                className="font-semibold text-sm w-full min-h-[44px] rounded-xl"
+              >
+                <Save className="h-4 w-4 mr-2 shrink-0" /> Submit to Principal
+              </Button>
+            </div>
+          )}
+
+          {/* Fast Desktop Table (md and up) */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800">
               <thead className="bg-slate-50/50 dark:bg-slate-800/30">
                 <tr>
-                   <th className="px-6 py-4 text-left lms-table-header">Student Name</th>
-                   <th className="px-6 py-4 text-center lms-table-header">Obtained Marks</th>
-                   <th className="px-6 py-4 text-center lms-table-header">Total Marks</th>
-                   <th className="px-6 py-4 text-center lms-table-header">Grade</th>
-                   <th className="px-6 py-4 text-left lms-table-header">Remarks</th>
+                  <th className="px-6 py-4 text-left lms-table-header">Student Name</th>
+                  <th className="px-6 py-4 text-center lms-table-header">Obtained Marks</th>
+                  <th className="px-6 py-4 text-center lms-table-header">Total Marks</th>
+                  <th className="px-6 py-4 text-center lms-table-header">Grade</th>
+                  <th className="px-6 py-4 text-left lms-table-header">Remarks</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50 bg-white dark:divide-slate-800 dark:bg-slate-900">
@@ -389,38 +517,40 @@ export default function TeacherResultsEntry() {
                     <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
                       <td className="px-6 py-5">
                         <div className="text-sm font-semibold text-slate-900 dark:text-white">{s.name}</div>
-                        <div className="lms-meta">ID: {s.schoolId}</div>
+                        <div className="lms-meta">ID: {s.regNo || s.schoolId}</div>
                       </td>
                       <td className="px-8 py-6 text-center">
-                        <Input 
-                          type="number" 
+                        <Input
+                          type="number"
                           min={0}
-                          value={marksData[s.id]?.obtained ?? ''} 
+                          value={marksData[s.id]?.obtained ?? ''}
                           onChange={(e) => handleMarkChange(s.id, 'obtained', e.target.value)}
                           className="w-24 mx-auto text-center"
                           placeholder="--"
                         />
                       </td>
                       <td className="px-8 py-6 text-center">
-                        <Input 
-                          type="number" 
+                        <Input
+                          type="number"
                           min={1}
-                          value={marksData[s.id]?.total ?? '100'} 
+                          value={marksData[s.id]?.total ?? '100'}
                           onChange={(e) => handleMarkChange(s.id, 'total', e.target.value)}
                           className="w-24 mx-auto text-center opacity-70"
                           placeholder="100"
                         />
                       </td>
                       <td className="px-8 py-6 text-center">
-                         <span className={`inline-flex items-center justify-center w-10 h-10 rounded-full font-black text-xs border-2 ${
-                           marksData[s.id]?.grade === 'F' ? 'bg-rose-50 text-rose-500 border-rose-100' : 'bg-emerald-50 text-emerald-500 border-emerald-100'
-                         }`}>
-                           {marksData[s.id]?.grade || '-'}
-                         </span>
+                        <span className={`inline-flex items-center justify-center w-10 h-10 rounded-full font-black text-xs border-2 ${
+                          marksData[s.id]?.grade === 'F'
+                            ? 'bg-rose-50 text-rose-500 border-rose-100 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800'
+                            : 'bg-emerald-50 text-emerald-500 border-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800'
+                        }`}>
+                          {marksData[s.id]?.grade || '-'}
+                        </span>
                       </td>
                       <td className="px-8 py-6">
-                        <Input 
-                          value={marksData[s.id]?.remarks ?? ''} 
+                        <Input
+                          value={marksData[s.id]?.remarks ?? ''}
                           onChange={(e) => handleMarkChange(s.id, 'remarks', e.target.value)}
                           className="min-w-[200px]"
                           placeholder="e.g. Excellent progress..."

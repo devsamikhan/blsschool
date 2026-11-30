@@ -19,6 +19,7 @@ import { EVENTS, useEventListener } from '@/lib/events';
 import { calculateDiscountedFee, calculateMultiMonthArrears } from '@/lib/financeEngine';
 import {
   BulkChallanStudentInput,
+  buildBulk3PartChallanHtml,
   openBulk3PartChallanPrintWindow,
 } from '@/lib/pdf/bulkChallanPrinter';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -166,19 +167,38 @@ export function AdminBulkOps() {
       return;
     }
     const schoolName = localStorage.getItem('bls_school_name') || undefined;
-    const opened = openBulk3PartChallanPrintWindow(items, {
+    const printOpts = {
       monthYear: monthYearLabel,
       dueDayOfMonth: singleCls?.dueDayOfMonth ?? dueDayOfMonth,
       lateFine: singleCls?.defaultLateFine ?? lateFine,
       includeAnnualAndOther,
       schoolName,
-    });
+    };
+    const opened = openBulk3PartChallanPrintWindow(items, printOpts);
     if (opened) {
       toast.success(
         `Opened 3-Part Challan batch (${items.length} students) for ${classLabel}!`
       );
     } else {
-      toast.error('Please allow popups in your browser to print 3-Part Challans.');
+      // Android WebView / mobile popup-blocked fallback: download printable HTML challan sheet
+      try {
+        const html = buildBulk3PartChallanHtml(items, printOpts);
+        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const safeSlug = classLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        a.href = url;
+        a.download = `BLS_Challans_${safeSlug}_${month}_${resolvedYear}.html`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        toast.info(
+          `Print popup was blocked on this device — downloaded printable challan sheet (${items.length} students) instead.`
+        );
+      } catch {
+        toast.error('Unable to open print preview. Please allow popups in your browser settings.');
+      }
     }
   };
 
@@ -220,10 +240,10 @@ export function AdminBulkOps() {
           type="button"
           disabled={allSchoolItems.length === 0}
           onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
-          className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center"
+          className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center"
         >
-          <Printer className="h-4 w-4" />
-          Print All School Challans ({allSchoolItems.length} Students)
+          <Printer className="h-4 w-4 shrink-0" />
+          <span>Print All School Challans ({allSchoolItems.length} Students)</span>
         </Button>
       </div>
 
@@ -236,7 +256,7 @@ export function AdminBulkOps() {
           <select
             value={month}
             onChange={(e) => setMonth(e.target.value)}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+            className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           >
             {BILLING_MONTHS.map((m) => (
               <option key={m} value={m}>
@@ -260,7 +280,7 @@ export function AdminBulkOps() {
                 setYear(String(new Date().getFullYear()));
               }
             }}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+            className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           />
         </div>
         <div>
@@ -277,7 +297,7 @@ export function AdminBulkOps() {
               const clamped = Math.min(28, Math.max(1, parseInt(dueDayInput, 10) || 8));
               setDueDayInput(String(clamped));
             }}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+            className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           />
         </div>
         <div>
@@ -293,10 +313,10 @@ export function AdminBulkOps() {
               const clean = Math.max(0, parseInt(lateFineInput, 10) || 0);
               setLateFineInput(String(clean));
             }}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+            className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           />
         </div>
-        <label className="flex items-center gap-2 min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+        <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
           <input
             type="checkbox"
             checked={includeAnnualAndOther}
@@ -367,9 +387,9 @@ export function AdminBulkOps() {
                     type="button"
                     disabled={studentCount === 0}
                     onClick={() => handlePrintClassChallans(`Class ${clsName}`, challanItems, cls)}
-                    className="h-10 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center"
+                    className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center"
                   >
-                    <Printer className="h-4 w-4" /> Print Class Challans ({studentCount})
+                    <Printer className="h-4 w-4 shrink-0" /> <span>Print Class Challans ({studentCount})</span>
                   </Button>
                 </div>
               );

@@ -273,9 +273,9 @@ export function AccountantDashboard() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-          <div className="space-y-1">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+          <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
                 Dual-Wallet Finance &amp; Accounts
@@ -299,39 +299,39 @@ export function AccountantDashboard() {
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2 w-full md:w-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
             <Button
               asChild
-              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 text-center"
             >
               <Link to="/accountant/fees">
-                <CreditCard className="h-4 w-4" /> Collect Fee
+                <CreditCard className="h-4 w-4 shrink-0" /> <span>Collect Fee</span>
               </Link>
             </Button>
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsContraOpen(true)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center justify-center gap-1.5 text-center"
             >
-              <ArrowLeftRight className="h-4 w-4" /> Cash &harr; Bank
+              <ArrowLeftRight className="h-4 w-4 shrink-0" /> <span>Cash &harr; Bank</span>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-center"
             >
               <Link to="/accountant/expenses">
-                <Receipt className="h-4 w-4 text-slate-500 dark:text-slate-400" /> Expenses &amp; Payroll
+                <Receipt className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> <span>Expenses &amp; Payroll</span>
               </Link>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-center"
             >
               <Link to="/accountant/reports">
-                <FileText className="h-4 w-4 text-slate-500 dark:text-slate-400" /> Fiscal Reports
+                <FileText className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> <span>Fiscal Reports</span>
               </Link>
             </Button>
           </div>
@@ -340,15 +340,15 @@ export function AccountantDashboard() {
 
       {/* 2-Card Dual Wallet Hero */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/60 shadow-sm flex items-center justify-between gap-4">
+        <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/60 shadow-sm flex items-center justify-between gap-4">
           <div className="min-w-0">
             <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
               Cash Box Balance
             </p>
-            <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
+            <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 break-words">
               Rs {wallet.cashBalance.toLocaleString()}
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
               Physical cash-in-hand &bull; Inflow Rs {wallet.totalCashIncome.toLocaleString()}
             </p>
           </div>
@@ -357,15 +357,15 @@ export function AccountantDashboard() {
           </div>
         </div>
 
-        <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200/80 dark:border-blue-900/60 shadow-sm flex items-center justify-between gap-4">
+        <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200/80 dark:border-blue-900/60 shadow-sm flex items-center justify-between gap-4">
           <div className="min-w-0">
             <p className="text-xs font-semibold text-blue-700 dark:text-blue-400 uppercase tracking-wider">
               Bank Account Balance
             </p>
-            <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
+            <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 break-words">
               Rs {wallet.bankBalance.toLocaleString()}
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
               Bank / online deposits &bull; Inflow Rs {wallet.totalBankIncome.toLocaleString()}
             </p>
           </div>
@@ -418,9 +418,9 @@ export function AccountantDashboard() {
       </div>
 
       {/* Daily Business Closing Card (Ported from BLS Cash Record) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-          <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
                 Daily Business Closing ({todayStr})
@@ -441,31 +441,31 @@ export function AccountantDashboard() {
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
             <Button
               type="button"
               variant="outline"
               onClick={handleRunPreClosingAudit}
-              className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
             >
-              <Bot className="h-4 w-4 text-indigo-500" /> FIN-04 Audit Check
+              <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> FIN-04 Audit Check
             </Button>
             {!dailyClosing.isClosed ? (
               <Button
                 type="button"
                 onClick={() => setIsCloseConfirmOpen(true)}
-                className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug"
               >
-                <Lock className="h-4 w-4" /> Sign &amp; Close Day + Backup
+                <Lock className="h-4 w-4 shrink-0" /> <span>Sign &amp; Close Day + Backup</span>
               </Button>
             ) : user?.role === 'admin' ? (
               <Button
                 type="button"
                 variant="outline"
                 onClick={handleReopenDay}
-                className="h-10 px-4 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold flex items-center justify-center gap-1.5"
               >
-                <Unlock className="h-4 w-4" /> Admin Reopen Day
+                <Unlock className="h-4 w-4 shrink-0" /> Admin Reopen Day
               </Button>
             ) : null}
           </div>
@@ -547,7 +547,7 @@ export function AccountantDashboard() {
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Payment Receipts</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Real-time student fee collection vouchers</p>
             </div>
-            <Button asChild variant="ghost" className="h-10 px-3 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
+            <Button asChild variant="ghost" className="min-h-[44px] px-3 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
               <Link to="/accountant/fees">View All Fees</Link>
             </Button>
           </div>
@@ -633,7 +633,7 @@ export function AccountantDashboard() {
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
             <Button
               asChild
-              className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5"
+              className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5"
             >
               <Link to="/accountant/fees">
                 Manage Fee Ledger <ArrowRight className="h-3.5 w-3.5" />
@@ -680,12 +680,12 @@ export function AccountantDashboard() {
             </span>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsCloseConfirmOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
             >
               Cancel
             </Button>
@@ -693,7 +693,7 @@ export function AccountantDashboard() {
               type="button"
               disabled={isClosingDay}
               onClick={handleConfirmCloseDay}
-              className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
             >
               <Download className="h-4 w-4" />
               {isClosingDay ? 'Closing...' : 'Confirm & Backup'}
@@ -729,7 +729,7 @@ export function AccountantDashboard() {
                 type="button"
                 onClick={() => setContraDirection('cash_to_bank')}
                 className={cn(
-                  'h-10 px-3 rounded-xl border text-xs font-semibold transition-all',
+                  'min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition-all',
                   contraDirection === 'cash_to_bank'
                     ? 'bg-blue-50 border-blue-400 text-blue-700 dark:bg-blue-950/50 dark:border-blue-600 dark:text-blue-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -741,7 +741,7 @@ export function AccountantDashboard() {
                 type="button"
                 onClick={() => setContraDirection('bank_to_cash')}
                 className={cn(
-                  'h-10 px-3 rounded-xl border text-xs font-semibold transition-all',
+                  'min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition-all',
                   contraDirection === 'bank_to_cash'
                     ? 'bg-emerald-50 border-emerald-400 text-emerald-700 dark:bg-emerald-950/50 dark:border-emerald-600 dark:text-emerald-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -780,16 +780,16 @@ export function AccountantDashboard() {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsContraOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={isSavingContra} className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">
+            <Button type="submit" disabled={isSavingContra} className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">
               {isSavingContra ? 'Recording...' : 'Confirm Transfer'}
             </Button>
           </div>

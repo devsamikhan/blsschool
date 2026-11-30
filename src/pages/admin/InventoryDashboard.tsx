@@ -181,13 +181,14 @@ export function InventoryDashboard() {
       header: 'Asset Name & ID',
       accessorKey: 'name',
       sortable: true,
+      className: 'min-w-[180px]',
       cell: (item) => (
         <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800 shrink-0">
+          <div className="h-9 w-9 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800 shrink-0">
             <Package className="h-4 w-4" />
           </div>
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white text-xs">{item.name || 'Unnamed Asset'}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{item.name || 'Unnamed Asset'}</div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">ID: {item.id?.substring(0, 8)?.toUpperCase()}</div>
           </div>
         </div>
@@ -197,9 +198,10 @@ export function InventoryDashboard() {
       header: 'Category',
       accessorKey: 'category',
       sortable: true,
+      className: 'min-w-[120px] whitespace-nowrap',
       cell: (item) => (
-        <span className="inline-flex items-center px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-md border border-slate-200 dark:border-slate-700 capitalize">
-          <Tag className="h-3 w-3 mr-1 text-slate-400" />
+        <span className="inline-flex items-center px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-md border border-slate-200 dark:border-slate-700 capitalize whitespace-nowrap">
+          <Tag className="h-3 w-3 mr-1 text-slate-400 shrink-0" />
           {item.category || 'general'}
         </span>
       ),
@@ -208,13 +210,14 @@ export function InventoryDashboard() {
       header: 'Qty & Location',
       accessorKey: 'location',
       sortable: true,
+      className: 'min-w-[150px]',
       cell: (item) => (
         <div>
-          <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+          <div className="text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
             Qty: <span className="font-bold">{item.quantity || 1} units</span>
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-            <MapPin className="h-3 w-3" /> {item.location || 'Campus'}
+            <MapPin className="h-3 w-3 shrink-0" /> <span className="truncate">{item.location || 'Campus'}</span>
           </div>
         </div>
       ),
@@ -223,6 +226,7 @@ export function InventoryDashboard() {
       header: 'Condition / Status',
       accessorKey: 'status',
       sortable: true,
+      className: 'min-w-[130px] whitespace-nowrap',
       cell: (item) => (
         <div className="space-y-1">
           <span
@@ -246,22 +250,23 @@ export function InventoryDashboard() {
       header: 'Unit Cost',
       accessorKey: 'cost',
       sortable: true,
+      className: 'min-w-[100px] whitespace-nowrap',
       cell: (item) => (
-        <span className="font-semibold text-xs text-slate-900 dark:text-white">
+        <span className="font-semibold text-xs text-slate-900 dark:text-white whitespace-nowrap">
           Rs {Number(item.cost || 0).toLocaleString()}
         </span>
       ),
     },
     {
       header: 'Actions',
-      className: 'text-right',
+      className: 'text-right whitespace-nowrap',
       cell: (item) => (
         <div className="flex items-center justify-end gap-1">
           <Button
             size="sm"
             variant="ghost"
             onClick={() => openModal(item)}
-            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Asset"
           >
             <Edit2 className="h-4 w-4" />
@@ -270,7 +275,7 @@ export function InventoryDashboard() {
             size="sm"
             variant="ghost"
             onClick={() => setDeleteTarget(item)}
-            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Asset"
           >
             <Trash2 className="h-4 w-4" />
@@ -311,7 +316,7 @@ export function InventoryDashboard() {
 
         <Button
           onClick={() => openModal()}
-          className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2 shrink-0"
+          className="min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 shrink-0 w-full sm:w-auto"
         >
           <Plus className="h-4 w-4" /> Add Asset Item
         </Button>
@@ -517,19 +522,19 @@ export function InventoryDashboard() {
             </div>
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
             >
               {isSubmitting ? 'Saving...' : editingItem ? 'Update Asset' : 'Register Asset'}
             </Button>
@@ -567,11 +572,11 @@ export function InventoryDashboard() {
                 <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.location || 'Campus'}</span>
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="h-10 rounded-xl px-4 text-xs font-semibold">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold">
                 Cancel
               </Button>
-              <Button type="button" disabled={isDeleting} onClick={confirmDelete} className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
+              <Button type="button" disabled={isDeleting} onClick={confirmDelete} className="min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
                 {isDeleting ? 'Deleting...' : 'Delete Asset'}
               </Button>
             </div>

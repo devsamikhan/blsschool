@@ -16,6 +16,7 @@ import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { toast } from 'sonner';
+import { getTenantUsageMetrics } from '../../lib/saas/tenantManager';
 
 const SENSITIVE_EXPORT_FIELDS = new Set([
   'password',
@@ -131,6 +132,8 @@ export function AdminDashboard() {
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 5);
 
+  const usageMetrics = getTenantUsageMetrics();
+
   const tooltipContentStyle = {
     backgroundColor: isDark ? '#0f172a' : '#ffffff',
     borderColor: isDark ? '#1e293b' : '#e2e8f0',
@@ -143,15 +146,18 @@ export function AdminDashboard() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-          <div className="space-y-1">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm">
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
                 System Administration
               </span>
               <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
                 Device Storage Active
+              </span>
+              <span className="px-2.5 py-0.5 bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300 text-xs font-semibold rounded-md border border-violet-200 dark:border-violet-800">
+                {usageMetrics.tier.name} &bull; {usageMetrics.activeStudents}/{usageMetrics.tier.maxStudents} Students ({usageMetrics.studentUtilizationPct}%)
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -163,38 +169,38 @@ export function AdminDashboard() {
           </div>
 
           {/* Action Toolbar */}
-          <div className="flex flex-wrap gap-2 w-full md:w-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto shrink-0">
             <Button
               asChild
-              className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm justify-center"
             >
               <Link to="/admin/users">
-                <Plus className="h-4 w-4 mr-1.5" /> Add User
+                <Plus className="h-4 w-4 mr-1.5 shrink-0" /> Add User
               </Link>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
             >
               <Link to="/admin/teacher-assignment">
-                <Users className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Assign Teacher
+                <Users className="h-4 w-4 mr-1.5 shrink-0 text-slate-500 dark:text-slate-400" /> Assign Teacher
               </Link>
             </Button>
             <Button
               variant="outline"
               onClick={() => handleExportCSV(users, 'school_all_users')}
-              className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
             >
-              <Download className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Export CSV
+              <Download className="h-4 w-4 mr-1.5 shrink-0 text-slate-500 dark:text-slate-400" /> Export CSV
             </Button>
             <Button
               asChild
               variant="outline"
-              className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
             >
               <Link to="/admin/settings">
-                <Settings className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Settings
+                <Settings className="h-4 w-4 mr-1.5 shrink-0 text-slate-500 dark:text-slate-400" /> Settings
               </Link>
             </Button>
           </div>
@@ -281,11 +287,20 @@ export function AdminDashboard() {
               }
             />
           ) : (
-            <div className="h-64 w-full">
+            <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={classData}>
+                <BarChart data={classData} margin={{ top: 8, right: 8, left: -12, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? '#1e293b' : '#f1f5f9'} />
-                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 11 }} />
+                  <XAxis
+                    dataKey="name"
+                    axisLine={false}
+                    tickLine={false}
+                    angle={-35}
+                    textAnchor="end"
+                    height={50}
+                    interval={0}
+                    tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 10 }}
+                  />
                   <YAxis axisLine={false} tickLine={false} tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 11 }} allowDecimals={false} />
                   <Tooltip
                     cursor={{ fill: isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(15, 23, 42, 0.04)' }}

@@ -16,6 +16,9 @@ import { OfflineStatus } from './components/ui/OfflineStatus';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ActivationScreen } from './components/activation/ActivationScreen';
+import { UpdateManagerModal } from './components/updater/UpdateManagerModal';
+import { hasModuleEnabled } from './lib/saas/tenantManager';
+import { SaaSModuleKey } from './types';
 
 // Fallback Loader for Suspense
 const PageLoader = () => (
@@ -64,6 +67,21 @@ const AccountantReports = lazy(() => import('./pages/accountant/AccountantReport
 
 // Parent Modules
 const ParentDashboard = lazy(() => import('./pages/parent/ParentDashboard').then(m => ({ default: m.ParentDashboard })));
+
+// Platform SuperAdmin SaaS Control Modules
+const SuperAdminDashboard = lazy(() => import('./pages/superadmin/SuperAdminDashboard').then(m => ({ default: m.SuperAdminDashboard })));
+const SuperAdminTenants = lazy(() => import('./pages/superadmin/SuperAdminTenants').then(m => ({ default: m.SuperAdminTenants })));
+const SuperAdminPlans = lazy(() => import('./pages/superadmin/SuperAdminPlans').then(m => ({ default: m.SuperAdminPlans })));
+const SuperAdminReleases = lazy(() => import('./pages/superadmin/SuperAdminReleases').then(m => ({ default: m.SuperAdminReleases })));
+
+function RequireModule({ module, children }: { module: SaaSModuleKey; children: JSX.Element }) {
+  const { user, activeTenant } = useAuth();
+  if (!hasModuleEnabled(module, activeTenant)) {
+    const fallback = user?.role ? `/${user.role}/dashboard` : '/login';
+    return <Navigate to={fallback} replace />;
+  }
+  return children;
+}
 
 function App() {
   useEffect(() => {
@@ -141,6 +159,7 @@ function AppContent() {
   return (
     <>
       <OfflineStatus />
+      <UpdateManagerModal />
       <Routes>
         {/* Dedicated App Root Route */}
         <Route 
@@ -160,6 +179,16 @@ function AppContent() {
           <Route index element={<ProfileSettings />} />
         </Route>
 
+        {/* Platform SuperAdmin SaaS Control Routes */}
+        <Route path="/superadmin" element={<RequireAuth allowedRoles={['superadmin']}><DashboardLayout /></RequireAuth>}>
+          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route path="dashboard" element={<SuperAdminDashboard />} />
+          <Route path="tenants" element={<SuperAdminTenants />} />
+          <Route path="plans" element={<SuperAdminPlans />} />
+          <Route path="releases" element={<SuperAdminReleases />} />
+          <Route path="*" element={<Navigate to="/superadmin/dashboard" replace />} />
+        </Route>
+
         {/* Admin Routes */}
         <Route path="/admin" element={<RequireAuth allowedRoles={['admin']}><DashboardLayout /></RequireAuth>}>
           <Route path="dashboard" element={<AdminDashboard />} />
@@ -169,16 +198,16 @@ function AppContent() {
           <Route path="settings" element={<AdminSettings />} />
           <Route path="logs" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="bulk" element={<AdminBulkOps />} />
-          <Route path="inventory" element={<InventoryDashboard />} />
+          <Route path="inventory" element={<RequireModule module="inventory"><InventoryDashboard /></RequireModule>} />
         </Route>
 
         {/* Teacher Routes (Attendance & Class Diary only) */}
         <Route path="/teacher" element={<RequireAuth allowedRoles={['teacher']}><DashboardLayout /></RequireAuth>}>
           <Route index element={<Navigate to="dashboard" replace />} />
           <Route path="dashboard" element={<TeacherDashboard />} />
-          <Route path="attendance" element={<TeacherAttendance />} />
-          <Route path="diary" element={<TeacherHomeworkCreate />} />
-          <Route path="homework/create" element={<TeacherHomeworkCreate />} />
+          <Route path="attendance" element={<RequireModule module="attendance"><TeacherAttendance /></RequireModule>} />
+          <Route path="diary" element={<RequireModule module="diaries"><TeacherHomeworkCreate /></RequireModule>} />
+          <Route path="homework/create" element={<RequireModule module="diaries"><TeacherHomeworkCreate /></RequireModule>} />
           <Route path="*" element={<Navigate to="/teacher/dashboard" replace />} />
         </Route>
 
@@ -188,7 +217,7 @@ function AppContent() {
         {/* Principal Routes */}
         <Route path="/principal" element={<RequireAuth allowedRoles={['principal']}><DashboardLayout /></RequireAuth>}>
           <Route path="dashboard" element={<PrincipalDashboard />} />
-          <Route path="attendance" element={<PrincipalAttendance />} />
+          <Route path="attendance" element={<RequireModule module="attendance"><PrincipalAttendance /></RequireModule>} />
           <Route path="classes" element={<PrincipalClasses />} />
           <Route path="teachers" element={<PrincipalTeachers />} />
           <Route path="students" element={<PrincipalStudents />} />
@@ -196,22 +225,22 @@ function AppContent() {
           <Route path="exam-results" element={<PrincipalExamResults />} />
           <Route path="announcements" element={<PrincipalAnnouncements />} />
           <Route path="news-manage" element={<PrincipalNewsManage />} />
-          <Route path="diaries" element={<PrincipalDiaries />} />
+          <Route path="diaries" element={<RequireModule module="diaries"><PrincipalDiaries /></RequireModule>} />
         </Route>
 
         {/* Accountant Routes */}
         <Route path="/accountant" element={<RequireAuth allowedRoles={['accountant']}><DashboardLayout /></RequireAuth>}>
           <Route path="dashboard" element={<AccountantDashboard />} />
-          <Route path="fees" element={<AccountantFees />} />
-          <Route path="expenses" element={<AccountantExpenses />} />
-          <Route path="reports" element={<AccountantReports />} />
+          <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
+          <Route path="expenses" element={<RequireModule module="fees"><AccountantExpenses /></RequireModule>} />
+          <Route path="reports" element={<RequireModule module="fees"><AccountantReports /></RequireModule>} />
         </Route>
 
         {/* Parent Routes */}
         <Route path="/parent" element={<RequireAuth allowedRoles={['parent']}><DashboardLayout /></RequireAuth>}>
           <Route path="dashboard" element={<ParentDashboard />} />
           <Route path="children" element={<ParentDashboard />} />
-          <Route path="diary" element={<ParentDiary />} />
+          <Route path="diary" element={<RequireModule module="diaries"><ParentDiary /></RequireModule>} />
         </Route>
 
         {/* 404 Route */}

@@ -294,7 +294,7 @@ export function PrincipalTeachers() {
             size="sm"
             variant="ghost"
             onClick={() => openEditModal(row.rawTeacher)}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Teacher"
           >
             <Edit2 className="h-4 w-4" />
@@ -303,7 +303,7 @@ export function PrincipalTeachers() {
             size="sm"
             variant="ghost"
             onClick={() => setDeleteTarget({ id: row.id, name: row.name })}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Teacher"
           >
             <Trash2 className="h-4 w-4" />
@@ -317,7 +317,7 @@ export function PrincipalTeachers() {
     return (
       <div className="space-y-6 animate-pulse pb-12">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -332,12 +332,12 @@ export function PrincipalTeachers() {
   }
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 pb-12 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Academic Faculty & Teachers
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Academic Faculty &amp; Teachers
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
             Manage teaching staff, subject specializations, and classroom allocations.
@@ -351,7 +351,7 @@ export function PrincipalTeachers() {
               type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
+                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
@@ -364,7 +364,7 @@ export function PrincipalTeachers() {
               type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
+                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
@@ -377,15 +377,15 @@ export function PrincipalTeachers() {
 
           <Button
             onClick={openCreateModal}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
           >
-            <Plus className="h-4 w-4" /> Add Teacher
+            <Plus className="h-4 w-4 shrink-0" /> Add Teacher
           </Button>
         </div>
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Faculty Teachers</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
@@ -425,7 +425,7 @@ export function PrincipalTeachers() {
               action={
                 <Button
                   onClick={openCreateModal}
-                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
+                  className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
                 >
                   <Plus className="h-4 w-4" /> Add Teacher
                 </Button>
@@ -433,7 +433,7 @@ export function PrincipalTeachers() {
             />
           </div>
         ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {teachers.map((teacher) => {
             const tAssignments = assignments.filter(
               (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === teacher.id
@@ -442,28 +442,28 @@ export function PrincipalTeachers() {
             return (
               <div
                 key={teacher.id}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between min-w-0"
               >
                 <div>
-                  <div className="flex items-start justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <div className="h-12 w-12 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-lg border border-emerald-100 dark:border-emerald-800">
+                  <div className="flex items-start justify-between gap-2 mb-4">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="h-12 w-12 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-lg border border-emerald-100 dark:border-emerald-800">
                         {(teacher.name || '?').charAt(0).toUpperCase()}
                       </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug truncate">
                           {teacher.name}
                         </h3>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{teacher.schoolId || 'ID'}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{teacher.schoolId || 'ID'}</p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => openEditModal(teacher)}
-                        className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                         title="Edit Teacher"
                       >
                         <Edit2 className="h-4 w-4" />
@@ -472,7 +472,7 @@ export function PrincipalTeachers() {
                         size="sm"
                         variant="ghost"
                         onClick={() => setDeleteTarget({ id: teacher.id, name: teacher.name })}
-                        className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                         title="Delete Teacher"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -584,7 +584,7 @@ export function PrincipalTeachers() {
                 placeholder="e.g. Sir Tariq Mehmood"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
@@ -598,7 +598,7 @@ export function PrincipalTeachers() {
                 placeholder="e.g. tariq@bls.edu.pk"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
@@ -611,7 +611,7 @@ export function PrincipalTeachers() {
                 placeholder="e.g. 0300-1234567"
                 value={formData.phone}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
@@ -624,7 +624,7 @@ export function PrincipalTeachers() {
                 placeholder="e.g. Isakhel, Mianwali"
                 value={formData.address}
                 onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
@@ -635,7 +635,7 @@ export function PrincipalTeachers() {
               <select
                 value={formData.classId}
                 onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="">Unassigned</option>
                 {classes.map((c) => (
@@ -652,7 +652,7 @@ export function PrincipalTeachers() {
             <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 block">
               Teaching Subjects
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 min-[400px]:grid-cols-2 sm:grid-cols-3 gap-2">
               {SUBJECT_LIST.map((sub) => {
                 const isSelected = formData.subjects.includes(sub);
                 return (
@@ -661,33 +661,33 @@ export function PrincipalTeachers() {
                     key={sub}
                     onClick={() => toggleSubject(sub)}
                     className={cn(
-                      'px-3 py-2 rounded-xl text-xs font-semibold border text-left flex items-center justify-between transition-all',
+                      'min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold border text-left flex items-center justify-between gap-2 transition-all',
                       isSelected
                         ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
                         : 'bg-slate-50 border-slate-200 text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'
                     )}
                   >
-                    <span>{sub}</span>
-                    {isSelected && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />}
+                    <span className="truncate">{sub}</span>
+                    {isSelected && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />}
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
             >
               {isSubmitting ? 'Saving...' : editingTeacher ? 'Update Teacher' : 'Register Teacher'}
             </Button>
@@ -710,13 +710,13 @@ export function PrincipalTeachers() {
               Are you sure you want to delete teacher <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
             </p>
           </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -724,7 +724,7 @@ export function PrincipalTeachers() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDeleteTeacher}
-              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
             >
               {isDeleting ? 'Deleting...' : 'Delete Teacher'}
             </Button>

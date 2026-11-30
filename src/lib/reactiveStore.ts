@@ -4,16 +4,21 @@
  * UNIFIED REACTIVE DATA STORE & CRDT EVENT SOURCE ENGINE
  * Local-First, Zero-Latency In-Memory State with
  * Monotonic Lamport Logical Clocks and Real-Time Multi-Node Mesh Sync.
+ * Multi-Tenant Scoped (bls_device_${tenantId}_${resource})
  * ============================================================
  */
 
-import { User, Class, Homework, Submission, TeacherClass, FeeRecord, Expense, Announcement, AttendanceRecord, ExamResult } from '@/types';
 import { dispatchCustomEvent, EVENTS } from './events';
 import { dummyUsers } from '../data/users';
 import {
   ALL_SYNCED_RESOURCES,
+  DEFAULT_TENANT_ID,
+  SUPERADMIN_TENANT_ID,
+  normalizeTenantId,
   pushMutationToSupabase,
+  resolveActiveTenantIdFromStorage,
   startSupabaseRealtimeEngine,
+  stopSupabaseRealtimeEngine,
   syncSingleResource,
 } from './supabase/supabaseSync';
 
@@ -22,6 +27,7 @@ export interface DeltaMutation<T = any> {
   resource: string;
   mutationType: 'INSERT' | 'UPDATE' | 'DELETE';
   item: T;
+  tenantId?: string;
   lamportClock: number;
   deviceId: string;
   timestamp: string;
@@ -91,6 +97,7 @@ class ReactiveStore {
   private lamportClock: number = 1;
   private deviceId: string = 'node-' + Math.random().toString(36).substring(2, 9);
   private syncChannel: BroadcastChannel | null = null;
+  private supabaseBootPromise: Promise<void> | null = null;
 
   constructor() {
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
@@ -103,74 +110,123 @@ class ReactiveStore {
     }
   }
 
+  private getActiveTenantId(): string {
+    return resolveActiveTenantIdFromStorage();
+  }
+
+  private resolveBucketTenantId(tenantId?: string | null): string {
+    if (!tenantId) return this.getActiveTenantId();
+    if (tenantId === SUPERADMIN_TENANT_ID) return SUPERADMIN_TENANT_ID;
+    return normalizeTenantId(tenantId);
+  }
+
+  private getCacheKey(resource: string, tenantId: string): string {
+    return `${tenantId}:${resource}`;
+  }
+
+  private getStorageKey(resource: string, tenantId: string): string {
+    return `bls_device_${tenantId}_${resource}`;
+  }
+
   // ─────────────────────────────────────────
-  // IN-MEMORY CACHE INITIALIZATION
+  // IN-MEMORY CACHE INITIALIZATION (TENANT SCOPED)
   // ─────────────────────────────────────────
-  public getCollection<T>(rawResource: string): T[] {
+  public getCollection<T>(rawResource: string, tenantIdOverride?: string): T[] {
     const resource = normalizeResource(rawResource);
-    if (this.memoryCache.has(resource)) {
-      return this.memoryCache.get(resource)! as T[];
+    const tenantId = this.resolveBucketTenantId(tenantIdOverride);
+    const cacheKey = this.getCacheKey(resource, tenantId);
+
+    if (this.memoryCache.has(cacheKey)) {
+      return this.memoryCache.get(cacheKey)! as T[];
     }
 
-    // Initialize from persistent device storage
     let data: T[] = [];
     try {
-      const raw = localStorage.getItem(`bls_device_${resource}`);
+      const scopedKey = this.getStorageKey(resource, tenantId);
+      let raw = typeof localStorage !== 'undefined' ? localStorage.getItem(scopedKey) : null;
+
+      // Seamless one-time migration of legacy untagged keys into DEFAULT_TENANT_ID
+      if (!raw && tenantId === DEFAULT_TENANT_ID && typeof localStorage !== 'undefined') {
+        const legacyKey = `bls_device_${resource}`;
+        const legacyRaw = localStorage.getItem(legacyKey);
+        if (legacyRaw) {
+          localStorage.setItem(scopedKey, legacyRaw);
+          localStorage.removeItem(legacyKey);
+          raw = legacyRaw;
+        }
+      }
+
       if (raw) {
         const parsed = JSON.parse(raw);
         data = Array.isArray(parsed)
           ? parsed.filter((item: any) => {
               const id = String(item?.id || '');
+              // Block stale legacy placeholder records while preserving each tenant's admin & platform superadmin
               if (id === 'admin-1' || /^(homework|submissions|feeRecords|expenses)-178668\d+/.test(id)) {
-                return false;
-              }
-              if (
-                resource === 'users' &&
-                item?.role === 'admin' &&
-                id !== 'user-root-admin' &&
-                item?.schoolId !== 'ADM001' &&
-                String(item?.email || '').trim().toLowerCase() !== 'admin@blsschool.edu.pk'
-              ) {
                 return false;
               }
               return true;
             })
           : [];
-      } else if (resource === 'users') {
+      } else if (resource === 'users' && tenantId === DEFAULT_TENANT_ID) {
         data = dummyUsers as unknown as T[];
       }
     } catch {
-      data = resource === 'users' ? (dummyUsers as unknown as T[]) : [];
+      data =
+        resource === 'users' && tenantId === DEFAULT_TENANT_ID
+          ? (dummyUsers as unknown as T[])
+          : [];
     }
 
-    this.memoryCache.set(resource, data);
+    this.memoryCache.set(cacheKey, data);
     return data;
   }
 
-  public setCollection<T>(rawResource: string, items: T[]) {
+  public setCollection<T>(rawResource: string, items: T[], tenantIdOverride?: string) {
     const resource = normalizeResource(rawResource);
-    this.memoryCache.set(resource, items);
+    const tenantId = this.resolveBucketTenantId(tenantIdOverride);
+    const cacheKey = this.getCacheKey(resource, tenantId);
+
+    this.memoryCache.set(cacheKey, items);
     try {
-      localStorage.setItem(`bls_device_${resource}`, JSON.stringify(items));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(this.getStorageKey(resource, tenantId), JSON.stringify(items));
+      }
     } catch (e) {
       console.warn('[ReactiveStore] Storage quota warning:', e);
     }
-    this.notifySubscribers(resource, items);
+
+    if (tenantId === this.getActiveTenantId()) {
+      this.notifySubscribers(resource, items);
+    }
   }
 
   // ─────────────────────────────────────────
   // CRDT MUTATION ENGINE (0ms Optimistic)
   // ─────────────────────────────────────────
-  public mutate<T extends { id?: string }>(
+  public mutate<T extends { id?: string; tenantId?: string }>(
     rawResource: string,
     mutationType: 'INSERT' | 'UPDATE' | 'DELETE',
     item: T
   ): T {
     const resource = normalizeResource(rawResource);
     this.lamportClock += 1;
-    const currentList = this.getCollection<any>(resource);
+
+    const activeTenantId = this.getActiveTenantId();
+    const targetTenantId = item?.tenantId
+      ? item.tenantId === SUPERADMIN_TENANT_ID
+        ? SUPERADMIN_TENANT_ID
+        : normalizeTenantId(item.tenantId)
+      : activeTenantId;
+
+    const currentList = this.getCollection<any>(resource, targetTenantId);
     const targetId = item.id || `${resource}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    const fullItem = { ...item, id: targetId, updatedAt: new Date().toISOString() };
+    const fullItem = {
+      ...item,
+      id: targetId,
+      tenantId: targetTenantId,
+      updatedAt: new Date().toISOString(),
+    };
 
     let updatedList: any[] = [];
     let committedItem: any = fullItem;
@@ -186,7 +242,11 @@ class ReactiveStore {
     } else if (mutationType === 'UPDATE') {
       const existing = currentList.find((i) => i.id === targetId);
       if (existing) {
-        committedItem = { ...existing, ...fullItem };
+        committedItem = {
+          ...existing,
+          ...fullItem,
+          tenantId: item.tenantId ? targetTenantId : existing.tenantId || targetTenantId,
+        };
         updatedList = currentList.map((i) => (i.id === targetId ? committedItem : i));
       } else {
         updatedList = [fullItem, ...currentList];
@@ -195,18 +255,26 @@ class ReactiveStore {
       const existing = currentList.find((i) => i.id === targetId);
       if (
         resource === 'users' &&
-        (targetId === 'user-root-admin' || existing?.schoolId === 'ADM001')
+        (targetId === 'user-root-admin' ||
+          targetId === 'user-superadmin' ||
+          existing?.schoolId === 'ADM001' ||
+          existing?.schoolId === 'SUP001' ||
+          existing?.role === 'superadmin' ||
+          existing?.role === 'admin')
       ) {
         return (existing || fullItem) as T;
       }
+      committedItem = existing ? { ...existing, id: targetId, tenantId: existing.tenantId || targetTenantId } : fullItem;
       updatedList = currentList.filter((i) => i.id !== targetId);
     }
 
     // 1. Commit to memory & LocalStorage instantly (0ms)
-    this.setCollection(resource, updatedList);
+    this.setCollection(resource, updatedList, targetTenantId);
 
-    // 2. Dispatch UI change event
-    this.dispatchResourceEvent(resource);
+    // 2. Dispatch UI change event if mutation applies to currently active tenant
+    if (targetTenantId === activeTenantId) {
+      this.dispatchResourceEvent(resource);
+    }
 
     // 3. Construct Delta Mutation using full merged entity
     const delta: DeltaMutation = {
@@ -214,6 +282,7 @@ class ReactiveStore {
       resource,
       mutationType,
       item: committedItem,
+      tenantId: targetTenantId,
       lamportClock: this.lamportClock,
       deviceId: this.deviceId,
       timestamp: new Date().toISOString(),
@@ -237,18 +306,39 @@ class ReactiveStore {
     return committedItem as T;
   }
 
-  private supabaseBootPromise: Promise<void> | null = null;
+  /**
+   * Reset in-memory cache and Supabase realtime subscription when switching / impersonating tenants.
+   */
+  public resetTenantRuntime(tenantId?: string): void {
+    const nextTenantId = this.resolveBucketTenantId(tenantId);
+    this.memoryCache.clear();
+    this.supabaseBootPromise = null;
+    stopSupabaseRealtimeEngine().catch(() => {});
+
+    if (typeof window !== 'undefined') {
+      ALL_SYNCED_RESOURCES.forEach((res) => {
+        this.dispatchResourceEvent(res);
+      });
+      window.dispatchEvent(
+        new CustomEvent('bls-tenant-runtime-reset', { detail: { tenantId: nextTenantId } })
+      );
+    }
+  }
 
   /**
-   * Hydrate all LMS collections from Supabase Cloud Database and subscribe to Postgres Realtime.
+   * Hydrate all LMS collections from Supabase Cloud Database and subscribe to Postgres Realtime for active tenant.
    */
   public initSupabaseCloudSync(): Promise<void> {
     if (this.supabaseBootPromise) return this.supabaseBootPromise;
+    const activeTenantId = this.getActiveTenantId();
     this.supabaseBootPromise = startSupabaseRealtimeEngine({
-      getCollection: (res) => this.getCollection(res),
+      tenantId: activeTenantId,
+      getCollection: (res) => this.getCollection(res, activeTenantId),
       setCollection: (res, items) => {
-        this.setCollection(res, items);
-        this.dispatchResourceEvent(res);
+        this.setCollection(res, items, activeTenantId);
+        if (activeTenantId === this.getActiveTenantId()) {
+          this.dispatchResourceEvent(res);
+        }
       },
       onRemoteDelta: (resource, mutationType, item) => {
         this.applyIncomingDelta(
@@ -257,6 +347,7 @@ class ReactiveStore {
             resource,
             mutationType,
             item,
+            tenantId: item?.tenantId || activeTenantId,
             lamportClock: this.lamportClock + 1,
             deviceId: 'supabase-realtime',
             timestamp: new Date().toISOString(),
@@ -273,18 +364,22 @@ class ReactiveStore {
   /**
    * Pull latest rows for a single resource from Supabase and merge with local cache.
    */
-  public async syncResource<T>(rawResource: string): Promise<T[]> {
+  public async syncResource<T>(rawResource: string, tenantIdOverride?: string): Promise<T[]> {
     const resource = normalizeResource(rawResource);
+    const tenantId = this.resolveBucketTenantId(tenantIdOverride);
     if (!ALL_SYNCED_RESOURCES.includes(resource)) {
-      return this.getCollection<T>(resource);
+      return this.getCollection<T>(resource, tenantId);
     }
     const merged = await syncSingleResource(
       resource,
-      () => this.getCollection<T>(resource),
+      () => this.getCollection<T>(resource, tenantId),
       (items) => {
-        this.setCollection(resource, items);
-        this.dispatchResourceEvent(resource);
-      }
+        this.setCollection(resource, items, tenantId);
+        if (tenantId === this.getActiveTenantId()) {
+          this.dispatchResourceEvent(resource);
+        }
+      },
+      tenantId
     );
     return merged as T[];
   }
@@ -295,42 +390,60 @@ class ReactiveStore {
   public applyIncomingDelta(delta: DeltaMutation, broadcastLocally: boolean = false) {
     if (!delta || !delta.resource || !delta.item) return;
     const resource = normalizeResource(delta.resource);
+    const activeTenantId = this.getActiveTenantId();
+    const rawDeltaTenant = delta.tenantId || delta.item?.tenantId;
+    const deltaTenantId = rawDeltaTenant
+      ? rawDeltaTenant === SUPERADMIN_TENANT_ID
+        ? SUPERADMIN_TENANT_ID
+        : normalizeTenantId(rawDeltaTenant)
+      : activeTenantId;
+
+    // Prevent cross-tenant BroadcastChannel/Realtime pollution
+    if (deltaTenantId !== activeTenantId) {
+      return;
+    }
 
     // Advance local Lamport logical clock
     if (delta.lamportClock >= this.lamportClock) {
       this.lamportClock = delta.lamportClock + 1;
     }
 
-    const currentList = this.getCollection<any>(resource);
+    const currentList = this.getCollection<any>(resource, activeTenantId);
     const targetId = delta.item.id;
     let updatedList: any[] = [];
+    const stampedItem =
+      delta.mutationType === 'DELETE'
+        ? delta.item
+        : { ...delta.item, tenantId: delta.item.tenantId || activeTenantId };
 
     if (delta.mutationType === 'INSERT') {
       const exists = currentList.some((i) => i.id === targetId);
       if (!exists) {
-        updatedList = [delta.item, ...currentList];
+        updatedList = [stampedItem, ...currentList];
       } else {
-        // LWW (Last-Write-Wins) timestamp conflict merge
-        updatedList = currentList.map((i) => (i.id === targetId ? { ...i, ...delta.item } : i));
+        updatedList = currentList.map((i) => (i.id === targetId ? { ...i, ...stampedItem } : i));
       }
     } else if (delta.mutationType === 'UPDATE') {
       const exists = currentList.some((i) => i.id === targetId);
       if (exists) {
-        updatedList = currentList.map((i) => (i.id === targetId ? { ...i, ...delta.item } : i));
+        updatedList = currentList.map((i) => (i.id === targetId ? { ...i, ...stampedItem } : i));
       } else {
-        updatedList = [delta.item, ...currentList];
+        updatedList = [stampedItem, ...currentList];
       }
     } else if (delta.mutationType === 'DELETE') {
       updatedList = currentList.filter((i) => i.id !== targetId);
     }
 
     // Commit to in-memory store
-    this.setCollection(resource, updatedList);
+    this.setCollection(resource, updatedList, activeTenantId);
     this.dispatchResourceEvent(resource);
 
     if (broadcastLocally) {
       try {
-        this.syncChannel?.postMessage({ type: 'REACTIVE_DELTA', delta: { ...delta, resource } });
+        this.syncChannel?.postMessage({
+          type: 'REACTIVE_DELTA',
+          delta: { ...delta, resource, tenantId: activeTenantId },
+        });
       } catch { /* ignore */ }
     }
   }

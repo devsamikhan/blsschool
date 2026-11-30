@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -17,17 +17,27 @@ import {
   GraduationCap,
   Megaphone,
   Newspaper,
+  Building2,
+  Layers,
+  Rocket,
+  ArrowUpCircle,
   X,
   LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
+import { hasModuleEnabled } from '@/lib/saas/tenantManager';
 import { cn } from '../../lib/utils';
+import type { SaaSModuleKey } from '@/types';
 
 interface CommandItem {
+  id: string;
   name: string;
-  href: string;
+  href?: string;
+  subtitle?: string;
   category: string;
   icon: LucideIcon;
+  moduleKey?: SaaSModuleKey;
+  action?: () => void;
 }
 
 export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen, onClose }) => {
@@ -39,43 +49,62 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
 
   const allItems: CommandItem[] = useMemo(
     () => [
+      // SuperAdmin
+      { id: 'sa-dash', name: 'SuperAdmin Overview', href: '/superadmin/dashboard', category: 'SuperAdmin', icon: LayoutDashboard },
+      { id: 'sa-tenants', name: 'Schools & Tenants', href: '/superadmin/tenants', category: 'SuperAdmin', icon: Building2 },
+      { id: 'sa-plans', name: 'Plans & Billing', href: '/superadmin/plans', category: 'SuperAdmin', icon: Layers },
+      { id: 'sa-releases', name: 'OTA Releases', href: '/superadmin/releases', category: 'SuperAdmin', icon: Rocket },
+
       // Admin
-      { name: 'Admin Dashboard', href: '/admin/dashboard', category: 'Admin', icon: LayoutDashboard },
-      { name: 'User Management', href: '/admin/users', category: 'Admin', icon: Users },
-      { name: 'Class Allocation', href: '/admin/classes', category: 'Admin', icon: BookOpen },
-      { name: 'Teacher Assignment', href: '/admin/teacher-assignment', category: 'Admin', icon: UserPlus },
-      { name: 'Bulk Import/Export', href: '/admin/bulk', category: 'Admin', icon: Upload },
-      { name: 'Inventory Registry', href: '/admin/inventory', category: 'Admin', icon: Package },
-      { name: 'School & DB Settings', href: '/admin/settings', category: 'Admin', icon: Settings },
+      { id: 'adm-dash', name: 'Admin Dashboard', href: '/admin/dashboard', category: 'Admin', icon: LayoutDashboard },
+      { id: 'adm-users', name: 'User Management', href: '/admin/users', category: 'Admin', icon: Users },
+      { id: 'adm-classes', name: 'Class Allocation', href: '/admin/classes', category: 'Admin', icon: BookOpen },
+      { id: 'adm-assign', name: 'Teacher Assignment', href: '/admin/teacher-assignment', category: 'Admin', icon: UserPlus },
+      { id: 'adm-bulk', name: 'Bulk Import/Export', href: '/admin/bulk', category: 'Admin', icon: Upload },
+      { id: 'adm-inv', name: 'Inventory Registry', href: '/admin/inventory', category: 'Admin', icon: Package, moduleKey: 'inventory' },
+      { id: 'adm-set', name: 'School & DB Settings', href: '/admin/settings', category: 'Admin', icon: Settings },
 
       // Teacher (Attendance & Class Diary)
-      { name: 'Teacher Dashboard', href: '/teacher/dashboard', category: 'Teacher', icon: LayoutDashboard },
-      { name: 'Mark Attendance', href: '/teacher/attendance', category: 'Teacher', icon: Calendar },
-      { name: 'Class Diary', href: '/teacher/diary', category: 'Teacher', icon: BookOpen },
+      { id: 'tch-dash', name: 'Teacher Dashboard', href: '/teacher/dashboard', category: 'Teacher', icon: LayoutDashboard },
+      { id: 'tch-att', name: 'Mark Attendance', href: '/teacher/attendance', category: 'Teacher', icon: Calendar, moduleKey: 'attendance' },
+      { id: 'tch-diary', name: 'Class Diary', href: '/teacher/diary', category: 'Teacher', icon: BookOpen, moduleKey: 'diaries' },
 
       // Principal
-      { name: 'Principal Overview', href: '/principal/dashboard', category: 'Principal', icon: LayoutDashboard },
-      { name: 'Attendance Monitor', href: '/principal/attendance', category: 'Principal', icon: Calendar },
-      { name: 'Academic Classes', href: '/principal/classes', category: 'Principal', icon: BookOpen },
-      { name: 'Faculty List', href: '/principal/teachers', category: 'Principal', icon: Users },
-      { name: 'Students', href: '/principal/students', category: 'Principal', icon: GraduationCap },
-      { name: 'Announcements', href: '/principal/announcements', category: 'Principal', icon: Megaphone },
-      { name: 'Academic Diaries', href: '/principal/diaries', category: 'Principal', icon: BookOpen },
-      { name: 'School Reports', href: '/principal/reports', category: 'Principal', icon: PieChart },
-      { name: 'Exam Performance', href: '/principal/exam-results', category: 'Principal', icon: FileCheck },
-      { name: 'News Feed', href: '/principal/news-manage', category: 'Principal', icon: Newspaper },
+      { id: 'pri-dash', name: 'Principal Overview', href: '/principal/dashboard', category: 'Principal', icon: LayoutDashboard },
+      { id: 'pri-att', name: 'Attendance Monitor', href: '/principal/attendance', category: 'Principal', icon: Calendar, moduleKey: 'attendance' },
+      { id: 'pri-cls', name: 'Academic Classes', href: '/principal/classes', category: 'Principal', icon: BookOpen },
+      { id: 'pri-tch', name: 'Faculty List', href: '/principal/teachers', category: 'Principal', icon: Users },
+      { id: 'pri-stu', name: 'Students', href: '/principal/students', category: 'Principal', icon: GraduationCap },
+      { id: 'pri-ann', name: 'Announcements', href: '/principal/announcements', category: 'Principal', icon: Megaphone },
+      { id: 'pri-dia', name: 'Academic Diaries', href: '/principal/diaries', category: 'Principal', icon: BookOpen, moduleKey: 'diaries' },
+      { id: 'pri-rep', name: 'School Reports', href: '/principal/reports', category: 'Principal', icon: PieChart },
+      { id: 'pri-exm', name: 'Exam Performance', href: '/principal/exam-results', category: 'Principal', icon: FileCheck },
+      { id: 'pri-nws', name: 'News Feed', href: '/principal/news-manage', category: 'Principal', icon: Newspaper },
 
       // Accountant
-      { name: 'Financial Dashboard', href: '/accountant/dashboard', category: 'Accountant', icon: LayoutDashboard },
-      { name: 'Fee Voucher Collection', href: '/accountant/fees', category: 'Accountant', icon: CreditCard },
-      { name: 'Expense Registry', href: '/accountant/expenses', category: 'Accountant', icon: DollarSign },
-      { name: 'Revenue Reports', href: '/accountant/reports', category: 'Accountant', icon: PieChart },
+      { id: 'acc-dash', name: 'Financial Dashboard', href: '/accountant/dashboard', category: 'Accountant', icon: LayoutDashboard },
+      { id: 'acc-fees', name: 'Fee Voucher Collection', href: '/accountant/fees', category: 'Accountant', icon: CreditCard, moduleKey: 'fees' },
+      { id: 'acc-exp', name: 'Expense Registry', href: '/accountant/expenses', category: 'Accountant', icon: DollarSign },
+      { id: 'acc-rep', name: 'Revenue Reports', href: '/accountant/reports', category: 'Accountant', icon: PieChart },
 
       // Parent
-      { name: 'Parent Dashboard', href: '/parent/dashboard', category: 'Parent', icon: LayoutDashboard },
-      { name: 'Children Status', href: '/parent/children', category: 'Parent', icon: GraduationCap },
-      { name: 'Class Diary & Progress', href: '/parent/diary', category: 'Parent', icon: BookOpen },
-      { name: 'Profile Settings', href: '/settings', category: 'General', icon: Settings },
+      { id: 'par-dash', name: 'Parent Dashboard', href: '/parent/dashboard', category: 'Parent', icon: LayoutDashboard },
+      { id: 'par-chd', name: 'Children Status', href: '/parent/children', category: 'Parent', icon: GraduationCap },
+      { id: 'par-dia', name: 'Class Diary & Progress', href: '/parent/diary', category: 'Parent', icon: BookOpen, moduleKey: 'diaries' },
+
+      // General Actions & Settings
+      { id: 'gen-set', name: 'Profile Settings', href: '/settings', category: 'General', icon: Settings },
+      {
+        id: 'gen-upd',
+        name: 'Check App Updates',
+        subtitle: 'Open Cross-Platform OTA Update Center',
+        category: 'General',
+        icon: ArrowUpCircle,
+        action: () => {
+          window.dispatchEvent(new CustomEvent('bls-open-updater'));
+          window.dispatchEvent(new CustomEvent('bls-open-update-modal'));
+        },
+      },
     ],
     []
   );
@@ -84,10 +113,28 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
 
   const roleFiltered = useMemo(
     () =>
-      allItems.filter(
-        (item) => item.category.toLowerCase() === userRole.toLowerCase() || item.category === 'General'
-      ),
+      allItems.filter((item) => {
+        const matchesRole =
+          item.category.toLowerCase() === userRole.toLowerCase() || item.category === 'General';
+        if (!matchesRole) return false;
+        if (userRole !== 'superadmin' && item.moduleKey && !hasModuleEnabled(item.moduleKey)) {
+          return false;
+        }
+        return true;
+      }),
     [allItems, userRole]
+  );
+
+  const handleSelect = useCallback(
+    (item: CommandItem) => {
+      if (item.action) {
+        item.action();
+      } else if (item.href) {
+        navigate(item.href);
+      }
+      onClose();
+    },
+    [navigate, onClose]
   );
 
   const searchResults = useMemo(() => {
@@ -132,13 +179,12 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
       }
       if (e.key === 'Enter' && searchResults[selectedIndex]) {
         e.preventDefault();
-        navigate(searchResults[selectedIndex].href);
-        onClose();
+        handleSelect(searchResults[selectedIndex]);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, navigate, searchResults, selectedIndex]);
+  }, [isOpen, onClose, handleSelect, searchResults, selectedIndex]);
 
   useEffect(() => {
     if (!isOpen || !listRef.current) return;
@@ -148,17 +194,12 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
 
   if (!isOpen) return null;
 
-  const handleSelect = (href: string) => {
-    navigate(href);
-    onClose();
-  };
-
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
-      className="fixed inset-0 z-[95] flex items-start justify-center pt-16 sm:pt-20 px-3 sm:px-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-[95] flex items-start justify-center pt-[max(3.5rem,env(safe-area-inset-top,0px))] sm:pt-20 px-3 sm:px-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -205,13 +246,13 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
               const isSelected = idx === selectedIndex;
               return (
                 <button
-                  key={item.href}
+                  key={item.id}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
                   data-active={isSelected ? 'true' : 'false'}
                   onMouseEnter={() => setSelectedIndex(idx)}
-                  onClick={() => handleSelect(item.href)}
+                  onClick={() => handleSelect(item)}
                   className={cn(
                     'w-full text-left flex items-center justify-between gap-3 p-3 min-h-[44px] rounded-xl cursor-pointer transition-colors group focus:outline-none',
                     isSelected ? 'bg-slate-800 text-white' : 'hover:bg-slate-800/70'
@@ -230,7 +271,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
                     </div>
                     <div className="min-w-0">
                       <h4 className="text-sm font-medium text-slate-100 truncate">{item.name}</h4>
-                      <p className="text-xs text-slate-400 truncate">{item.href}</p>
+                      <p className="text-xs text-slate-400 truncate">{item.subtitle || item.href}</p>
                     </div>
                   </div>
 

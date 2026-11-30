@@ -431,7 +431,7 @@ export function QuickAccountGeneratorModal({
                   type="button"
                   variant="outline"
                   onClick={handleRegeneratePin}
-                  className="h-10 px-3 rounded-xl text-xs font-bold shrink-0"
+                  className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-bold shrink-0"
                   title="Regenerate 4-digit PIN"
                 >
                   <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
@@ -487,15 +487,15 @@ export function QuickAccountGeneratorModal({
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={onClose} className="h-10 rounded-xl text-xs font-bold">
+            <Button type="button" variant="outline" onClick={onClose} className="min-h-[44px] h-11 rounded-xl text-xs font-bold">
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting || !name.trim() || !isEmailFormatValid || isDuplicateEmail || !isPinValid}
-              className="h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 flex items-center gap-1.5"
+              className="min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 flex items-center gap-1.5"
             >
-              <UserPlus className="h-4 w-4" />
+              <UserPlus className="h-4 w-4 shrink-0" />
               {isSubmitting ? 'Creating Account...' : 'Create Account & Generate PIN'}
             </Button>
           </div>
@@ -503,21 +503,21 @@ export function QuickAccountGeneratorModal({
       ) : (
         /* Share Credentials View (ported from ShareCredentialsDialog) */
         <div className="space-y-4">
-          <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60">
-            <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <div className="h-9 w-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                 <ShieldCheck className="h-5 w-5" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-                  Account Active & Ready to Share
+                  Account Active &amp; Ready to Share
                 </p>
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 break-words">
                   {createdUser.name} can sign in immediately using Email or School ID + PIN.
                 </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase bg-emerald-600 text-white">
+            <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase bg-emerald-600 text-white shrink-0">
               {createdUser.role}
             </span>
           </div>
@@ -561,7 +561,7 @@ export function QuickAccountGeneratorModal({
             <Button
               type="button"
               onClick={handleShareWhatsApp}
-              className="h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2"
+              className="min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2"
             >
               <Share2 className="h-4 w-4" />
               Send via WhatsApp
@@ -570,20 +570,20 @@ export function QuickAccountGeneratorModal({
               type="button"
               variant="outline"
               onClick={handleCopyCredentials}
-              className="h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
+              className="min-h-[44px] h-11 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
             >
               {copied ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4 text-indigo-500" />}
               {copied ? 'Copied Credentials!' : '1-Click Copy'}
             </Button>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             {!initialUserToShare ? (
               <Button
                 type="button"
                 variant="ghost"
                 onClick={handleResetToCreateAnother}
-                className="h-9 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400"
+                className="min-h-[44px] h-11 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400"
               >
                 <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
                 Create Another Account
@@ -591,7 +591,7 @@ export function QuickAccountGeneratorModal({
             ) : (
               <span />
             )}
-            <Button type="button" onClick={onClose} className="h-9 rounded-xl text-xs font-bold px-5">
+            <Button type="button" onClick={onClose} className="min-h-[44px] h-11 rounded-xl text-xs font-bold px-5 ml-auto">
               Done
             </Button>
           </div>

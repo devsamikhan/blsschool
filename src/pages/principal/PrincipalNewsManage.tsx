@@ -241,7 +241,7 @@ export function PrincipalNewsManage() {
             size="sm"
             variant="ghost"
             onClick={() => handleToggleVisibility(row)}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
             title={row.isActive ? 'Hide from public' : 'Publish live'}
           >
             {row.isActive ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
@@ -250,7 +250,7 @@ export function PrincipalNewsManage() {
             size="sm"
             variant="ghost"
             onClick={() => handleOpenModal(row)}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Article"
           >
             <Edit2 className="h-4 w-4" />
@@ -259,7 +259,7 @@ export function PrincipalNewsManage() {
             size="sm"
             variant="ghost"
             onClick={() => setDeleteTarget({ id: row.id, title: row.title })}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Article"
           >
             <Trash2 className="h-4 w-4" />
@@ -273,7 +273,7 @@ export function PrincipalNewsManage() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -283,12 +283,12 @@ export function PrincipalNewsManage() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Institutional News & Media
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Institutional News &amp; Media
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
             Publish official school press releases, academic achievements, and campus activities.
@@ -302,7 +302,7 @@ export function PrincipalNewsManage() {
               type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
+                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
@@ -315,7 +315,7 @@ export function PrincipalNewsManage() {
               type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'h-9 w-9 flex items-center justify-center rounded-lg transition-all',
+                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
@@ -328,15 +328,15 @@ export function PrincipalNewsManage() {
 
           <Button
             onClick={() => handleOpenModal()}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
           >
-            <Plus className="h-4 w-4" /> Compose Article
+            <Plus className="h-4 w-4 shrink-0" /> Compose Article
           </Button>
         </div>
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Articles</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{news.length}</h3>
@@ -380,7 +380,7 @@ export function PrincipalNewsManage() {
               action={
                 <Button
                   onClick={() => handleOpenModal()}
-                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
+                  className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
                 >
                   <Plus className="h-4 w-4" /> Compose Article
                 </Button>
@@ -388,14 +388,14 @@ export function PrincipalNewsManage() {
             />
           </div>
         ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {news.map((item) => {
             const catConfig = CATEGORIES.find((c) => c.value === item.category) || CATEGORIES[0];
 
             return (
               <div
                 key={item.id}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between min-w-0"
               >
                 <div>
                   {item.imageUrl ? (
@@ -414,8 +414,8 @@ export function PrincipalNewsManage() {
                     </div>
                   ) : null}
 
-                  <div className="p-5">
-                    <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="p-4 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                       <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', catConfig.color)}>
                         {catConfig.label}
                       </span>
@@ -440,9 +440,9 @@ export function PrincipalNewsManage() {
                   </div>
                 </div>
 
-                <div className="p-5 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <div className="p-4 sm:p-5 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                    <Calendar className="h-3 w-3 mr-1" />
+                    <Calendar className="h-3 w-3 mr-1 shrink-0" />
                     {new Date(item.publishedAt).toLocaleDateString()}
                   </div>
 
@@ -451,7 +451,7 @@ export function PrincipalNewsManage() {
                       size="sm"
                       variant="ghost"
                       onClick={() => handleToggleVisibility(item)}
-                      className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                       title={item.isActive ? 'Hide from public' : 'Publish live'}
                     >
                       {item.isActive ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
@@ -460,7 +460,7 @@ export function PrincipalNewsManage() {
                       size="sm"
                       variant="ghost"
                       onClick={() => handleOpenModal(item)}
-                      className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Edit Article"
                     >
                       <Edit2 className="h-4 w-4" />
@@ -469,7 +469,7 @@ export function PrincipalNewsManage() {
                       size="sm"
                       variant="ghost"
                       onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
-                      className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                       title="Delete Article"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -514,7 +514,7 @@ export function PrincipalNewsManage() {
               placeholder="e.g. BLS Students Secure Top 3 Positions in District Science Olympiad"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 font-medium"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 font-medium"
             />
           </div>
 
@@ -526,12 +526,12 @@ export function PrincipalNewsManage() {
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as NewsItem['category'])}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="announcement">Announcement</option>
                 <option value="academic">Academic News</option>
                 <option value="event">Campus Event</option>
-                <option value="sports">Sports & Athletics</option>
+                <option value="sports">Sports &amp; Athletics</option>
               </select>
             </div>
 
@@ -544,7 +544,7 @@ export function PrincipalNewsManage() {
                 placeholder="https://images.unsplash.com/..."
                 value={imageUrl}
                 onChange={(e) => setImageUrl(e.target.value)}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           </div>
@@ -572,7 +572,7 @@ export function PrincipalNewsManage() {
 
           <div>
             <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Story Body & Content *
+              Story Body &amp; Content *
             </label>
             <textarea
               required
@@ -584,32 +584,32 @@ export function PrincipalNewsManage() {
             />
           </div>
 
-          <div className="flex items-center gap-2 pt-1">
-            <input
-              type="checkbox"
-              id="isActiveCheck"
-              checked={isActive}
-              onChange={(e) => setIsActive(e.target.checked)}
-              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-            />
-            <label htmlFor="isActiveCheck" className="text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
-              Publish immediately to public portal
+          <div className="pt-1">
+            <label htmlFor="isActiveCheck" className="inline-flex items-center gap-2.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                id="isActiveCheck"
+                checked={isActive}
+                onChange={(e) => setIsActive(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+              />
+              <span>Publish immediately to public portal</span>
             </label>
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
             >
               <Send className="h-4 w-4" />
               {isSubmitting ? 'Publishing...' : editingId ? 'Update Article' : 'Publish Article'}
@@ -633,13 +633,13 @@ export function PrincipalNewsManage() {
               Are you sure you want to delete article <strong className="font-bold">{deleteTarget?.title}</strong>? This action cannot be undone.
             </p>
           </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -647,7 +647,7 @@ export function PrincipalNewsManage() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDelete}
-              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
             >
               {isDeleting ? 'Deleting...' : 'Delete Article'}
             </Button>

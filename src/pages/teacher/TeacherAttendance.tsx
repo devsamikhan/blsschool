@@ -211,7 +211,7 @@ export function TeacherAttendance() {
 
   const isLocked = Boolean(existingRecord?.isLocked || existingRecord);
 
-  const handleStatusChange = (studentId: string, status: 'present' | 'absent') => {
+  const handleStatusChange = (studentId: string, status: 'present' | 'absent' | 'late') => {
     if (isLocked) return;
     setAttendanceState((prev) => ({
       ...prev,
@@ -252,6 +252,7 @@ export function TeacherAttendance() {
 
   const presentCount = currentClassStudents.filter((s) => s.status === 'present').length;
   const absentCount = currentClassStudents.filter((s) => s.status === 'absent').length;
+  const lateCount = currentClassStudents.filter((s) => s.status === 'late').length;
   const absentStudentsList = useMemo(
     () => currentClassStudents.filter((s) => s.status === 'absent'),
     [currentClassStudents]
@@ -375,9 +376,9 @@ export function TeacherAttendance() {
     return (
       <div className="space-y-6 pb-16">
         {/* Header & Date Selector */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
               Daily Class Attendance
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
@@ -390,7 +391,7 @@ export function TeacherAttendance() {
             )}
           </div>
 
-          <div className="w-full md:w-64">
+          <div className="w-full md:w-64 shrink-0">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
               <CalendarIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Attendance Date
             </label>
@@ -399,14 +400,14 @@ export function TeacherAttendance() {
               value={date}
               max={getLocalDateString()}
               onChange={(e) => setDate(e.target.value)}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
             />
           </div>
         </div>
 
         {/* Class Cards Grid */}
         {classes.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 sm:p-12 text-center">
             <BookOpen className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
               No classrooms found
@@ -423,25 +424,26 @@ export function TeacherAttendance() {
               const submitted = Boolean(rec?.isLocked || rec);
               const recPresent = rec ? rec.records.filter((r) => r.status === 'present').length : 0;
               const recAbsent = rec ? rec.records.filter((r) => r.status === 'absent').length : 0;
+              const recLate = rec ? rec.records.filter((r) => r.status === 'late').length : 0;
 
               return (
                 <button
                   key={cls.id}
                   type="button"
                   onClick={() => handleSelectClass(cls.id)}
-                  className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 dark:hover:border-emerald-500/50 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all group flex flex-col justify-between gap-4"
+                  className="min-h-[44px] text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 dark:hover:border-emerald-500/50 rounded-2xl p-4 sm:p-5 shadow-sm hover:shadow-md transition-all group flex flex-col justify-between gap-4"
                 >
-                  <div className="flex items-start justify-between gap-3 w-full">
-                    <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2.5 w-full">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-extrabold text-sm border border-emerald-100 dark:border-emerald-800 shrink-0">
                         {cls.name.charAt(0)}
                       </div>
-                      <div>
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                      <div className="min-w-0">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors break-words">
                           Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-                          <Users className="h-3.5 w-3.5" /> {activeCount} Active Student{activeCount === 1 ? '' : 's'}
+                          <Users className="h-3.5 w-3.5 shrink-0" /> {activeCount} Active Student{activeCount === 1 ? '' : 's'}
                         </p>
                       </div>
                     </div>
@@ -457,11 +459,14 @@ export function TeacherAttendance() {
                     )}
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between w-full text-xs">
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 w-full text-xs">
                     {submitted && rec ? (
-                      <div className="flex items-center gap-3 font-semibold">
+                      <div className="flex items-center gap-2.5 font-semibold">
                         <span className="text-emerald-600 dark:text-emerald-400">P: {recPresent}</span>
                         <span className="text-rose-600 dark:text-rose-400">A: {recAbsent}</span>
+                        {recLate > 0 && (
+                          <span className="text-amber-600 dark:text-amber-400">L: {recLate}</span>
+                        )}
                       </div>
                     ) : (
                       <span className="text-slate-500 dark:text-slate-400 font-medium">Tap to open register</span>
@@ -485,22 +490,22 @@ export function TeacherAttendance() {
 
   // STEP 2: Class Register View
   return (
-    <div className="space-y-6 pb-28">
+    <div className="space-y-5 sm:space-y-6 pb-28">
       {/* Top Bar with Back to Classes */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4 print:hidden">
-        <div className="flex items-start sm:items-center gap-3 flex-col sm:flex-row">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 print:hidden">
+        <div className="flex items-start sm:items-center gap-3 flex-col sm:flex-row min-w-0">
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={handleBackToClasses}
-            className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+            className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 shrink-0"
           >
             <ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Back to Classes
           </Button>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
                 {formattedClassLabel}
               </h1>
               {isLocked ? (
@@ -513,27 +518,27 @@ export function TeacherAttendance() {
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-words">
               {currentClassStudents.length} active student{currentClassStudents.length === 1 ? '' : 's'} &bull; Session {date}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-end">
+        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-between sm:justify-end">
           <input
             type="date"
             value={date}
             max={getLocalDateString()}
             onChange={(e) => setDate(e.target.value)}
-            className="h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+            className="min-h-[44px] flex-1 sm:flex-initial min-w-[150px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
           />
 
-          <div className="flex items-center h-10 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center min-h-[44px] bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
             <button
               type="button"
               onClick={() => setViewMode('interactive')}
               className={cn(
-                'h-full px-3 rounded-lg text-xs font-semibold transition-all',
+                'min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-all',
                 viewMode === 'interactive'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
@@ -545,7 +550,7 @@ export function TeacherAttendance() {
               type="button"
               onClick={() => setViewMode('report')}
               className={cn(
-                'h-full px-3 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all',
+                'min-h-[36px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all',
                 viewMode === 'report'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
@@ -558,18 +563,22 @@ export function TeacherAttendance() {
       </div>
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-3 gap-3 sm:gap-4 print:hidden">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 print:hidden">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Students</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{currentClassStudents.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{currentClassStudents.length}</h3>
         </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Present (P)</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{presentCount}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{presentCount}</h3>
         </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Absent (A)</p>
-          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{absentCount}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{absentCount}</h3>
+        </div>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 uppercase tracking-wider">Late (L)</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{lateCount}</h3>
         </div>
       </div>
 
@@ -577,13 +586,13 @@ export function TeacherAttendance() {
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden space-y-4 p-4 sm:p-6">
           {/* Strict Lock Banner or Lock Notice */}
           {isLocked ? (
-            <div className="flex items-start gap-3 p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
+            <div className="flex items-start gap-3 p-3.5 sm:p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
               <Lock className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-              <div className="text-xs">
+              <div className="text-xs min-w-0">
                 <p className="font-bold text-emerald-900 dark:text-emerald-200">
                   Read-Only Locked Register
                 </p>
-                <p className="text-emerald-700 dark:text-emerald-300 mt-0.5">
+                <p className="text-emerald-700 dark:text-emerald-300 mt-0.5 break-words">
                   Submitted{' '}
                   {existingRecord?.submittedAt
                     ? `on ${new Date(existingRecord.submittedAt).toLocaleString()}`
@@ -593,33 +602,33 @@ export function TeacherAttendance() {
               </div>
             </div>
           ) : (
-            <div className="flex items-start gap-3 p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+            <div className="flex items-start gap-3 p-3.5 sm:p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
               <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <div className="text-xs">
+              <div className="text-xs min-w-0">
                 <p className="font-bold text-amber-900 dark:text-amber-200">
                   Permanent Submission Notice
                 </p>
-                <p className="text-amber-700 dark:text-amber-300 mt-0.5">
+                <p className="text-amber-700 dark:text-amber-300 mt-0.5 break-words">
                   Once submitted, attendance is permanently locked and sent to the Principal. Absent students automatically trigger Parent App alerts.
                 </p>
               </div>
             </div>
           )}
 
-          {/* Search & Submit Toolbar */}
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
-            <div className="relative w-full sm:w-72">
+          {/* Search & Bulk Action Toolbar */}
+          <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="relative w-full md:w-72">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 placeholder="Search student or RegNo..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full h-10 pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
-            <div className="flex flex-wrap gap-2 w-full sm:w-auto justify-end">
+            <div className="flex flex-wrap gap-2 w-full md:w-auto justify-stretch sm:justify-end">
               {!isLocked && (
                 <Button
                   type="button"
@@ -627,9 +636,9 @@ export function TeacherAttendance() {
                   size="sm"
                   onClick={resetAllPresent}
                   disabled={isLocked || isSaving}
-                  className="h-10 px-3.5 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
+                  className="min-h-[44px] flex-1 sm:flex-initial px-3.5 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
                 >
-                  All Present (P)
+                  Mark All Present
                 </Button>
               )}
               <Button
@@ -637,7 +646,7 @@ export function TeacherAttendance() {
                 onClick={handleOpenConfirmModal}
                 disabled={isLocked || isSaving || currentClassStudents.length === 0}
                 className={cn(
-                  'h-10 px-4 rounded-xl text-xs font-semibold shadow-sm flex items-center gap-1.5',
+                  'min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5',
                   isLocked
                     ? 'bg-slate-200 text-slate-500 dark:bg-slate-800 dark:text-slate-400 cursor-not-allowed'
                     : 'bg-emerald-600 hover:bg-emerald-500 text-white'
@@ -645,140 +654,151 @@ export function TeacherAttendance() {
               >
                 {isLocked ? (
                   <>
-                    <Lock className="h-3.5 w-3.5" /> Locked & Submitted
+                    <Lock className="h-3.5 w-3.5 shrink-0" /> Locked &amp; Submitted
                   </>
                 ) : (
                   <>
-                    <Send className="h-3.5 w-3.5" />
-                    {isSaving ? 'Submitting...' : 'Submit Attendance'}
+                    <Send className="h-3.5 w-3.5 shrink-0" />
+                    {isSaving ? 'Submitting...' : 'Save & Lock Attendance'}
                   </>
                 )}
               </Button>
             </div>
           </div>
 
-          {/* Student List */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px]">
-                  <th className="pb-3 font-semibold w-10 hidden min-[400px]:table-cell">#</th>
-                  <th className="pb-3 font-semibold">Student Name &amp; RegNo</th>
-                  <th className="pb-3 font-semibold text-right">Status (P / A)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredStudents.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="py-12 text-center">
-                      {currentClassStudents.length === 0 ? (
-                        <div className="space-y-1.5">
-                          <Users className="h-8 w-8 text-slate-300 dark:text-slate-600 mx-auto" />
-                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            0 students enrolled in this class
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Assign active students to this classroom to take roll call.
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          <Search className="h-8 w-8 text-slate-300 dark:text-slate-600 mx-auto" />
-                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            No students match &ldquo;{searchQuery.trim()}&rdquo;
-                          </p>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setSearchQuery('')}
-                            className="h-10 px-4 rounded-xl text-xs font-semibold"
-                          >
-                            Clear Search
-                          </Button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
+          {/* Mobile-First Student Attendance Rows (Zero horizontal overflow at 360px) */}
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {filteredStudents.length === 0 ? (
+              <div className="py-12 text-center">
+                {currentClassStudents.length === 0 ? (
+                  <div className="space-y-1.5">
+                    <Users className="h-8 w-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      0 students enrolled in this class
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Assign active students to this classroom to take roll call.
+                    </p>
+                  </div>
                 ) : (
-                  filteredStudents.map((student, index) => {
-                    const u = students.find((s) => s.id === student.studentId);
-                    const regDisplay = student.regNo || u?.regNo || u?.schoolId || 'STU-ID';
-                    const isPresent = student.status === 'present';
-                    const isAbsent = student.status === 'absent';
+                  <div className="space-y-2.5">
+                    <Search className="h-8 w-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 break-words">
+                      No students match &ldquo;{searchQuery.trim()}&rdquo;
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setSearchQuery('')}
+                      className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+                    >
+                      Clear Search
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              filteredStudents.map((student, index) => {
+                const u = students.find((s) => s.id === student.studentId);
+                const regDisplay = student.regNo || u?.regNo || u?.schoolId || 'STU-ID';
+                const isPresent = student.status === 'present';
+                const isAbsent = student.status === 'absent';
+                const isLate = student.status === 'late';
 
-                    return (
-                      <tr
-                        key={student.studentId}
+                return (
+                  <div
+                    key={student.studentId}
+                    className={cn(
+                      'py-3.5 px-2 sm:px-3 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl',
+                      isAbsent
+                        ? 'bg-rose-50/40 dark:bg-rose-950/15'
+                        : isLate
+                        ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                        : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
+                    )}
+                  >
+                    <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                      <span className="hidden min-[400px]:inline-flex w-6 text-xs text-slate-400 dark:text-slate-500 font-mono shrink-0 pt-1 sm:pt-0">
+                        {index + 1}.
+                      </span>
+                      <div
                         className={cn(
-                          'transition-colors',
+                          'h-9 w-9 rounded-lg flex items-center justify-center font-bold text-xs border shrink-0',
                           isAbsent
-                            ? 'bg-rose-50/40 dark:bg-rose-950/10'
-                            : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
+                            ? 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800'
+                            : isLate
+                            ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800'
+                            : 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border-emerald-100 dark:border-emerald-800'
                         )}
                       >
-                        <td className="py-3 text-slate-500 dark:text-slate-400 font-mono hidden min-[400px]:table-cell">
-                          {index + 1}
-                        </td>
-                        <td className="py-3 font-semibold text-slate-900 dark:text-white">
-                          <div className="flex items-center gap-3">
-                            <div
-                              className={cn(
-                                'h-8 w-8 rounded-lg flex items-center justify-center font-bold text-xs border shrink-0',
-                                isAbsent
-                                  ? 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800'
-                                  : 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border-emerald-100 dark:border-emerald-800'
-                              )}
-                            >
-                              {student.studentName.charAt(0)}
-                            </div>
-                            <div>
-                              <div className="font-semibold text-slate-900 dark:text-white">
-                                {student.studentName}
-                              </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono font-normal">
-                                {regDisplay}
-                              </div>
-                            </div>
+                        {student.studentName.charAt(0)}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white min-w-0 break-words leading-snug">
+                          {student.studentName}
+                        </div>
+                        {u?.fatherName && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 min-w-0 break-words mt-0.5">
+                            Father: {u.fatherName}
                           </div>
-                        </td>
-                        <td className="py-3 text-right">
-                          <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 gap-1">
-                            <button
-                              type="button"
-                              disabled={isLocked}
-                              onClick={() => handleStatusChange(student.studentId, 'present')}
-                              className={cn(
-                                'min-h-[44px] min-w-[48px] px-3.5 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
-                                isPresent
-                                  ? 'bg-emerald-600 text-white shadow-xs'
-                                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
-                                isLocked && 'opacity-75 cursor-not-allowed'
-                              )}
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" /> P
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isLocked}
-                              onClick={() => handleStatusChange(student.studentId, 'absent')}
-                              className={cn(
-                                'min-h-[44px] min-w-[48px] px-3.5 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
-                                isAbsent
-                                  ? 'bg-rose-600 text-white shadow-xs'
-                                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
-                                isLocked && 'opacity-75 cursor-not-allowed'
-                              )}
-                            >
-                              <XCircle className="h-3.5 w-3.5" /> A
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                        )}
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono font-normal break-all mt-0.5">
+                          {regDisplay}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isLocked}
+                        onClick={() => handleStatusChange(student.studentId, 'present')}
+                        aria-label={`Mark ${student.studentName} Present`}
+                        className={cn(
+                          'min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
+                          isPresent
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
+                          isLocked && 'opacity-75 cursor-not-allowed'
+                        )}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> P
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLocked}
+                        onClick={() => handleStatusChange(student.studentId, 'absent')}
+                        aria-label={`Mark ${student.studentName} Absent`}
+                        className={cn(
+                          'min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
+                          isAbsent
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
+                          isLocked && 'opacity-75 cursor-not-allowed'
+                        )}
+                      >
+                        <XCircle className="h-3.5 w-3.5 shrink-0" /> A
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLocked}
+                        onClick={() => handleStatusChange(student.studentId, 'late')}
+                        aria-label={`Mark ${student.studentName} Late`}
+                        className={cn(
+                          'min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
+                          isLate
+                            ? 'bg-amber-500 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
+                          isLocked && 'opacity-75 cursor-not-allowed'
+                        )}
+                      >
+                        <Clock className="h-3.5 w-3.5 shrink-0" /> L
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       ) : (
@@ -788,7 +808,7 @@ export function TeacherAttendance() {
           docRef={`ATT-${selectedClassId.substring(0, 4).toUpperCase()}-${date.replace(/-/g, '')}`}
         >
           <div className="space-y-6 py-4">
-            <div className="grid grid-cols-3 gap-4 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
               <div>
                 <span className="text-slate-500">Enrolled:</span>{' '}
                 <span className="font-bold">{currentClassStudents.length}</span>
@@ -801,43 +821,50 @@ export function TeacherAttendance() {
                 <span className="text-slate-500">Absent:</span>{' '}
                 <span className="font-bold text-rose-700">{absentCount}</span>
               </div>
+              <div>
+                <span className="text-slate-500">Late:</span>{' '}
+                <span className="font-bold text-amber-700">{lateCount}</span>
+              </div>
             </div>
 
-            <table className="w-full text-xs text-left">
-              <thead>
-                <tr className="border-b border-slate-200 text-slate-500 uppercase text-[10px]">
-                  <th className="py-2">#</th>
-                  <th className="py-2">Student Name</th>
-                  <th className="py-2">RegNo</th>
-                  <th className="py-2 text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {currentClassStudents.map((s, idx) => {
-                  const u = students.find((st) => st.id === s.studentId);
-                  return (
-                    <tr key={s.studentId}>
-                      <td className="py-2 text-slate-400 font-mono">{idx + 1}</td>
-                      <td className="py-2 font-semibold text-slate-900">{s.studentName}</td>
-                      <td className="py-2 font-mono text-slate-500">
-                        {s.regNo || u?.regNo || u?.schoolId || 'STU-ID'}
-                      </td>
-                      <td className="py-2 text-right">
-                        <span
-                          className={cn(
-                            'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
-                            s.status === 'present' && 'bg-emerald-50 text-emerald-700',
-                            s.status === 'absent' && 'bg-rose-50 text-rose-700'
-                          )}
-                        >
-                          {s.status}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 uppercase text-[10px]">
+                    <th className="py-2 pr-2">#</th>
+                    <th className="py-2 pr-2">Student Name</th>
+                    <th className="py-2 pr-2">RegNo</th>
+                    <th className="py-2 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {currentClassStudents.map((s, idx) => {
+                    const u = students.find((st) => st.id === s.studentId);
+                    return (
+                      <tr key={s.studentId}>
+                        <td className="py-2 pr-2 text-slate-400 font-mono">{idx + 1}</td>
+                        <td className="py-2 pr-2 font-semibold text-slate-900">{s.studentName}</td>
+                        <td className="py-2 pr-2 font-mono text-slate-500">
+                          {s.regNo || u?.regNo || u?.schoolId || 'STU-ID'}
+                        </td>
+                        <td className="py-2 text-right">
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
+                              s.status === 'present' && 'bg-emerald-50 text-emerald-700',
+                              s.status === 'absent' && 'bg-rose-50 text-rose-700',
+                              s.status === 'late' && 'bg-amber-50 text-amber-700'
+                            )}
+                          >
+                            {s.status}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </ReportTemplate>
       )}
@@ -845,17 +872,20 @@ export function TeacherAttendance() {
       {/* Sticky Bottom Action Bar while marking */}
       {viewMode === 'interactive' && !isLocked && currentClassStudents.length > 0 && (
         <div className="sticky bottom-3 z-30 print:hidden">
-          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 rounded-2xl px-4 py-3 shadow-lg flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="flex items-center justify-between sm:justify-start gap-3 text-xs">
+          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 rounded-2xl px-3.5 sm:px-4 py-3 shadow-lg flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
+            <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 text-xs">
               <span className="font-semibold text-slate-600 dark:text-slate-300">
                 Live Roll Call:
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold">
-                  Present: {presentCount}
+                  P: {presentCount}
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-bold">
-                  Absent: {absentCount}
+                  A: {absentCount}
+                </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold">
+                  L: {lateCount}
                 </span>
               </div>
             </div>
@@ -863,10 +893,10 @@ export function TeacherAttendance() {
               type="button"
               onClick={handleOpenConfirmModal}
               disabled={isSaving}
-              className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold shadow-sm flex items-center justify-center gap-2"
+              className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold shadow-sm flex items-center justify-center gap-2"
             >
-              <Send className="h-4 w-4" />
-              {isSaving ? 'Submitting...' : 'Submit Attendance'}
+              <Send className="h-4 w-4 shrink-0" />
+              {isSaving ? 'Submitting...' : 'Save & Lock Attendance'}
             </Button>
           </div>
         </div>
@@ -886,12 +916,15 @@ export function TeacherAttendance() {
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">Class</p>
-              <p className="font-bold text-slate-900 dark:text-white mt-0.5">{formattedClassLabel}</p>
+              <p className="font-bold text-slate-900 dark:text-white mt-0.5 break-words">{formattedClassLabel}</p>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">Session Date</p>
               <p className="font-bold text-slate-900 dark:text-white font-mono mt-0.5">{date}</p>
             </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 text-xs">
             <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
               <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 uppercase">Present</p>
               <p className="text-lg font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5">{presentCount}</p>
@@ -899,6 +932,10 @@ export function TeacherAttendance() {
             <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
               <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-400 uppercase">Absent</p>
               <p className="text-lg font-extrabold text-rose-700 dark:text-rose-300 mt-0.5">{absentCount}</p>
+            </div>
+            <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+              <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 uppercase">Late</p>
+              <p className="text-lg font-extrabold text-amber-700 dark:text-amber-300 mt-0.5">{lateCount}</p>
             </div>
           </div>
 
@@ -911,10 +948,10 @@ export function TeacherAttendance() {
               <ul className="max-h-40 overflow-y-auto divide-y divide-rose-200/70 dark:divide-rose-900/60 text-xs">
                 {absentStudentsList.map((student) => (
                   <li key={student.studentId} className="py-1.5 flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900 dark:text-white">
+                    <span className="font-semibold text-slate-900 dark:text-white min-w-0 break-words">
                       {student.studentName}
                     </span>
-                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
                       {student.regNo || 'STU-ID'}
                     </span>
                   </li>
@@ -924,7 +961,7 @@ export function TeacherAttendance() {
           ) : (
             <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/20 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
-              All {presentCount} students are marked Present. No parent absentee alerts will be sent.
+              All {currentClassStudents.length} students are present/late. No parent absentee alerts will be sent.
             </div>
           )}
 
@@ -941,7 +978,7 @@ export function TeacherAttendance() {
               variant="outline"
               disabled={isSaving}
               onClick={() => setIsConfirmModalOpen(false)}
-              className="min-h-[40px] h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -949,9 +986,9 @@ export function TeacherAttendance() {
               type="button"
               disabled={isSaving}
               onClick={handleSubmitAttendance}
-              className="min-h-[40px] h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
             >
-              <Lock className="h-3.5 w-3.5" />
+              <Lock className="h-3.5 w-3.5 shrink-0" />
               {isSaving ? 'Locking & Submitting...' : 'Confirm & Lock Attendance'}
             </Button>
           </div>

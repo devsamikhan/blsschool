@@ -196,19 +196,19 @@ export function ClassManagement() {
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Class Management</h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">Manage school classes, capacities, and annual session promotions.</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
           <Button
             variant="outline"
             onClick={() => setIsPromoteOpen(true)}
-            className="flex items-center gap-2 rounded-xl h-11 px-4 border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300"
+            className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-4 w-full sm:w-auto border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-semibold"
           >
-            <ArrowUpRight className="h-4 w-4" /> Bulk Promote &amp; Rollover
+            <ArrowUpRight className="h-4 w-4 shrink-0" /> Bulk Promote &amp; Rollover
           </Button>
           <Button
             onClick={() => handleOpenModal()}
-            className="flex items-center gap-2 rounded-xl h-11 px-6 shadow-lg shadow-blue-500/10"
+            className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-6 w-full sm:w-auto shadow-lg shadow-blue-500/10 text-xs font-semibold"
           >
-            <Plus className="h-4 w-4" /> Add Class
+            <Plus className="h-4 w-4 shrink-0" /> Add Class
           </Button>
         </div>
       </div>
@@ -227,7 +227,7 @@ export function ClassManagement() {
       </div>
 
       {isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-48 rounded-xl" />
           ))}
@@ -245,11 +245,11 @@ export function ClassManagement() {
             }
             action={
               search ? (
-                <Button variant="outline" onClick={() => setSearch('')} className="h-10 rounded-xl px-5 text-xs font-semibold">
+                <Button variant="outline" onClick={() => setSearch('')} className="min-h-[44px] rounded-xl px-5 text-xs font-semibold">
                   Clear Search
                 </Button>
               ) : (
-                <Button onClick={() => handleOpenModal()} className="h-10 rounded-xl px-5 text-xs font-semibold">
+                <Button onClick={() => handleOpenModal()} className="min-h-[44px] rounded-xl px-5 text-xs font-semibold">
                   <Plus className="h-4 w-4 mr-1.5" /> Add First Class
                 </Button>
               )
@@ -257,15 +257,15 @@ export function ClassManagement() {
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
           {filteredClasses.map((cls) => {
             const studentCount = users.filter((u) => u.role === 'student' && u.classId === cls.id).length;
             const progressPercentage = Math.min(100, Math.round((studentCount / (cls.maxStudents || 30)) * 100));
             return (
               <div key={cls.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow dark:bg-slate-900 dark:border-slate-800">
-                <div className="p-6">
+                <div className="p-5 sm:p-6">
                   <div className="flex justify-between items-start gap-2 mb-4">
-                    <div>
+                    <div className="min-w-0">
                       <h3 className="text-xl font-bold text-gray-900 dark:text-white flex flex-wrap items-center gap-1.5">
                         <span>{cls.name}</span>
                         <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
@@ -280,7 +280,7 @@ export function ClassManagement() {
                       <button
                         type="button"
                         onClick={() => handleOpenModal(cls)}
-                        className="h-10 w-10 flex items-center justify-center text-gray-500 hover:text-blue-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-blue-400 dark:hover:bg-slate-700 transition-colors"
+                        className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-gray-500 hover:text-blue-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-blue-400 dark:hover:bg-slate-700 transition-colors"
                         title="Edit Class"
                       >
                         <Edit2 className="h-4 w-4" />
@@ -288,7 +288,7 @@ export function ClassManagement() {
                       <button
                         type="button"
                         onClick={() => requestDelete(cls)}
-                        className="h-10 w-10 flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-slate-700 transition-colors"
+                        className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-slate-700 transition-colors"
                         title="Delete Class"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -447,9 +447,9 @@ export function ClassManagement() {
             </div>
           </div>
 
-          <div className="flex justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)} className="rounded-xl h-10 px-5 font-semibold">Cancel</Button>
-            <Button type="submit" disabled={isSaving} className="rounded-xl h-10 px-6 bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-lg shadow-indigo-600/20">
+          <div className="flex flex-wrap justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)} className="rounded-xl min-h-[44px] h-11 px-5 font-semibold">Cancel</Button>
+            <Button type="submit" disabled={isSaving} className="rounded-xl min-h-[44px] h-11 px-6 bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-lg shadow-indigo-600/20">
               {isSaving ? 'Saving...' : 'Save Class'}
             </Button>
           </div>
@@ -559,8 +559,8 @@ export function ClassManagement() {
               </div>
             )}
           </div>
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={() => setIsPromoteOpen(false)} className="h-10 rounded-xl">Cancel</Button>
+          <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setIsPromoteOpen(false)} className="min-h-[44px] h-11 rounded-xl">Cancel</Button>
             <Button
               type="button"
               disabled={!canConfirmPromotion}
@@ -591,7 +591,7 @@ export function ClassManagement() {
                   setIsPromoting(false);
                 }
               }}
-              className="h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
+              className="min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
             >
               {isPromoting ? 'Promoting...' : `Confirm Promotion (${sourceStudentsCount})`}
             </Button>

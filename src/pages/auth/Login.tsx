@@ -14,24 +14,33 @@ import {
   QrCode,
   KeyRound,
   Copy,
+  Building2,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { toast } from 'sonner';
 
-function decodeBase64Json(input: string): any {
+function decodeBase64Json(input: string): Record<string, unknown> {
   const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
   const padding = normalized.length % 4;
   const padded = padding === 0 ? normalized : normalized + '='.repeat(4 - padding);
-  return JSON.parse(atob(padded));
+  return JSON.parse(atob(padded)) as Record<string, unknown>;
 }
 
 function getSafeRedirectPath(target: string | null, role: string): string {
-  const fallback = `/${role}/dashboard`;
+  const normalizedRole = String(role || '').toLowerCase();
+  const fallback =
+    normalizedRole === 'superadmin' ? '/superadmin/dashboard' : `/${normalizedRole}/dashboard`;
   if (!target) return fallback;
   if (target.startsWith('/student/') || target === '/admin/provisioning') return fallback;
-  if (target.startsWith(`/${role}/`) || target === '/settings') return target;
+  if (normalizedRole === 'superadmin') {
+    if (target.startsWith('/superadmin/') || target === '/settings') return target;
+    return '/superadmin/dashboard';
+  }
+  if (target.startsWith(`/${normalizedRole}/`) || target === '/settings') return target;
   return fallback;
 }
+
+const DEFAULT_CAMPUS_CODE = 'BLS-ESAKHEL-01';
 
 export function Login() {
   const [authMode, setAuthMode] = useState<'credentials' | 'token'>('credentials');
@@ -40,6 +49,8 @@ export function Login() {
   const [schoolId, setSchoolId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [tenantCode, setTenantCode] = useState('');
+  const [showCampusSelector, setShowCampusSelector] = useState(false);
   
   // Token Mode State
   const [tokenInput, setTokenInput] = useState('');
@@ -91,9 +102,9 @@ export function Login() {
       return;
     }
     try {
-      let parsed: any;
+      let parsed: Record<string, unknown>;
       try {
-        parsed = JSON.parse(clean);
+        parsed = JSON.parse(clean) as Record<string, unknown>;
         if (parsed.payload_b64) parsed = decodeBase64Json(String(parsed.payload_b64));
       } catch {
         parsed = decodeBase64Json(clean);
@@ -101,9 +112,9 @@ export function Login() {
       if (parsed && (parsed.school_id || parsed.user_id || parsed.schoolId || parsed.userId)) {
         const rawRole = String(parsed.role || 'student').toLowerCase();
         setTokenPreview({
-          name: parsed.name || parsed.userName || 'Member',
+          name: String(parsed.name || parsed.userName || 'Member'),
           role: rawRole === 'student' ? 'PARENT PORTAL (STUDENT PASS)' : rawRole.toUpperCase(),
-          schoolId: parsed.school_id || parsed.schoolId || parsed.user_id || parsed.userId,
+          schoolId: String(parsed.school_id || parsed.schoolId || parsed.user_id || parsed.userId),
         });
       } else {
         setTokenPreview(null);
@@ -153,6 +164,11 @@ export function Login() {
 
     const sanitizedId = schoolId.trim().toUpperCase();
     const sanitizedPassword = password.trim();
+    const isSuperAdminId =
+      sanitizedId === 'SUP001' ||
+      sanitizedId === 'SUPERADMIN@BLSSCHOOL.EDU.PK' ||
+      sanitizedId === 'USER-SUPERADMIN';
+    const cleanTenantCode = isSuperAdminId ? undefined : tenantCode.trim().toUpperCase() || undefined;
 
     if (!sanitizedId || !sanitizedPassword) {
       setError('Please enter a valid School ID / Registration No and Password or PIN.');
@@ -163,7 +179,7 @@ export function Login() {
     setIsLoading(true);
 
     try {
-      await login(sanitizedId, sanitizedPassword);
+      await login(sanitizedId, sanitizedPassword, cleanTenantCode);
       setAttempts(0);
       const storedUser = localStorage.getItem('bls_user');
       if (storedUser) {
@@ -212,7 +228,7 @@ export function Login() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-10 font-sans">
+    <div className="min-h-[100dvh] pt-safe pb-safe flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-8 sm:py-10 font-sans">
       <div className="w-full max-w-[400px] space-y-6">
         {/* Minimal Brand Header */}
         <div className="text-center space-y-2.5">
@@ -234,7 +250,7 @@ export function Login() {
         </div>
 
         {/* Main Card */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-sm p-6 sm:p-7 space-y-5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-sm p-5 sm:p-7 space-y-5">
           {/* Minimal Segmented Toggle */}
           <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-800/70 rounded-xl">
             <button
@@ -244,7 +260,7 @@ export function Login() {
                 setError('');
               }}
               className={cn(
-                'min-h-[40px] h-10 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                'min-h-[44px] rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
                 authMode === 'credentials'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
@@ -260,7 +276,7 @@ export function Login() {
                 setError('');
               }}
               className={cn(
-                'min-h-[40px] h-10 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                'min-h-[44px] rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
                 authMode === 'token'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
@@ -274,6 +290,70 @@ export function Login() {
           {/* MODE 1: Credentials */}
           {authMode === 'credentials' && (
             <form onSubmit={handleCredentialsSubmit} className="space-y-4">
+              {/* Sleek Collapsible Campus / School Code Pill */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-medium min-w-0 truncate">
+                    <Building2 className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                    <span className="truncate">
+                      School:{' '}
+                      <strong className="text-slate-900 dark:text-white font-semibold">
+                        {tenantCode.trim()
+                          ? tenantCode.trim().toUpperCase()
+                          : `BLS Esakhel (${DEFAULT_CAMPUS_CODE})`}
+                      </strong>
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    data-compact="true"
+                    onClick={() => setShowCampusSelector((v) => !v)}
+                    className="shrink-0 font-semibold text-indigo-600 dark:text-indigo-400 hover:underline px-1.5 py-1"
+                  >
+                    {showCampusSelector ? 'Done' : 'Change'}
+                  </button>
+                </div>
+
+                {showCampusSelector && (
+                  <div className="space-y-1.5 animate-in fade-in duration-150">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="login-tenant-code"
+                        className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Campus / School Code
+                      </label>
+                      {tenantCode && (
+                        <button
+                          type="button"
+                          data-compact="true"
+                          onClick={() => setTenantCode('')}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                        >
+                          Use Default
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                      <input
+                        id="login-tenant-code"
+                        type="text"
+                        spellCheck={false}
+                        autoCapitalize="characters"
+                        value={tenantCode}
+                        onChange={(e) => setTenantCode(e.target.value)}
+                        className="w-full h-11 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-3 text-slate-900 dark:text-white text-sm font-mono font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                        placeholder={DEFAULT_CAMPUS_CODE}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Leave blank for BLS Esakhel or global SuperAdmin (<span className="font-mono">SUP001</span>) sign-in.
+                    </p>
+                  </div>
+                )}
+              </div>
+
               <div className="space-y-1.5">
                 <label
                   htmlFor="login-school-id"
@@ -315,14 +395,15 @@ export function Login() {
                     spellCheck={false}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full h-11 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-11 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                    className="w-full h-11 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-12 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
                     placeholder="Enter password or PIN"
                   />
                   <button
                     type="button"
+                    data-compact="true"
                     onClick={() => setShowPassword(!showPassword)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
+                    className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
@@ -376,7 +457,7 @@ export function Login() {
                   <button
                     type="button"
                     onClick={handlePasteFromClipboard}
-                    className="min-h-[40px] px-3 rounded-lg text-xs text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    className="min-h-[44px] px-3 rounded-lg text-xs text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-semibold inline-flex items-center gap-1.5 transition-colors"
                   >
                     <Copy className="h-3.5 w-3.5" /> Paste
                   </button>
@@ -412,7 +493,7 @@ export function Login() {
                       setTokenPreview(null);
                       setError('');
                     }}
-                    className="min-h-[40px] px-3 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shrink-0 transition-colors"
+                    className="min-h-[44px] px-3.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shrink-0 transition-colors"
                   >
                     Clear
                   </button>

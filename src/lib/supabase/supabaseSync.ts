@@ -1,6 +1,66 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { getSupabaseClient, isSupabaseConfigured } from './client';
 import { dispatchCustomEvent, EVENTS } from '../events';
+import type { AppRelease } from '@/types';
+
+export const DEFAULT_TENANT_ID = 'bls-esakhel-main';
+export const DEFAULT_SCHOOL_CODE = 'BLS-ESAKHEL-01';
+export const SUPERADMIN_TENANT_ID = 'platform-superadmin';
+
+export const TENANT_IMPERSONATION_STORAGE_KEY = 'bls_saas_impersonated_tenant_id';
+export const TENANT_ACTIVE_STORAGE_KEY = 'bls_saas_active_tenant_id';
+export const TENANT_CONFIG_STORAGE_KEY = 'bls_saas_tenant_config';
+
+export function normalizeTenantId(id?: string | null): string {
+  const cleaned = (id || '').trim();
+  if (!cleaned) return DEFAULT_TENANT_ID;
+  const upper = cleaned.toUpperCase();
+  if (upper === DEFAULT_SCHOOL_CODE || upper === 'BLS-ESAKHEL-MAIN') {
+    return DEFAULT_TENANT_ID;
+  }
+  if (cleaned.toLowerCase() === SUPERADMIN_TENANT_ID) {
+    return SUPERADMIN_TENANT_ID;
+  }
+  return cleaned;
+}
+
+export function resolveActiveTenantIdFromStorage(): string {
+  if (typeof localStorage === 'undefined') return DEFAULT_TENANT_ID;
+  try {
+    const impersonated = localStorage.getItem(TENANT_IMPERSONATION_STORAGE_KEY);
+    if (impersonated && impersonated.trim()) {
+      const normalized = normalizeTenantId(impersonated);
+      if (normalized !== SUPERADMIN_TENANT_ID) return normalized;
+    }
+
+    const rawUser = localStorage.getItem('bls_user');
+    if (rawUser) {
+      const parsed = JSON.parse(rawUser) as { role?: string; tenantId?: string };
+      if (parsed && parsed.role !== 'superadmin' && parsed.tenantId) {
+        const normalized = normalizeTenantId(parsed.tenantId);
+        if (normalized !== SUPERADMIN_TENANT_ID) return normalized;
+      }
+    }
+
+    const active = localStorage.getItem(TENANT_ACTIVE_STORAGE_KEY);
+    if (active && active.trim()) {
+      const normalized = normalizeTenantId(active);
+      if (normalized !== SUPERADMIN_TENANT_ID) return normalized;
+    }
+
+    const rawCfg = localStorage.getItem(TENANT_CONFIG_STORAGE_KEY);
+    if (rawCfg) {
+      const parsedCfg = JSON.parse(rawCfg) as { tenantId?: string };
+      if (parsedCfg?.tenantId) {
+        const normalized = normalizeTenantId(parsedCfg.tenantId);
+        if (normalized !== SUPERADMIN_TENANT_ID) return normalized;
+      }
+    }
+  } catch {
+    /* ignore storage parse errors */
+  }
+  return DEFAULT_TENANT_ID;
+}
 
 export interface SupabaseSyncStatus {
   enabled: boolean;
@@ -15,11 +75,21 @@ interface OutboxEntry {
   resource: string;
   mutationType: 'INSERT' | 'UPDATE' | 'DELETE';
   item: Record<string, any>;
+  tenantId?: string;
   queuedAt: string;
 }
 
-const OUTBOX_KEY = 'bls_supabase_outbox_v1';
-const DEFAULT_TENANT = 'bls-esakhel-main';
+const LEGACY_OUTBOX_KEY = 'bls_supabase_outbox_v1';
+const LEGACY_SYNCED_IDS_PREFIX = 'bls_sb_seen_ids_v1_';
+const APP_RELEASES_CACHE_KEY = 'bls_app_releases_cache';
+
+function getOutboxKey(tenantId: string = resolveActiveTenantIdFromStorage()): string {
+  return `${LEGACY_OUTBOX_KEY}_${normalizeTenantId(tenantId)}`;
+}
+
+function getSeenIdsKey(resource: string, tenantId: string = resolveActiveTenantIdFromStorage()): string {
+  return `${LEGACY_SYNCED_IDS_PREFIX}${normalizeTenantId(tenantId)}_${resource}`;
+}
 
 export const RESOURCE_TO_TABLE: Record<string, string> = {
   users: 'users',
@@ -48,6 +118,7 @@ export const TABLE_TO_RESOURCE: Record<string, string> = Object.fromEntries(
 export const ALL_SYNCED_RESOURCES = Object.keys(RESOURCE_TO_TABLE);
 
 let realtimeChannel: RealtimeChannel | null = null;
+let activeRealtimeTenantId: string | null = null;
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 let onlineListenerBound = false;
 
@@ -61,10 +132,12 @@ const statusState: SupabaseSyncStatus = {
 
 function notifyStatusChange() {
   if (typeof window !== 'undefined') {
-    dispatchCustomEvent(EVENTS.AGENT_EVENT, {
-      source: 'supabase-sync',
-      status: { ...statusState },
-    });
+    window.dispatchEvent(
+      new CustomEvent(EVENTS.AGENT_EVENT, {
+        detail: { source: 'supabase-sync', status: { ...statusState } },
+      })
+    );
+    dispatchCustomEvent(EVENTS.AGENT_EVENT);
   }
 }
 
@@ -73,24 +146,43 @@ export function getSupabaseSyncStatus(): SupabaseSyncStatus {
   return { ...statusState };
 }
 
-function readOutbox(): OutboxEntry[] {
+function readOutbox(tenantId: string = resolveActiveTenantIdFromStorage()): OutboxEntry[] {
   if (typeof localStorage === 'undefined') return [];
+  const normalizedTenant = normalizeTenantId(tenantId);
+  const scopedKey = getOutboxKey(normalizedTenant);
   try {
-    const raw = localStorage.getItem(OUTBOX_KEY);
+    let raw = localStorage.getItem(scopedKey);
+    if (!raw && normalizedTenant === DEFAULT_TENANT_ID) {
+      const legacyRaw = localStorage.getItem(LEGACY_OUTBOX_KEY);
+      if (legacyRaw) {
+        localStorage.setItem(scopedKey, legacyRaw);
+        localStorage.removeItem(LEGACY_OUTBOX_KEY);
+        raw = legacyRaw;
+      }
+    }
     return raw ? (JSON.parse(raw) as OutboxEntry[]) : [];
   } catch {
     return [];
   }
 }
 
-function writeOutbox(entries: OutboxEntry[]) {
+function writeOutbox(entries: OutboxEntry[], tenantId: string = resolveActiveTenantIdFromStorage()) {
   if (typeof localStorage === 'undefined') return;
+  const normalizedTenant = normalizeTenantId(tenantId);
   try {
-    localStorage.setItem(OUTBOX_KEY, JSON.stringify(entries));
-    statusState.pendingOutboxCount = entries.length;
+    localStorage.setItem(getOutboxKey(normalizedTenant), JSON.stringify(entries));
+    if (normalizedTenant === resolveActiveTenantIdFromStorage()) {
+      statusState.pendingOutboxCount = entries.length;
+    }
   } catch {
     // Ignore storage quota errors
   }
+}
+
+function resolveItemTenantId(item?: Record<string, any>): string {
+  const raw = item?.tenantId;
+  if (raw === SUPERADMIN_TENANT_ID) return SUPERADMIN_TENANT_ID;
+  return normalizeTenantId(raw || resolveActiveTenantIdFromStorage());
 }
 
 function enqueueOutbox(
@@ -98,17 +190,19 @@ function enqueueOutbox(
   mutationType: 'INSERT' | 'UPDATE' | 'DELETE',
   item: Record<string, any>
 ) {
-  const queue = readOutbox().filter(
+  const itemTenantId = resolveItemTenantId(item);
+  const queue = readOutbox(itemTenantId).filter(
     (e) => !(e.resource === resource && e.item?.id === item?.id)
   );
   queue.push({
     id: item.id || `${resource}-${Date.now()}`,
     resource,
     mutationType,
-    item,
+    item: { ...item, tenantId: itemTenantId },
+    tenantId: itemTenantId,
     queuedAt: new Date().toISOString(),
   });
-  writeOutbox(queue);
+  writeOutbox(queue, itemTenantId);
   notifyStatusChange();
 }
 
@@ -117,10 +211,11 @@ function enqueueOutbox(
  */
 export function buildSupabaseRow(resource: string, rawItem: Record<string, any>): Record<string, any> {
   const nowIso = new Date().toISOString();
-  const item = {
+  const resolvedTenant = resolveItemTenantId(rawItem);
+  const item: Record<string, any> = {
     ...rawItem,
     id: String(rawItem.id),
-    tenantId: rawItem.tenantId || DEFAULT_TENANT,
+    tenantId: resolvedTenant,
     updatedAt: rawItem.updatedAt || nowIso,
     createdAt: rawItem.createdAt || nowIso,
   };
@@ -337,10 +432,15 @@ export function buildSupabaseRow(resource: string, rawItem: Record<string, any>)
 export function entityFromSupabaseRow(row: Record<string, any>): Record<string, any> {
   const payload =
     row.data && typeof row.data === 'object' ? { ...row.data } : {};
+  const rawTenant = row.tenant_id || payload.tenantId;
+  const resolvedTenant =
+    rawTenant === SUPERADMIN_TENANT_ID
+      ? SUPERADMIN_TENANT_ID
+      : normalizeTenantId(rawTenant);
   return {
     ...payload,
     id: row.id || payload.id,
-    tenantId: row.tenant_id || payload.tenantId || DEFAULT_TENANT,
+    tenantId: resolvedTenant,
     createdAt: payload.createdAt || row.created_at,
     updatedAt: payload.updatedAt || row.updated_at,
   };
@@ -358,12 +458,18 @@ export async function pushMutationToSupabase(
   const table = RESOURCE_TO_TABLE[resource];
   if (!client || !table || !item?.id) return false;
 
+  const rowTenantId = resolveItemTenantId(item);
+
   try {
     if (mutationType === 'DELETE') {
-      const { error } = await client.from(table).delete().eq('id', String(item.id));
+      const { error } = await client
+        .from(table)
+        .delete()
+        .eq('id', String(item.id))
+        .eq('tenant_id', rowTenantId);
       if (error) throw error;
     } else {
-      const row = buildSupabaseRow(resource, item);
+      const row = buildSupabaseRow(resource, { ...item, tenantId: rowTenantId });
       const { error } = await client
         .from(table)
         .upsert(row, { onConflict: 'id' });
@@ -383,7 +489,7 @@ export async function pushMutationToSupabase(
     }
     statusState.connected = false;
     statusState.lastError = msg;
-    enqueueOutbox(resource, mutationType, item);
+    enqueueOutbox(resource, mutationType, { ...item, tenantId: rowTenantId });
     return false;
   }
 }
@@ -391,11 +497,12 @@ export async function pushMutationToSupabase(
 /**
  * Flush queued offline mutations once connectivity is restored.
  */
-export async function flushSupabaseOutbox(): Promise<number> {
+export async function flushSupabaseOutbox(tenantIdOverride?: string): Promise<number> {
   const client = getSupabaseClient();
   if (!client) return 0;
 
-  const queue = readOutbox();
+  const activeTenantId = normalizeTenantId(tenantIdOverride || resolveActiveTenantIdFromStorage());
+  const queue = readOutbox(activeTenantId);
   if (queue.length === 0) return 0;
 
   const remaining: OutboxEntry[] = [];
@@ -404,12 +511,17 @@ export async function flushSupabaseOutbox(): Promise<number> {
   for (const entry of queue) {
     const table = RESOURCE_TO_TABLE[entry.resource];
     if (!table) continue;
+    const rowTenantId = entry.tenantId || resolveItemTenantId(entry.item);
     try {
       if (entry.mutationType === 'DELETE') {
-        const { error } = await client.from(table).delete().eq('id', entry.item.id);
+        const { error } = await client
+          .from(table)
+          .delete()
+          .eq('id', entry.item.id)
+          .eq('tenant_id', rowTenantId);
         if (error) throw error;
       } else {
-        const row = buildSupabaseRow(entry.resource, entry.item);
+        const row = buildSupabaseRow(entry.resource, { ...entry.item, tenantId: rowTenantId });
         const { error } = await client.from(table).upsert(row, { onConflict: 'id' });
         if (error) throw error;
       }
@@ -422,7 +534,7 @@ export async function flushSupabaseOutbox(): Promise<number> {
     }
   }
 
-  writeOutbox(remaining);
+  writeOutbox(remaining, activeTenantId);
   if (flushed > 0) {
     statusState.connected = true;
     statusState.lastSyncedAt = new Date().toISOString();
@@ -432,12 +544,22 @@ export async function flushSupabaseOutbox(): Promise<number> {
 }
 
 /**
- * Fetch an entire table from Supabase and return merged entities.
+ * Fetch an entire table from Supabase scoped to a single tenant (or cross-tenant when tenantIdOverride is '*').
  */
-export async function fetchResourceFromSupabase(resource: string): Promise<any[] | null> {
+export async function fetchResourceFromSupabase(
+  resource: string,
+  tenantIdOverride?: string | null
+): Promise<any[] | null> {
   const client = getSupabaseClient();
   const table = RESOURCE_TO_TABLE[resource];
   if (!client || !table) return null;
+
+  const isCrossTenant = tenantIdOverride === '*' || tenantIdOverride === 'ALL';
+  const targetTenantId = isCrossTenant
+    ? null
+    : tenantIdOverride === SUPERADMIN_TENANT_ID
+      ? SUPERADMIN_TENANT_ID
+      : normalizeTenantId(tenantIdOverride || resolveActiveTenantIdFromStorage());
 
   try {
     const allRows: any[] = [];
@@ -445,10 +567,11 @@ export async function fetchResourceFromSupabase(resource: string): Promise<any[]
     let from = 0;
 
     while (true) {
-      const { data, error } = await client
-        .from(table)
-        .select('*')
-        .range(from, from + pageSize - 1);
+      let query = client.from(table).select('*');
+      if (targetTenantId) {
+        query = query.eq('tenant_id', targetTenantId);
+      }
+      const { data, error } = await query.range(from, from + pageSize - 1);
       if (error) throw error;
       if (!data || data.length === 0) break;
       allRows.push(...data);
@@ -467,22 +590,35 @@ export async function fetchResourceFromSupabase(resource: string): Promise<any[]
   }
 }
 
-const SYNCED_IDS_PREFIX = 'bls_sb_seen_ids_v1_';
-
-function readSeenRemoteIds(resource: string): Set<string> {
+function readSeenRemoteIds(resource: string, tenantId: string = resolveActiveTenantIdFromStorage()): Set<string> {
   if (typeof localStorage === 'undefined') return new Set();
+  const normalizedTenant = normalizeTenantId(tenantId);
+  const scopedKey = getSeenIdsKey(resource, normalizedTenant);
   try {
-    const raw = localStorage.getItem(`${SYNCED_IDS_PREFIX}${resource}`);
+    let raw = localStorage.getItem(scopedKey);
+    if (!raw && normalizedTenant === DEFAULT_TENANT_ID) {
+      const legacyKey = `${LEGACY_SYNCED_IDS_PREFIX}${resource}`;
+      const legacyRaw = localStorage.getItem(legacyKey);
+      if (legacyRaw) {
+        localStorage.setItem(scopedKey, legacyRaw);
+        localStorage.removeItem(legacyKey);
+        raw = legacyRaw;
+      }
+    }
     return raw ? new Set(JSON.parse(raw) as string[]) : new Set();
   } catch {
     return new Set();
   }
 }
 
-function writeSeenRemoteIds(resource: string, ids: Set<string>) {
+function writeSeenRemoteIds(
+  resource: string,
+  ids: Set<string>,
+  tenantId: string = resolveActiveTenantIdFromStorage()
+) {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(`${SYNCED_IDS_PREFIX}${resource}`, JSON.stringify(Array.from(ids)));
+    localStorage.setItem(getSeenIdsKey(resource, tenantId), JSON.stringify(Array.from(ids)));
   } catch {
     // Ignore quota warnings
   }
@@ -495,13 +631,15 @@ function writeSeenRemoteIds(resource: string, ids: Set<string>) {
 export async function syncSingleResource(
   resource: string,
   getLocal: () => any[],
-  setLocal: (items: any[]) => void
+  setLocal: (items: any[]) => void,
+  tenantIdOverride?: string | null
 ): Promise<any[]> {
-  const remote = await fetchResourceFromSupabase(resource);
+  const targetTenantId = normalizeTenantId(tenantIdOverride || resolveActiveTenantIdFromStorage());
+  const remote = await fetchResourceFromSupabase(resource, targetTenantId);
   const local = getLocal();
   if (!remote) return local;
 
-  const previouslySeen = readSeenRemoteIds(resource);
+  const previouslySeen = readSeenRemoteIds(resource, targetTenantId);
   const mergedMap = new Map<string, any>();
   const toPushUp: any[] = [];
   const nextSeenIds = new Set<string>();
@@ -515,26 +653,38 @@ export async function syncSingleResource(
 
   for (const l of local) {
     if (!l?.id) continue;
+    // Skip records belonging to another tenant
+    const itemTenant = l.tenantId
+      ? l.tenantId === SUPERADMIN_TENANT_ID
+        ? SUPERADMIN_TENANT_ID
+        : normalizeTenantId(l.tenantId)
+      : DEFAULT_TENANT_ID;
+    if (itemTenant !== targetTenantId && itemTenant !== SUPERADMIN_TENANT_ID) {
+      continue;
+    }
+
     const existing = mergedMap.get(l.id);
     if (!existing) {
       // If it was previously synced from Supabase and is now missing remotely, respect remote DELETE
       if (previouslySeen.has(l.id)) {
         continue;
       }
-      mergedMap.set(l.id, l);
-      toPushUp.push(l);
+      const stamped = { ...l, tenantId: l.tenantId || targetTenantId };
+      mergedMap.set(l.id, stamped);
+      toPushUp.push(stamped);
       nextSeenIds.add(l.id);
     } else {
       const localTs = new Date(l.updatedAt || l.createdAt || 0).getTime();
       const remoteTs = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
       if (localTs > remoteTs) {
-        mergedMap.set(l.id, l);
-        toPushUp.push(l);
+        const stamped = { ...l, tenantId: l.tenantId || targetTenantId };
+        mergedMap.set(l.id, stamped);
+        toPushUp.push(stamped);
       }
     }
   }
 
-  writeSeenRemoteIds(resource, nextSeenIds);
+  writeSeenRemoteIds(resource, nextSeenIds, targetTenantId);
 
   const mergedList = Array.from(mergedMap.values());
   setLocal(mergedList);
@@ -548,10 +698,26 @@ export async function syncSingleResource(
   return mergedList;
 }
 
+export async function stopSupabaseRealtimeEngine(): Promise<void> {
+  const client = getSupabaseClient();
+  if (realtimeChannel && client) {
+    try {
+      await client.removeChannel(realtimeChannel);
+    } catch {
+      /* ignore channel teardown error */
+    }
+  }
+  realtimeChannel = null;
+  activeRealtimeTenantId = null;
+  statusState.connected = false;
+  notifyStatusChange();
+}
+
 /**
- * Hydrate all 17 resources from Supabase and start WebSocket Postgres Realtime subscription.
+ * Hydrate all 17 resources from Supabase for the active tenant and start tenant-scoped Postgres Realtime subscription.
  */
 export async function startSupabaseRealtimeEngine(handlers: {
+  tenantId?: string;
   getCollection: (resource: string) => any[];
   setCollection: (resource: string, items: any[]) => void;
   onRemoteDelta: (
@@ -563,14 +729,21 @@ export async function startSupabaseRealtimeEngine(handlers: {
   const client = getSupabaseClient();
   if (!client) return;
 
-  await flushSupabaseOutbox();
+  const activeTenantId = normalizeTenantId(handlers.tenantId || resolveActiveTenantIdFromStorage());
+
+  if (realtimeChannel && activeRealtimeTenantId !== activeTenantId) {
+    await stopSupabaseRealtimeEngine();
+  }
+
+  await flushSupabaseOutbox(activeTenantId);
 
   await Promise.allSettled(
     ALL_SYNCED_RESOURCES.map((resource) =>
       syncSingleResource(
         resource,
         () => handlers.getCollection(resource),
-        (items) => handlers.setCollection(resource, items)
+        (items) => handlers.setCollection(resource, items),
+        activeTenantId
       )
     )
   );
@@ -578,12 +751,14 @@ export async function startSupabaseRealtimeEngine(handlers: {
   if (!onlineListenerBound && typeof window !== 'undefined') {
     onlineListenerBound = true;
     window.addEventListener('online', () => {
-      flushSupabaseOutbox().then(() => {
+      const currentTenant = resolveActiveTenantIdFromStorage();
+      flushSupabaseOutbox(currentTenant).then(() => {
         ALL_SYNCED_RESOURCES.forEach((resource) => {
           syncSingleResource(
             resource,
             () => handlers.getCollection(resource),
-            (items) => handlers.setCollection(resource, items)
+            (items) => handlers.setCollection(resource, items),
+            currentTenant
           );
         });
       });
@@ -592,25 +767,36 @@ export async function startSupabaseRealtimeEngine(handlers: {
 
   if (!flushTimer) {
     flushTimer = setInterval(() => {
-      flushSupabaseOutbox().catch(() => {});
+      flushSupabaseOutbox(resolveActiveTenantIdFromStorage()).catch(() => {});
     }, 30_000);
   }
 
-  if (realtimeChannel) return;
+  if (realtimeChannel && activeRealtimeTenantId === activeTenantId) return;
 
-  realtimeChannel = client
-    .channel('bls-lms-postgres-sync')
-    .on(
+  activeRealtimeTenantId = activeTenantId;
+  let channel = client.channel(`bls-lms-sync-${activeTenantId}`);
+
+  for (const table of Object.values(RESOURCE_TO_TABLE)) {
+    channel = channel.on(
       'postgres_changes',
-      { event: '*', schema: 'public' },
+      {
+        event: '*',
+        schema: 'public',
+        table,
+        filter: `tenant_id=eq.${activeTenantId}`,
+      },
       (payload: any) => {
-        const resource = TABLE_TO_RESOURCE[payload.table];
+        const tbl = payload.table || table;
+        const resource = TABLE_TO_RESOURCE[tbl];
         if (!resource) return;
 
         if (payload.eventType === 'DELETE') {
           const oldId = payload.old?.id;
           if (oldId) {
-            handlers.onRemoteDelta(resource, 'DELETE', { id: oldId });
+            handlers.onRemoteDelta(resource, 'DELETE', {
+              id: oldId,
+              tenantId: payload.old?.tenant_id || activeTenantId,
+            });
           }
           return;
         }
@@ -621,13 +807,181 @@ export async function startSupabaseRealtimeEngine(handlers: {
           handlers.onRemoteDelta(resource, type, record);
         }
       }
-    )
-    .subscribe((status) => {
-      statusState.connected = status === 'SUBSCRIBED';
-      if (status === 'SUBSCRIBED') {
-        statusState.lastSyncedAt = new Date().toISOString();
-        statusState.lastError = null;
+    );
+  }
+
+  realtimeChannel = channel.subscribe((status) => {
+    statusState.connected = status === 'SUBSCRIBED';
+    if (status === 'SUBSCRIBED') {
+      statusState.lastSyncedAt = new Date().toISOString();
+      statusState.lastError = null;
+    }
+    notifyStatusChange();
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// APP RELEASES (WINDOWS / ANDROID / PWA OTA MANIFEST) CRUD
+// ─────────────────────────────────────────────────────────────────────────────
+
+function appReleaseFromRow(row: Record<string, any>): AppRelease {
+  return {
+    id: String(row.id),
+    platform: (row.platform || 'windows') as AppRelease['platform'],
+    channel: (row.channel || 'stable') as AppRelease['channel'],
+    version: String(row.version || '2.1.0'),
+    buildNumber: Number(row.build_number ?? row.buildNumber ?? 20100),
+    minSupportedVersion: String(row.min_supported_version ?? row.minSupportedVersion ?? '1.0.0'),
+    isMandatory: Boolean(row.is_mandatory ?? row.isMandatory ?? false),
+    isActive: row.is_active !== undefined ? Boolean(row.is_active) : Boolean(row.isActive ?? true),
+    downloadUrl: String(row.download_url ?? row.downloadUrl ?? ''),
+    updaterManifestUrl: row.updater_manifest_url ?? row.updaterManifestUrl ?? '',
+    updaterSignature: row.updater_signature ?? row.updaterSignature ?? '',
+    sha256: row.sha256 ?? '',
+    fileSizeBytes: Number(row.file_size_bytes ?? row.fileSizeBytes ?? 0),
+    releaseNotes: String(row.release_notes ?? row.releaseNotes ?? ''),
+    publishedBy: String(row.published_by ?? row.publishedBy ?? 'SUP001'),
+    publishedAt: String(row.published_at ?? row.publishedAt ?? new Date().toISOString()),
+    createdAt: row.created_at ?? row.createdAt,
+    updatedAt: row.updated_at ?? row.updatedAt,
+  };
+}
+
+function appReleaseToRow(release: Partial<AppRelease> & { id: string }): Record<string, any> {
+  const nowIso = new Date().toISOString();
+  return {
+    id: release.id,
+    platform: release.platform || 'windows',
+    channel: release.channel || 'stable',
+    version: release.version || '2.1.0',
+    build_number: Number(release.buildNumber ?? 20100),
+    min_supported_version: release.minSupportedVersion || '1.0.0',
+    is_mandatory: Boolean(release.isMandatory ?? false),
+    is_active: release.isActive ?? true,
+    download_url: release.downloadUrl || '',
+    updater_manifest_url: release.updaterManifestUrl || '',
+    updater_signature: release.updaterSignature || '',
+    sha256: release.sha256 || '',
+    file_size_bytes: Number(release.fileSizeBytes ?? 0),
+    release_notes: release.releaseNotes || '',
+    published_by: release.publishedBy || 'SUP001',
+    published_at: release.publishedAt || nowIso,
+    updated_at: nowIso,
+  };
+}
+
+function readReleasesCache(): AppRelease[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(APP_RELEASES_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as AppRelease[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeReleasesCache(releases: AppRelease[]) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(APP_RELEASES_CACHE_KEY, JSON.stringify(releases));
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function fetchAppReleases(filters?: {
+  platform?: AppRelease['platform'];
+  channel?: AppRelease['channel'];
+  activeOnly?: boolean;
+}): Promise<AppRelease[]> {
+  const client = getSupabaseClient();
+  let list: AppRelease[] = [];
+
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('app_releases')
+        .select('*')
+        .order('build_number', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        list = data.map(appReleaseFromRow);
+        writeReleasesCache(list);
+      } else {
+        list = readReleasesCache();
       }
-      notifyStatusChange();
-    });
+    } catch {
+      list = readReleasesCache();
+    }
+  } else {
+    list = readReleasesCache();
+  }
+
+  return list.filter((rel) => {
+    if (filters?.platform && rel.platform !== filters.platform && rel.platform !== 'all') {
+      return false;
+    }
+    if (filters?.channel && rel.channel !== filters.channel) {
+      return false;
+    }
+    if (filters?.activeOnly && !rel.isActive) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export async function upsertAppRelease(
+  release: Omit<AppRelease, 'id'> & { id?: string }
+): Promise<AppRelease> {
+  const nowIso = new Date().toISOString();
+  const id =
+    release.id ||
+    `rel-${release.platform || 'windows'}-${(release.version || '2.1.0').replace(/[^a-zA-Z0-9]+/g, '-')}-${Date.now()}`;
+  const full: AppRelease = {
+    ...release,
+    id,
+    publishedAt: release.publishedAt || nowIso,
+    createdAt: release.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  const cached = readReleasesCache();
+  const nextCache = [full, ...cached.filter((r) => r.id !== id)];
+  writeReleasesCache(nextCache);
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('app_releases')
+        .upsert(appReleaseToRow(full), { onConflict: 'id' })
+        .select()
+        .single();
+      if (!error && data) {
+        const mapped = appReleaseFromRow(data);
+        writeReleasesCache([mapped, ...cached.filter((r) => r.id !== mapped.id)]);
+        return mapped;
+      }
+    } catch {
+      /* offline cache remains updated */
+    }
+  }
+
+  return full;
+}
+
+export async function deleteAppRelease(id: string): Promise<boolean> {
+  const cached = readReleasesCache();
+  writeReleasesCache(cached.filter((r) => r.id !== id));
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { error } = await client.from('app_releases').delete().eq('id', id);
+      if (error) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }

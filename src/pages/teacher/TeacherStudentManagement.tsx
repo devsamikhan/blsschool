@@ -409,7 +409,7 @@ export function TeacherStudentManagement() {
           <Button
             size="sm"
             onClick={() => handleOpenInsights(row)}
-            className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1"
+            className="min-h-[44px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1"
           >
             <BarChart2 className="h-3.5 w-3.5" /> Insights
           </Button>
@@ -417,19 +417,19 @@ export function TeacherStudentManagement() {
             size="sm"
             variant="ghost"
             onClick={() => handleOpenModal(row)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Student"
           >
-            <Edit2 className="h-3.5 w-3.5" />
+            <Edit2 className="h-4 w-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
             onClick={() => handleDeleteStudent(row.id, row.name)}
-            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Archive Record"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4" />
           </Button>
         </div>
       ),
@@ -440,7 +440,7 @@ export function TeacherStudentManagement() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -452,9 +452,9 @@ export function TeacherStudentManagement() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
             Enrolled Students Directory
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
@@ -462,13 +462,14 @@ export function TeacherStudentManagement() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* View Mode Switcher */}
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
             <button
+              type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -478,9 +479,10 @@ export function TeacherStudentManagement() {
               <LayoutGrid className="h-4 w-4" />
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'p-1.5 rounded-lg transition-all',
+                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -493,15 +495,15 @@ export function TeacherStudentManagement() {
 
           <Button
             onClick={() => handleOpenModal()}
-            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-2"
+            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-2"
           >
-            <Plus className="h-4 w-4" /> Enroll Student
+            <Plus className="h-4 w-4 shrink-0" /> Enroll Student
           </Button>
         </div>
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
@@ -533,7 +535,7 @@ export function TeacherStudentManagement() {
 
       {/* Grid View */}
       {viewMode === 'grid' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {tableData.length === 0 ? (
             <div className="col-span-full py-16 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
               <Users className="h-10 w-10 text-slate-300 mx-auto mb-3" />
@@ -547,23 +549,23 @@ export function TeacherStudentManagement() {
               return (
                 <div
                   key={student.id}
-                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm hover:border-indigo-500/40 transition-all flex flex-col justify-between"
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm hover:border-indigo-500/40 transition-all flex flex-col justify-between min-w-0"
                 >
-                  <div>
-                    <div className="flex items-start justify-between gap-3 mb-3">
-                      <div className="flex items-center gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-start justify-between gap-2.5 mb-3">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
                         <div className="h-10 w-10 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-sm border border-indigo-100 dark:border-indigo-800 shrink-0">
                           {student.name.charAt(0)}
                         </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">{student.name}</h3>
-                          <p className="text-[11px] text-slate-400 font-mono">{student.schoolId || 'STU-ID'}</p>
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white break-words">{student.name}</h3>
+                          <p className="text-[11px] text-slate-400 font-mono break-all">{student.schoolId || 'STU-ID'}</p>
                         </div>
                       </div>
 
                       <span
                         className={cn(
-                          'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border',
+                          'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border shrink-0',
                           student.status === 'active'
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                             : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400'
@@ -574,52 +576,52 @@ export function TeacherStudentManagement() {
                     </div>
 
                     <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-400">Classroom:</span>
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="text-slate-400 shrink-0">Classroom:</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 text-right break-words">
                           {student.className}
                         </span>
                       </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-400">Guardian:</span>
-                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="text-slate-400 shrink-0">Guardian:</span>
+                        <span className="font-medium text-slate-700 dark:text-slate-300 text-right break-words">
                           {student.guardianName}
                         </span>
                       </div>
-                      <div className="flex justify-between items-center font-mono text-[11px]">
-                        <span className="text-slate-400">Contact:</span>
-                        <span className="text-slate-600 dark:text-slate-400">{student.guardianPhone}</span>
+                      <div className="flex justify-between items-center gap-2 font-mono text-[11px]">
+                        <span className="text-slate-400 shrink-0">Contact:</span>
+                        <span className="text-slate-600 dark:text-slate-400 text-right break-all">{student.guardianPhone}</span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                     <Button
                       size="sm"
                       onClick={() => handleOpenInsights(student)}
-                      className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1.5"
+                      className="min-h-[44px] flex-1 sm:flex-initial px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5"
                     >
-                      <BarChart2 className="h-3.5 w-3.5" /> Performance Insights
+                      <BarChart2 className="h-3.5 w-3.5 shrink-0" /> Performance Insights
                     </Button>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => handleOpenModal(student)}
-                        className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                         title="Edit Student"
                       >
-                        <Edit2 className="h-3.5 w-3.5" />
+                        <Edit2 className="h-4 w-4" />
                       </Button>
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => handleDeleteStudent(student.id, student.name)}
-                        className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                         title="Archive Record"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
                   </div>
@@ -658,7 +660,7 @@ export function TeacherStudentManagement() {
         maxWidth="md"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2.5 sm:gap-3">
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
               <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Attendance</p>
               <h4 className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
@@ -682,13 +684,13 @@ export function TeacherStudentManagement() {
           </div>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-2">
               <span className="text-slate-500">Submitted Homework:</span>
               <span className="font-bold text-slate-900 dark:text-white">
                 {insights.submittedHomework} of {insights.totalHomework} tasks
               </span>
             </div>
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-2">
               <span className="text-slate-500">Class Participation Status:</span>
               <span
                 className={cn(
@@ -711,7 +713,7 @@ export function TeacherStudentManagement() {
             <Button
               type="button"
               onClick={() => setIsInsightsOpen(false)}
-              className="h-9 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl text-xs font-semibold"
             >
               Close Insights
             </Button>
@@ -739,7 +741,7 @@ export function TeacherStudentManagement() {
                 placeholder="e.g. Bilal Ahmed"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -751,7 +753,7 @@ export function TeacherStudentManagement() {
                 required
                 value={formData.classId}
                 onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 <option value="">Select Classroom</option>
                 {assignedClasses.map((c) => (
@@ -771,7 +773,7 @@ export function TeacherStudentManagement() {
                 placeholder="e.g. Tariq Ahmed"
                 value={parentData.name}
                 onChange={(e) => setParentData({ ...parentData, name: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -784,26 +786,26 @@ export function TeacherStudentManagement() {
                 placeholder="0300-1234567"
                 value={parentData.phone}
                 onChange={(e) => setParentData({ ...parentData, phone: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-col-reverse sm:flex-row justify-end gap-2.5 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5"
+              className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5"
             >
-              <CheckCircle2 className="h-4 w-4" />
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
               {isSubmitting ? 'Saving...' : editingStudent ? 'Update Profile' : 'Save Student'}
             </Button>
           </div>

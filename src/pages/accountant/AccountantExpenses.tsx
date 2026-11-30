@@ -17,6 +17,8 @@ import {
   Receipt,
   Bot,
   RotateCcw,
+  Search,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
@@ -55,6 +57,11 @@ export function AccountantExpenses() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [trashTargetExpense, setTrashTargetExpense] = useState<Expense | null>(null);
   const [isDeletingExpense, setIsDeletingExpense] = useState(false);
+
+  // Mobile card list search / filter / pagination state
+  const [mobileSearch, setMobileSearch] = useState('');
+  const [mobileCategoryFilter, setMobileCategoryFilter] = useState('all');
+  const [mobilePage, setMobilePage] = useState(1);
 
   const [formData, setFormData] = useState({
     date: new Date().toLocaleDateString('en-CA'),
@@ -223,6 +230,29 @@ export function AccountantExpenses() {
     [expenses]
   );
 
+  const activeList = showTrash ? deletedExpenses : expenses;
+  const mobileFilteredExpenses = useMemo(() => {
+    const q = mobileSearch.trim().toLowerCase();
+    return activeList.filter((exp) => {
+      if (mobileCategoryFilter !== 'all' && exp.category !== mobileCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        exp.description.toLowerCase().includes(q) ||
+        (exp.paidTo || '').toLowerCase().includes(q) ||
+        exp.category.toLowerCase().includes(q) ||
+        (exp.receiptNo || '').toLowerCase().includes(q)
+      );
+    });
+  }, [activeList, mobileSearch, mobileCategoryFilter]);
+
+  const mobilePageSize = 10;
+  const mobileTotalPages = Math.max(1, Math.ceil(mobileFilteredExpenses.length / mobilePageSize));
+  const safeMobilePage = Math.min(mobilePage, mobileTotalPages);
+  const mobilePaginatedExpenses = useMemo(() => {
+    const start = (safeMobilePage - 1) * mobilePageSize;
+    return mobileFilteredExpenses.slice(start, start + mobilePageSize);
+  }, [mobileFilteredExpenses, safeMobilePage]);
+
   const columns: Column<Expense>[] = [
     {
       header: 'Date & Voucher #',
@@ -299,7 +329,7 @@ export function AccountantExpenses() {
           <Button
             size="sm"
             onClick={() => handleRestore(row)}
-            className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
+            className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
           >
             <RotateCcw className="h-3.5 w-3.5" /> Restore
           </Button>
@@ -308,7 +338,7 @@ export function AccountantExpenses() {
             size="sm"
             variant="ghost"
             onClick={() => setTrashTargetExpense(row)}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"
+            className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"
             title="Soft-Delete Record"
           >
             <Trash2 className="h-4 w-4" />
@@ -334,8 +364,8 @@ export function AccountantExpenses() {
 
   return (
     <div className="space-y-6 pb-16">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <div className="min-w-0">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Expense Registry &amp; Teacher Payroll
           </h1>
@@ -344,29 +374,29 @@ export function AccountantExpenses() {
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
           <Button
             onClick={() => setShowTrash((v) => !v)}
             variant={showTrash ? 'default' : 'outline'}
             className={cn(
-              'h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5',
+              'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5',
               !showTrash && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
             )}
           >
-            <Trash2 className="h-4 w-4" /> Trash ({deletedExpenses.length})
+            <Trash2 className="h-4 w-4 shrink-0" /> <span>Trash ({deletedExpenses.length})</span>
           </Button>
           <Button
             variant="outline"
             onClick={handleRunPayrollAudit}
-            className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
           >
-            <Bot className="h-4 w-4 text-indigo-500" /> FIN-05 Payroll Preview
+            <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>FIN-05 Payroll Preview</span>
           </Button>
           <Button
             onClick={() => setIsModalOpen(true)}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2"
           >
-            <Plus className="h-4 w-4" /> Record Expense / Salary
+            <Plus className="h-4 w-4 shrink-0" /> <span>Record Expense / Salary</span>
           </Button>
         </div>
       </div>
@@ -424,32 +454,189 @@ export function AccountantExpenses() {
             type="button"
             variant="outline"
             onClick={() => setShowTrash(false)}
-            className="h-10 px-4 rounded-xl text-xs font-semibold border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
+            className="min-h-[44px] px-4 rounded-xl text-xs font-semibold border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
           >
             Exit Trash View
           </Button>
         </div>
       )}
 
-      <DataTable
-        data={showTrash ? deletedExpenses : expenses}
-        columns={columns}
-        searchPlaceholder={showTrash ? 'Search soft-deleted expenses...' : 'Search expenses by description, payee, or receipt #...'}
-        searchKeys={['description', 'paidTo', 'category', 'receiptNo']}
-        exportFilename={showTrash ? 'accountant_expenses_trash' : 'accountant_expense_ledger'}
-        pageSize={10}
-        filters={[
-          {
-            key: 'category',
-            label: 'Category',
-            options: [
-              ...EXPENSE_CATEGORIES.map((c) => ({ label: c.label, value: c.value })),
-              { label: 'Contra: Cash -> Bank', value: 'bank_deposit' },
-              { label: 'Contra: Bank -> Cash', value: 'cash_withdrawal' },
-            ],
-          },
-        ]}
-      />
+      {/* Mobile Expense Cards (md:hidden) */}
+      <div className="md:hidden space-y-3">
+        <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={mobileSearch}
+              onChange={(e) => {
+                setMobileSearch(e.target.value);
+                setMobilePage(1);
+              }}
+              placeholder={showTrash ? 'Search trash expenses...' : 'Search description, payee, voucher #...'}
+              className="w-full min-h-[44px] pl-9 pr-9 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            {mobileSearch && (
+              <button
+                type="button"
+                data-compact="true"
+                onClick={() => {
+                  setMobileSearch('');
+                  setMobilePage(1);
+                }}
+                aria-label="Clear expense search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <select
+            aria-label="Filter expense category"
+            value={mobileCategoryFilter}
+            onChange={(e) => {
+              setMobileCategoryFilter(e.target.value);
+              setMobilePage(1);
+            }}
+            className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          >
+            <option value="all">Category: All ({activeList.length})</option>
+            {EXPENSE_CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+            <option value="bank_deposit">Contra: Cash -&gt; Bank</option>
+            <option value="cash_withdrawal">Contra: Bank -&gt; Cash</option>
+          </select>
+        </div>
+
+        {mobilePaginatedExpenses.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+            No matching expense records found.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {mobilePaginatedExpenses.map((row) => {
+              const cat = CATEGORY_MAP[row.category] || CATEGORY_MAP.other;
+              const isContra = Boolean(row.isContra || isContraTransfer(row.category));
+              return (
+                <div
+                  key={row.id}
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', cat.color)}>
+                          {cat.label}
+                        </span>
+                        {isContra && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800">
+                            Contra
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-bold text-slate-900 dark:text-white text-xs break-words">
+                        {row.description}
+                      </p>
+                    </div>
+                    <span
+                      className={cn(
+                        'text-sm font-extrabold shrink-0',
+                        isContra ? 'text-indigo-600 dark:text-indigo-400' : 'text-rose-600 dark:text-rose-400'
+                      )}
+                    >
+                      Rs {Number(row.amount || 0).toLocaleString()}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2.5 border border-slate-100 dark:border-slate-800">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 block truncate">
+                        {row.paidTo || 'Vendor'} &bull; <span className="capitalize">Via {row.paymentMethod}</span>
+                      </span>
+                      <span className="font-mono">{row.receiptNo || 'EXP-REC'}</span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 shrink-0 font-semibold text-slate-600 dark:text-slate-300">
+                      <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                      {new Date(row.date).toLocaleDateString()}
+                    </span>
+                  </div>
+
+                  {showTrash ? (
+                    <Button
+                      size="sm"
+                      onClick={() => handleRestore(row)}
+                      className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
+                    >
+                      <RotateCcw className="h-4 w-4" /> Restore Voucher
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setTrashTargetExpense(row)}
+                      className="w-full min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <Trash2 className="h-4 w-4" /> Delete
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {mobileFilteredExpenses.length > mobilePageSize && (
+          <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={safeMobilePage <= 1}
+              onClick={() => setMobilePage(Math.max(1, safeMobilePage - 1))}
+              className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold"
+            >
+              Previous
+            </Button>
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Page {safeMobilePage} of {mobileTotalPages}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={safeMobilePage >= mobileTotalPages}
+              onClick={() => setMobilePage(Math.min(mobileTotalPages, safeMobilePage + 1))}
+              className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold"
+            >
+              Next
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {/* Desktop DataTable */}
+      <div className="hidden md:block">
+        <DataTable
+          data={showTrash ? deletedExpenses : expenses}
+          columns={columns}
+          searchPlaceholder={showTrash ? 'Search soft-deleted expenses...' : 'Search expenses by description, payee, or receipt #...'}
+          searchKeys={['description', 'paidTo', 'category', 'receiptNo']}
+          exportFilename={showTrash ? 'accountant_expenses_trash' : 'accountant_expense_ledger'}
+          pageSize={10}
+          filters={[
+            {
+              key: 'category',
+              label: 'Category',
+              options: [
+                ...EXPENSE_CATEGORIES.map((c) => ({ label: c.label, value: c.value })),
+                { label: 'Contra: Cash -> Bank', value: 'bank_deposit' },
+                { label: 'Contra: Bank -> Cash', value: 'cash_withdrawal' },
+              ],
+            },
+          ]}
+        />
+      </div>
 
       <AppModal
         isOpen={isModalOpen}
@@ -459,7 +646,7 @@ export function AccountantExpenses() {
         maxWidth="lg"
       >
         <form onSubmit={handleAddExpense} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Expense Date *
@@ -469,7 +656,7 @@ export function AccountantExpenses() {
                 type="date"
                 value={formData.date}
                 onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white font-medium"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white font-medium"
               />
             </div>
 
@@ -479,8 +666,8 @@ export function AccountantExpenses() {
               </label>
               <select
                 value={formData.category}
-                onChange={(e) => setFormData({ ...formData, category: e.target.value as any })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                onChange={(e) => setFormData({ ...formData, category: e.target.value as Expense['category'] })}
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
               >
                 {EXPENSE_CATEGORIES.map((c) => (
                   <option key={c.value} value={c.value}>
@@ -490,15 +677,30 @@ export function AccountantExpenses() {
               </select>
             </div>
 
+            <div>
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+                Amount (Rs) *
+              </label>
+              <input
+                required
+                type="number"
+                min="1"
+                placeholder="e.g. 15000"
+                value={formData.amount}
+                onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400"
+              />
+            </div>
+
             {(formData.category === 'salary' || formData.category === 'teachers_pay') && teachers.length > 0 && (
-              <div className="sm:col-span-2">
+              <div className="sm:col-span-2 lg:col-span-3">
                 <label className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block mb-1.5">
                   Link Teacher (Auto-fills Monthly Salary)
                 </label>
                 <select
                   value={formData.teacherId}
                   onChange={(e) => handleTeacherSelect(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                  className="w-full min-h-[44px] rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3 text-xs font-semibold text-slate-900 dark:text-white"
                 >
                   <option value="">-- Select Teacher (Optional) --</option>
                   {teachers.map((t) => (
@@ -512,27 +714,12 @@ export function AccountantExpenses() {
 
             <div>
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                Amount (Rs) *
-              </label>
-              <input
-                required
-                type="number"
-                min="1"
-                placeholder="e.g. 15000"
-                value={formData.amount}
-                onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Payment Wallet *
               </label>
               <select
                 value={formData.paymentMethod}
-                onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value as any })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value as Expense['paymentMethod'] })}
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
               >
                 <option value="cash">Cash in Hand (Cash Wallet)</option>
                 <option value="bank">Bank Transfer (Bank Wallet)</option>
@@ -551,7 +738,7 @@ export function AccountantExpenses() {
                 placeholder="e.g. WAPDA, Landlord, or Teacher Name"
                 value={formData.paidTo}
                 onChange={(e) => setFormData({ ...formData, paidTo: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
               />
             </div>
 
@@ -564,11 +751,11 @@ export function AccountantExpenses() {
                 placeholder="Optional bill reference"
                 value={formData.invoiceNo}
                 onChange={(e) => setFormData({ ...formData, invoiceNo: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
               />
             </div>
 
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 lg:col-span-3">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Description &amp; Details *
               </label>
@@ -583,19 +770,19 @@ export function AccountantExpenses() {
             </div>
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-col-reverse sm:flex-row justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5"
+              className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5"
             >
               <Receipt className="h-4 w-4" />
               {isSubmitting ? 'Recording...' : 'Record Voucher'}
@@ -638,12 +825,12 @@ export function AccountantExpenses() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setTrashTargetExpense(null)}
-                className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
               >
                 Cancel
               </Button>
@@ -651,7 +838,7 @@ export function AccountantExpenses() {
                 type="button"
                 disabled={isDeletingExpense}
                 onClick={handleConfirmDelete}
-                className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <Trash2 className="h-4 w-4" />
                 {isDeletingExpense ? 'Moving...' : 'Move to Trash'}

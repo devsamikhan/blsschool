@@ -22,6 +22,14 @@ src-tauri/target
 src-tauri/*.db*
 backend_rust/
 
+# Android & Cross-Platform release artifacts
+release-artifacts/
+android/.gradle/
+android/app/build/
+android/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+
 # Local reference backup folder
 bls-cash-record (2)
 

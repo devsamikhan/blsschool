@@ -221,21 +221,21 @@ ${tokenBundle}
           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4 text-slate-900 dark:text-white"
         >
           {/* Card Header */}
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div className="flex items-center gap-3 min-w-0">
               <div className="h-10 w-10 rounded-xl bg-white p-1 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0">
                 <img src="/assets/logo.png" alt="BLS Logo" className="h-full w-full object-contain" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h4 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-1.5 leading-tight">
-                  BLS Esakhel <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                  <span className="truncate">BLS Esakhel</span> <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                 </h4>
                 <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider mt-0.5">
                   21st Century Skills &bull; Access Pass
                 </p>
               </div>
             </div>
-            <span className={cn("text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-lg border", roleBadgeStyle)}>
+            <span className={cn("text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-lg border shrink-0", roleBadgeStyle)}>
               {user.role}
             </span>
           </div>
@@ -311,14 +311,15 @@ ${tokenBundle}
           </div>
 
           {/* Quick Token Copy Footer */}
-          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-            <span className="text-[11px] font-mono text-slate-400 truncate max-w-[240px] sm:max-w-[320px]">
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+            <span className="text-[11px] font-mono text-slate-400 truncate min-w-0 flex-1">
               Token: {tokenBundle.substring(0, 28)}...
             </span>
             <button
               type="button"
+              data-compact="true"
               onClick={handleCopyToken}
-              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 shrink-0 ml-2 min-h-[36px] px-1"
+              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 shrink-0 min-h-[36px] px-1.5"
             >
               {copiedToken ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedToken ? 'Copied' : 'Copy Token'}
@@ -332,7 +333,7 @@ ${tokenBundle}
           <Button
             type="button"
             onClick={handleWhatsApp}
-            className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2"
+            className="w-full min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2"
           >
             <Share2 className="h-4 w-4" /> Send Login Pass via WhatsApp
           </Button>
@@ -343,7 +344,7 @@ ${tokenBundle}
               type="button"
               onClick={handleCopyAll}
               variant="outline"
-              className="h-10 min-h-[40px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+              className="min-h-[44px] h-11 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
             >
               {copiedAll ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4 text-indigo-500" />}
               {copiedAll ? 'Copied Details!' : 'Copy Full Details'}
@@ -353,7 +354,7 @@ ${tokenBundle}
               type="button"
               onClick={handlePrintSlip}
               variant="outline"
-              className="h-10 min-h-[40px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+              className="min-h-[44px] h-11 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
             >
               <Printer className="h-4 w-4 text-slate-500 dark:text-slate-400" /> Print Joining Slip
             </Button>

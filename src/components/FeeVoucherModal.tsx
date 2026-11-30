@@ -67,17 +67,27 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     const printContent = document.getElementById('fee-voucher-print-area');
     if (!printContent) return;
 
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      toast.error('Print popup was blocked by your browser. Please allow popups and try again.');
+    let printWindow: Window | null = null;
+    try {
+      printWindow = window.open('', '_blank');
+    } catch {
+      printWindow = null;
+    }
+
+    if (!printWindow || !printWindow.document) {
+      toast.error(
+        'Print popup could not be opened on this device/WebView. Please allow popups or open on desktop/browser to print or save as PDF.',
+        { duration: 6000 }
+      );
       return;
     }
 
     const safeTitle = escapeHtml(fee.studentName || 'Student');
     const baseHref = typeof window !== 'undefined' ? escapeHtml(window.location.origin) : '';
 
-    printWindow.document.open();
-    printWindow.document.write(`
+    try {
+      printWindow.document.open();
+      printWindow.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -145,17 +155,25 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
               line-height: 1.4;
             }
             .flex { display: flex; }
+            .inline-flex { display: inline-flex; }
             .flex-col { flex-direction: column; }
+            .flex-wrap { flex-wrap: wrap; }
             .justify-between { justify-content: space-between; }
             .items-start { align-items: flex-start; }
             .items-center { align-items: center; }
             .grid { display: grid; }
+            .grid-cols-1 { grid-template-columns: repeat(1, minmax(0, 1fr)); }
             .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            @media (min-width: 640px), print {
+              .sm\\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+              .sm\\:text-right { text-align: right; }
+              .sm\\:p-5 { padding: 16px; }
+              .sm\\:gap-6 { gap: 24px; }
+              .sm\\:text-base { font-size: 16px; }
+            }
             .relative { position: relative; }
-            .absolute { position: absolute; }
-            .top-0 { top: 0; }
-            .right-0 { right: 0; }
             .gap-0 { gap: 0; }
+            .gap-2 { gap: 8px; }
             .gap-3 { gap: 12px; }
             .gap-4 { gap: 16px; }
             .gap-6 { gap: 24px; }
@@ -168,8 +186,10 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             .mx-auto { margin-left: auto; margin-right: auto; }
             .p-2 { padding: 8px; }
             .p-2\\.5 { padding: 10px; }
+            .p-3\\.5 { padding: 14px; }
             .p-5 { padding: 16px; }
             .p-6 { padding: 20px; }
+            .px-3 { padding-left: 12px; padding-right: 12px; }
             .px-4 { padding-left: 16px; padding-right: 16px; }
             .py-1 { padding-top: 4px; padding-bottom: 4px; }
             .py-3 { padding-top: 12px; padding-bottom: 12px; }
@@ -178,6 +198,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             .pb-2 { padding-bottom: 8px; }
             .pb-3 { padding-bottom: 12px; }
             .mb-1 { margin-bottom: 4px; }
+            .mb-3 { margin-bottom: 10px; }
             .mb-4 { margin-bottom: 14px; }
             .mb-6 { margin-bottom: 18px; }
             .mt-0\\.5 { margin-top: 2px; }
@@ -189,7 +210,6 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             .space-y-3 > * + * { margin-top: 10px; }
             .rounded-lg { border-radius: 8px; }
             .rounded-xl { border-radius: 12px; }
-            .rounded-bl-xl { border-bottom-left-radius: 12px; }
             .border { border: 1px solid #e2e8f0; }
             .border-2 { border-width: 2px; border-style: solid; }
             .border-y { border-top: 1px solid #f1f5f9; border-bottom: 1px solid #f1f5f9; }
@@ -223,6 +243,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             .font-black { font-weight: 900; }
             .uppercase { text-transform: uppercase; }
             .italic { font-style: italic; }
+            .text-left { text-align: left; }
             .text-center { text-align: center; }
             .text-right { text-align: right; }
             .leading-none { line-height: 1; }
@@ -247,7 +268,13 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </body>
       </html>
     `);
-    printWindow.document.close();
+      printWindow.document.close();
+    } catch {
+      toast.error(
+        'Unable to render print preview in this WebView/browser. Please try from a desktop browser to print or save as PDF.',
+        { duration: 6000 }
+      );
+    }
   };
 
   if (!fee) {
@@ -265,34 +292,36 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   }
 
   const VoucherPart = ({ title }: { title: string }) => (
-    <div className="voucher-part p-5 bg-white rounded-xl border-2 border-dashed border-slate-200 mb-4 last:mb-0 relative text-slate-900">
-      <div className="absolute top-0 right-0 bg-slate-900 text-white px-4 py-1 rounded-bl-xl text-[10px] font-black uppercase tracking-widest">
-        {title}
+    <div className="voucher-part p-3.5 sm:p-5 bg-white rounded-xl border-2 border-dashed border-slate-200 mb-4 last:mb-0 relative text-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100">
+        <span className="inline-flex items-center bg-slate-900 text-white px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest">
+          {title}
+        </span>
+        <div className="text-left sm:text-right">
+          <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mr-1.5 sm:mr-0 sm:block sm:mb-1">
+            Voucher No
+          </span>
+          <span className="text-sm sm:text-base font-black text-slate-900 font-mono">
+            {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
+          </span>
+        </div>
       </div>
 
-      <div className="flex justify-between items-start mb-4">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 bg-slate-900 rounded-xl flex items-center justify-center p-2">
+      <div className="flex justify-between items-start gap-3 mb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-12 h-12 bg-slate-900 rounded-xl flex items-center justify-center p-2 shrink-0">
             <img src="/assets/logo.png" className="w-full h-full object-contain brightness-0 invert" alt="Logo" />
           </div>
-          <div>
-            <h4 className="text-xl font-black text-slate-900 tracking-tighter leading-none">BLS School System</h4>
+          <div className="min-w-0">
+            <h4 className="text-base sm:text-xl font-black text-slate-900 tracking-tighter leading-none">BLS School System</h4>
             <p className="text-[9px] text-slate-500 font-bold uppercase tracking-[0.2em] mt-1">
               Official 3-Part Institutional Challan
             </p>
           </div>
         </div>
-        <div className="text-right">
-          <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mb-1">
-            Voucher No
-          </div>
-          <div className="text-base font-black text-slate-900 font-mono">
-            {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
-          </div>
-        </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-6 mb-4 border-y border-slate-100 py-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-6 mb-4 border-y border-slate-100 py-3">
         <div>
           <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Student &amp; Guardian</p>
           <p className="text-sm font-black text-slate-900 uppercase">{fee.studentName}</p>
@@ -303,7 +332,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             Class: {fee.className} | Cycle: {fee.month} {fee.year}
           </p>
         </div>
-        <div className="text-right">
+        <div className="text-left sm:text-right">
           <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Due Date &amp; Cutoff</p>
           <p className="text-sm font-black text-rose-600 uppercase italic">
             {fee.dueDate ? new Date(fee.dueDate).toLocaleDateString() : '08th of Month'}
@@ -485,16 +514,16 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     >
       <div className="space-y-4">
         {/* Format Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
             Student: <strong className="text-slate-900 dark:text-white">{fee.studentName}</strong> &bull; {fee.month} {fee.year}
           </span>
-          <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="inline-flex w-full sm:w-auto bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
             <button
               type="button"
               onClick={() => setPrintMode('challan3')}
               className={cn(
-                'h-10 px-3.5 rounded-lg text-xs font-semibold transition-all',
+                'flex-1 sm:flex-initial min-h-[44px] h-10 px-3.5 rounded-lg text-xs font-semibold transition-all',
                 printMode === 'challan3'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -506,7 +535,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
               type="button"
               onClick={() => setPrintMode('thermal')}
               className={cn(
-                'h-10 px-3.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5',
+                'flex-1 sm:flex-initial min-h-[44px] h-10 px-3.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
                 printMode === 'thermal'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -518,7 +547,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </div>
 
         {/* Print Preview Tray */}
-        <div className="bg-slate-100 dark:bg-slate-950/60 p-3 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[54vh] overflow-y-auto custom-scrollbar">
+        <div className="bg-slate-100 dark:bg-slate-950/60 p-2.5 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[65dvh] overflow-y-auto scroll-touch custom-scrollbar">
           <div id="fee-voucher-print-area" className="flex flex-col gap-0">
             {printMode === 'challan3' ? (
               <>
@@ -533,10 +562,10 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </div>
 
         {/* Footer Actions */}
-        <div className="flex flex-wrap gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 no-print">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 sm:gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 no-print">
           <Button
             onClick={handlePrint}
-            className="flex-1 min-w-[200px] h-10 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-sm"
+            className="w-full sm:flex-1 sm:min-w-[200px] min-h-[44px] h-11 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-sm"
           >
             <Printer className="mr-2 h-4 w-4" />
             Print {printMode === 'challan3' ? '3-Part Official Challan' : '80mm Thermal Slip'}
@@ -544,7 +573,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <Button
             variant="outline"
             onClick={onClose}
-            className="px-6 h-10 rounded-xl font-semibold text-xs border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+            className="w-full sm:w-auto px-6 min-h-[44px] h-11 rounded-xl font-semibold text-xs border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
           >
             Close
           </Button>

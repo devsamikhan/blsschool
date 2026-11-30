@@ -15,6 +15,7 @@ import {
   setConfiguredGeminiApiKey,
   summarizeHomeworkImageWithGemini,
 } from '../../lib/ai/geminiHomeworkSummarizer';
+import { incrementTenantAiUsage } from '../../lib/saas/tenantManager';
 import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import { toast } from 'sonner';
@@ -255,6 +256,25 @@ export function TeacherHomeworkCreate() {
   };
 
   const runGeminiImageSummary = async (dataUrl: string, chosenSubject: string) => {
+    const apiKey = getConfiguredGeminiApiKey();
+    if (!apiKey) {
+      toast.info('Gemini API key is not configured. Enter your Gemini API key or write the text summary manually.');
+      return;
+    }
+
+    if (!/^data:([^;]+);base64,(.+)$/.test(dataUrl)) {
+      toast.info('Unsupported image format. Please upload a PNG, JPG, or WEBP picture.');
+      return;
+    }
+
+    const quota = incrementTenantAiUsage();
+    if (!quota.allowed) {
+      toast.info(
+        `Monthly SaaS AI quota reached (${quota.used}/${quota.quota}). You can still write the Class Diary text summary manually.`
+      );
+      return;
+    }
+
     setIsSummarizing(true);
     try {
       const clsLabel = selectedClass
@@ -419,18 +439,18 @@ export function TeacherHomeworkCreate() {
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-16">
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
           <Button
             type="button"
             variant="outline"
             size="icon"
             onClick={() => (classId ? handleBackToClasses() : navigate('/teacher/dashboard'))}
-            className="h-10 w-10 rounded-xl border-slate-200 dark:border-slate-700 shrink-0"
+            className="min-h-[44px] min-w-[44px] rounded-xl border-slate-200 dark:border-slate-700 shrink-0"
           >
             <ArrowLeft className="h-4 w-4" />
           </Button>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800">
                 Principal Approval Pipeline
@@ -442,10 +462,10 @@ export function TeacherHomeworkCreate() {
                 </span>
               )}
             </div>
-            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 break-words">
               {classId ? 'Create Class Diary' : 'Select Class for Class Diary'}
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm mt-0.5">
+            <p className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm mt-0.5 break-words">
               {classId
                 ? 'Choose a subject, enter Class Diary details, and attach an optional worksheet or photo (Gemini AI auto-summarizes images).'
                 : 'Choose the class you want to log a Class Diary entry for. Submissions go to the Principal before reaching Parents.'}
@@ -458,9 +478,9 @@ export function TeacherHomeworkCreate() {
           variant="outline"
           size="sm"
           onClick={() => setShowKeyInput((v) => !v)}
-          className="h-10 px-3.5 rounded-xl text-xs font-semibold gap-1.5 shrink-0"
+          className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold gap-1.5 shrink-0 justify-center"
         >
-          <KeyRound className="h-3.5 w-3.5 text-amber-500" />
+          <KeyRound className="h-3.5 w-3.5 text-amber-500 shrink-0" />
           Gemini Key {hasGeminiKey ? 'Configured' : 'Setup'}
         </Button>
       </div>
@@ -468,7 +488,7 @@ export function TeacherHomeworkCreate() {
       {/* Inline Gemini API Key Drawer */}
       {showKeyInput && (
         <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
               Google Gemini API Key (For Photo-to-Text Class Diary Summary)
             </p>
@@ -477,13 +497,13 @@ export function TeacherHomeworkCreate() {
               value={geminiKeyDraft}
               onChange={(e) => setGeminiKeyDraft(e.target.value)}
               placeholder="Paste AIza... Gemini API key"
-              className="mt-1.5 w-full h-10 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 px-3 text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400"
+              className="mt-1.5 w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 px-3 text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400"
             />
           </div>
           <Button
             type="button"
             onClick={handleSaveGeminiKey}
-            className="h-10 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
+            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
           >
             Save Gemini Key
           </Button>
@@ -494,7 +514,7 @@ export function TeacherHomeworkCreate() {
       {!classId ? (
         <div className="space-y-4">
           {uniqueClasses.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 sm:p-10 text-center">
               <BookOpen className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                 No Classes Available
@@ -518,20 +538,20 @@ export function TeacherHomeworkCreate() {
                     key={cid}
                     type="button"
                     onClick={() => handleSelectClassCard(cid)}
-                    className="group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4"
+                    className="min-h-[44px] group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 rounded-2xl p-4 sm:p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4"
                   >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold border border-emerald-200/80 dark:border-emerald-800/60">
+                    <div className="space-y-2 w-full min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold border border-emerald-200/80 dark:border-emerald-800/60 shrink-0">
                           <BookOpen className="h-5 w-5" />
                         </span>
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                          <Users className="h-3 w-3" /> {cls.studentCount || 0} Students
+                          <Users className="h-3 w-3 shrink-0" /> {cls.studentCount || 0} Students
                         </span>
                       </div>
 
-                      <div>
-                        <h3 className="text-base font-extrabold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                      <div className="min-w-0">
+                        <h3 className="text-base font-extrabold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors break-words">
                           Class {cls.name}
                           {cls.section ? ` (${cls.section})` : ''}
                         </h3>
@@ -541,9 +561,9 @@ export function TeacherHomeworkCreate() {
                       </div>
                     </div>
 
-                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between w-full text-xs font-bold text-emerald-600 dark:text-emerald-400">
                       <span>Open Class Diary Form</span>
-                      <ChevronRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
+                      <ChevronRight className="h-4 w-4 group-hover:translate-x-1 transition-transform shrink-0" />
                     </div>
                   </button>
                 );
@@ -554,11 +574,11 @@ export function TeacherHomeworkCreate() {
       ) : (
         /* STEP 2: Selected Class Diary Composer */
         <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/40">
-            <div className="flex items-center gap-3">
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/40">
+            <div className="flex items-center gap-3 min-w-0">
               <BookOpen className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <div>
-                <h2 className="font-bold text-slate-900 dark:text-white text-sm">
+              <div className="min-w-0">
+                <h2 className="font-bold text-slate-900 dark:text-white text-sm break-words">
                   Class Diary for Class {selectedClass?.name}{' '}
                   {selectedClass?.section ? `(${selectedClass.section})` : ''}
                 </h2>
@@ -572,13 +592,13 @@ export function TeacherHomeworkCreate() {
               variant="ghost"
               size="sm"
               onClick={handleBackToClasses}
-              className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-400"
+              className="min-h-[44px] px-3 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-400 shrink-0"
             >
               Change Class
             </Button>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-5 sm:p-6 md:p-8 space-y-6">
+          <form onSubmit={handleSubmit} className="p-4 sm:p-6 md:p-8 space-y-6">
             {/* 1-Tap Subject Selector */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -609,16 +629,16 @@ export function TeacherHomeworkCreate() {
                         setCustomSubject('');
                       }}
                       className={cn(
-                        'min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all flex items-center justify-between gap-2',
+                        'min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all flex flex-wrap items-center justify-between gap-1.5 min-w-0',
                         isSelected
                           ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 ring-2 ring-emerald-500/25 shadow-xs'
                           : 'border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/60 text-slate-800 dark:text-slate-200 hover:border-emerald-400 dark:hover:border-emerald-600'
                       )}
                     >
-                      <span className="text-xs font-bold truncate">{sub}</span>
+                      <span className="text-xs font-bold truncate min-w-0">{sub}</span>
                       {isLoggedToday && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
-                          <CheckCircle2 className="h-3 w-3" /> Logged Today
+                          <CheckCircle2 className="h-3 w-3" /> Logged
                         </span>
                       )}
                     </button>
@@ -629,14 +649,14 @@ export function TeacherHomeworkCreate() {
                   type="button"
                   onClick={() => setSubject('__custom__')}
                   className={cn(
-                    'min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all flex items-center justify-between gap-2',
+                    'min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all flex items-center justify-between gap-2 min-w-0',
                     subject === '__custom__'
                       ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200 ring-2 ring-indigo-500/25 shadow-xs'
                       : 'border-dashed border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-indigo-400 dark:hover:border-indigo-500'
                   )}
                 >
-                  <span className="text-xs font-semibold flex items-center gap-1.5">
-                    <Plus className="h-3.5 w-3.5" /> Custom Subject
+                  <span className="text-xs font-semibold flex items-center gap-1.5 truncate">
+                    <Plus className="h-3.5 w-3.5 shrink-0" /> Custom Subject
                   </span>
                 </button>
               </div>
@@ -648,7 +668,7 @@ export function TeacherHomeworkCreate() {
                   value={customSubject}
                   onChange={(e) => setCustomSubject(e.target.value)}
                   placeholder="Enter custom subject name (e.g. Pak Studies)"
-                  className="mt-2 w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                  className="mt-2 w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
                 />
               )}
             </div>
@@ -664,7 +684,7 @@ export function TeacherHomeworkCreate() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Exercise 4.2 Q1-Q6 + Reading Page 34"
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500 font-medium"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500 font-medium"
               />
             </div>
 
@@ -679,7 +699,7 @@ export function TeacherHomeworkCreate() {
                   type="date"
                   value={diaryDate}
                   onChange={(e) => setDiaryDate(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
               <div>
@@ -692,7 +712,7 @@ export function TeacherHomeworkCreate() {
                   value={dueDate}
                   min={diaryDate}
                   onChange={(e) => setDueDate(e.target.value)}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
               <div>
@@ -716,7 +736,7 @@ export function TeacherHomeworkCreate() {
                     }
                   }}
                   placeholder="10"
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
@@ -739,10 +759,11 @@ export function TeacherHomeworkCreate() {
             {/* File + Picture Upload Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Picture Upload with Gemini AI Summary */}
-              <div className="p-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
-                    <ImageIcon className="h-4 w-4" /> Picture Upload (Gemini AI Summary)
+              <div className="p-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-3 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5 min-w-0">
+                    <ImageIcon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Picture Upload (Gemini AI Summary)</span>
                   </span>
                   {imageDataUrl && (
                     <button
@@ -753,23 +774,24 @@ export function TeacherHomeworkCreate() {
                         setAiSummary('');
                       }}
                       title="Remove photo & summary"
-                      className="text-rose-500 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      aria-label="Remove photo & summary"
+                      className="text-rose-500 hover:text-rose-600 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-4 w-4" />
                     </button>
                   )}
                 </div>
 
                 {!hasGeminiKey && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-amber-800 dark:text-amber-200 flex items-center gap-1.5 min-w-0">
                       <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      Gemini API key missing for AI photo summary.
+                      <span className="break-words">Gemini API key missing for AI photo summary.</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowKeyInput(true)}
-                      className="text-[11px] font-bold text-amber-700 dark:text-amber-300 underline shrink-0"
+                      className="min-h-[36px] px-2 text-[11px] font-bold text-amber-700 dark:text-amber-300 underline shrink-0"
                     >
                       Setup Key
                     </button>
@@ -789,14 +811,14 @@ export function TeacherHomeworkCreate() {
                 />
 
                 {imageDataUrl ? (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <img
                       src={imageDataUrl}
                       alt="Class diary upload preview"
-                      className="w-full h-36 object-cover rounded-xl border border-indigo-200 dark:border-indigo-800"
+                      className="w-full h-40 sm:h-44 object-cover rounded-xl border border-indigo-200 dark:border-indigo-800"
                     />
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate min-w-0">
                         {imageFileName}
                       </span>
                       <Button
@@ -809,9 +831,9 @@ export function TeacherHomeworkCreate() {
                             subject === '__custom__' ? customSubject || 'General' : subject || 'General';
                           runGeminiImageSummary(imageDataUrl, effSub);
                         }}
-                        className="h-8 px-2.5 rounded-lg text-[11px] font-bold gap-1 shrink-0"
+                        className="min-h-[44px] sm:min-h-[36px] w-full sm:w-auto px-3 rounded-xl text-[11px] font-bold gap-1.5 shrink-0"
                       >
-                        <Sparkles className="h-3 w-3 text-indigo-500" />
+                        <Sparkles className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
                         {isSummarizing ? 'Summarizing...' : 'Re-Summarize with Gemini'}
                       </Button>
                     </div>
@@ -820,11 +842,11 @@ export function TeacherHomeworkCreate() {
                   <button
                     type="button"
                     onClick={() => document.getElementById('hw-pic-input')?.click()}
-                    className="w-full py-6 border-2 border-dashed border-indigo-200 dark:border-indigo-800 rounded-xl text-center hover:border-indigo-400 transition-colors"
+                    className="w-full min-h-[112px] py-6 px-3 border-2 border-dashed border-indigo-200 dark:border-indigo-800 rounded-xl text-center hover:border-indigo-400 transition-colors"
                   >
                     <ImageIcon className="h-6 w-6 mx-auto text-indigo-500 mb-1" />
                     <p className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
-                      Upload Class Diary Photo
+                      Tap to Take or Upload Photo
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       Max 8 MB &bull; Gemini reads photo for Principal summary
@@ -834,19 +856,21 @@ export function TeacherHomeworkCreate() {
               </div>
 
               {/* Document / File Upload */}
-              <div className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <Upload className="h-4 w-4" /> Worksheet / Document Upload
+              <div className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 min-w-0">
+                    <Upload className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Worksheet / Document Upload</span>
                   </span>
                   {fileAttachment && (
                     <button
                       type="button"
                       onClick={() => setFileAttachment('')}
                       title="Remove attachment"
-                      className="text-rose-500 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      aria-label="Remove attachment"
+                      className="text-rose-500 hover:text-rose-600 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-4 w-4" />
                     </button>
                   )}
                 </div>
@@ -866,7 +890,7 @@ export function TeacherHomeworkCreate() {
                 <button
                   type="button"
                   onClick={() => document.getElementById('hw-doc-input')?.click()}
-                  className="w-full py-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl text-center hover:border-emerald-400 transition-colors"
+                  className="w-full min-h-[112px] py-6 px-3 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl text-center hover:border-emerald-400 transition-colors"
                 >
                   <FileUp className="h-6 w-6 mx-auto text-slate-400 mb-1" />
                   {fileAttachment ? (

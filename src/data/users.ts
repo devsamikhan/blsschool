@@ -13,11 +13,30 @@ export const dummyUsers: User[] = [
     address: 'BLS Esakhel Campus Master Node',
     status: 'active',
     classId: '',
-    studentId: '',
+    studentIds: [],
     subjects: [],
     profilePic: '',
+    tenantId: 'bls-esakhel-main',
     createdAt: '2026-01-01T00:00:00.000Z',
-  }
+  },
+  {
+    id: 'user-superadmin',
+    name: 'Platform Super Admin',
+    role: 'superadmin',
+    schoolId: 'SUP001',
+    password: 'superadmin123',
+    email: 'superadmin@blsschool.edu.pk',
+    phone: '+92 300 0000001',
+    address: 'SaaS Platform Control Plane',
+    status: 'active',
+    classId: '',
+    studentIds: [],
+    subjects: [],
+    profilePic: '',
+    pin: '0001',
+    tenantId: 'platform-superadmin',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
 ];
 
 export const dummyClasses: Class[] = [];

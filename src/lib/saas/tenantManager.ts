@@ -2,13 +2,40 @@
  * tenantManager.ts
  * ============================================================
  * MULTI-TENANT SAAS CONTROL PLANE & HYBRID SYNC BRIDGE
- * Manages tenant isolation, subscription tiers, feature flags,
- * quota enforcement (graceful offline degradation), and cloud relay.
+ * Manages tenant isolation, subscription plans, feature flags,
+ * quota enforcement (graceful offline degradation), impersonation,
+ * and SuperAdmin Supabase SaaS control-plane orchestration.
  * ============================================================
  */
 
 import { reactiveStore } from '@/lib/reactiveStore';
-import { User } from '@/types';
+import { getSupabaseClient } from '@/lib/supabase/client';
+import {
+  DEFAULT_SCHOOL_CODE,
+  DEFAULT_TENANT_ID,
+  SUPERADMIN_TENANT_ID,
+  TENANT_ACTIVE_STORAGE_KEY,
+  TENANT_CONFIG_STORAGE_KEY,
+  TENANT_IMPERSONATION_STORAGE_KEY,
+  normalizeTenantId,
+  pushMutationToSupabase,
+  resolveActiveTenantIdFromStorage,
+} from '@/lib/supabase/supabaseSync';
+import type {
+  SaaSInvoice,
+  SaaSModuleKey,
+  SaaSPlan,
+  SaaSTenant,
+  TenantStatus,
+  User,
+} from '@/types';
+
+export {
+  DEFAULT_TENANT_ID,
+  DEFAULT_SCHOOL_CODE,
+  SUPERADMIN_TENANT_ID,
+  normalizeTenantId,
+};
 
 export type SaaSTierId = 'campus_offline' | 'finance_pro' | 'ai_enterprise';
 
@@ -17,6 +44,7 @@ export interface SaaSTierSpec {
   name: string;
   monthlyPricePkr: number;
   maxStudents: number;
+  maxTeachers: number;
   maxLanPeers: number;
   aiMonthlyCallQuota: number;
   cloudSyncEnabled: boolean;
@@ -30,10 +58,11 @@ export const SAAS_TIERS: Record<SaaSTierId, SaaSTierSpec> = {
     name: 'Campus Offline Core',
     monthlyPricePkr: 0,
     maxStudents: 500,
+    maxTeachers: 40,
     maxLanPeers: 25,
     aiMonthlyCallQuota: 200,
     cloudSyncEnabled: false,
-    agentsEnabled: true, // Local deterministic guardrails always active
+    agentsEnabled: true,
     proPrintEnabled: true,
   },
   finance_pro: {
@@ -41,6 +70,7 @@ export const SAAS_TIERS: Record<SaaSTierId, SaaSTierSpec> = {
     name: 'Finance & Print Pro',
     monthlyPricePkr: 4500,
     maxStudents: 2500,
+    maxTeachers: 180,
     maxLanPeers: 100,
     aiMonthlyCallQuota: 5000,
     cloudSyncEnabled: true,
@@ -52,6 +82,7 @@ export const SAAS_TIERS: Record<SaaSTierId, SaaSTierSpec> = {
     name: 'AI-Governed Enterprise SaaS',
     monthlyPricePkr: 9500,
     maxStudents: 15000,
+    maxTeachers: 1000,
     maxLanPeers: 500,
     aiMonthlyCallQuota: 50000,
     cloudSyncEnabled: true,
@@ -62,84 +93,915 @@ export const SAAS_TIERS: Record<SaaSTierId, SaaSTierSpec> = {
 
 export interface TenantConfig {
   tenantId: string;
+  schoolCode?: string;
   schoolName: string;
   tier: SaaSTierId;
   cloudEndpointUrl: string;
   cloudSyncMode: 'lan_only' | 'firebase_rtdb' | 'saas_postgres_gateway';
   aiCallsThisMonth: number;
-  status: 'active' | 'grace_period';
+  status: TenantStatus;
   updatedAt: string;
 }
 
-const TENANT_STORAGE_KEY = 'bls_saas_tenant_config';
+const TENANTS_CACHE_KEY = 'bls_saas_tenants_cache';
+const PLANS_CACHE_KEY = 'bls_saas_plans_cache';
+const INVOICES_CACHE_KEY = 'bls_saas_invoices_cache';
 
-export function getTenantConfig(): TenantConfig {
+const ALL_MODULES_ENABLED: Record<SaaSModuleKey, boolean> = {
+  fees: true,
+  diaries: true,
+  attendance: true,
+  inventory: true,
+  p2p_mesh: true,
+  cloud_sync: true,
+  ai_agents: true,
+  pro_print: true,
+};
+
+export function getDefaultSaasPlans(): SaaSPlan[] {
+  const nowIso = '2026-01-01T00:00:00.000Z';
+  return [
+    {
+      id: 'campus_offline',
+      name: 'Campus Offline Core',
+      description: 'Local-first offline & LAN mesh plan for single-campus schools (up to 500 students).',
+      monthlyPricePkr: 0,
+      annualPricePkr: 0,
+      maxStudents: 500,
+      maxTeachers: 40,
+      maxLanPeers: 25,
+      aiMonthlyCallQuota: 200,
+      defaultModules: { ...ALL_MODULES_ENABLED, cloud_sync: false },
+      isActive: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'finance_pro',
+      name: 'Finance & Print Pro',
+      description: 'Cloud-synced campus plan with bulk 3-part challan printing, accounting & multi-device sync.',
+      monthlyPricePkr: 4500,
+      annualPricePkr: 45000,
+      maxStudents: 2500,
+      maxTeachers: 180,
+      maxLanPeers: 100,
+      aiMonthlyCallQuota: 5000,
+      defaultModules: { ...ALL_MODULES_ENABLED },
+      isActive: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'ai_enterprise',
+      name: 'AI-Governed Enterprise SaaS',
+      description: 'Full multi-campus cloud orchestration, 32 AI governance agents, OTA releases & priority support.',
+      monthlyPricePkr: 9500,
+      annualPricePkr: 95000,
+      maxStudents: 15000,
+      maxTeachers: 1000,
+      maxLanPeers: 500,
+      aiMonthlyCallQuota: 50000,
+      defaultModules: { ...ALL_MODULES_ENABLED },
+      isActive: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+}
+
+export function getDefaultTenantRecord(tenantId: string = DEFAULT_TENANT_ID): SaaSTenant {
+  const normalized = normalizeTenantId(tenantId);
+  const nowIso = new Date().toISOString();
+  return {
+    id: normalized,
+    schoolCode: normalized === DEFAULT_TENANT_ID ? DEFAULT_SCHOOL_CODE : normalized.toUpperCase(),
+    schoolName:
+      normalized === DEFAULT_TENANT_ID
+        ? 'BLS School System (Esakhel Campus)'
+        : `Campus (${normalized})`,
+    address: normalized === DEFAULT_TENANT_ID ? 'Esakhel, District Mianwali' : '',
+    phone: normalized === DEFAULT_TENANT_ID ? '+92 300 0000000' : '',
+    email: normalized === DEFAULT_TENANT_ID ? 'admin@blsschool.edu.pk' : '',
+    academicYear: '2026-2027',
+    planId: 'ai_enterprise',
+    status: 'active',
+    quotaOverrides: {},
+    enabledModules: { ...ALL_MODULES_ENABLED },
+    aiCallsThisMonth: 0,
+    aiQuotaResetMonth: nowIso.slice(0, 7),
+    cloudSyncMode: 'saas_postgres_gateway',
+    metadata: {},
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: nowIso,
+  };
+}
+
+function readJsonCache<T>(key: string, fallback: T): T {
+  if (typeof localStorage === 'undefined') return fallback;
   try {
-    const raw = localStorage.getItem(TENANT_STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as TenantConfig;
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonCache<T>(key: string, value: T): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ACTIVE TENANT & IMPERSONATION CONTEXT
+// ─────────────────────────────────────────────────────────────────────────────
+
+export function getActiveTenantId(): string {
+  return resolveActiveTenantIdFromStorage();
+}
+
+export function setActiveTenantId(tenantId: string | null): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!tenantId) {
+      localStorage.removeItem(TENANT_ACTIVE_STORAGE_KEY);
+    } else {
+      const normalized = normalizeTenantId(tenantId);
+      if (normalized !== SUPERADMIN_TENANT_ID) {
+        localStorage.setItem(TENANT_ACTIVE_STORAGE_KEY, normalized);
+      }
+    }
   } catch {
     /* ignore */
   }
+}
+
+export function getImpersonatedTenantId(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(TENANT_IMPERSONATION_STORAGE_KEY);
+    if (!raw || !raw.trim()) return null;
+    const normalized = normalizeTenantId(raw);
+    return normalized === SUPERADMIN_TENANT_ID ? null : normalized;
+  } catch {
+    return null;
+  }
+}
+
+export function setImpersonatedTenantId(tenantId: string | null): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!tenantId) {
+      localStorage.removeItem(TENANT_IMPERSONATION_STORAGE_KEY);
+    } else {
+      const normalized = normalizeTenantId(tenantId);
+      if (normalized !== SUPERADMIN_TENANT_ID) {
+        localStorage.setItem(TENANT_IMPERSONATION_STORAGE_KEY, normalized);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getActiveTenantRecord(): SaaSTenant {
+  const activeId = getActiveTenantId();
+  const cachedTenants = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, []);
+  const matched = cachedTenants.find((t) => normalizeTenantId(t.id) === activeId);
+  if (matched) return matched;
+
+  // Merge legacy TenantConfig overrides if present
+  const legacyRaw = readJsonCache<Partial<TenantConfig> | null>(TENANT_CONFIG_STORAGE_KEY, null);
+  const base = getDefaultTenantRecord(activeId);
+  if (legacyRaw && (!legacyRaw.tenantId || normalizeTenantId(legacyRaw.tenantId) === activeId)) {
+    return {
+      ...base,
+      schoolName: legacyRaw.schoolName || base.schoolName,
+      planId: legacyRaw.tier || base.planId,
+      status: legacyRaw.status || base.status,
+      aiCallsThisMonth: legacyRaw.aiCallsThisMonth ?? base.aiCallsThisMonth,
+      cloudSyncMode: legacyRaw.cloudSyncMode || base.cloudSyncMode,
+    };
+  }
+  return base;
+}
+
+export function getTenantConfig(): TenantConfig {
+  const activeId = getActiveTenantId();
+  const activeRecord = getActiveTenantRecord();
+  const raw = readJsonCache<Partial<TenantConfig> | null>(TENANT_CONFIG_STORAGE_KEY, null);
+  if (raw && normalizeTenantId(raw.tenantId) === activeId) {
+    return {
+      tenantId: activeId,
+      schoolCode: activeRecord.schoolCode,
+      schoolName: raw.schoolName || activeRecord.schoolName,
+      tier: (raw.tier as SaaSTierId) || (activeRecord.planId as SaaSTierId) || 'ai_enterprise',
+      cloudEndpointUrl:
+        raw.cloudEndpointUrl || 'https://bls-school-system-default-rtdb.firebaseio.com',
+      cloudSyncMode: raw.cloudSyncMode || activeRecord.cloudSyncMode || 'saas_postgres_gateway',
+      aiCallsThisMonth: raw.aiCallsThisMonth ?? activeRecord.aiCallsThisMonth ?? 0,
+      status: raw.status || activeRecord.status || 'active',
+      updatedAt: raw.updatedAt || activeRecord.updatedAt || new Date().toISOString(),
+    };
+  }
+
   return {
-    tenantId: 'BLS-ESAKHEL-01',
-    schoolName: 'BLS School System (Esakhel Campus)',
-    tier: 'ai_enterprise',
+    tenantId: activeId,
+    schoolCode: activeRecord.schoolCode,
+    schoolName: activeRecord.schoolName,
+    tier: (SAAS_TIERS[activeRecord.planId as SaaSTierId]
+      ? activeRecord.planId
+      : 'ai_enterprise') as SaaSTierId,
     cloudEndpointUrl: 'https://bls-school-system-default-rtdb.firebaseio.com',
-    cloudSyncMode: 'firebase_rtdb',
-    aiCallsThisMonth: 0,
-    status: 'active',
-    updatedAt: new Date().toISOString(),
+    cloudSyncMode: activeRecord.cloudSyncMode || 'saas_postgres_gateway',
+    aiCallsThisMonth: activeRecord.aiCallsThisMonth || 0,
+    status: activeRecord.status || 'active',
+    updatedAt: activeRecord.updatedAt || new Date().toISOString(),
   };
 }
 
 export function saveTenantConfig(config: Partial<TenantConfig>): TenantConfig {
   const current = getTenantConfig();
+  const nextTenantId = config.tenantId ? normalizeTenantId(config.tenantId) : current.tenantId;
   const next: TenantConfig = {
     ...current,
     ...config,
+    tenantId: nextTenantId,
     updatedAt: new Date().toISOString(),
   };
-  try {
-    localStorage.setItem(TENANT_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    /* ignore */
+  writeJsonCache(TENANT_CONFIG_STORAGE_KEY, next);
+
+  // Keep cached SaaSTenant record aligned
+  const cachedTenants = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, []);
+  const idx = cachedTenants.findIndex((t) => normalizeTenantId(t.id) === nextTenantId);
+  if (idx >= 0) {
+    cachedTenants[idx] = {
+      ...cachedTenants[idx],
+      schoolName: next.schoolName,
+      planId: next.tier,
+      status: next.status,
+      aiCallsThisMonth: next.aiCallsThisMonth,
+      cloudSyncMode: next.cloudSyncMode,
+      updatedAt: next.updatedAt,
+    };
+    writeJsonCache(TENANTS_CACHE_KEY, cachedTenants);
   }
   return next;
 }
 
-export function incrementTenantAiUsage(): { allowed: boolean; used: number; quota: number } {
-  const cfg = getTenantConfig();
-  const spec = SAAS_TIERS[cfg.tier] || SAAS_TIERS.ai_enterprise;
-  if (cfg.aiCallsThisMonth >= spec.aiMonthlyCallQuota) {
-    return { allowed: false, used: cfg.aiCallsThisMonth, quota: spec.aiMonthlyCallQuota };
+export function hasModuleEnabled(module: SaaSModuleKey, tenantOverride?: SaaSTenant | null): boolean {
+  const tenant = tenantOverride || getActiveTenantRecord();
+  if (tenant.status === 'suspended' || tenant.status === 'archived') {
+    return false;
   }
+
+  const explicitFlag = tenant.enabledModules?.[module];
+  if (typeof explicitFlag === 'boolean') {
+    return explicitFlag;
+  }
+
+  const cachedPlans = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
+  const plan = cachedPlans.find((p) => p.id === tenant.planId);
+  const planFlag = plan?.defaultModules?.[module];
+  if (typeof planFlag === 'boolean') {
+    return planFlag;
+  }
+
+  const spec = SAAS_TIERS[tenant.planId as SaaSTierId];
+  if (spec) {
+    if (module === 'cloud_sync') return spec.cloudSyncEnabled;
+    if (module === 'ai_agents') return spec.agentsEnabled;
+    if (module === 'pro_print') return spec.proPrintEnabled;
+  }
+  return true;
+}
+
+export function checkTenantQuota(kind: 'students' | 'teachers'): {
+  allowed: boolean;
+  current: number;
+  max: number;
+  tenantId: string;
+} {
+  const activeTenantId = getActiveTenantId();
+  const tenant = getActiveTenantRecord();
+  const plans = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
+  const plan = plans.find((p) => p.id === tenant.planId);
+  const tierSpec = SAAS_TIERS[tenant.planId as SaaSTierId] || SAAS_TIERS.ai_enterprise;
+
+  const max =
+    kind === 'students'
+      ? Number(tenant.quotaOverrides?.maxStudents ?? plan?.maxStudents ?? tierSpec.maxStudents)
+      : Number(tenant.quotaOverrides?.maxTeachers ?? plan?.maxTeachers ?? tierSpec.maxTeachers);
+
+  const users = reactiveStore.getCollection<User>('users', activeTenantId);
+  const targetRole = kind === 'students' ? 'student' : 'teacher';
+  const current = users.filter(
+    (u) =>
+      assertTenantIsolation(u.tenantId, activeTenantId) &&
+      u.role === targetRole &&
+      u.status !== 'inactive'
+  ).length;
+
+  return {
+    allowed: current < max,
+    current,
+    max,
+    tenantId: activeTenantId,
+  };
+}
+
+export function incrementTenantAiUsage(): { allowed: boolean; used: number; quota: number } {
+  const activeTenantId = getActiveTenantId();
+  const tenant = getActiveTenantRecord();
+  const cfg = getTenantConfig();
+  const plans = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
+  const plan = plans.find((p) => p.id === tenant.planId);
+  const spec = SAAS_TIERS[cfg.tier] || SAAS_TIERS.ai_enterprise;
+  const quota = Number(
+    tenant.quotaOverrides?.aiMonthlyCallQuota ?? plan?.aiMonthlyCallQuota ?? spec.aiMonthlyCallQuota
+  );
+
+  if (tenant.status === 'suspended' || tenant.status === 'archived') {
+    return { allowed: false, used: cfg.aiCallsThisMonth, quota };
+  }
+
+  if (cfg.aiCallsThisMonth >= quota) {
+    return { allowed: false, used: cfg.aiCallsThisMonth, quota };
+  }
+
   const updated = saveTenantConfig({ aiCallsThisMonth: cfg.aiCallsThisMonth + 1 });
-  return { allowed: true, used: updated.aiCallsThisMonth, quota: spec.aiMonthlyCallQuota };
+
+  // Fire-and-forget atomic Supabase RPC increment when online
+  const client = getSupabaseClient();
+  if (client) {
+    void Promise.resolve(
+      client.rpc('increment_tenant_ai_usage', { p_tenant_id: activeTenantId })
+    ).catch(() => {});
+  }
+
+  return { allowed: true, used: updated.aiCallsThisMonth, quota };
 }
 
 export function getTenantUsageMetrics() {
+  const activeTenantId = getActiveTenantId();
   const cfg = getTenantConfig();
+  const tenant = getActiveTenantRecord();
   const spec = SAAS_TIERS[cfg.tier] || SAAS_TIERS.ai_enterprise;
-  const users = reactiveStore.getCollection<User>('users');
-  const activeStudents = users.filter((u) => u.role === 'student' && u.status === 'active').length;
-  const teachers = users.filter((u) => u.role === 'teacher').length;
+  const users = reactiveStore.getCollection<User>('users', activeTenantId);
+  const scopedUsers = users.filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
+  const activeStudents = scopedUsers.filter(
+    (u) => u.role === 'student' && u.status === 'active'
+  ).length;
+  const teachers = scopedUsers.filter((u) => u.role === 'teacher').length;
+
+  const maxStudents = Number(tenant.quotaOverrides?.maxStudents ?? spec.maxStudents);
+  const aiQuota = Number(tenant.quotaOverrides?.aiMonthlyCallQuota ?? spec.aiMonthlyCallQuota);
 
   return {
-    tenantId: cfg.tenantId,
+    tenantId: activeTenantId,
+    schoolCode: tenant.schoolCode,
     schoolName: cfg.schoolName,
-    tier: spec,
+    tier: { ...spec, maxStudents, aiMonthlyCallQuota: aiQuota },
     activeStudents,
     teachers,
-    studentUtilizationPct: Math.min(100, Math.round((activeStudents / spec.maxStudents) * 100)),
+    studentUtilizationPct:
+      maxStudents > 0 ? Math.min(100, Math.round((activeStudents / maxStudents) * 100)) : 0,
     aiCallsUsed: cfg.aiCallsThisMonth,
-    aiMonthlyQuota: spec.aiMonthlyCallQuota,
-    aiUtilizationPct: Math.min(100, Math.round((cfg.aiCallsThisMonth / spec.aiMonthlyCallQuota) * 100)),
+    aiMonthlyQuota: aiQuota,
+    aiUtilizationPct:
+      aiQuota > 0 ? Math.min(100, Math.round((cfg.aiCallsThisMonth / aiQuota) * 100)) : 0,
     cloudSyncMode: cfg.cloudSyncMode,
     status: cfg.status,
   };
 }
 
-export function assertTenantIsolation(recordTenantId: string | undefined, activeTenantId: string): boolean {
-  if (!recordTenantId) return true; // Legacy single-campus records belong to active campus
-  return recordTenantId === activeTenantId;
+export function assertTenantIsolation(
+  recordTenantId: string | undefined,
+  activeTenantId: string
+): boolean {
+  const normalizedActive = normalizeTenantId(activeTenantId);
+  if (!recordTenantId) {
+    // Legacy untagged records belong exclusively to the default single-campus tenant
+    return normalizedActive === DEFAULT_TENANT_ID;
+  }
+  if (recordTenantId === SUPERADMIN_TENANT_ID) {
+    return false;
+  }
+  return normalizeTenantId(recordTenantId) === normalizedActive;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SUPABASE SAAS CONTROL PLANE CRUD (WITH OFFLINE LOCALSTORAGE CACHE FALLBACK)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function planFromRow(row: Record<string, any>): SaaSPlan {
+  return {
+    id: String(row.id),
+    name: String(row.name || row.id),
+    description: row.description || '',
+    monthlyPricePkr: Number(row.monthly_price_pkr ?? row.monthlyPricePkr ?? 0),
+    annualPricePkr: Number(row.annual_price_pkr ?? row.annualPricePkr ?? 0),
+    maxStudents: Number(row.max_students ?? row.maxStudents ?? 500),
+    maxTeachers: Number(row.max_teachers ?? row.maxTeachers ?? 50),
+    maxLanPeers: Number(row.max_lan_peers ?? row.maxLanPeers ?? 25),
+    aiMonthlyCallQuota: Number(row.ai_monthly_call_quota ?? row.aiMonthlyCallQuota ?? 200),
+    defaultModules: row.default_modules || row.defaultModules || { ...ALL_MODULES_ENABLED },
+    isActive: row.is_active !== undefined ? Boolean(row.is_active) : Boolean(row.isActive ?? true),
+    createdAt: row.created_at ?? row.createdAt,
+    updatedAt: row.updated_at ?? row.updatedAt,
+  };
+}
+
+function planToRow(plan: Partial<SaaSPlan> & { id: string }): Record<string, any> {
+  const nowIso = new Date().toISOString();
+  return {
+    id: plan.id,
+    name: plan.name || plan.id,
+    description: plan.description || '',
+    monthly_price_pkr: Number(plan.monthlyPricePkr ?? 0),
+    annual_price_pkr: Number(plan.annualPricePkr ?? 0),
+    max_students: Number(plan.maxStudents ?? 500),
+    max_teachers: Number(plan.maxTeachers ?? 50),
+    max_lan_peers: Number(plan.maxLanPeers ?? 25),
+    ai_monthly_call_quota: Number(plan.aiMonthlyCallQuota ?? 200),
+    default_modules: plan.defaultModules || { ...ALL_MODULES_ENABLED },
+    is_active: plan.isActive ?? true,
+    updated_at: nowIso,
+  };
+}
+
+function tenantFromRow(row: Record<string, any>): SaaSTenant {
+  return {
+    id: normalizeTenantId(row.id),
+    schoolCode: String(row.school_code ?? row.schoolCode ?? row.id),
+    schoolName: String(row.school_name ?? row.schoolName ?? ''),
+    address: row.address || '',
+    phone: row.phone || '',
+    email: row.email || '',
+    logoUrl: row.logo_url ?? row.logoUrl ?? '',
+    academicYear: String(row.academic_year ?? row.academicYear ?? '2026-2027'),
+    planId: String(row.plan_id ?? row.planId ?? 'ai_enterprise'),
+    status: (row.status || 'active') as TenantStatus,
+    trialEndsAt: row.trial_ends_at ?? row.trialEndsAt ?? null,
+    graceEndsAt: row.grace_ends_at ?? row.graceEndsAt ?? null,
+    subscriptionExpiresAt: row.subscription_expires_at ?? row.subscriptionExpiresAt ?? null,
+    quotaOverrides: row.quota_overrides ?? row.quotaOverrides ?? {},
+    enabledModules: row.enabled_modules ?? row.enabledModules ?? { ...ALL_MODULES_ENABLED },
+    aiCallsThisMonth: Number(row.ai_calls_this_month ?? row.aiCallsThisMonth ?? 0),
+    aiQuotaResetMonth: row.ai_quota_reset_month ?? row.aiQuotaResetMonth,
+    cloudSyncMode: (row.cloud_sync_mode ?? row.cloudSyncMode ?? 'saas_postgres_gateway') as SaaSTenant['cloudSyncMode'],
+    metadata: row.metadata || {},
+    createdAt: row.created_at ?? row.createdAt,
+    updatedAt: row.updated_at ?? row.updatedAt,
+  };
+}
+
+function tenantToRow(tenant: Partial<SaaSTenant> & { id: string }): Record<string, any> {
+  const nowIso = new Date().toISOString();
+  return {
+    id: normalizeTenantId(tenant.id),
+    school_code: tenant.schoolCode || tenant.id.toUpperCase(),
+    school_name: tenant.schoolName || '',
+    address: tenant.address || '',
+    phone: tenant.phone || '',
+    email: tenant.email || '',
+    logo_url: tenant.logoUrl || '',
+    academic_year: tenant.academicYear || '2026-2027',
+    plan_id: tenant.planId || 'ai_enterprise',
+    status: tenant.status || 'active',
+    trial_ends_at: tenant.trialEndsAt ?? null,
+    grace_ends_at: tenant.graceEndsAt ?? null,
+    subscription_expires_at: tenant.subscriptionExpiresAt ?? null,
+    quota_overrides: tenant.quotaOverrides || {},
+    enabled_modules: tenant.enabledModules || { ...ALL_MODULES_ENABLED },
+    ai_calls_this_month: Number(tenant.aiCallsThisMonth ?? 0),
+    ai_quota_reset_month: tenant.aiQuotaResetMonth || nowIso.slice(0, 7),
+    cloud_sync_mode: tenant.cloudSyncMode || 'saas_postgres_gateway',
+    metadata: tenant.metadata || {},
+    updated_at: nowIso,
+  };
+}
+
+function invoiceFromRow(row: Record<string, any>): SaaSInvoice {
+  return {
+    id: String(row.id),
+    tenantId: normalizeTenantId(row.tenant_id ?? row.tenantId),
+    planId: String(row.plan_id ?? row.planId ?? 'ai_enterprise'),
+    billingPeriod: String(row.billing_period ?? row.billingPeriod ?? ''),
+    amountPkr: Number(row.amount_pkr ?? row.amountPkr ?? 0),
+    status: (row.status || 'pending') as SaaSInvoice['status'],
+    dueDate: String(row.due_date ?? row.dueDate ?? ''),
+    paidAt: row.paid_at ?? row.paidAt ?? null,
+    paymentMethod: row.payment_method ?? row.paymentMethod ?? '',
+    referenceNo: row.reference_no ?? row.referenceNo ?? '',
+    notes: row.notes || '',
+    data: row.data || {},
+    createdAt: row.created_at ?? row.createdAt,
+    updatedAt: row.updated_at ?? row.updatedAt,
+  };
+}
+
+function invoiceToRow(invoice: Partial<SaaSInvoice> & { id: string }): Record<string, any> {
+  const nowIso = new Date().toISOString();
+  return {
+    id: invoice.id,
+    tenant_id: normalizeTenantId(invoice.tenantId),
+    plan_id: invoice.planId || 'ai_enterprise',
+    billing_period: invoice.billingPeriod || '',
+    amount_pkr: Number(invoice.amountPkr ?? 0),
+    status: invoice.status || 'pending',
+    due_date: invoice.dueDate || '',
+    paid_at: invoice.paidAt ?? null,
+    payment_method: invoice.paymentMethod || '',
+    reference_no: invoice.referenceNo || '',
+    notes: invoice.notes || '',
+    data: invoice.data || {},
+    updated_at: nowIso,
+  };
+}
+
+export async function fetchSaasPlans(): Promise<SaaSPlan[]> {
+  const client = getSupabaseClient();
+  const cached = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
+
+  if (!client) {
+    if (readJsonCache<SaaSPlan[] | null>(PLANS_CACHE_KEY, null) === null) {
+      writeJsonCache(PLANS_CACHE_KEY, cached);
+    }
+    return cached;
+  }
+
+  try {
+    const { data, error } = await client
+      .from('saas_plans')
+      .select('*')
+      .order('monthly_price_pkr', { ascending: true });
+    if (!error && Array.isArray(data) && data.length > 0) {
+      const mapped = data.map(planFromRow);
+      writeJsonCache(PLANS_CACHE_KEY, mapped);
+      return mapped;
+    }
+  } catch {
+    /* fallback to cache */
+  }
+  return cached;
+}
+
+export async function upsertSaasPlan(plan: Partial<SaaSPlan> & { id: string }): Promise<SaaSPlan> {
+  const nowIso = new Date().toISOString();
+  const cached = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
+  const existing = cached.find((p) => p.id === plan.id);
+  const full: SaaSPlan = {
+    name: plan.id,
+    monthlyPricePkr: 0,
+    annualPricePkr: 0,
+    maxStudents: 500,
+    maxTeachers: 50,
+    maxLanPeers: 25,
+    aiMonthlyCallQuota: 200,
+    defaultModules: { ...ALL_MODULES_ENABLED },
+    isActive: true,
+    ...existing,
+    ...plan,
+    updatedAt: nowIso,
+    createdAt: existing?.createdAt || plan.createdAt || nowIso,
+  };
+
+  const nextCache = existing
+    ? cached.map((p) => (p.id === full.id ? full : p))
+    : [...cached, full];
+  writeJsonCache(PLANS_CACHE_KEY, nextCache);
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('saas_plans')
+        .upsert(planToRow(full), { onConflict: 'id' })
+        .select()
+        .single();
+      if (!error && data) {
+        const mapped = planFromRow(data);
+        writeJsonCache(
+          PLANS_CACHE_KEY,
+          nextCache.map((p) => (p.id === mapped.id ? mapped : p))
+        );
+        return mapped;
+      }
+    } catch {
+      /* offline cache remains updated */
+    }
+  }
+
+  return full;
+}
+
+export async function fetchAllSaasTenants(): Promise<SaaSTenant[]> {
+  const defaultList = [getDefaultTenantRecord(DEFAULT_TENANT_ID)];
+  const cached = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, defaultList);
+  const client = getSupabaseClient();
+
+  if (!client) {
+    if (readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null) === null) {
+      writeJsonCache(TENANTS_CACHE_KEY, cached);
+    }
+    return cached;
+  }
+
+  try {
+    const { data, error } = await client
+      .from('saas_tenants')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (!error && Array.isArray(data)) {
+      const mapped = data.length > 0 ? data.map(tenantFromRow) : defaultList;
+      writeJsonCache(TENANTS_CACHE_KEY, mapped);
+      return mapped;
+    }
+  } catch {
+    /* fallback to cache */
+  }
+  return cached;
+}
+
+export async function upsertSaasTenant(
+  tenant: Partial<SaaSTenant> & { id: string }
+): Promise<SaaSTenant> {
+  const nowIso = new Date().toISOString();
+  const normalizedId = normalizeTenantId(tenant.id);
+  const cached = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, [
+    getDefaultTenantRecord(DEFAULT_TENANT_ID),
+  ]);
+  const existing = cached.find((t) => normalizeTenantId(t.id) === normalizedId);
+  const base = existing || getDefaultTenantRecord(normalizedId);
+
+  const full: SaaSTenant = {
+    ...base,
+    ...tenant,
+    id: normalizedId,
+    updatedAt: nowIso,
+    createdAt: existing?.createdAt || tenant.createdAt || nowIso,
+  };
+
+  const nextCache = existing
+    ? cached.map((t) => (normalizeTenantId(t.id) === normalizedId ? full : t))
+    : [...cached, full];
+  writeJsonCache(TENANTS_CACHE_KEY, nextCache);
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('saas_tenants')
+        .upsert(tenantToRow(full), { onConflict: 'id' })
+        .select()
+        .single();
+      if (!error && data) {
+        const mapped = tenantFromRow(data);
+        writeJsonCache(
+          TENANTS_CACHE_KEY,
+          nextCache.map((t) => (normalizeTenantId(t.id) === mapped.id ? mapped : t))
+        );
+        return mapped;
+      }
+    } catch {
+      /* offline cache remains updated */
+    }
+  }
+
+  return full;
+}
+
+export async function updateTenantStatus(
+  tenantId: string,
+  status: TenantStatus
+): Promise<SaaSTenant | null> {
+  const normalizedId = normalizeTenantId(tenantId);
+  const tenants = await fetchAllSaasTenants();
+  const existing = tenants.find((t) => normalizeTenantId(t.id) === normalizedId);
+  if (!existing) return null;
+  return upsertSaasTenant({ ...existing, id: normalizedId, status });
+}
+
+export async function fetchSaasInvoices(tenantId?: string): Promise<SaaSInvoice[]> {
+  const cached = readJsonCache<SaaSInvoice[]>(INVOICES_CACHE_KEY, []);
+  const client = getSupabaseClient();
+  let list = cached;
+
+  if (client) {
+    try {
+      let query = client
+        .from('saas_invoices')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (tenantId) {
+        query = query.eq('tenant_id', normalizeTenantId(tenantId));
+      }
+      const { data, error } = await query;
+      if (!error && Array.isArray(data)) {
+        const mapped = data.map(invoiceFromRow);
+        if (!tenantId) {
+          writeJsonCache(INVOICES_CACHE_KEY, mapped);
+        }
+        list = mapped;
+      }
+    } catch {
+      /* fallback to cache */
+    }
+  }
+
+  if (tenantId) {
+    const normalized = normalizeTenantId(tenantId);
+    return list.filter((inv) => normalizeTenantId(inv.tenantId) === normalized);
+  }
+  return list;
+}
+
+export async function createSaasInvoice(
+  invoice: Omit<SaaSInvoice, 'id'> & { id?: string }
+): Promise<SaaSInvoice> {
+  const nowIso = new Date().toISOString();
+  const id = invoice.id || `inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const full: SaaSInvoice = {
+    ...invoice,
+    id,
+    tenantId: normalizeTenantId(invoice.tenantId),
+    createdAt: invoice.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  const cached = readJsonCache<SaaSInvoice[]>(INVOICES_CACHE_KEY, []);
+  writeJsonCache(INVOICES_CACHE_KEY, [full, ...cached.filter((i) => i.id !== id)]);
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('saas_invoices')
+        .upsert(invoiceToRow(full), { onConflict: 'id' })
+        .select()
+        .single();
+      if (!error && data) {
+        const mapped = invoiceFromRow(data);
+        writeJsonCache(INVOICES_CACHE_KEY, [mapped, ...cached.filter((i) => i.id !== mapped.id)]);
+        return mapped;
+      }
+    } catch {
+      /* offline cache remains updated */
+    }
+  }
+
+  return full;
+}
+
+export async function updateSaasInvoiceStatus(
+  invoiceId: string,
+  status: SaaSInvoice['status'],
+  paymentMeta?: { paymentMethod?: string; referenceNo?: string; notes?: string }
+): Promise<SaaSInvoice | null> {
+  const nowIso = new Date().toISOString();
+  const cached = readJsonCache<SaaSInvoice[]>(INVOICES_CACHE_KEY, []);
+  const existing = cached.find((i) => i.id === invoiceId);
+  if (!existing && !getSupabaseClient()) return null;
+
+  const updated: SaaSInvoice = {
+    ...(existing || {
+      id: invoiceId,
+      tenantId: DEFAULT_TENANT_ID,
+      planId: 'ai_enterprise',
+      billingPeriod: '',
+      amountPkr: 0,
+      dueDate: '',
+    }),
+    status,
+    paidAt: status === 'paid' ? nowIso : existing?.paidAt ?? null,
+    paymentMethod: paymentMeta?.paymentMethod ?? existing?.paymentMethod ?? '',
+    referenceNo: paymentMeta?.referenceNo ?? existing?.referenceNo ?? '',
+    notes: paymentMeta?.notes ?? existing?.notes ?? '',
+    updatedAt: nowIso,
+  };
+
+  writeJsonCache(INVOICES_CACHE_KEY, [
+    updated,
+    ...cached.filter((i) => i.id !== invoiceId),
+  ]);
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('saas_invoices')
+        .update({
+          status: updated.status,
+          paid_at: updated.paidAt,
+          payment_method: updated.paymentMethod,
+          reference_no: updated.referenceNo,
+          notes: updated.notes,
+          updated_at: nowIso,
+        })
+        .eq('id', invoiceId)
+        .select()
+        .single();
+      if (!error && data) {
+        const mapped = invoiceFromRow(data);
+        writeJsonCache(INVOICES_CACHE_KEY, [
+          mapped,
+          ...cached.filter((i) => i.id !== invoiceId),
+        ]);
+        return mapped;
+      }
+    } catch {
+      /* offline cache updated */
+    }
+  }
+
+  return updated;
+}
+
+export async function onboardNewSchool(input: {
+  schoolName: string;
+  schoolCode: string;
+  planId: string;
+  adminName: string;
+  adminEmail: string;
+  adminPassword: string;
+  address?: string;
+  phone?: string;
+  academicYear?: string;
+}): Promise<{ tenant: SaaSTenant; adminUser: User }> {
+  const cleanCode = input.schoolCode.trim().toUpperCase();
+  const baseSlug =
+    input.schoolCode
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || `campus-${Date.now()}`;
+
+  const [existingTenants, plans] = await Promise.all([
+    fetchAllSaasTenants(),
+    fetchSaasPlans(),
+  ]);
+
+  const codeTaken = existingTenants.some(
+    (t) => t.schoolCode.trim().toUpperCase() === cleanCode
+  );
+  if (codeTaken) {
+    throw new Error(`School Code "${cleanCode}" is already registered to another campus.`);
+  }
+
+  let tenantId = baseSlug;
+  if (existingTenants.some((t) => t.id === tenantId)) {
+    tenantId = `${baseSlug}-${Date.now().toString().slice(-4)}`;
+  }
+
+  const selectedPlan =
+    plans.find((p) => p.id === input.planId) ||
+    plans.find((p) => p.id === 'ai_enterprise') ||
+    getDefaultSaasPlans()[2];
+
+  const nowIso = new Date().toISOString();
+
+  const tenant = await upsertSaasTenant({
+    id: tenantId,
+    schoolCode: cleanCode,
+    schoolName: input.schoolName.trim(),
+    address: input.address?.trim() || '',
+    phone: input.phone?.trim() || '',
+    email: input.adminEmail.trim(),
+    academicYear: input.academicYear?.trim() || '2026-2027',
+    planId: selectedPlan.id,
+    status: 'active',
+    enabledModules: { ...ALL_MODULES_ENABLED, ...(selectedPlan.defaultModules || {}) },
+    aiCallsThisMonth: 0,
+    aiQuotaResetMonth: nowIso.slice(0, 7),
+    cloudSyncMode: selectedPlan.id === 'campus_offline' ? 'lan_only' : 'saas_postgres_gateway',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  const adminUser: User = {
+    id: `user-admin-${tenantId}`,
+    name: input.adminName.trim(),
+    role: 'admin',
+    schoolId: 'ADM001',
+    password: input.adminPassword,
+    email: input.adminEmail.trim(),
+    phone: input.phone?.trim() || '',
+    address: input.address?.trim() || input.schoolName.trim(),
+    classId: '',
+    studentIds: [],
+    subjects: [],
+    profilePic: '',
+    status: 'active',
+    tenantId,
+    createdAt: nowIso,
+  };
+
+  reactiveStore.mutate('users', 'INSERT', adminUser);
+  await pushMutationToSupabase('users', 'INSERT', adminUser).catch(() => {});
+
+  return { tenant, adminUser };
 }

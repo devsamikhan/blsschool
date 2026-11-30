@@ -163,11 +163,11 @@ export function PrincipalAnnouncements() {
   const urgentCount = useMemo(() => announcements.filter((a) => a.type === 'urgent').length, [announcements]);
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 pb-12 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Institutional Announcements
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
@@ -177,14 +177,14 @@ export function PrincipalAnnouncements() {
 
         <Button
           onClick={openCreateModal}
-          className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+          className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 w-full sm:w-auto"
         >
-          <Plus className="h-4 w-4" /> Create Announcement
+          <Plus className="h-4 w-4 shrink-0" /> Create Announcement
         </Button>
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Bulletins</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{announcements.length}</h3>
@@ -215,19 +215,19 @@ export function PrincipalAnnouncements() {
       </div>
 
       {/* Search & Category Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="relative flex-1">
+      <div className="flex flex-col md:flex-row gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="relative flex-1 min-w-0">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
           <input
             type="text"
             placeholder="Search announcements by keyword, title, or publisher..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-10 pr-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-10 pr-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
           />
         </div>
 
-        <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           {[
             { label: 'All Notices', value: 'all' },
             { label: 'General', value: 'general' },
@@ -240,7 +240,7 @@ export function PrincipalAnnouncements() {
               type="button"
               onClick={() => setFilterType(tab.value)}
               className={cn(
-                'px-3.5 h-10 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border',
+                'px-3.5 min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border',
                 filterType === tab.value
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-300'
                   : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -269,7 +269,7 @@ export function PrincipalAnnouncements() {
             action={
               <Button
                 onClick={openCreateModal}
-                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
+                className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
               >
                 <Plus className="h-4 w-4" /> Create Announcement
               </Button>
@@ -286,14 +286,14 @@ export function PrincipalAnnouncements() {
               <div
                 key={ann.id}
                 className={cn(
-                  'bg-white dark:bg-slate-900 rounded-2xl border p-5 sm:p-6 shadow-sm transition-all',
+                  'bg-white dark:bg-slate-900 rounded-2xl border p-4 sm:p-6 shadow-sm transition-all',
                   ann.type === 'urgent'
                     ? 'border-rose-200 dark:border-rose-900/50'
                     : 'border-slate-200 dark:border-slate-800'
                 )}
               >
-                <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
-                  <div className="flex items-start gap-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 sm:gap-3.5 min-w-0 flex-1">
                     <div
                       className={cn(
                         'h-10 w-10 rounded-xl flex items-center justify-center shrink-0 border font-bold text-xs shadow-xs',
@@ -315,23 +315,23 @@ export function PrincipalAnnouncements() {
                       )}
                     </div>
 
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white break-words">
                           {ann.title}
                         </h3>
-                        <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', typeConfig.color)}>
+                        <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0', typeConfig.color)}>
                           {typeConfig.label}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                         <span className="font-medium text-slate-600 dark:text-slate-300">
                           {ann.createdByName || 'Principal Office'}
                         </span>
                         <span>&bull;</span>
                         <span className="flex items-center gap-1">
-                          <Calendar className="h-3 w-3" />
+                          <Calendar className="h-3 w-3 shrink-0" />
                           {new Date(ann.createdAt).toLocaleDateString()}
                         </span>
                       </div>
@@ -343,7 +343,7 @@ export function PrincipalAnnouncements() {
                       size="sm"
                       variant="ghost"
                       onClick={() => setDeleteTarget({ id: ann.id, title: ann.title })}
-                      className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                       title="Delete Announcement"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -398,7 +398,7 @@ export function PrincipalAnnouncements() {
               placeholder="e.g. Annual Sports Gala 2026 Schedule"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
@@ -410,7 +410,7 @@ export function PrincipalAnnouncements() {
               <select
                 value={type}
                 onChange={(e) => setType(e.target.value as any)}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="general">General Notice</option>
                 <option value="event">Upcoming Event</option>
@@ -432,7 +432,7 @@ export function PrincipalAnnouncements() {
                       type="button"
                       onClick={() => toggleRole(role)}
                       className={cn(
-                        'px-3 h-9 rounded-lg text-xs font-semibold border capitalize transition-all',
+                        'px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold border capitalize transition-all',
                         isSelected
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
                           : 'bg-slate-50 border-slate-200 text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400'
@@ -451,7 +451,7 @@ export function PrincipalAnnouncements() {
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Target Specific Classes (Optional)
               </label>
-              <div className="flex flex-wrap gap-1.5 pt-1.5 max-h-28 overflow-y-auto custom-scrollbar">
+              <div className="flex flex-wrap gap-1.5 pt-1.5 max-h-36 overflow-y-auto custom-scrollbar">
                 {classes.map((cls) => {
                   const selected = targetClasses.includes(cls.id);
                   return (
@@ -460,7 +460,7 @@ export function PrincipalAnnouncements() {
                       type="button"
                       onClick={() => toggleClassTarget(cls.id)}
                       className={cn(
-                        'px-2.5 h-8 rounded-lg text-xs font-semibold border transition-all',
+                        'px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold border transition-all',
                         selected
                           ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-950/40 dark:border-indigo-800 dark:text-indigo-300'
                           : 'bg-slate-50 border-slate-200 text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400'
@@ -488,19 +488,19 @@ export function PrincipalAnnouncements() {
             />
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
             >
               <Megaphone className="h-4 w-4" />
               {isSubmitting ? 'Publishing...' : 'Publish Announcement'}
@@ -524,13 +524,13 @@ export function PrincipalAnnouncements() {
               Are you sure you want to delete <strong className="font-bold">{deleteTarget?.title}</strong>? This action cannot be undone.
             </p>
           </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -538,7 +538,7 @@ export function PrincipalAnnouncements() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDelete}
-              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
             >
               {isDeleting ? 'Deleting...' : 'Delete Announcement'}
             </Button>

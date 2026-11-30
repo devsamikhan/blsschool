@@ -15,10 +15,23 @@ import {
   EyeOff,
   Info,
   AlertCircle,
+  Laptop,
+  Smartphone,
+  Globe,
+  RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTheme } from 'next-themes';
 import { cn } from '../../lib/utils';
+import {
+  CURRENT_APP_VERSION,
+  CURRENT_BUILD_NUMBER,
+  detectRuntimePlatform,
+  getUpdateChannel,
+  setUpdateChannel,
+  type UpdateChannel,
+} from '@/lib/updater/updateService';
 
 export function ProfileSettings() {
   const { user } = useAuth();
@@ -55,6 +68,59 @@ export function ProfileSettings() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+
+  // Software Updates & Platform Info State
+  const runtimePlatform = useMemo(() => detectRuntimePlatform(), []);
+  const [updateChannel, setUpdateChannelState] = useState<UpdateChannel>(() => getUpdateChannel());
+
+  useEffect(() => {
+    const onChannelChanged = (ev: Event) => {
+      const custom = ev as CustomEvent<{ channel?: UpdateChannel }>;
+      if (custom.detail?.channel) {
+        setUpdateChannelState(custom.detail.channel);
+      } else {
+        setUpdateChannelState(getUpdateChannel());
+      }
+    };
+    window.addEventListener('bls-update-channel-changed', onChannelChanged);
+    return () => window.removeEventListener('bls-update-channel-changed', onChannelChanged);
+  }, []);
+
+  const handleChannelSelect = (channel: UpdateChannel) => {
+    setUpdateChannelState(channel);
+    setUpdateChannel(channel);
+    toast.success(`Update channel switched to ${channel === 'beta' ? 'Beta' : 'Stable'}.`);
+  };
+
+  const handleOpenUpdater = () => {
+    window.dispatchEvent(new CustomEvent('bls-open-updater'));
+    window.dispatchEvent(new CustomEvent('bls-open-update-modal'));
+  };
+
+  const platformBadge = useMemo(() => {
+    if (runtimePlatform === 'windows') {
+      return {
+        label: 'Windows Desktop',
+        icon: Laptop,
+        badgeClass:
+          'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+      };
+    }
+    if (runtimePlatform === 'android') {
+      return {
+        label: 'Android App',
+        icon: Smartphone,
+        badgeClass:
+          'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+      };
+    }
+    return {
+      label: 'Web PWA',
+      icon: Globe,
+      badgeClass:
+        'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
+    };
+  }, [runtimePlatform]);
 
   useEffect(() => {
     setAvatarError(false);
@@ -178,12 +244,12 @@ export function ProfileSettings() {
         </div>
 
         {/* Quick Theme Switcher */}
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setTheme('light')}
             className={cn(
-              'min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+              'min-h-[44px] flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
               theme === 'light'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -195,7 +261,7 @@ export function ProfileSettings() {
             type="button"
             onClick={() => setTheme('dark')}
             className={cn(
-              'min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+              'min-h-[44px] flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
               theme === 'dark'
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -218,7 +284,7 @@ export function ProfileSettings() {
               type="button"
               onClick={() => setActiveTab(tab.id as 'profile' | 'security')}
               className={cn(
-                'min-h-[40px] shrink-0 md:w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all text-left border',
+                'min-h-[44px] shrink-0 md:w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all text-left border',
                 activeTab === tab.id
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border-slate-200 dark:border-slate-800 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 border-transparent bg-slate-100/70 dark:bg-slate-800/40 md:bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
@@ -373,7 +439,7 @@ export function ProfileSettings() {
                   <Button
                     type="submit"
                     disabled={isUpdatingProfile || isVirtualParentSession}
-                    className="w-full sm:w-auto min-h-[40px] h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
+                    className="w-full sm:w-auto min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     <Save className="h-4 w-4" />
                     {isUpdatingProfile ? 'Saving...' : 'Save Profile Changes'}
@@ -412,13 +478,14 @@ export function ProfileSettings() {
                         value={currentPassword}
                         onChange={(e) => setCurrentPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
-                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-11 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                       <button
                         type="button"
+                        data-compact="true"
                         onClick={() => setShowCurrentPassword((v) => !v)}
                         aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
-                        className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                        className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                       >
                         {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -443,13 +510,14 @@ export function ProfileSettings() {
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
-                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-11 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                       <button
                         type="button"
+                        data-compact="true"
                         onClick={() => setShowNewPassword((v) => !v)}
                         aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
-                        className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                        className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                       >
                         {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -475,7 +543,7 @@ export function ProfileSettings() {
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
                         className={cn(
-                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border pl-3 pr-11 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2',
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2',
                           passwordsMismatch
                             ? 'border-rose-400 dark:border-rose-700 focus:ring-rose-500'
                             : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500'
@@ -483,9 +551,10 @@ export function ProfileSettings() {
                       />
                       <button
                         type="button"
+                        data-compact="true"
                         onClick={() => setShowConfirmPassword((v) => !v)}
                         aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                        className="absolute right-0.5 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                        className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                       >
                         {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -503,7 +572,7 @@ export function ProfileSettings() {
                   <Button
                     type="submit"
                     disabled={isUpdatingPassword || isVirtualParentSession || passwordsMismatch}
-                    className="w-full sm:w-auto min-h-[40px] h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
+                    className="w-full sm:w-auto min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     <Lock className="h-4 w-4" />
                     {isUpdatingPassword ? 'Updating...' : 'Update Password'}
@@ -511,6 +580,93 @@ export function ProfileSettings() {
                 </div>
               </form>
             )}
+          </div>
+
+          {/* Software Updates & Platform Info Card */}
+          <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-8 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    Software Updates &amp; Platform Info
+                  </h2>
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0',
+                      platformBadge.badgeClass
+                    )}
+                  >
+                    <platformBadge.icon className="h-3.5 w-3.5" />
+                    {platformBadge.label}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Manage OTA app updates, release channel preference, and build diagnostics.
+                </p>
+              </div>
+
+              <Button
+                type="button"
+                onClick={handleOpenUpdater}
+                className="w-full sm:w-auto min-h-[44px] h-11 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Check for Updates
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  App Version
+                </p>
+                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1">
+                  v{CURRENT_APP_VERSION}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Build Number
+                </p>
+                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1">
+                  #{CURRENT_BUILD_NUMBER}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                  Update Channel
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleChannelSelect('stable')}
+                    className={cn(
+                      'min-h-[44px] rounded-lg text-xs font-semibold border transition-all',
+                      updateChannel === 'stable'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    )}
+                  >
+                    Stable
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChannelSelect('beta')}
+                    className={cn(
+                      'min-h-[44px] rounded-lg text-xs font-semibold border transition-all',
+                      updateChannel === 'beta'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    )}
+                  >
+                    Beta
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>

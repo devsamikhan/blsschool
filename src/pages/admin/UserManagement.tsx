@@ -28,6 +28,7 @@ import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
 import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
+import { checkTenantQuota, getTenantUsageMetrics } from '@/lib/saas/tenantManager';
 
 const ROLES: UserRole[] = ['admin', 'principal', 'teacher', 'accountant', 'student', 'parent'];
 const SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
@@ -151,7 +152,28 @@ export function UserManagement() {
     }));
   };
 
+  const handleOpenAdmissionWizard = () => {
+    const quota = checkTenantQuota('students');
+    if (!quota.allowed) {
+      toast.error(
+        `Student enrollment quota reached (${quota.current}/${quota.max}) on your current SaaS plan. Upgrade plan or contact SuperAdmin.`
+      );
+      return;
+    }
+    setIsAdmissionWizardOpen(true);
+  };
+
   const handleOpenModal = (user?: User, defaultRole: UserRole = 'student', defaultClassId: string = '') => {
+    if (!user && (defaultRole === 'student' || defaultRole === 'teacher')) {
+      const kind = defaultRole === 'student' ? 'students' : 'teachers';
+      const quota = checkTenantQuota(kind);
+      if (!quota.allowed) {
+        toast.error(
+          `${defaultRole === 'student' ? 'Student' : 'Teacher'} quota reached (${quota.current}/${quota.max}) on your current SaaS plan.`
+        );
+        return;
+      }
+    }
     if (user) {
       setEditingUser(user);
       setFormData({
@@ -228,6 +250,18 @@ export function UserManagement() {
         setIsModalOpen(false);
         fetchUsers();
       } else {
+        const targetRole = formData.role || 'student';
+        if (targetRole === 'student' || targetRole === 'teacher') {
+          const kind = targetRole === 'student' ? 'students' : 'teachers';
+          const quota = checkTenantQuota(kind);
+          if (!quota.allowed) {
+            toast.error(
+              `${targetRole === 'student' ? 'Student' : 'Teacher'} quota reached (${quota.current}/${quota.max}) on your current SaaS plan.`
+            );
+            setIsSubmitting(false);
+            return;
+          }
+        }
         const customPass = formData.password?.trim() || 'welcome123';
         const resolvedParentPass =
           formData.parentAccessPassword?.trim() ||
@@ -330,13 +364,14 @@ export function UserManagement() {
       header: 'Student Name',
       accessorKey: 'name',
       sortable: true,
+      className: 'min-w-[180px]',
       cell: (student) => (
         <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 flex items-center justify-center font-bold text-xs border border-blue-100 dark:border-blue-800">
+          <div className="h-9 w-9 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 flex items-center justify-center font-bold text-xs border border-blue-100 dark:border-blue-800 shrink-0">
             {student.name.charAt(0).toUpperCase()}
           </div>
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white text-xs">{student.name}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{student.name}</div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono mt-0.5">
               {student.regNo && (
                 <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
@@ -352,9 +387,10 @@ export function UserManagement() {
     {
       header: 'Contact / Parent Info',
       accessorKey: 'email',
+      className: 'min-w-[175px]',
       cell: (student) => (
         <div className="space-y-0.5">
-          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium">{student.email || '—'}</div>
+          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{student.email || '—'}</div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span>Call: <span className="font-mono">{student.phone || '—'}</span></span>
             {student.whatsappPhone && student.whatsappPhone !== student.phone && (
@@ -375,20 +411,21 @@ export function UserManagement() {
       header: 'Status',
       accessorKey: 'status',
       sortable: true,
+      className: 'whitespace-nowrap',
       cell: (student) => (
         <button
           onClick={() => handleToggleStatus(student)}
           className={cn(
-            'inline-flex items-center gap-1.5 px-2.5 min-h-[40px] py-1 text-[11px] font-semibold rounded-lg border transition-colors',
+            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap',
             student.status === 'active'
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
               : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
           )}
         >
           {student.status === 'active' ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           ) : (
-            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
           )}
           <span>{student.status === 'active' ? 'Active' : 'Inactive'}</span>
         </button>
@@ -396,24 +433,24 @@ export function UserManagement() {
     },
     {
       header: 'Actions',
-      className: 'text-right',
+      className: 'text-right whitespace-nowrap',
       cell: (student) => (
         <div className="flex items-center justify-end gap-1">
           <Button
             size="sm"
             variant="ghost"
             onClick={() => handleOpenSlip(student)}
-            className="h-10 min-h-[40px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
+            className="h-11 min-h-[44px] px-3 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
             title="Generate & Share Access Pass / QR"
           >
-            <QrCode className="h-4 w-4" />
-            <span className="hidden sm:inline">Pass / QR</span>
+            <QrCode className="h-4 w-4 shrink-0" />
+            <span>Pass / QR</span>
           </Button>
           <Button
             size="sm"
             variant="ghost"
             onClick={() => handleOpenSlc(student)}
-            className="h-10 w-10 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
             title="Exit Settlement & School Leaving Certificate (SLC)"
           >
             <Award className="h-4 w-4" />
@@ -422,7 +459,7 @@ export function UserManagement() {
             size="sm"
             variant="ghost"
             onClick={() => handleOpenModal(student)}
-            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Student"
           >
             <Edit2 className="h-4 w-4" />
@@ -431,7 +468,7 @@ export function UserManagement() {
             size="sm"
             variant="ghost"
             onClick={() => requestDelete(student)}
-            className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Student"
           >
             <Trash2 className="h-4 w-4" />
@@ -447,13 +484,14 @@ export function UserManagement() {
       header: 'Member Name',
       accessorKey: 'name',
       sortable: true,
+      className: 'min-w-[180px]',
       cell: (user) => (
         <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800">
+          <div className="h-9 w-9 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800 shrink-0">
             {user.name.charAt(0).toUpperCase()}
           </div>
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white text-xs">{user.name}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{user.name}</div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono mt-0.5">
               {user.regNo && (
                 <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
@@ -470,6 +508,7 @@ export function UserManagement() {
       header: 'Role & Assignment',
       accessorKey: 'role',
       sortable: true,
+      className: 'min-w-[130px]',
       cell: (user) => {
         const cls = user.classId ? classes.find((c) => c.id === user.classId) : null;
         return (
@@ -504,9 +543,10 @@ export function UserManagement() {
     {
       header: 'Contact Info',
       accessorKey: 'email',
+      className: 'min-w-[175px]',
       cell: (user) => (
         <div className="space-y-0.5">
-          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium">{user.email || '—'}</div>
+          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{user.email || '—'}</div>
           <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span>Call: <span className="font-mono">{user.phone || '—'}</span></span>
             {user.whatsappPhone && user.whatsappPhone !== user.phone && (
@@ -532,20 +572,21 @@ export function UserManagement() {
       header: 'Status',
       accessorKey: 'status',
       sortable: true,
+      className: 'whitespace-nowrap',
       cell: (user) => (
         <button
           onClick={() => handleToggleStatus(user)}
           className={cn(
-            'inline-flex items-center gap-1.5 px-2.5 min-h-[40px] py-1 text-xs font-semibold rounded-lg border transition-colors',
+            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap',
             user.status === 'active'
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
               : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
           )}
         >
           {user.status === 'active' ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           ) : (
-            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
           )}
           <span>{user.status === 'active' ? 'Active' : 'Inactive'}</span>
         </button>
@@ -553,7 +594,7 @@ export function UserManagement() {
     },
     {
       header: 'Actions',
-      className: 'text-right',
+      className: 'text-right whitespace-nowrap',
       cell: (user) => {
         const isRootMaster =
           user.id === 'user-root-admin' ||
@@ -565,11 +606,11 @@ export function UserManagement() {
               size="sm"
               variant="ghost"
               onClick={() => handleOpenSlip(user)}
-              className="h-10 min-h-[40px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1"
+              className="h-11 min-h-[44px] px-3 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
               title="Generate & Share Access Pass / QR"
             >
-              <QrCode className="h-4 w-4" />
-              <span className="hidden sm:inline">Pass / QR</span>
+              <QrCode className="h-4 w-4 shrink-0" />
+              <span>Pass / QR</span>
             </Button>
             <Button
               size="sm"
@@ -578,7 +619,7 @@ export function UserManagement() {
                 setUserToShareCredentials(user);
                 setIsQuickPinModalOpen(true);
               }}
-              className="h-10 w-10 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
               title="Send PIN / Login Access"
             >
               <Send className="h-4 w-4" />
@@ -587,7 +628,7 @@ export function UserManagement() {
               size="sm"
               variant="ghost"
               onClick={() => handleOpenModal(user)}
-              className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               title="Edit User"
             >
               <Edit2 className="h-4 w-4" />
@@ -604,7 +645,7 @@ export function UserManagement() {
                 size="sm"
                 variant="ghost"
                 onClick={() => requestDelete(user)}
-                className="h-10 w-10 p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                 title="Delete User"
               >
                 <Trash2 className="h-4 w-4" />
@@ -620,6 +661,9 @@ export function UserManagement() {
   const teachers = useMemo(() => users.filter((u) => u.role === 'teacher'), [users]);
   const staff = useMemo(() => users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role)), [users]);
   const parents = useMemo(() => users.filter((u) => u.role === 'parent'), [users]);
+  const studentQuota = checkTenantQuota('students');
+  const teacherQuota = checkTenantQuota('teachers');
+  const usageMetrics = getTenantUsageMetrics();
 
   if (isLoading) {
     return (
@@ -627,7 +671,7 @@ export function UserManagement() {
         <Skeleton className="h-28 w-full rounded-2xl" />
         <div className="flex gap-2 overflow-hidden">
           {[1, 2, 3, 4, 5].map((i) => (
-            <Skeleton key={i} className="h-10 w-36 rounded-xl shrink-0" />
+            <Skeleton key={i} className="h-11 w-36 rounded-xl shrink-0" />
           ))}
         </div>
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
@@ -640,21 +684,46 @@ export function UserManagement() {
   return (
     <div className="space-y-6 pb-12">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+              {usageMetrics.tier.name}
+            </span>
+            <span
+              className={cn(
+                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border',
+                studentQuota.allowed
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+              )}
+            >
+              Students: {studentQuota.current}/{studentQuota.max}
+            </span>
+            <span
+              className={cn(
+                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border',
+                teacherQuota.allowed
+                  ? 'bg-slate-50 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+              )}
+            >
+              Teachers: {teacherQuota.current}/{teacherQuota.max}
+            </span>
+          </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             User Accounts &amp; Directory
           </h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
             BLS Admission Wizard, 4-Digit PIN Account Generator, class rosters &amp; staff directory.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full lg:w-auto shrink-0">
           <Button
-            onClick={() => setIsAdmissionWizardOpen(true)}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2 flex-1 sm:flex-initial justify-center"
+            onClick={handleOpenAdmissionWizard}
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
           >
-            <GraduationCap className="h-4 w-4" /> BLS Student Admission
+            <GraduationCap className="h-4 w-4 shrink-0" /> <span>BLS Student Admission</span>
           </Button>
           <Button
             variant="outline"
@@ -662,85 +731,88 @@ export function UserManagement() {
               setUserToShareCredentials(null);
               setIsQuickPinModalOpen(true);
             }}
-            className="h-10 px-4 rounded-xl border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 text-xs font-semibold flex items-center gap-2 flex-1 sm:flex-initial justify-center"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-2 text-center leading-snug"
           >
-            <KeyRound className="h-4 w-4" /> Quick PIN Account
+            <KeyRound className="h-4 w-4 shrink-0" /> <span>Quick PIN Account</span>
           </Button>
           <Button
             onClick={() => handleOpenModal()}
-            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2 w-full sm:w-auto justify-center"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
           >
-            <UserPlus className="h-4 w-4" /> Add User Account
+            <UserPlus className="h-4 w-4 shrink-0" /> <span>Add User Account</span>
           </Button>
         </div>
       </div>
 
-      {/* Directory Section Navigation Tabs (Single-row horizontal scroll on mobile) */}
-      <div className="flex flex-nowrap overflow-x-auto gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 no-scrollbar">
-        <button
-          onClick={() => setActiveTab('by_class')}
-          className={cn(
-            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-            activeTab === 'by_class'
-              ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-          )}
-        >
-          <GraduationCap className="h-4 w-4" />
-          <span>Students by Class ({students.length})</span>
-        </button>
+      {/* Directory Section Navigation Tabs (Single-row horizontal scroll on mobile with fade cue) */}
+      <div className="relative">
+        <div className="flex flex-nowrap overflow-x-auto scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pr-6 no-scrollbar">
+          <button
+            onClick={() => setActiveTab('by_class')}
+            className={cn(
+              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
+              activeTab === 'by_class'
+                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <GraduationCap className="h-4 w-4 shrink-0" />
+            <span>Students by Class ({students.length})</span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('all')}
-          className={cn(
-            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-            activeTab === 'all'
-              ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-          )}
-        >
-          <Users className="h-4 w-4" />
-          <span>All Users Directory ({users.length})</span>
-        </button>
+          <button
+            onClick={() => setActiveTab('all')}
+            className={cn(
+              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
+              activeTab === 'all'
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <Users className="h-4 w-4 shrink-0" />
+            <span>All Users Directory ({users.length})</span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('teachers')}
-          className={cn(
-            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-            activeTab === 'teachers'
-              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-          )}
-        >
-          <Sparkles className="h-4 w-4" />
-          <span>Teaching Faculty ({teachers.length})</span>
-        </button>
+          <button
+            onClick={() => setActiveTab('teachers')}
+            className={cn(
+              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
+              activeTab === 'teachers'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span>Teaching Faculty ({teachers.length})</span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('staff')}
-          className={cn(
-            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-            activeTab === 'staff'
-              ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-          )}
-        >
-          <ShieldAlert className="h-4 w-4" />
-          <span>Management &amp; Staff ({staff.length})</span>
-        </button>
+          <button
+            onClick={() => setActiveTab('staff')}
+            className={cn(
+              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
+              activeTab === 'staff'
+                ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            <span>Management &amp; Staff ({staff.length})</span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('parents')}
-          className={cn(
-            'px-4 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-            activeTab === 'parents'
-              ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-700 shadow-sm'
-              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-          )}
-        >
-          <Users className="h-4 w-4" />
-          <span>Parents &amp; Guardians ({parents.length})</span>
-        </button>
+          <button
+            onClick={() => setActiveTab('parents')}
+            className={cn(
+              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
+              activeTab === 'parents'
+                ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-700 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <Users className="h-4 w-4 shrink-0" />
+            <span>Parents &amp; Guardians ({parents.length})</span>
+          </button>
+        </div>
+        <div className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent sm:hidden" />
       </div>
 
       {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
@@ -786,7 +858,7 @@ export function UserManagement() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         size="sm"
                         variant="outline"
@@ -794,9 +866,9 @@ export function UserManagement() {
                           e.stopPropagation();
                           handleOpenModal(undefined, 'student', cls.id);
                         }}
-                        className="h-10 min-h-[40px] px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700"
+                        className="min-h-[44px] h-auto py-2 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700"
                       >
-                        <UserPlus className="h-3.5 w-3.5 mr-1 text-blue-600 dark:text-blue-400" /> Add Student to {cls.name}
+                        <UserPlus className="h-3.5 w-3.5 mr-1 text-blue-600 dark:text-blue-400 shrink-0" /> Add Student to {cls.name}
                       </Button>
                       <div className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
                         {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
@@ -1039,6 +1111,7 @@ export function UserManagement() {
                 {formData.phone && formData.whatsappPhone !== formData.phone && (
                   <button
                     type="button"
+                    data-compact="true"
                     onClick={() => setFormData({ ...formData, whatsappPhone: formData.phone || '' })}
                     className="text-[10px] font-bold text-emerald-600 hover:underline"
                   >
@@ -1077,6 +1150,7 @@ export function UserManagement() {
                     </label>
                     <button
                       type="button"
+                      data-compact="true"
                       onClick={() =>
                         setFormData({
                           ...formData,
@@ -1340,19 +1414,19 @@ export function UserManagement() {
             )}
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
             >
               {isSubmitting ? 'Saving...' : editingUser ? 'Update Details' : 'Create Account & Generate Pass'}
             </Button>
@@ -1392,13 +1466,13 @@ export function UserManagement() {
                 </div>
               )}
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <Button
                 type="button"
                 variant="outline"
                 disabled={isDeleting}
                 onClick={() => setDeleteTarget(null)}
-                className="h-10 rounded-xl px-4 text-xs font-semibold"
+                className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
               >
                 Cancel
               </Button>
@@ -1406,7 +1480,7 @@ export function UserManagement() {
                 type="button"
                 disabled={isDeleting}
                 onClick={confirmDelete}
-                className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+                className="min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
               >
                 {isDeleting ? 'Deleting...' : 'Delete User'}
               </Button>

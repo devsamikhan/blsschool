@@ -1,4 +1,11 @@
-export type UserRole = 'admin' | 'teacher' | 'student' | 'principal' | 'accountant' | 'parent';
+export type UserRole =
+  | 'superadmin'
+  | 'admin'
+  | 'teacher'
+  | 'student'
+  | 'principal'
+  | 'accountant'
+  | 'parent';
 
 export type DiscountPolicyType =
   | 'None'
@@ -74,6 +81,7 @@ export interface Class {
   defaultOtherCharges?: number;
   dueDayOfMonth?: number;
   defaultLateFine?: number;
+  tenantId?: string;
   createdAt: string;
 }
 
@@ -97,6 +105,7 @@ export interface Homework {
   publishedToParents?: boolean;
   status: 'active' | 'closed';
   totalMarks: number;
+  tenantId?: string;
   createdAt: string;
 }
 
@@ -114,6 +123,7 @@ export interface Submission {
   feedback: string;
   checkedAt: string;
   checkedBy: string;
+  tenantId?: string;
 }
 
 export interface TeacherClass {
@@ -121,6 +131,8 @@ export interface TeacherClass {
   teacherId: string;
   classId: string;
   subject: string;
+  tenantId?: string;
+  createdAt?: string;
 }
 
 export interface FeeRecord {
@@ -235,6 +247,7 @@ export interface Announcement {
   createdByName: string;
   createdByRole: string;
   isActive: boolean;
+  tenantId?: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -249,6 +262,7 @@ export interface AttendanceRecord {
   markedByName?: string;
   isLocked?: boolean;
   submittedAt?: string;
+  tenantId?: string;
   createdAt: string;
 }
 
@@ -275,6 +289,7 @@ export interface ParentNotification {
   senderRole: string;
   channel?: 'push' | 'whatsapp' | 'sms' | 'in-app';
   isRead: boolean;
+  tenantId?: string;
   createdAt: string;
 }
 
@@ -293,6 +308,7 @@ export interface ExamResult {
   rank: string;
   standing: 'PROMOTED' | 'HELD' | 'PROBATION';
   remarks: string;
+  tenantId?: string;
   createdAt: string;
 }
 
@@ -308,6 +324,7 @@ export interface AdmissionApplication {
   parentPhone: string;
   parentEmail: string;
   status: 'pending' | 'reviewed' | 'approved' | 'rejected';
+  tenantId?: string;
   submittedAt: string;
 }
 
@@ -317,6 +334,7 @@ export interface ContactInquiry {
   email: string;
   message: string;
   status: 'unread' | 'read' | 'resolved';
+  tenantId?: string;
   submittedAt: string;
 }
 
@@ -329,6 +347,7 @@ export interface NewsItem {
   author: string;
   publishedAt: string;
   isActive: boolean;
+  tenantId?: string;
 }
 
 export interface InventoryItem {
@@ -343,6 +362,7 @@ export interface InventoryItem {
   cost: number;
   lastChecked: string;
   status: 'in-use' | 'stored' | 'repair' | 'retired';
+  tenantId?: string;
 }
 
 export interface Notification {
@@ -353,4 +373,111 @@ export interface Notification {
   time: string;
   icon: React.ElementType;
   color: string;
+  tenantId?: string;
+}
+
+// ───────────────────────────────────────────────────────────────
+// MULTI-TENANT SAAS CONTROL PLANE & OTA RELEASE TYPES
+// ───────────────────────────────────────────────────────────────
+
+export type SaaSModuleKey =
+  | 'fees'
+  | 'diaries'
+  | 'attendance'
+  | 'inventory'
+  | 'p2p_mesh'
+  | 'cloud_sync'
+  | 'ai_agents'
+  | 'pro_print';
+
+export type TenantStatus =
+  | 'active'
+  | 'trial'
+  | 'grace_period'
+  | 'suspended'
+  | 'archived';
+
+export interface SaaSPlan {
+  id: string;
+  name: string;
+  description?: string;
+  monthlyPricePkr: number;
+  annualPricePkr: number;
+  maxStudents: number;
+  maxTeachers: number;
+  maxLanPeers: number;
+  aiMonthlyCallQuota: number;
+  defaultModules: Partial<Record<SaaSModuleKey, boolean>>;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SaaSTenantQuotaOverrides {
+  maxStudents?: number;
+  maxTeachers?: number;
+  maxLanPeers?: number;
+  aiMonthlyCallQuota?: number;
+}
+
+export interface SaaSTenant {
+  id: string;
+  schoolCode: string;
+  schoolName: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  logoUrl?: string;
+  academicYear: string;
+  planId: string;
+  status: TenantStatus;
+  trialEndsAt?: string | null;
+  graceEndsAt?: string | null;
+  subscriptionExpiresAt?: string | null;
+  quotaOverrides?: SaaSTenantQuotaOverrides;
+  enabledModules: Partial<Record<SaaSModuleKey, boolean>>;
+  aiCallsThisMonth: number;
+  aiQuotaResetMonth?: string;
+  cloudSyncMode: 'lan_only' | 'firebase_rtdb' | 'saas_postgres_gateway';
+  metadata?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SaaSInvoice {
+  id: string;
+  tenantId: string;
+  planId: string;
+  billingPeriod: string;
+  amountPkr: number;
+  status: 'pending' | 'paid' | 'overdue' | 'waived';
+  dueDate: string;
+  paidAt?: string | null;
+  paymentMethod?: string;
+  referenceNo?: string;
+  notes?: string;
+  data?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AppRelease {
+  id: string;
+  platform: 'windows' | 'android' | 'pwa' | 'all';
+  channel: 'stable' | 'beta';
+  version: string;
+  buildNumber: number;
+  minSupportedVersion: string;
+  isMandatory: boolean;
+  isActive: boolean;
+  downloadUrl: string;
+  updaterManifestUrl?: string;
+  updaterSignature?: string;
+  sha256?: string;
+  fileSizeBytes: number;
+  releaseNotes: string;
+  publishedBy: string;
+  publishedAt: string;
+  createdAt?: string;
+  updatedAt?: string;
 }

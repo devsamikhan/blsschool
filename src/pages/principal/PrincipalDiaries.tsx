@@ -384,11 +384,11 @@ export function PrincipalDiaries() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-16 min-w-0">
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div>
-          <div className="flex items-center gap-2">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
               Principal Daily Gatekeeper
             </span>
@@ -396,22 +396,22 @@ export function PrincipalDiaries() {
               Gemini Photo-to-Text Integrated
             </span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1.5">
             Daily Home Diary Compilation
           </h1>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-0.5">
-            Teachers submit classwork/homework (images auto-summarized via Gemini AI in text format). Approve & send to Parents once all subjects are collected.
+            Teachers submit classwork/homework (images auto-summarized via Gemini AI in text format). Approve &amp; send to Parents once all subjects are collected.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
-          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 h-10 rounded-xl border border-slate-200 dark:border-slate-700">
-            <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
+            <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
             <input
               type="date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
-              className="bg-transparent text-xs font-bold text-slate-900 dark:text-white outline-none"
+              className="w-full sm:w-auto min-h-[44px] bg-transparent text-xs font-bold text-slate-900 dark:text-white outline-none"
             />
           </div>
 
@@ -420,7 +420,7 @@ export function PrincipalDiaries() {
             disabled={!schoolWideSummary.allClassesReady || isPublishingAll}
             onClick={handlePublishWholeSchool}
             className={cn(
-              'h-10 px-4 rounded-xl text-xs font-bold gap-2',
+              'min-h-[44px] h-auto py-2.5 px-4 w-full sm:w-auto rounded-xl text-xs font-bold gap-2 justify-center text-center whitespace-normal',
               schoolWideSummary.allClassesReady
                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                 : 'bg-slate-200 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -432,45 +432,47 @@ export function PrincipalDiaries() {
             }
           >
             {schoolWideSummary.allClassesReady ? (
-              <Send className="h-4 w-4" />
+              <Send className="h-4 w-4 shrink-0" />
             ) : (
-              <Lock className="h-4 w-4" />
+              <Lock className="h-4 w-4 shrink-0" />
             )}
-            {isPublishingAll
-              ? 'Publishing All...'
-              : `Publish All School Diaries (${schoolWideSummary.readyClasses}/${schoolWideSummary.totalClasses})`}
+            <span>
+              {isPublishingAll
+                ? 'Publishing All...'
+                : `Publish All School Diaries (${schoolWideSummary.readyClasses}/${schoolWideSummary.totalClasses})`}
+            </span>
           </Button>
         </div>
       </div>
 
       {/* School-wide KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500">Classes Complete</p>
             <h3 className="text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
               {schoolWideSummary.readyClasses} / {schoolWideSummary.totalClasses}
             </h3>
           </div>
-          <BookOpen className="h-7 w-7 text-indigo-500/70" />
+          <BookOpen className="h-7 w-7 text-indigo-500/70 shrink-0" />
         </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <div>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500">Published to Parents</p>
             <h3 className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
               {schoolWideSummary.publishedClasses} Classes
             </h3>
           </div>
-          <ShieldCheck className="h-7 w-7 text-emerald-500/70" />
+          <ShieldCheck className="h-7 w-7 text-emerald-500/70 shrink-0" />
         </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <div>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500">Total Subject Submissions</p>
             <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white">
               {classPipelines.reduce((sum, p) => sum + p.entries.length, 0)}
             </h3>
           </div>
-          <Sparkles className="h-7 w-7 text-amber-500/70" />
+          <Sparkles className="h-7 w-7 text-amber-500/70 shrink-0" />
         </div>
       </div>
 
@@ -485,18 +487,18 @@ export function PrincipalDiaries() {
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
           {classPipelines.map((pipeline) => {
             const { cls } = pipeline;
             return (
               <div
                 key={cls.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col justify-between gap-4"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col justify-between gap-4 min-w-0"
               >
                 <div className="space-y-4">
                   {/* Card Top */}
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="min-w-0">
                       <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
                         Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </h3>
@@ -508,27 +510,27 @@ export function PrincipalDiaries() {
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
                         variant="outline"
                         onClick={() => handleOpenSubjectsEditor(cls)}
-                        className="h-10 px-3 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 gap-1.5"
+                        className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 gap-1.5"
                         title="Configure required subjects"
                       >
                         <Settings2 className="h-3.5 w-3.5" /> Subjects
                       </Button>
 
                       {pipeline.allPublished ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                           <CheckCircle2 className="h-3.5 w-3.5" /> Sent to Parents
                         </span>
                       ) : pipeline.allSubjectsCollected ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
                           <ShieldCheck className="h-3.5 w-3.5" /> Ready to Publish
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
                           <Clock className="h-3.5 w-3.5" /> Waiting ({pipeline.missingSubjects.length} left)
                         </span>
                       )}
@@ -640,7 +642,7 @@ export function PrincipalDiaries() {
                                       setEditingHwId(null);
                                       setEditingSummaryDraft('');
                                     }}
-                                    className="h-10 px-3 rounded-xl text-xs font-semibold"
+                                    className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold"
                                   >
                                     Cancel
                                   </Button>
@@ -648,7 +650,7 @@ export function PrincipalDiaries() {
                                     type="button"
                                     disabled={isSavingSummary}
                                     onClick={() => handleSaveCompiledSummary(hw)}
-                                    className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                                    className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                                   >
                                     {isSavingSummary ? 'Saving...' : 'Save Summary'}
                                   </Button>
@@ -669,7 +671,7 @@ export function PrincipalDiaries() {
                                         hw.aiSummary?.trim() || hw.description?.trim() || hw.title
                                       );
                                     }}
-                                    className="h-10 px-3 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/60"
+                                    className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/60"
                                   >
                                     <Pencil className="h-3.5 w-3.5 mr-1.5" /> Edit Summary
                                   </Button>
@@ -678,7 +680,7 @@ export function PrincipalDiaries() {
                                       type="button"
                                       variant="ghost"
                                       onClick={() => setRejectTarget(hw)}
-                                      className="h-10 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                      className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                                     >
                                       <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Return to Teacher
                                     </Button>
@@ -717,7 +719,7 @@ export function PrincipalDiaries() {
                       setCopiedPreview(false);
                       setPreviewClassId(cls.id);
                     }}
-                    className="h-10 px-3.5 rounded-xl text-xs font-semibold gap-1.5"
+                    className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold gap-1.5 w-full sm:w-auto justify-center"
                   >
                     <FileText className="h-3.5 w-3.5" /> Preview Compiled Text
                   </Button>
@@ -731,7 +733,7 @@ export function PrincipalDiaries() {
                     }
                     onClick={() => handlePublishClassDiary(pipeline)}
                     className={cn(
-                      'h-10 px-4 rounded-xl text-xs font-bold gap-1.5',
+                      'min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-bold gap-1.5 w-full sm:w-auto justify-center',
                       pipeline.allPublished
                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                         : pipeline.allSubjectsCollected
@@ -741,7 +743,7 @@ export function PrincipalDiaries() {
                   >
                     {pipeline.allPublished ? (
                       <>
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Approved & Sent
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Approved &amp; Sent
                       </>
                     ) : !pipeline.allSubjectsCollected ? (
                       <>
@@ -751,7 +753,7 @@ export function PrincipalDiaries() {
                       'Publishing...'
                     ) : (
                       <>
-                        <Send className="h-3.5 w-3.5" /> Approve & Send to Parents
+                        <Send className="h-3.5 w-3.5" /> Approve &amp; Send to Parents
                       </>
                     )}
                   </Button>
@@ -778,11 +780,11 @@ export function PrincipalDiaries() {
             placeholder="Al-Quran, English, Urdu, Mathematics, Science, Computer, Islamiat, Social Studies, History"
             className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs font-medium text-slate-900 dark:text-white"
           />
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setEditingClass(null)} className="h-10 px-4 rounded-xl text-xs font-semibold">
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setEditingClass(null)} className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold">
               Cancel
             </Button>
-            <Button type="submit" className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
+            <Button type="submit" className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
               Save Subject Checklist
             </Button>
           </div>
@@ -808,7 +810,7 @@ export function PrincipalDiaries() {
                 variant="outline"
                 disabled={!previewPipeline.compiledTextDiary}
                 onClick={() => handleCopyCompiledDiary(previewPipeline.compiledTextDiary)}
-                className="h-10 px-4 rounded-xl text-xs font-semibold gap-1.5"
+                className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold gap-1.5 w-full sm:w-auto justify-center"
               >
                 {copiedPreview ? (
                   <>
@@ -824,7 +826,7 @@ export function PrincipalDiaries() {
                 type="button"
                 variant="outline"
                 onClick={() => setPreviewClassId(null)}
-                className="h-10 px-4 rounded-xl text-xs font-semibold"
+                className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center"
               >
                 Close
               </Button>
@@ -845,13 +847,13 @@ export function PrincipalDiaries() {
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
             Returning <strong className="text-slate-900 dark:text-white">{rejectTarget?.subject} — {rejectTarget?.title}</strong> will mark it as returned and lock parent publishing until a revised submission is received.
           </p>
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isRejecting}
               onClick={() => setRejectTarget(null)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -859,7 +861,7 @@ export function PrincipalDiaries() {
               type="button"
               disabled={isRejecting}
               onClick={handleConfirmRejectEntry}
-              className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
             >
               {isRejecting ? 'Returning...' : 'Return to Teacher'}
             </Button>

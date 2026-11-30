@@ -19,6 +19,7 @@
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
+    overflow-x: clip;
   }
 
   .overflow-y-auto,
@@ -201,45 +202,51 @@
 }
 
 @layer utilities {
-  /* Tauri v2 Android / Mobile Safe-Area Inset Utilities */
+  /* Tauri v2 / Capacitor Android & iOS Edge-to-Edge Safe-Area Inset Utilities */
   .safe-top,
   .pt-safe {
-    padding-top: env(safe-area-inset-top, 0px);
+    padding-top: max(env(safe-area-inset-top, 0px), 0px);
   }
 
   .safe-bottom,
   .pb-safe {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 0px);
   }
 
   .safe-left,
   .pl-safe {
-    padding-left: env(safe-area-inset-left, 0px);
+    padding-left: max(env(safe-area-inset-left, 0px), 0px);
   }
 
   .safe-right,
   .pr-safe {
-    padding-right: env(safe-area-inset-right, 0px);
+    padding-right: max(env(safe-area-inset-right, 0px), 0px);
   }
 
   .safe-x,
   .px-safe {
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
+    padding-left: max(env(safe-area-inset-left, 0px), 0px);
+    padding-right: max(env(safe-area-inset-right, 0px), 0px);
   }
 
   .safe-y,
   .py-safe {
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-top: max(env(safe-area-inset-top, 0px), 0px);
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 0px);
   }
 
   .safe-area,
   .p-safe {
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
+    padding-top: max(env(safe-area-inset-top, 0px), 0px);
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 0px);
+    padding-left: max(env(safe-area-inset-left, 0px), 0px);
+    padding-right: max(env(safe-area-inset-right, 0px), 0px);
+  }
+
+  /* Ergonomic touch target utility for mobile & desktop interactive controls */
+  .touch-target:not([data-compact="true"]) {
+    min-height: 44px;
+    min-width: 44px;
   }
 
   /* Smooth inertial scrolling utility for mobile webviews */
@@ -249,7 +256,7 @@
   }
 }
 
-/* Ergonomic 48dp Touch-Target Sizing for Coarse Pointers (Android APK / Touchscreens) */
+/* Ergonomic Touch-Target Sizing for Coarse Pointers (Android APK / Touchscreens) */
 @media (pointer: coarse) {
   button,
   [role="button"],
@@ -260,24 +267,24 @@
     touch-action: manipulation;
   }
 
-  .form-input,
-  .form-select,
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]),
-  select {
+  .form-input:not([data-compact="true"]),
+  .form-select:not([data-compact="true"]),
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]):not([data-compact="true"]),
+  select:not([data-compact="true"]) {
     min-height: 48px;
   }
 
   button:not([role="checkbox"]):not([role="switch"]):not([role="radio"]):not([data-compact="true"]),
   [role="button"]:not([role="checkbox"]):not([role="switch"]):not([role="radio"]):not([data-compact="true"]),
-  [role="menuitem"],
-  [role="tab"],
-  .touch-target {
-    min-height: 48px;
-    min-width: 48px;
+  [role="menuitem"]:not([data-compact="true"]),
+  [role="tab"]:not([data-compact="true"]),
+  .touch-target:not([data-compact="true"]) {
+    min-height: 44px;
+    min-width: 44px;
   }
 
-  nav a,
-  aside a {
-    min-height: 48px;
+  nav a:not([data-compact="true"]),
+  aside a:not([data-compact="true"]) {
+    min-height: 44px;
   }
 }

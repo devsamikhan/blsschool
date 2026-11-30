@@ -8,7 +8,7 @@ interface RequireAuthProps {
 }
 
 export function RequireAuth({ children, allowedRoles }: RequireAuthProps) {
-  const { isAuthenticated, user, isLoading } = useAuth();
+  const { isAuthenticated, user, isLoading, impersonatedTenantId } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -23,7 +23,8 @@ export function RequireAuth({ children, allowedRoles }: RequireAuthProps) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  if (allowedRoles && !allowedRoles.includes(user.role)) {
+  const isSuperAdminImpersonating = user.role === 'superadmin' && Boolean(impersonatedTenantId);
+  if (allowedRoles && !allowedRoles.includes(user.role) && !isSuperAdminImpersonating) {
     // Role not allowed, redirect to their appropriate dashboard
     return <Navigate to={`/${user.role}/dashboard`} replace />;
   }

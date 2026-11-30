@@ -22,6 +22,12 @@ import {
 } from '@/types';
 import { calculateDiscountedFee, generateAtomicVoucherNo } from '@/lib/financeEngine';
 import { syncEngine } from '@/lib/p2p/syncEngine';
+import {
+  assertTenantIsolation,
+  checkTenantQuota,
+  getActiveTenantId,
+  normalizeTenantId,
+} from '@/lib/saas/tenantManager';
 
 // ─────────────────────────────────────────
 // ID GENERATORS
@@ -34,6 +40,7 @@ export const generateSchoolId = (role: UserRole): string => {
   const month = (now.getMonth() + 1).toString().padStart(2, '0');
   
   const prefixes: Record<UserRole, string> = {
+    superadmin: 'SUP',
     admin: 'ADM',
     accountant: 'ACC',
     principal: 'PRN',
@@ -119,18 +126,22 @@ export const generateParentAccessPassword = (): string => {
 
 /**
  * Generates sequential Registration No in BLS-<Session><Class>-0001 format.
- * Sequence number increments globally across all registered students in the app.
+ * Sequence number increments per active tenant across registered students.
  */
 export const generateNextRegNo = (
   existingUsers: User[],
   classLabel?: string,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  tenantId?: string
 ): string => {
+  const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
   const sessionNum = getCurrentSessionNumber(referenceDate);
   const classToken = formatClassCode(classLabel);
   const prefix = `BLS-${sessionNum}${classToken}-`;
 
-  const students = existingUsers.filter((u) => u.role === 'student');
+  const students = existingUsers.filter(
+    (u) => u.role === 'student' && assertTenantIsolation(u.tenantId, targetTenantId)
+  );
   let maxSeq = students.length;
 
   for (const s of students) {
@@ -186,9 +197,38 @@ export const createUserWithRelations = async (data: {
   qualification?: string;
   monthlySalary?: number;
   pin?: string;
+  tenantId?: string;
 }) => {
+  const targetTenantId = normalizeTenantId(data.tenantId || getActiveTenantId());
+  if (data.role === 'superadmin') {
+    throw new Error('SuperAdmin accounts cannot be created via campus user management.');
+  }
   if (data.role === 'admin') {
-    throw new Error('Only one Root Admin (admin@blsschool.edu.pk / ADM001) is allowed. Additional Admin accounts cannot be created.');
+    const existingUsers = await getAllUsers();
+    const hasAdmin = existingUsers.some(
+      (u) => assertTenantIsolation(u.tenantId, targetTenantId) && u.role === 'admin'
+    );
+    if (hasAdmin) {
+      throw new Error(
+        'Only one Root Admin (admin@blsschool.edu.pk / ADM001) is allowed per campus. Additional Admin accounts cannot be created.'
+      );
+    }
+  }
+  if (data.role === 'student') {
+    const quota = checkTenantQuota('students');
+    if (!quota.allowed) {
+      throw new Error(
+        `Campus student quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+      );
+    }
+  }
+  if (data.role === 'teacher') {
+    const quota = checkTenantQuota('teachers');
+    if (!quota.allowed) {
+      throw new Error(
+        `Campus teacher quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+      );
+    }
   }
   const schoolId = generateSchoolId(data.role);
 
@@ -199,6 +239,7 @@ export const createUserWithRelations = async (data: {
     password: data.password || 'welcome123',
     createdAt: new Date().toISOString(),
     status: 'active',
+    tenantId: targetTenantId,
     email: data.email || '',
     phone: data.phone || '',
     whatsappPhone: (data.whatsappPhone ?? '').trim() || data.phone || '',
@@ -335,8 +376,16 @@ export const updateUserWithRelations = async (
 export const deleteUserWithRelations = async (userId: string) => {
   const user = await getUser(userId);
 
-  if (user && (user.role === 'admin' || user.schoolId === 'ADM001' || user.id === 'user-root-admin')) {
-    throw new Error('CRITICAL SECURITY VIOLATION: Root Admin account is immutable and cannot be deleted.');
+  if (
+    user &&
+    (user.role === 'superadmin' ||
+      user.role === 'admin' ||
+      user.schoolId === 'SUP001' ||
+      user.schoolId === 'ADM001' ||
+      user.id === 'user-superadmin' ||
+      user.id === 'user-root-admin')
+  ) {
+    throw new Error('CRITICAL SECURITY VIOLATION: Root Admin / SuperAdmin account is immutable and cannot be deleted.');
   }
 
   // Removed legacy studentIds lookup
@@ -512,6 +561,14 @@ export interface AdmitStudentResult {
 export const admitStudentWithInitialFees = async (
   input: AdmitStudentInput
 ): Promise<AdmitStudentResult> => {
+  const activeTenantId = getActiveTenantId();
+  const studentQuota = checkTenantQuota('students');
+  if (!studentQuota.allowed) {
+    throw new Error(
+      `Campus student quota reached (${studentQuota.current}/${studentQuota.max}). Please upgrade your SaaS plan.`
+    );
+  }
+
   const [existingUsers, allClasses, existingFees] = await Promise.all([
     getAllUsers(),
     getAllClasses(),
@@ -527,7 +584,7 @@ export const admitStudentWithInitialFees = async (
 
   const assignedRegNo = input.regNo?.trim()
     ? input.regNo.trim()
-    : generateNextRegNo(existingUsers, classLabelForReg);
+    : generateNextRegNo(existingUsers, classLabelForReg, new Date(), activeTenantId);
 
   const resolvedClassName = targetClass
     ? `${targetClass.name} (${targetClass.section})`

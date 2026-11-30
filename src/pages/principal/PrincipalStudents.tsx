@@ -244,12 +244,12 @@ export function PrincipalStudents() {
       accessorKey: 'name',
       sortable: true,
       cell: (row) => (
-        <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-8 w-8 shrink-0 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
             {(row.name || '?').charAt(0)}
           </div>
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.name}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{row.name}</div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.schoolId}</div>
           </div>
         </div>
@@ -262,13 +262,13 @@ export function PrincipalStudents() {
       cell: (row) => (
         <span
           className={cn(
-            'inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border',
+            'inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap',
             row.classId
               ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
               : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800 italic'
           )}
         >
-          <BookOpen className="h-3 w-3 mr-1 text-slate-400" />
+          <BookOpen className="h-3 w-3 mr-1 text-slate-400 shrink-0" />
           {row.className}
         </span>
       ),
@@ -277,12 +277,12 @@ export function PrincipalStudents() {
       header: 'Linked Guardian',
       accessorKey: 'guardianName',
       cell: (row) => (
-        <div>
+        <div className="min-w-0">
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-            <Users className="h-3 w-3 text-slate-400" />
-            {row.guardianName}
+            <Users className="h-3 w-3 text-slate-400 shrink-0" />
+            <span className="truncate">{row.guardianName}</span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{row.phone}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">{row.phone}</div>
         </div>
       ),
     },
@@ -293,7 +293,7 @@ export function PrincipalStudents() {
       cell: (row) => (
         <span
           className={cn(
-            'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
+            'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block whitespace-nowrap',
             row.status === 'active'
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
               : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
@@ -312,7 +312,7 @@ export function PrincipalStudents() {
             size="sm"
             variant="ghost"
             onClick={() => openEditModal(row.rawStudent)}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Student"
           >
             <Edit2 className="h-4 w-4" />
@@ -321,7 +321,7 @@ export function PrincipalStudents() {
             size="sm"
             variant="ghost"
             onClick={() => setDeleteTarget({ id: row.id, name: row.name })}
-            className="h-10 w-10 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Student"
           >
             <Trash2 className="h-4 w-4" />
@@ -335,12 +335,12 @@ export function PrincipalStudents() {
     return (
       <div className="space-y-6 animate-pulse pb-12">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
         </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6">
           <TableSkeleton />
         </div>
       </div>
@@ -348,11 +348,11 @@ export function PrincipalStudents() {
   }
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 pb-12 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Student Academic Registry
           </h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
@@ -362,12 +362,12 @@ export function PrincipalStudents() {
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           {/* Print Report Toggle */}
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'px-3 h-9 rounded-lg text-xs font-semibold transition-all',
+                'flex-1 sm:flex-initial px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold transition-all text-center',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
@@ -379,35 +379,35 @@ export function PrincipalStudents() {
               type="button"
               onClick={() => setViewMode('report')}
               className={cn(
-                'px-3 h-9 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+                'flex-1 sm:flex-initial px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all',
                 viewMode === 'report'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
               )}
             >
-              <Printer className="h-3.5 w-3.5" /> Report Sheet
+              <Printer className="h-3.5 w-3.5 shrink-0" /> Report Sheet
             </button>
           </div>
 
           <Button
             onClick={() => setIsAdmissionWizardOpen(true)}
             variant="outline"
-            className="h-10 px-4 rounded-xl border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
           >
-            <GraduationCap className="h-4 w-4" /> BLS Admission Wizard
+            <GraduationCap className="h-4 w-4 shrink-0" /> BLS Admission Wizard
           </Button>
 
           <Button
             onClick={openCreateModal}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
           >
-            <Plus className="h-4 w-4" /> Add Student
+            <Plus className="h-4 w-4 shrink-0" /> Add Student
           </Button>
         </div>
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled</p>
           <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
@@ -436,7 +436,7 @@ export function PrincipalStudents() {
       </div>
 
       {filterClass !== 'all' && (
-        <div className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs">
           <span className="font-semibold text-emerald-800 dark:text-emerald-300">
             Filtered by class:{' '}
             {(() => {
@@ -450,7 +450,7 @@ export function PrincipalStudents() {
             variant="ghost"
             size="sm"
             onClick={() => setFilterClass('all')}
-            className="h-7 px-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+            className="min-h-[44px] h-auto py-1.5 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
           >
             Show All Classes
           </Button>
@@ -482,43 +482,76 @@ export function PrincipalStudents() {
           ]}
         />
       ) : (
-        <ReportTemplate
-          title="Institutional Student Roster"
-          subtitle="Official student academic enrollment registry"
-          docRef={`STU-ROSTER-${Date.now().toString().slice(-6)}`}
-        >
-          <div className="space-y-4 py-4 text-slate-900">
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap justify-between items-center gap-2 text-xs font-semibold text-slate-700">
-              <span>Total Records: {tableData.length} Students</span>
-              <span>Generated on: {new Date().toLocaleDateString()}</span>
+        <div className="space-y-4">
+          {/* Responsive Mobile Summary Strip before Print Sheet */}
+          <div className="sm:hidden print:hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Roster Print Summary
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                {tableData.length} Students
+              </span>
             </div>
-
-            <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
-              <table className="min-w-full text-xs text-left text-slate-900">
-                <thead className="bg-slate-50">
-                  <tr className="border-b border-slate-200 text-slate-600 uppercase text-[10px]">
-                    <th className="py-2.5 px-3">ID</th>
-                    <th className="py-2.5 px-3">Student Name</th>
-                    <th className="py-2.5 px-3">Class & Section</th>
-                    <th className="py-2.5 px-3">Guardian</th>
-                    <th className="py-2.5 px-3 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {tableData.map((row) => (
-                    <tr key={row.id}>
-                      <td className="py-2.5 px-3 font-mono text-slate-700">{row.schoolId}</td>
-                      <td className="py-2.5 px-3 font-bold text-slate-900">{row.name}</td>
-                      <td className="py-2.5 px-3 text-slate-700">{row.className}</td>
-                      <td className="py-2.5 px-3 text-slate-700">{row.guardianName}</td>
-                      <td className="py-2.5 px-3 text-right font-semibold uppercase text-slate-800">{row.status}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Active</p>
+                <p className="text-base font-bold text-emerald-600 dark:text-emerald-400">
+                  {tableData.filter((r) => r.status === 'active').length}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Classes</p>
+                <p className="text-base font-bold text-slate-900 dark:text-white">
+                  {new Set(tableData.map((r) => r.className)).size}
+                </p>
+              </div>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Swipe horizontally inside the official A4 roster preview below or tap Print Official Report.
+            </p>
           </div>
-        </ReportTemplate>
+
+          <div className="w-full overflow-x-auto rounded-2xl">
+            <ReportTemplate
+              title="Institutional Student Roster"
+              subtitle="Official student academic enrollment registry"
+              docRef={`STU-ROSTER-${Date.now().toString().slice(-6)}`}
+            >
+              <div className="space-y-4 py-4 text-slate-900">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap justify-between items-center gap-2 text-xs font-semibold text-slate-700">
+                  <span>Total Records: {tableData.length} Students</span>
+                  <span>Generated on: {new Date().toLocaleDateString()}</span>
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                  <table className="min-w-full text-xs text-left text-slate-900">
+                    <thead className="bg-slate-50">
+                      <tr className="border-b border-slate-200 text-slate-600 uppercase text-[10px]">
+                        <th className="py-2.5 px-3 whitespace-nowrap">ID</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Student Name</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Class &amp; Section</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Guardian</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {tableData.map((row) => (
+                        <tr key={row.id}>
+                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">{row.schoolId}</td>
+                          <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">{row.name}</td>
+                          <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.className}</td>
+                          <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.guardianName}</td>
+                          <td className="py-2.5 px-3 text-right font-semibold uppercase text-slate-800 whitespace-nowrap">{row.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </ReportTemplate>
+          </div>
+        </div>
       )}
 
       {/* Add / Edit Student Modal */}
@@ -545,7 +578,7 @@ export function PrincipalStudents() {
                   placeholder="e.g. Ahmad Khan"
                   value={formData.name || ''}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -557,7 +590,7 @@ export function PrincipalStudents() {
                   required
                   value={formData.classId || ''}
                   onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 >
                   <option value="">Select Classroom</option>
                   {classes.map((c) => (
@@ -577,7 +610,7 @@ export function PrincipalStudents() {
                   placeholder="e.g. student@bls.edu.pk"
                   value={formData.email || ''}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -590,7 +623,7 @@ export function PrincipalStudents() {
                   placeholder="e.g. 0300-1234567"
                   value={formData.phone || ''}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
@@ -611,7 +644,7 @@ export function PrincipalStudents() {
                   placeholder="e.g. Muhammad Aslam"
                   value={parentData.name}
                   onChange={(e) => setParentData({ ...parentData, name: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -624,7 +657,7 @@ export function PrincipalStudents() {
                   placeholder="e.g. 0300-9876543"
                   value={parentData.phone}
                   onChange={(e) => setParentData({ ...parentData, phone: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -637,25 +670,25 @@ export function PrincipalStudents() {
                   placeholder="e.g. guardian@bls.edu.pk"
                   value={parentData.email}
                   onChange={(e) => setParentData({ ...parentData, email: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
           </div>
 
-          <div className="pt-4 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
             >
               {isSubmitting ? 'Saving...' : editingStudent ? 'Update Student' : 'Register Student'}
             </Button>
@@ -678,13 +711,13 @@ export function PrincipalStudents() {
               <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
             </p>
           </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -692,7 +725,7 @@ export function PrincipalStudents() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDeleteStudent}
-              className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
             >
               {isDeleting ? 'Deleting...' : 'Delete Student'}
             </Button>

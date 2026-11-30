@@ -42,6 +42,18 @@ const setLocalStorageData = <T>(key: string, value: T): T => {
 };
 
 import { reactiveStore, DeltaMutation } from './reactiveStore';
+import { getSupabaseClient } from './supabase/client';
+import {
+  DEFAULT_TENANT_ID,
+  SUPERADMIN_TENANT_ID,
+  assertTenantIsolation,
+  fetchAllSaasTenants,
+  getActiveTenantId,
+  getDefaultTenantRecord,
+  normalizeTenantId,
+  setActiveTenantId,
+} from './saas/tenantManager';
+import type { SaaSTenant } from '../types';
 
 // Generic Local-First API Fetcher with In-Memory Reactive Cache & Remote Mirroring
 export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> {
@@ -49,6 +61,7 @@ export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Prom
   const cleanEndpoint = endpoint.split('?')[0].replace(/^\/api\//, '').replace(/^\//, '');
   const resource = cleanEndpoint.split('/')[0];
   const resourceId = cleanEndpoint.split('/')[1];
+  const activeTenantId = getActiveTenantId();
 
   // Optional Legacy Local Express Mirroring (disabled by default since Supabase is primary cloud DB)
   if (import.meta.env.VITE_ENABLE_LOCAL_API === 'true') {
@@ -67,7 +80,9 @@ export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Prom
   }
 
   if (method === 'GET') {
-    const collection = reactiveStore.getCollection<any>(resource);
+    const collection = reactiveStore
+      .getCollection<any>(resource, activeTenantId)
+      .filter((item) => assertTenantIsolation(item?.tenantId, activeTenantId));
     if (resourceId) {
       const item = collection.find(i => i.id === resourceId);
       return item as T;
@@ -93,7 +108,9 @@ export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Prom
     return {} as T;
   }
 
-  return reactiveStore.getCollection<any>(resource) as unknown as T;
+  return reactiveStore
+    .getCollection<any>(resource, activeTenantId)
+    .filter((item) => assertTenantIsolation(item?.tenantId, activeTenantId)) as unknown as T;
 }
 
 // Function to apply incoming remote delta to device storage & memory cache
@@ -165,28 +182,42 @@ export const getUsersByRole = async (role: string) => {
 };
 
 export const createUser = async (user: Omit<User, 'id'>) => {
+  if (user.role === 'superadmin') {
+    throw new Error('SuperAdmin accounts cannot be created via campus user management.');
+  }
+  const targetTenantId = normalizeTenantId(user.tenantId || getActiveTenantId());
   if (user.role === 'admin') {
-    const existingUsers = reactiveStore.getCollection<User>('users');
-    const isRootSeed =
-      user.schoolId === 'ADM001' ||
-      user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
-    const hasRootAdmin = existingUsers.some(
-      (u) =>
-        u.id === 'user-root-admin' ||
-        u.schoolId === 'ADM001' ||
-        u.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk'
-    );
-    if (!isRootSeed || hasRootAdmin) {
-      throw new Error('Only one Root Admin (admin@blsschool.edu.pk / ADM001) is allowed. Additional Admin accounts cannot be created.');
+    const existingUsers = reactiveStore
+      .getCollection<User>('users', targetTenantId)
+      .filter((u) => assertTenantIsolation(u.tenantId, targetTenantId));
+    const hasTenantAdmin = existingUsers.some((u) => u.role === 'admin');
+    if (hasTenantAdmin) {
+      throw new Error(
+        'Only one Root Admin (admin@blsschool.edu.pk / ADM001) is allowed per campus. Additional Admin accounts cannot be created.'
+      );
     }
   }
-  const saved = await fetchAPI<User>('/users', { method: 'POST', body: JSON.stringify(user) });
+  const saved = await fetchAPI<User>('/users', {
+    method: 'POST',
+    body: JSON.stringify({ ...user, tenantId: targetTenantId }),
+  });
   return sanitizeUser(saved);
 };
 
 export const updateUser = async (id: string, data: Partial<User>) => {
-  if (data.role === 'admin' && id !== 'user-root-admin') {
-    throw new Error('Only the single Root Admin (ADM001) can hold the Admin role.');
+  if (data.role === 'superadmin' && id !== 'user-superadmin') {
+    throw new Error('SuperAdmin role cannot be assigned to campus accounts.');
+  }
+  if (data.role === 'admin') {
+    const activeTenantId = getActiveTenantId();
+    const existingUsers = reactiveStore
+      .getCollection<User>('users', activeTenantId)
+      .filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
+    const currentUser = existingUsers.find((u) => u.id === id);
+    const otherAdmin = existingUsers.find((u) => u.role === 'admin' && u.id !== id);
+    if (id !== 'user-root-admin' && currentUser?.role !== 'admin' && otherAdmin) {
+      throw new Error('Only one Root Admin (ADM001) is allowed per campus.');
+    }
   }
   const updated = await fetchAPI<User>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
   return sanitizeUser(updated);
@@ -207,10 +238,12 @@ export const resolveStudentToParentSession = (
   if (student?.status === 'inactive') {
     throw new Error('Student account has been deactivated by Administrator.');
   }
+  const resolvedTenantId = normalizeTenantId(student?.tenantId || getActiveTenantId());
   const linkedParents = student?.id
     ? allUsers.filter(
         (u) =>
           u.role === 'parent' &&
+          assertTenantIsolation(u.tenantId, resolvedTenantId) &&
           Array.isArray(u.studentIds) &&
           u.studentIds.includes(student.id!)
       )
@@ -224,6 +257,7 @@ export const resolveStudentToParentSession = (
       ...activeLinkedParent,
       studentIds: Array.from(new Set([...(activeLinkedParent.studentIds || []), student.id])),
       regNo: student.regNo || activeLinkedParent.regNo,
+      tenantId: student.tenantId || activeLinkedParent.tenantId || resolvedTenantId,
     });
   }
   const safeIdBase = (student?.id || fallbackSchoolId || 'student')
@@ -246,18 +280,85 @@ export const resolveStudentToParentSession = (
     subjects: [],
     profilePic: student?.profilePic || '',
     status: 'active',
+    tenantId: resolvedTenantId,
     createdAt: student?.createdAt || new Date().toISOString(),
   } as User);
 };
 
-export const loginUser = async (schoolId: string, password: string): Promise<User> => {
+async function findSuperAdminRecord(): Promise<User | null> {
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('users')
+        .select('*')
+        .eq('id', 'user-superadmin')
+        .maybeSingle();
+      if (!error && data) {
+        const payload = data.data && typeof data.data === 'object' ? data.data : {};
+        return {
+          ...payload,
+          id: data.id,
+          schoolId: data.school_id || payload.schoolId || 'SUP001',
+          name: data.name || payload.name || 'Platform Super Admin',
+          email: data.email || payload.email || 'superadmin@blsschool.edu.pk',
+          role: 'superadmin',
+          password: data.password || payload.password || 'superadmin123',
+          pin: data.pin || payload.pin || '0001',
+          status: data.status || payload.status || 'active',
+          tenantId: SUPERADMIN_TENANT_ID,
+          classId: '',
+          subjects: [],
+          phone: data.phone || payload.phone || '+92 300 0000001',
+          address: payload.address || 'SaaS Platform Control Plane',
+          profilePic: payload.profilePic || '',
+          createdAt: data.created_at || payload.createdAt || '2026-01-01T00:00:00.000Z',
+        } as User;
+      }
+    } catch {
+      /* fallback to local */
+    }
+  }
+
+  const localSuper = reactiveStore
+    .getCollection<User>('users', SUPERADMIN_TENANT_ID)
+    .find((u) => u.id === 'user-superadmin' || u.schoolId === 'SUP001');
+  if (localSuper) return localSuper;
+
+  return dummyUsers.find((u) => u.id === 'user-superadmin' || u.schoolId === 'SUP001') || null;
+}
+
+export const loginUser = async (
+  schoolId: string,
+  password: string,
+  optionalTenantCode?: string
+): Promise<User> => {
   const cleanId = schoolId.trim();
   const cleanPass = password.trim();
+  const cleanUpperId = cleanId.toUpperCase();
 
-  // Sync latest users from Supabase Cloud DB before credential verification (no-op in offline/unit tests)
-  await reactiveStore.syncResource('users').catch(() => {});
+  // 0A. PLATFORM SUPERADMIN AUTHENTICATION (SUP001 / superadmin@blsschool.edu.pk)
+  if (
+    cleanUpperId === 'SUP001' ||
+    cleanUpperId === 'SUPERADMIN@BLSSCHOOL.EDU.PK' ||
+    cleanUpperId === 'USER-SUPERADMIN'
+  ) {
+    const superAdmin = await findSuperAdminRecord();
+    if (!superAdmin) {
+      throw new Error('Platform SuperAdmin account is not configured.');
+    }
+    if (superAdmin.status === 'inactive') {
+      throw new Error('Account has been deactivated by Administrator.');
+    }
+    const expectedPass = superAdmin.password || 'superadmin123';
+    const expectedPin = superAdmin.pin ? String(superAdmin.pin).trim() : '';
+    if (cleanPass === expectedPass || (expectedPin !== '' && cleanPass === expectedPin)) {
+      return sanitizeUser({ ...superAdmin, tenantId: SUPERADMIN_TENANT_ID });
+    }
+    throw new Error('Invalid SuperAdmin credentials. Please verify password or PIN.');
+  }
 
-  // 0. TOKEN BUNDLE RECOGNITION & INSTANT AUTHENTICATION
+  // 0B. TOKEN BUNDLE RECOGNITION & INSTANT AUTHENTICATION
   if (cleanId.includes('payload_b64') || cleanId.length > 50) {
     try {
       let parsed: any;
@@ -273,7 +374,28 @@ export const loginUser = async (schoolId: string, password: string): Promise<Use
         const role = (parsed.role || 'student').toLowerCase();
         const name = parsed.name || 'Authenticated Member';
 
-        const rawUsers = reactiveStore.getCollection<any>('users');
+        const tenants = await fetchAllSaasTenants().catch(() => []);
+        let tokenTenantId = normalizeTenantId(parsed.tenant_id || parsed.tenantId || optionalTenantCode || getActiveTenantId());
+        if (optionalTenantCode?.trim()) {
+          const matchedTenant = tenants.find(
+            (t) =>
+              t.schoolCode.toUpperCase() === optionalTenantCode.trim().toUpperCase() ||
+              t.id.toLowerCase() === optionalTenantCode.trim().toLowerCase()
+          );
+          if (matchedTenant) tokenTenantId = matchedTenant.id;
+        }
+        const tokenTenant = tenants.find((t) => t.id === tokenTenantId);
+        if (tokenTenant?.status === 'suspended') {
+          throw new Error(`Campus "${tokenTenant.schoolName}" is currently suspended. Please contact billing support.`);
+        }
+        if (tokenTenant?.status === 'archived') {
+          throw new Error(`Campus "${tokenTenant.schoolName}" has been archived.`);
+        }
+
+        await reactiveStore.syncResource('users', tokenTenantId).catch(() => {});
+        const rawUsers = reactiveStore
+          .getCollection<any>('users', tokenTenantId)
+          .filter((u) => assertTenantIsolation(u.tenantId, tokenTenantId));
         let found = rawUsers.find(
           u => u.schoolId?.toUpperCase() === targetId || u.regNo?.toUpperCase() === targetId || u.id?.toUpperCase() === targetId
         );
@@ -285,21 +407,26 @@ export const loginUser = async (schoolId: string, password: string): Promise<Use
             role: role as any,
             email: `${targetId.toLowerCase()}@blsschool.edu.pk`,
             status: 'active',
+            tenantId: tokenTenantId,
             createdAt: new Date().toISOString(),
           });
         }
         if (found.status === 'inactive') {
           throw new Error('Account has been deactivated by Administrator.');
         }
+        setActiveTenantId(tokenTenantId);
         if ((found.role || role) === 'student') {
-          return resolveStudentToParentSession(found, rawUsers, targetId, name);
+          return resolveStudentToParentSession({ ...found, tenantId: tokenTenantId }, rawUsers, targetId, name);
         }
-        return sanitizeUser(found);
+        return sanitizeUser({ ...found, tenantId: tokenTenantId });
       }
     } catch (err) {
       if (
         err instanceof Error &&
-        (err.message.includes('deactivated') || err.message.includes('disabled'))
+        (err.message.includes('deactivated') ||
+          err.message.includes('disabled') ||
+          err.message.includes('suspended') ||
+          err.message.includes('archived'))
       ) {
         throw err;
       }
@@ -307,50 +434,143 @@ export const loginUser = async (schoolId: string, password: string): Promise<Use
     }
   }
 
-  const cleanUpperId = cleanId.toUpperCase();
+  // 1. RESOLVE TARGET CAMPUS (optionalTenantCode -> global Supabase email lookup -> activeTenantId)
+  const tenants = await fetchAllSaasTenants().catch(() => []);
+  let resolvedTenant: SaaSTenant | undefined;
 
-  // 1. MASTER ROOT ADMIN GUARANTEE (ADM001 / admin@blsschool.edu / bls.esakhel@gmail.com)
-  const storedRootAdmin = reactiveStore
-    .getCollection<any>('users')
-    .find(u => u.id === 'user-root-admin' || u.schoolId === 'ADM001');
-  if (
-    cleanUpperId === 'ADM001' ||
-    cleanUpperId === 'ADMIN' ||
-    cleanUpperId === 'ADMIN-001' ||
-    cleanUpperId === 'ADMIN001' ||
-    cleanUpperId === 'ADMIN@BLSSCHOOL.EDU' ||
-    cleanUpperId === 'ADMIN@BLSSCHOOL.EDU.PK' ||
-    cleanUpperId === 'BLS.ESAKHEL@GMAIL.COM' ||
-    cleanUpperId === 'USER-ROOT-ADMIN'
-  ) {
-    const rootPassword = storedRootAdmin?.password || 'welcome123';
-    const rootPin = storedRootAdmin?.pin ? String(storedRootAdmin.pin).trim() : '';
-    if (cleanPass === rootPassword || (rootPin !== '' && cleanPass === rootPin)) {
-      const masterAdmin: User = storedRootAdmin || {
-        id: 'user-root-admin',
-        name: 'Institutional Root Admin',
-        role: 'admin',
-        schoolId: 'ADM001',
-        email: 'admin@blsschool.edu',
-        phone: '0300-0000000',
-        address: 'BLS Esakhel Campus Master Node',
-        status: 'active',
-        subjects: [],
-        createdAt: '2026-01-01T00:00:00.000Z',
-      };
-
-      if (!storedRootAdmin) {
-        reactiveStore.mutate('users', 'INSERT', { ...masterAdmin, password: 'welcome123' } as any);
+  if (optionalTenantCode && optionalTenantCode.trim()) {
+    const cleanCode = optionalTenantCode.trim();
+    resolvedTenant = tenants.find(
+      (t) =>
+        t.schoolCode.trim().toUpperCase() === cleanCode.toUpperCase() ||
+        t.id.toLowerCase() === cleanCode.toLowerCase() ||
+        t.id === normalizeTenantId(cleanCode)
+    );
+    if (!resolvedTenant) {
+      throw new Error(`School Code "${cleanCode}" not found. Please check your campus code.`);
+    }
+  } else if (cleanId.includes('@')) {
+    const client = getSupabaseClient();
+    if (client) {
+      try {
+        const { data } = await client
+          .from('users')
+          .select('id, tenant_id, role')
+          .ilike('email', cleanId);
+        const nonSuper = (data || []).filter((r: any) => r.role !== 'superadmin');
+        const uniqueTenants = Array.from(
+          new Set(nonSuper.map((r: any) => normalizeTenantId(r.tenant_id)))
+        );
+        if (uniqueTenants.length > 1) {
+          throw new Error('Multiple campuses match this email. Please provide your School Code.');
+        }
+        if (uniqueTenants.length === 1) {
+          resolvedTenant =
+            tenants.find((t) => t.id === uniqueTenants[0]) ||
+            getDefaultTenantRecord(uniqueTenants[0]);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('Multiple campuses')) {
+          throw err;
+        }
       }
+    }
 
-      return sanitizeUser(masterAdmin);
+    // Offline multi-tenant email check across cached tenants
+    if (!resolvedTenant && tenants.length > 1) {
+      const matchingTenants: SaaSTenant[] = [];
+      for (const t of tenants) {
+        const usersInTenant = reactiveStore.getCollection<User>('users', t.id);
+        if (usersInTenant.some((u) => u.email?.trim().toLowerCase() === cleanId.toLowerCase())) {
+          matchingTenants.push(t);
+        }
+      }
+      if (matchingTenants.length === 1) {
+        resolvedTenant = matchingTenants[0];
+      } else if (matchingTenants.length > 1) {
+        throw new Error('Multiple campuses match this email. Please provide your School Code.');
+      }
     }
   }
 
-  // 2. Fetch raw stored users (with passwords & 4-digit PINs intact, merged with Supabase cloud users)
-  const rawUsers = reactiveStore.getCollection<any>('users');
-  
-  // 2a. Direct Parent Portal Login via Child Registration ID (e.g., BLS-25-0001) + App-Generated Parent Password
+  if (!resolvedTenant) {
+    const activeId = getActiveTenantId();
+    resolvedTenant =
+      tenants.find((t) => t.id === activeId) || getDefaultTenantRecord(activeId);
+  }
+
+  // Enforce campus lifecycle lock
+  if (resolvedTenant.status === 'suspended') {
+    throw new Error(
+      `Campus "${resolvedTenant.schoolName}" is currently suspended. Please contact SaaS support.`
+    );
+  }
+  if (resolvedTenant.status === 'archived') {
+    throw new Error(
+      `Campus "${resolvedTenant.schoolName}" has been archived and access is disabled.`
+    );
+  }
+
+  const resolvedTenantId = normalizeTenantId(resolvedTenant.id);
+
+  // Sync latest users from Supabase Cloud DB for resolved campus (no-op in offline/unit tests)
+  await reactiveStore.syncResource('users', resolvedTenantId).catch(() => {});
+
+  const rawUsers = reactiveStore
+    .getCollection<any>('users', resolvedTenantId)
+    .filter((u) => assertTenantIsolation(u.tenantId, resolvedTenantId));
+
+  // 2. MASTER ROOT ADMIN GUARANTEE FOR DEFAULT ESAKHEL CAMPUS
+  if (resolvedTenantId === DEFAULT_TENANT_ID) {
+    const storedRootAdmin = rawUsers.find(
+      (u) => u.id === 'user-root-admin' || u.schoolId === 'ADM001'
+    );
+    if (
+      cleanUpperId === 'ADM001' ||
+      cleanUpperId === 'ADMIN' ||
+      cleanUpperId === 'ADMIN-001' ||
+      cleanUpperId === 'ADMIN001' ||
+      cleanUpperId === 'ADMIN@BLSSCHOOL.EDU' ||
+      cleanUpperId === 'ADMIN@BLSSCHOOL.EDU.PK' ||
+      cleanUpperId === 'BLS.ESAKHEL@GMAIL.COM' ||
+      cleanUpperId === 'USER-ROOT-ADMIN'
+    ) {
+      const rootPassword = storedRootAdmin?.password || 'welcome123';
+      const rootPin = storedRootAdmin?.pin ? String(storedRootAdmin.pin).trim() : '';
+      if (cleanPass === rootPassword || (rootPin !== '' && cleanPass === rootPin)) {
+        const masterAdmin: User = storedRootAdmin || {
+          id: 'user-root-admin',
+          name: 'Institutional Root Admin',
+          role: 'admin',
+          schoolId: 'ADM001',
+          password: 'welcome123',
+          email: 'admin@blsschool.edu.pk',
+          phone: '+92 300 0000000',
+          address: 'BLS Esakhel Campus Master Node',
+          classId: '',
+          studentIds: [],
+          profilePic: '',
+          status: 'active',
+          subjects: [],
+          tenantId: DEFAULT_TENANT_ID,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        };
+
+        if (!storedRootAdmin) {
+          reactiveStore.mutate('users', 'INSERT', {
+            ...masterAdmin,
+            password: 'welcome123',
+            tenantId: DEFAULT_TENANT_ID,
+          } as any);
+        }
+
+        setActiveTenantId(DEFAULT_TENANT_ID);
+        return sanitizeUser({ ...masterAdmin, tenantId: DEFAULT_TENANT_ID });
+      }
+    }
+  }
+
+  // 3a. Direct Parent Portal Login via Child Registration ID (e.g., BLS-25-0001) + App-Generated Parent Password
   const studentByRegNo = rawUsers.find(
     u => u.role === 'student' && u.regNo?.trim().toUpperCase() === cleanUpperId
   );
@@ -368,6 +588,7 @@ export const loginUser = async (schoolId: string, password: string): Promise<Use
     );
 
     if (matchesStudentParentPass || matchedLinkedParent) {
+      setActiveTenantId(resolvedTenantId);
       if (matchedLinkedParent) {
         if (studentByRegNo.status === 'inactive') {
           throw new Error('Student account has been deactivated by Administrator.');
@@ -379,20 +600,24 @@ export const loginUser = async (schoolId: string, password: string): Promise<Use
           ...matchedLinkedParent,
           studentIds: Array.from(new Set([...(matchedLinkedParent.studentIds || []), studentByRegNo.id])),
           regNo: studentByRegNo.regNo,
+          tenantId: studentByRegNo.tenantId || matchedLinkedParent.tenantId || resolvedTenantId,
         });
       }
-      return resolveStudentToParentSession(studentByRegNo, rawUsers);
+      return resolveStudentToParentSession(
+        { ...studentByRegNo, tenantId: studentByRegNo.tenantId || resolvedTenantId },
+        rawUsers
+      );
     }
   }
 
-  // Exact match by schoolId, regNo, email, name, or id using normalized cleanUpperId + stored password or 4-digit PIN
-  const found = rawUsers.find(u => 
-    (u.schoolId?.trim().toUpperCase() === cleanUpperId || 
+  // 3b. Exact match by schoolId, regNo, email, name, or id using normalized cleanUpperId + stored password or 4-digit PIN
+  const found = rawUsers.find(u =>
+    (u.schoolId?.trim().toUpperCase() === cleanUpperId ||
      u.regNo?.trim().toUpperCase() === cleanUpperId ||
-     u.name?.trim().toUpperCase() === cleanUpperId || 
+     u.name?.trim().toUpperCase() === cleanUpperId ||
      u.email?.trim().toUpperCase() === cleanUpperId ||
-     u.id?.trim().toUpperCase() === cleanUpperId) && 
-    ((u.password && u.password === cleanPass) || 
+     u.id?.trim().toUpperCase() === cleanUpperId) &&
+    ((u.password && u.password === cleanPass) ||
      (u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== '' && String(u.pin).trim() === cleanPass))
   );
 
@@ -416,7 +641,8 @@ export const loginUser = async (schoolId: string, password: string): Promise<Use
     if (found.role === 'student') {
       throw new Error('Student portal is disabled. Please login with your Parent account (Child RegNo & Parent PIN).');
     }
-    return sanitizeUser(found);
+    setActiveTenantId(resolvedTenantId);
+    return sanitizeUser({ ...found, tenantId: resolvedTenantId });
   }
 
   throw new Error('Invalid School ID, Email, or Password/PIN. Please check your credentials (Default: ADM001 / welcome123).');
@@ -486,7 +712,10 @@ export const getTeacherClasses = async (teacherId: string) => {
 
   // 2. Intelligent Fallback: Check if teacher user record has classId directly!
   try {
-    const rawUsers = reactiveStore.getCollection<User>('users');
+    const activeTenantId = getActiveTenantId();
+    const rawUsers = reactiveStore
+      .getCollection<User>('users', activeTenantId)
+      .filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
     const user = rawUsers.find((u) => u.id === teacherId || u.schoolId === teacherId);
     if (user && user.classId) {
       return [
@@ -495,6 +724,7 @@ export const getTeacherClasses = async (teacherId: string) => {
           teacherId: user.id || teacherId,
           classId: user.classId,
           subject: user.subjects && user.subjects.length > 0 ? user.subjects[0] : 'All Subjects',
+          tenantId: activeTenantId,
           createdAt: user.createdAt || new Date().toISOString(),
         },
       ];
@@ -515,20 +745,23 @@ export const assignClassToTeacher = async (
   let cId = '';
   let sub = 'All Subjects';
 
-  if (typeof teacherIdOrObj === 'object' && teacherIdOrObj !== null) {
-    tId = teacherIdOrObj.teacherId;
-    cId = teacherIdOrObj.classId;
-    sub = teacherIdOrObj.subject || 'All Subjects';
-  } else {
+  if (typeof teacherIdOrObj === 'string') {
     tId = teacherIdOrObj;
     cId = classId || '';
     sub = subject || 'All Subjects';
+  } else if (teacherIdOrObj !== null) {
+    tId = teacherIdOrObj.teacherId;
+    cId = teacherIdOrObj.classId;
+    sub = teacherIdOrObj.subject || 'All Subjects';
   }
 
   // Auto-sync classId directly to teacher user account!
   if (tId && cId) {
     try {
-      const users = reactiveStore.getCollection<User>('users');
+      const activeTenantId = getActiveTenantId();
+      const users = reactiveStore
+        .getCollection<User>('users', activeTenantId)
+        .filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
       const targetUser = users.find((u) => u.id === tId || u.schoolId === tId);
       if (targetUser) {
         const existingSubjects = targetUser.subjects || [];
@@ -720,8 +953,10 @@ export const getAttendanceByClass = async (classId: string) => {
   return list.filter(a => a.classId === classId);
 };
 export const createAttendance = async (data: Omit<AttendanceRecord, 'id'>) => {
+  const activeTenantId = getActiveTenantId();
   const existing = reactiveStore
-    .getCollection<AttendanceRecord>('attendance')
+    .getCollection<AttendanceRecord>('attendance', activeTenantId)
+    .filter((a) => assertTenantIsolation(a.tenantId, activeTenantId))
     .find(a => a.classId === data.classId && a.date === data.date);
   if (existing) {
     throw new Error('Attendance for this class and date has already been submitted and locked.');

@@ -120,7 +120,7 @@ export function TeacherDashboard() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -132,9 +132,9 @@ export function TeacherDashboard() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
                 Faculty Portal
@@ -143,79 +143,79 @@ export function TeacherDashboard() {
                 {uniqueClasses.length} Assigned Classes
               </span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
               Teacher Classroom Hub
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
+            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm break-words">
               Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Mark daily class attendance and submit Class Diary entries to the Principal.
             </p>
           </div>
 
           {/* ONLY 2 Core Actions: Attendance + Class Diary */}
-          <div className="flex flex-wrap gap-2 w-full md:w-auto">
+          <div className="flex flex-wrap gap-2.5 w-full md:w-auto">
             <Button
               asChild
-              className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-1.5"
+              className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5"
             >
               <Link to="/teacher/attendance">
-                <Calendar className="h-4 w-4" /> Mark Attendance
+                <Calendar className="h-4 w-4 shrink-0" /> Mark Attendance
               </Link>
             </Button>
             <Button
               type="button"
               onClick={() => setIsDiaryPopupOpen(true)}
-              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+              className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm"
             >
-              <BookOpen className="h-4 w-4" /> Class Diary
+              <BookOpen className="h-4 w-4 shrink-0" /> Write Class Diary
             </Button>
           </div>
         </div>
       </div>
 
       {/* 4 Focused Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">My Classes</p>
-            <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{uniqueClasses.length}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Assigned classroom sections</p>
+      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">My Classes</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{uniqueClasses.length}</h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Assigned classroom sections</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
+          <div className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold shrink-0">
             <Users className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Today Attendance</p>
-            <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Today Attendance</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
               {todayAttendanceIds.size} / {uniqueClasses.length}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Classes marked today</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Classes marked today</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+          <div className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
             <Calendar className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Principal</p>
-            <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{pendingPrincipalCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Awaiting Principal approval</p>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Pending Principal</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{pendingPrincipalCount}</h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Awaiting Principal approval</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+          <div className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
             <Clock className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Published Diaries</p>
-            <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{approvedCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Approved &amp; sent to Parents</p>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Published Diaries</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{approvedCount}</h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Approved &amp; sent to Parents</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+          <div className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
             <CheckCircle2 className="h-5 w-5" />
           </div>
         </div>
@@ -223,7 +223,7 @@ export function TeacherDashboard() {
 
       {/* My Classrooms (Direct Attendance & Class Diary actions) + Recent Class Diaries */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">My Classes</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Quick Attendance &amp; Class Diary per class</p>
@@ -244,12 +244,12 @@ export function TeacherDashboard() {
                     className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white break-words">
                           Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
-                          <Users className="h-3 w-3" /> {cls.studentCount || 0} students
+                          <Users className="h-3 w-3 shrink-0" /> {cls.studentCount || 0} students
                         </div>
                       </div>
                       {isAttLocked && (
@@ -258,11 +258,11 @@ export function TeacherDashboard() {
                         </span>
                       )}
                     </div>
-                    <div className="flex gap-2">
-                      <Button asChild size="sm" variant="outline" className="flex-1 min-h-[40px] text-xs font-semibold rounded-xl">
+                    <div className="flex flex-wrap gap-2">
+                      <Button asChild size="sm" variant="outline" className="flex-1 min-h-[44px] text-xs font-semibold rounded-xl">
                         <Link to={`/teacher/attendance?classId=${encodeURIComponent(cid)}`}>Attendance</Link>
                       </Button>
-                      <Button asChild size="sm" className="flex-1 min-h-[40px] text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white">
+                      <Button asChild size="sm" className="flex-1 min-h-[44px] text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white">
                         <Link to={`/teacher/diary?classId=${encodeURIComponent(cid)}`}>Add Diary</Link>
                       </Button>
                     </div>
@@ -273,9 +273,9 @@ export function TeacherDashboard() {
           </div>
         </div>
 
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Submitted Class Diaries</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Daily subject entries sent to Principal for Parent release</p>
             </div>
@@ -284,7 +284,7 @@ export function TeacherDashboard() {
               size="sm"
               variant="outline"
               onClick={() => setIsDiaryPopupOpen(true)}
-              className="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold shrink-0"
+              className="min-h-[44px] px-4 rounded-xl text-xs font-semibold shrink-0"
             >
               + New Entry
             </Button>
@@ -293,7 +293,7 @@ export function TeacherDashboard() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {recentDiaries.length === 0 ? (
               <div className="col-span-full py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-                No Class Diary entries submitted yet. Click &quot;Class Diary&quot; to begin.
+                No Class Diary entries submitted yet. Click &quot;Write Class Diary&quot; to begin.
               </div>
             ) : (
               recentDiaries.map((hw) => {
@@ -306,29 +306,29 @@ export function TeacherDashboard() {
                 return (
                   <div
                     key={hw.id}
-                    className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex flex-col justify-between gap-2"
+                    className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex flex-col justify-between gap-2.5 min-w-0"
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 max-w-full truncate">
                           {hw.subject}
                         </span>
                         <span
                           className={
                             isApproved
-                              ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                              : 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                              ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 shrink-0'
+                              : 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 shrink-0'
                           }
                         >
                           {isApproved ? 'Sent to Parents' : 'Pending Principal'}
                         </span>
                       </div>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">{hw.title}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-1">{hw.aiSummary || hw.description}</p>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1 break-words">{hw.title}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 break-words">{hw.aiSummary || hw.description}</p>
                     </div>
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>{formattedClassLabel}</span>
-                      <span className="font-mono">{hw.diaryDate || new Date(hw.createdAt).toLocaleDateString()}</span>
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="truncate">{formattedClassLabel}</span>
+                      <span className="font-mono shrink-0">{hw.diaryDate || new Date(hw.createdAt).toLocaleDateString()}</span>
                     </div>
                   </div>
                 );
@@ -367,8 +367,8 @@ export function TeacherDashboard() {
                     }}
                     className="min-h-[44px] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 bg-slate-50/70 dark:bg-slate-800/40 text-left transition-all flex items-center justify-between gap-3 group"
                   >
-                    <div className="space-y-1.5">
-                      <p className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                    <div className="space-y-1.5 min-w-0">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 break-words">
                         Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
