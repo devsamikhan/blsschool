@@ -5,7 +5,7 @@ import { ThemeProvider } from 'next-themes';
 import { AuthProvider } from './contexts/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { reactiveStore } from './lib/reactiveStore';
-import { ActivationProvider, useActivation } from './contexts/ActivationContext';
+import { ActivationProvider } from './contexts/ActivationContext';
 import { RequireAuth } from './components/RequireAuth';
 import { DashboardLayout } from './components/layout/DashboardLayout';
 import { useEffect } from 'react';
@@ -15,7 +15,6 @@ import { InstallPrompt } from './components/ui/InstallPrompt';
 import { OfflineStatus } from './components/ui/OfflineStatus';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ActivationScreen } from './components/activation/ActivationScreen';
 import { UpdateManagerModal } from './components/updater/UpdateManagerModal';
 import { hasModuleEnabled } from './lib/saas/tenantManager';
 import { SaaSModuleKey } from './types';
@@ -123,7 +122,6 @@ function App() {
 }
 
 function AppContent() {
-  const { isActivated, isLoading: isActLoading } = useActivation();
   const { user, isResumedSession } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -150,11 +148,6 @@ function AppContent() {
       }
     }
   }, [user, isResumedSession, location.pathname, navigate]);
-
-  // Zero-Trust Enforcer: Block access if device is not activated
-  if (!isActLoading && !isActivated) {
-    return <ActivationScreen />;
-  }
 
   return (
     <>
