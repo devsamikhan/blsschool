@@ -76,7 +76,7 @@ export function PrincipalReports() {
   return (
     <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 print:hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 print:hidden">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -92,7 +92,7 @@ export function PrincipalReports() {
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto">
           <Button
             variant="outline"
             onClick={() => loadReport(true)}
@@ -117,6 +117,24 @@ export function PrincipalReports() {
           >
             <Printer className="h-3.5 w-3.5 shrink-0" /> Print Official Report
           </Button>
+        </div>
+      </div>
+
+      {/* Print-Only Report Header */}
+      <div className="hidden print:flex items-center justify-between border-b-2 border-slate-300 pb-4 mb-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900">
+            Executive Academic Report
+          </h1>
+          <p className="text-xs text-slate-600 mt-0.5">
+            BLS Institutional Academic Performance, Faculty Loads &amp; Classroom Analytics
+          </p>
+        </div>
+        <div className="text-right text-xs text-slate-600 font-mono">
+          <div>Date: {new Date().toLocaleDateString()}</div>
+          <div>
+            Generated: {report?.generated_at ? new Date(report.generated_at).toLocaleTimeString() : new Date().toLocaleTimeString()}
+          </div>
         </div>
       </div>
 
@@ -189,7 +207,7 @@ export function PrincipalReports() {
                 className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                       {c.class_name}
                     </span>
@@ -203,7 +221,7 @@ export function PrincipalReports() {
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70 text-xs">
-                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700">
+                  <div className="min-w-0 p-2 sm:p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700">
                     <p className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                       Enrolled Pupils
                     </p>
@@ -211,7 +229,7 @@ export function PrincipalReports() {
                       {c.student_count} Scholars
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700">
+                  <div className="min-w-0 p-2 sm:p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700">
                     <p className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                       Active Assignments
                     </p>
@@ -255,7 +273,7 @@ export function PrincipalReports() {
                         {c.section}
                       </span>
                     </td>
-                    <td className="p-3.5 font-semibold">{c.student_count} Scholars</td>
+                    <td className="p-3.5 font-semibold text-slate-900 dark:text-slate-200">{c.student_count} Scholars</td>
                     <td className="p-3.5 text-slate-600 dark:text-slate-300">{c.active_homework_count} Tasks Active</td>
                     <td className="p-3.5 text-right">
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">

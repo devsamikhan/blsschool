@@ -21,12 +21,8 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import { Class, Homework, User } from '../../types';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
-import {
-  buildSubjectWiseDiaryPdfBytes,
-  downloadSubjectWiseDiaryPdf,
-} from '../../lib/pdf/diaryPdfGenerator';
+import { exportSubjectWiseDiaryPdf } from '../../lib/pdf/diaryPdfGenerator';
 import { cn } from '@/lib/utils';
-import { Capacitor } from '@capacitor/core';
 
 function getEntryDateKey(entry: Homework): string {
   if (entry.diaryDate && entry.diaryDate.trim()) return entry.diaryDate.trim();
@@ -189,30 +185,15 @@ export function ParentDiary() {
         entries: filteredDiaries,
       };
 
-      const isAndroidWebView =
-        (typeof window !== 'undefined' &&
-          Capacitor.isNativePlatform() &&
-          Capacitor.getPlatform() === 'android') ||
-        (typeof navigator !== 'undefined' && /\bAndroid\b/i.test(navigator.userAgent) && /\bwv\b/i.test(navigator.userAgent));
-
-      if (isAndroidWebView) {
-        const bytes = buildSubjectWiseDiaryPdfBytes(pdfInput);
-        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-        const blobUrl = URL.createObjectURL(blob);
-        const popup = window.open(blobUrl, '_blank', 'noopener,noreferrer');
-        if (!popup) {
-          toast.warning(
-            'Popup blocked by Android WebView. Saving PDF directly instead — please check Downloads or allow popups.'
-          );
-          const filename = downloadSubjectWiseDiaryPdf(pdfInput);
-          toast.success(`Saved PDF: ${filename}`);
-        } else {
-          toast.success('Opened Subject-Wise Diary PDF');
-        }
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      const result = exportSubjectWiseDiaryPdf(pdfInput);
+      if (result.outcome === 'opened') {
+        toast.success('Opened Subject-Wise Diary PDF');
+      } else if (result.outcome === 'blocked-fallback') {
+        toast.warning(
+          `Popup blocked by Android WebView. Attempted direct save (${result.filename}) — please check Downloads or allow popups.`
+        );
       } else {
-        const filename = downloadSubjectWiseDiaryPdf(pdfInput);
-        toast.success(`Downloaded PDF: ${filename}`);
+        toast.success(`Downloaded PDF: ${result.filename}`);
       }
     } catch (err) {
       console.error('Failed to generate diary PDF:', err);
@@ -224,14 +205,14 @@ export function ParentDiary() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 max-w-6xl mx-auto pb-20">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-2.5">
-            <Skeleton className="h-5 w-40 rounded-md" />
-            <Skeleton className="h-8 w-64 rounded-lg" />
-            <Skeleton className="h-4 w-72 rounded-md" />
+      <div className="space-y-6 max-w-6xl mx-auto pb-4 lg:pb-8">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-2.5 min-w-0 flex-1">
+            <Skeleton className="h-5 w-40 max-w-full rounded-md" />
+            <Skeleton className="h-8 w-full max-w-[16rem] rounded-lg" />
+            <Skeleton className="h-4 w-full max-w-[18rem] rounded-md" />
           </div>
-          <Skeleton className="h-10 w-full sm:w-52 rounded-xl" />
+          <Skeleton className="h-10 w-full sm:w-52 rounded-xl shrink-0" />
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {[0, 1, 2].map((idx) => (
@@ -282,9 +263,9 @@ export function ParentDiary() {
   }
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500 pb-20">
+    <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500 pb-4 lg:pb-8">
       {children.length > 1 && (
-        <div className="flex items-center gap-2 overflow-x-auto bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-2.5 shrink-0">
             Children
           </span>
@@ -300,16 +281,16 @@ export function ParentDiary() {
                 type="button"
                 onClick={() => setSelectedChildId(childItem.id)}
                 className={cn(
-                  'min-h-[44px] shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
+                  'min-h-[44px] max-w-full min-w-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
                   isActive
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
               >
-                <span>{childItem.name}</span>
+                <span className="truncate min-w-0">{childItem.name}</span>
                 <span
                   className={cn(
-                    'text-[10px] font-semibold px-1.5 py-0.5 rounded-md',
+                    'text-[10px] font-semibold px-1.5 py-0.5 rounded-md truncate max-w-[120px] shrink-0',
                     isActive
                       ? 'bg-white/20 text-white'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
@@ -319,7 +300,7 @@ export function ParentDiary() {
                 </span>
                 <span
                   className={cn(
-                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md hidden sm:inline',
+                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md hidden sm:inline shrink-0',
                     isActive
                       ? 'bg-white/15 text-white'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
@@ -334,18 +315,20 @@ export function ParentDiary() {
       )}
 
       {/* Header Card */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 shadow-xs flex flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
-        <div className="flex items-start sm:items-center gap-4 min-w-0">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-xs flex flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
+        <div className="flex items-start sm:items-center gap-4 min-w-0 w-full">
           <ModuleSpotSvg topic="diary" className="hidden sm:block shrink-0" />
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800 shrink-0">
                 Principal-Verified Diary Hub
               </span>
               {selectedChild && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                  <GraduationCap className="h-3.5 w-3.5" />
-                  {selectedChild.name} &bull; Class {activeClassLabel}
+                <span className="inline-flex items-center gap-1.5 max-w-full truncate px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+                  <GraduationCap className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {selectedChild.name} &bull; Class {activeClassLabel}
+                  </span>
                 </span>
               )}
             </div>
@@ -374,17 +357,17 @@ export function ParentDiary() {
       {/* Date & Subject Filters */}
       {childDiaries.length > 0 && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-            <Filter className="h-3.5 w-3.5 text-indigo-500" />
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 shrink-0">
+            <Filter className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
             Filter Diary ({filteredDiaries.length} of {childDiaries.length})
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto min-w-0">
             <select
               aria-label="Filter by diary date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
-              className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full sm:w-auto min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
               <option value="all">All Dates ({availableDates.length})</option>
               {availableDates.map((d) => (
@@ -398,7 +381,7 @@ export function ParentDiary() {
               aria-label="Filter by subject"
               value={selectedSubject}
               onChange={(e) => setSelectedSubject(e.target.value)}
-              className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full sm:w-auto min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
               <option value="all">All Subjects ({availableSubjects.length})</option>
               {availableSubjects.map((sub) => (
@@ -416,7 +399,7 @@ export function ParentDiary() {
                   setSelectedDate('all');
                   setSelectedSubject('all');
                 }}
-                className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold gap-1.5"
+                className="w-full sm:w-auto min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold gap-1.5 shrink-0"
               >
                 <RotateCcw className="h-3.5 w-3.5" /> Reset
               </Button>
@@ -461,37 +444,37 @@ export function ParentDiary() {
             return (
               <Card
                 key={entry.id}
-                className="p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 hover:shadow-md transition-all bg-white dark:bg-slate-900 relative overflow-hidden group flex flex-col justify-between gap-4"
+                className="p-4 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 hover:shadow-md transition-all bg-white dark:bg-slate-900 relative overflow-hidden group flex flex-col justify-between gap-4"
               >
-                <div>
-                  <div className="flex justify-between items-start gap-2 mb-3.5">
-                    <span className="px-3 py-1 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black uppercase tracking-widest rounded-lg">
+                <div className="min-w-0">
+                  <div className="flex justify-between items-start gap-2 mb-3.5 min-w-0">
+                    <span className="min-w-0 truncate px-3 py-1 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black uppercase tracking-widest rounded-lg">
                       {entry.subject}
                     </span>
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-                      <Calendar className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                      <Calendar className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                       {formatDisplayDate(getEntryDateKey(entry))}
                     </div>
                   </div>
 
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug mb-3">
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug mb-3 break-words">
                     {entry.title}
                   </h3>
 
-                  <div className="p-4 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/70 dark:border-slate-800">
-                    <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                  <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/70 dark:border-slate-800 min-w-0">
+                    <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line break-words">
                       {entry.aiSummary?.trim() || entry.description}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-3.5 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
-                  <span className="font-semibold flex items-center gap-1.5 truncate">
+                <div className="flex items-center justify-between gap-2 pt-3.5 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 min-w-0">
+                  <span className="font-semibold flex items-center gap-1.5 min-w-0 truncate">
                     <BookOpen className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
                     <span className="truncate">{entry.teacherName}</span>
                   </span>
                   <span className="font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1 shrink-0">
-                    <Users className="h-3.5 w-3.5" />
+                    <Users className="h-3.5 w-3.5 shrink-0" />
                     Class {cls?.name || entry.className || 'GEN'}
                   </span>
                 </div>

@@ -391,7 +391,7 @@ export function UserManagement() {
       cell: (student) => (
         <div className="space-y-0.5">
           <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{student.email || '—'}</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-end md:justify-start gap-x-2 gap-y-0.5">
             <span>Call: <span className="font-mono">{student.phone || '—'}</span></span>
             {student.whatsappPhone && student.whatsappPhone !== student.phone && (
               <span className="text-emerald-600 dark:text-emerald-400">
@@ -411,12 +411,12 @@ export function UserManagement() {
       header: 'Status',
       accessorKey: 'status',
       sortable: true,
-      className: 'whitespace-nowrap',
+      className: 'md:whitespace-nowrap',
       cell: (student) => (
         <button
           onClick={() => handleToggleStatus(student)}
           className={cn(
-            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap',
+            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-[11px] font-semibold rounded-lg border transition-colors md:whitespace-nowrap',
             student.status === 'active'
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
               : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
@@ -433,7 +433,7 @@ export function UserManagement() {
     },
     {
       header: 'Actions',
-      className: 'text-right whitespace-nowrap',
+      className: 'text-right md:whitespace-nowrap',
       cell: (student) => (
         <div className="flex items-center justify-end gap-1">
           <Button
@@ -512,7 +512,7 @@ export function UserManagement() {
       cell: (user) => {
         const cls = user.classId ? classes.find((c) => c.id === user.classId) : null;
         return (
-          <div className="space-y-1">
+          <div className="space-y-1 flex flex-col items-end md:items-start">
             <span
               className={cn(
                 'px-2 py-0.5 text-[10px] font-semibold rounded-md border capitalize inline-block',
@@ -547,7 +547,7 @@ export function UserManagement() {
       cell: (user) => (
         <div className="space-y-0.5">
           <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{user.email || '—'}</div>
-          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-end md:justify-start gap-x-2 gap-y-0.5">
             <span>Call: <span className="font-mono">{user.phone || '—'}</span></span>
             {user.whatsappPhone && user.whatsappPhone !== user.phone && (
               <span className="text-emerald-600 dark:text-emerald-400">
@@ -572,12 +572,12 @@ export function UserManagement() {
       header: 'Status',
       accessorKey: 'status',
       sortable: true,
-      className: 'whitespace-nowrap',
+      className: 'md:whitespace-nowrap',
       cell: (user) => (
         <button
           onClick={() => handleToggleStatus(user)}
           className={cn(
-            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap',
+            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-xs font-semibold rounded-lg border transition-colors md:whitespace-nowrap',
             user.status === 'active'
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
               : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
@@ -594,7 +594,7 @@ export function UserManagement() {
     },
     {
       header: 'Actions',
-      className: 'text-right whitespace-nowrap',
+      className: 'text-right md:whitespace-nowrap',
       cell: (user) => {
         const isRootMaster =
           user.id === 'user-root-admin' ||
@@ -684,7 +684,7 @@ export function UserManagement() {
   return (
     <div className="space-y-6 pb-12">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
@@ -746,7 +746,7 @@ export function UserManagement() {
 
       {/* Directory Section Navigation Tabs (Single-row horizontal scroll on mobile with fade cue) */}
       <div className="relative">
-        <div className="flex flex-nowrap overflow-x-auto scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pr-6 no-scrollbar">
+        <div className="flex flex-nowrap overflow-x-auto scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pr-8 no-scrollbar">
           <button
             onClick={() => setActiveTab('by_class')}
             className={cn(
@@ -812,7 +812,7 @@ export function UserManagement() {
             <span>Parents &amp; Guardians ({parents.length})</span>
           </button>
         </div>
-        <div className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent sm:hidden" />
+        <div className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent xl:hidden" />
       </div>
 
       {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
@@ -837,18 +837,18 @@ export function UserManagement() {
                   {/* Class Section Header */}
                   <div
                     onClick={() => toggleClassExpand(cls.id)}
-                    className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 cursor-pointer select-none bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors border-b border-slate-200 dark:border-slate-800"
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 cursor-pointer select-none bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors border-b border-slate-200 dark:border-slate-800"
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-sm shadow-sm">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-sm shadow-sm shrink-0">
                         {cls.name.charAt(0)}
                       </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
                             {cls.name} <span className="text-slate-400 font-normal">({cls.section})</span>
                           </h2>
-                          <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800">
+                          <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 shrink-0 whitespace-nowrap">
                             {classStudents.length} Students
                           </span>
                         </div>
@@ -858,7 +858,7 @@ export function UserManagement() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
                       <Button
                         size="sm"
                         variant="outline"
@@ -866,11 +866,11 @@ export function UserManagement() {
                           e.stopPropagation();
                           handleOpenModal(undefined, 'student', cls.id);
                         }}
-                        className="min-h-[44px] h-auto py-2 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700"
+                        className="min-h-[44px] h-auto py-2 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700 whitespace-normal text-center leading-tight"
                       >
                         <UserPlus className="h-3.5 w-3.5 mr-1 text-blue-600 dark:text-blue-400 shrink-0" /> Add Student to {cls.name}
                       </Button>
-                      <div className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                      <div className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0">
                         {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
                       </div>
                     </div>
@@ -878,7 +878,7 @@ export function UserManagement() {
 
                   {/* Class Students Table */}
                   {isExpanded && (
-                    <div className="p-4">
+                    <div className="p-2.5 sm:p-4">
                       {classStudents.length === 0 ? (
                         <div className="text-center py-8 text-slate-400 text-xs">
                           No students enrolled in {cls.name} yet. Click "Add Student to {cls.name}" to register.
@@ -905,14 +905,14 @@ export function UserManagement() {
             <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 rounded-2xl shadow-sm overflow-hidden">
               <div
                 onClick={() => toggleClassExpand('unassigned')}
-                className="p-5 flex items-center justify-between cursor-pointer select-none bg-amber-50/50 dark:bg-amber-950/20 border-b border-amber-200 dark:border-amber-900/50"
+                className="p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer select-none bg-amber-50/50 dark:bg-amber-950/20 border-b border-amber-200 dark:border-amber-900/50"
               >
-                <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-extrabold text-sm">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="h-10 w-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-extrabold text-sm shrink-0">
                     ?
                   </div>
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
                       Unassigned Students
                     </h2>
                     <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
@@ -920,13 +920,13 @@ export function UserManagement() {
                     </p>
                   </div>
                 </div>
-                <div className="p-1 text-slate-400">
+                <div className="p-1 text-slate-400 shrink-0">
                   {expandedClasses['unassigned'] ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
                 </div>
               </div>
 
               {expandedClasses['unassigned'] && (
-                <div className="p-4">
+                <div className="p-2.5 sm:p-4">
                   <DataTable
                     data={students.filter((s) => !s.classId)}
                     columns={studentColumns}
@@ -1024,7 +1024,7 @@ export function UserManagement() {
                 placeholder="e.g. Ali Ahmed"
                 value={formData.name || ''}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -1043,7 +1043,7 @@ export function UserManagement() {
                     subjects: [],
                   })
                 }
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 {(editingUser
                   ? ROLES
@@ -1066,7 +1066,7 @@ export function UserManagement() {
                 placeholder="e.g. user@blsschool.edu.pk"
                 value={formData.email || ''}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -1080,7 +1080,7 @@ export function UserManagement() {
                   onChange={(e) =>
                     setFormData({ ...formData, status: e.target.value as 'active' | 'inactive' })
                   }
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="active">Active</option>
                   <option value="inactive">Inactive</option>
@@ -1098,7 +1098,7 @@ export function UserManagement() {
                 placeholder="e.g. 0300-1234567"
                 value={formData.phone || ''}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -1124,7 +1124,7 @@ export function UserManagement() {
                 placeholder="Same as Call # if empty"
                 value={formData.whatsappPhone || ''}
                 onChange={(e) => setFormData({ ...formData, whatsappPhone: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -1140,7 +1140,7 @@ export function UserManagement() {
                     placeholder="e.g. BLS-25-0001"
                     value={formData.regNo || ''}
                     onChange={(e) => setFormData({ ...formData, regNo: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1169,7 +1169,7 @@ export function UserManagement() {
                     onChange={(e) =>
                       setFormData({ ...formData, parentAccessPassword: e.target.value })
                     }
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -1194,7 +1194,7 @@ export function UserManagement() {
                             : formData.monthlyFee,
                       });
                     }}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   >
                     <option value="">-- Select Class --</option>
                     {classes.map((c) => (
@@ -1213,7 +1213,7 @@ export function UserManagement() {
                     placeholder="e.g. Muhammad Tariq"
                     value={formData.fatherName || ''}
                     onChange={(e) => setFormData({ ...formData, fatherName: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1225,7 +1225,7 @@ export function UserManagement() {
                     placeholder="e.g. 38302-1234567-1"
                     value={formData.fatherCnic || ''}
                     onChange={(e) => setFormData({ ...formData, fatherCnic: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1243,7 +1243,7 @@ export function UserManagement() {
                         monthlyFee: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
                       })
                     }
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1253,7 +1253,7 @@ export function UserManagement() {
                   <select
                     value={formData.discountType || 'None'}
                     onChange={(e) => setFormData({ ...formData, discountType: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   >
                     {DISCOUNT_POLICIES.map((p) => (
                       <option key={p} value={p}>{p}</option>
@@ -1271,7 +1271,7 @@ export function UserManagement() {
                       { key: 'schoolCertAttached', label: 'Previous School Cert' },
                       { key: 'picsAttached', label: 'Passport Photos' },
                     ].map((doc) => (
-                      <label key={doc.key} className="flex items-center gap-2 cursor-pointer min-h-[36px]">
+                      <label key={doc.key} className="flex items-center gap-2 cursor-pointer min-h-[44px]">
                         <input
                           type="checkbox"
                           checked={Boolean((formData.documents as any)?.[doc.key])}
@@ -1288,7 +1288,7 @@ export function UserManagement() {
                               },
                             })
                           }
-                          className="h-4 w-4 rounded"
+                          className="h-4 w-4 rounded shrink-0"
                         />
                         <span>{doc.label}</span>
                       </label>
@@ -1310,7 +1310,7 @@ export function UserManagement() {
                     placeholder="e.g. Senior Science Teacher"
                     value={formData.designation || ''}
                     onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1328,7 +1328,7 @@ export function UserManagement() {
                         monthlySalary: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
                       })
                     }
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -1350,7 +1350,7 @@ export function UserManagement() {
                             });
                           }}
                           className={cn(
-                            'px-3 py-1.5 min-h-[40px] rounded-lg text-xs font-medium border transition-colors',
+                            'px-3 py-2 min-h-[44px] rounded-lg text-xs font-medium border transition-colors',
                             isSelected
                               ? 'bg-indigo-600 text-white border-indigo-600'
                               : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -1374,6 +1374,7 @@ export function UserManagement() {
                   </label>
                   <button
                     type="button"
+                    data-compact="true"
                     onClick={() =>
                       setFormData({
                         ...formData,
@@ -1392,7 +1393,7 @@ export function UserManagement() {
                   onChange={(e) =>
                     setFormData({ ...formData, parentAccessPassword: e.target.value })
                   }
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
             )}
@@ -1408,7 +1409,7 @@ export function UserManagement() {
                   placeholder="Leave empty for default (welcome123)"
                   value={formData.password || ''}
                   onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
             )}
@@ -1426,7 +1427,7 @@ export function UserManagement() {
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm whitespace-normal text-center leading-tight"
             >
               {isSubmitting ? 'Saving...' : editingUser ? 'Update Details' : 'Create Account & Generate Pass'}
             </Button>
@@ -1451,18 +1452,18 @@ export function UserManagement() {
               </p>
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Role:</span>
-                <span className="font-bold capitalize text-slate-900 dark:text-white">{deleteTarget.role}</span>
+                <span className="font-bold capitalize text-slate-900 dark:text-white text-right break-words">{deleteTarget.role}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>School ID:</span>
-                <span className="font-mono font-bold text-slate-900 dark:text-white">{deleteTarget.schoolId || '—'}</span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.schoolId || '—'}</span>
               </div>
               {deleteTarget.regNo && (
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span>Reg No:</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">{deleteTarget.regNo}</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.regNo}</span>
                 </div>
               )}
             </div>

@@ -14,7 +14,7 @@ import {
   createHomework, getAllHomework,
   createSubmission, getSubmissionByHomeworkAndStudent,
   updateSubmission, getSubmissionsByHomework,
-  getAllFeeRecords, createFeeRecord, recordActivityLog,
+  getAllFeeRecords, createFeeRecord, deleteFeeRecord, recordActivityLog,
 } from '@/lib/api';
 import {
   User, Class, Homework, Submission, UserRole,
@@ -117,9 +117,15 @@ export const formatClassCode = (classLabel?: string): string => {
  */
 export const generateParentAccessPassword = (): string => {
   const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(4);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error('Secure random number generator (crypto.getRandomValues) is unavailable.');
+  }
   let code = '';
   for (let i = 0; i < 4; i++) {
-    code += charset.charAt(Math.floor(Math.random() * charset.length));
+    code += charset.charAt(bytes[i] % charset.length);
   }
   return `BLS-${code}`;
 };
@@ -214,8 +220,13 @@ export const createUserWithRelations = async (data: {
       );
     }
   }
+  const runQuotaCheck = checkTenantQuota as (
+    kind: 'students' | 'teachers',
+    tenantId?: string
+  ) => ReturnType<typeof checkTenantQuota>;
+
   if (data.role === 'student') {
-    const quota = checkTenantQuota('students');
+    const quota = runQuotaCheck('students', targetTenantId);
     if (!quota.allowed) {
       throw new Error(
         `Campus student quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
@@ -223,7 +234,7 @@ export const createUserWithRelations = async (data: {
     }
   }
   if (data.role === 'teacher') {
-    const quota = checkTenantQuota('teachers');
+    const quota = runQuotaCheck('teachers', targetTenantId);
     if (!quota.allowed) {
       throw new Error(
         `Campus teacher quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
@@ -562,12 +573,31 @@ export const admitStudentWithInitialFees = async (
   input: AdmitStudentInput
 ): Promise<AdmitStudentResult> => {
   const activeTenantId = getActiveTenantId();
-  const studentQuota = checkTenantQuota('students');
+  const runQuotaCheck = checkTenantQuota as (
+    kind: 'students' | 'teachers',
+    tenantId?: string
+  ) => ReturnType<typeof checkTenantQuota>;
+  const studentQuota = runQuotaCheck('students', activeTenantId);
   if (!studentQuota.allowed) {
     throw new Error(
       `Campus student quota reached (${studentQuota.current}/${studentQuota.max}). Please upgrade your SaaS plan.`
     );
   }
+
+  const validateFeeAmount = (val: unknown, label: string): number => {
+    if (val === undefined || val === null || val === '') return 0;
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 0) {
+      throw new Error(`Invalid ${label}: must be a finite non-negative number.`);
+    }
+    return num;
+  };
+
+  const baseMonthly = validateFeeAmount(input.monthlyFee, 'monthlyFee');
+  const admDue = validateFeeAmount(input.admissionFee, 'admissionFee');
+  const annDue = validateFeeAmount(input.annualCharges, 'annualCharges');
+  const othDue = validateFeeAmount(input.otherCharges, 'otherCharges');
+  const collected = validateFeeAmount(input.initialFeeCollected, 'initialFeeCollected');
 
   const [existingUsers, allClasses, existingFees] = await Promise.all([
     getAllUsers(),
@@ -598,10 +628,6 @@ export const admitStudentWithInitialFees = async (
       : new Date(`${input.admissionDate}T00:00:00`).toISOString()
     : nowIso;
 
-  const baseMonthly = Math.max(0, Number(input.monthlyFee) || 0);
-  const admDue = Math.max(0, Number(input.admissionFee) || 0);
-  const annDue = Math.max(0, Number(input.annualCharges) || 0);
-  const othDue = Math.max(0, Number(input.otherCharges) || 0);
   const discountType = input.discountType || 'None';
 
   const callPhone = input.phone.trim();
@@ -609,252 +635,296 @@ export const admitStudentWithInitialFees = async (
   const parentAccessPassword =
     input.parentAccessPassword?.trim() || generateParentAccessPassword();
 
-  // 1. Create Student User with all BLS-Cash-Record fields
-  const savedStudent = await createUserWithRelations({
-    name: input.name.trim(),
-    role: 'student',
-    password: input.password || 'welcome123',
-    classId: input.classId,
-    email: input.email?.trim() || '',
-    phone: callPhone,
-    whatsappPhone: resolvedWhatsappPhone,
-    address: input.address?.trim() || '',
-    profilePic: input.profilePic || '',
-    regNo: assignedRegNo,
-    parentAccessPassword,
-    fatherName: input.fatherName.trim(),
-    bFormNumber: input.bFormNumber?.trim() || '',
-    fatherCnic: input.fatherCnic?.trim() || '',
-    previousSchoolName: input.previousSchoolName?.trim() || '',
-    admissionDate: admissionDateIso,
-    studentLifecycleStatus: 'Active',
-    discountType,
-    monthlyFee: baseMonthly,
-    admissionFee: admDue,
-    annualCharges: annDue,
-    otherCharges: othDue,
-    documents: input.documents || {
-      schoolCertAttached: false,
-      formBAttached: false,
-      fatherCnicAttached: false,
-      picsAttached: false,
-    },
-    pin: input.pin?.trim() || undefined,
-  });
-
-  // 2. Create or Link Parent Account when requested & fatherName + phone/email present
-  let savedParent: User | null = null;
-  const shouldCreateParent = input.createParentAccount !== false;
-  if (shouldCreateParent && input.fatherName.trim() && (callPhone || input.email?.trim())) {
-    const normalizeDigits = (val?: string) => (val || '').replace(/\D/g, '');
-    const phoneDigits = normalizeDigits(callPhone);
-    const existingParent =
-      phoneDigits.length >= 7
-        ? existingUsers.find(
-            (u) => u.role === 'parent' && normalizeDigits(u.phone) === phoneDigits
-          )
-        : undefined;
-
-    if (existingParent) {
-      const mergedIds = Array.from(
-        new Set([...(existingParent.studentIds || []), savedStudent.id])
-      );
-      const existingHasPass = Boolean((existingParent as any).password || existingParent.parentAccessPassword);
-      savedParent = await updateUser(existingParent.id, {
-        studentIds: mergedIds,
-        phone: existingParent.phone || callPhone,
-        whatsappPhone:
-          input.whatsappPhone?.trim() ||
-          existingParent.whatsappPhone ||
-          resolvedWhatsappPhone,
-        ...(!existingHasPass ? { password: parentAccessPassword, parentAccessPassword } : {}),
-        ...(input.pin?.trim() ? { pin: input.pin.trim() } : {}),
-      });
-    } else {
-      savedParent = await createUserWithRelations({
-        name: input.fatherName.trim(),
-        role: 'parent',
-        email: input.email?.trim() || '',
-        phone: callPhone,
-        whatsappPhone: resolvedWhatsappPhone,
-        address: input.address?.trim() || '',
-        fatherCnic: input.fatherCnic?.trim() || '',
-        password: parentAccessPassword,
-        parentAccessPassword,
-        pin: input.pin?.trim() || undefined,
-        studentIds: [savedStudent.id],
-      });
-    }
-  }
-
-  // 3. 4-Head Waterfall Initial Fee Allocation
-  const currentMonth = now.toLocaleString('en-US', { month: 'long' });
-  const currentYear = String(now.getFullYear());
-  const dueDate = admissionDateIso.split('T')[0];
-
-  const discountedMonthly = calculateDiscountedFee(baseMonthly, discountType);
-  const monthlyConcession = Math.max(0, baseMonthly - discountedMonthly);
-
-  const collected = Math.max(0, Number(input.initialFeeCollected) || 0);
-  const mode: 'cash' | 'bank' = input.initialFeeMode === 'bank' ? 'bank' : 'cash';
-  const recordedBy = input.recordedBy || 'Admissions Office';
-
-  const initialVoucherNo =
-    collected > 0 ? generateAtomicVoucherNo('BLS-REC', existingFees.length) : null;
-
-  let remaining = collected;
+  // Compensating transaction tracking for atomic rollback on partial failure
+  let createdStudentId: string | null = null;
+  let createdParentId: string | null = null;
+  let updatedParentSnapshot: {
+    id: string;
+    studentIds: string[];
+    phone: string;
+    whatsappPhone?: string;
+  } | null = null;
   const createdFeeRecords: FeeRecord[] = [];
 
-  const heads: Array<{
-    feeType: FeeRecord['feeType'];
-    due: number;
-    alwaysCreateIfZeroBase?: boolean;
-    concessionAmount?: number;
-    concessionType?: string;
-    description: string;
-  }> = [
-    {
-      feeType: 'admission',
-      due: admDue,
-      description: 'One-time Admission Fee',
-    },
-    {
-      feeType: 'monthly',
-      due: discountedMonthly,
-      alwaysCreateIfZeroBase: baseMonthly > 0,
-      concessionAmount: monthlyConcession,
-      concessionType: discountType,
-      description: `1st Month Tuition Fee (${currentMonth} ${currentYear})`,
-    },
-    {
-      feeType: 'annual',
-      due: annDue,
-      description: 'Annual Session Charges',
-    },
-    {
-      feeType: 'other',
-      due: othDue,
-      description: 'Other / Prospectus Charges',
-    },
-  ];
-
-  for (const head of heads) {
-    if (head.due <= 0 && !head.alwaysCreateIfZeroBase) continue;
-
-    const paidAmt = head.due > 0 && remaining > 0 ? Math.min(remaining, head.due) : 0;
-    remaining = Math.max(0, remaining - paidAmt);
-    const balance = Math.max(0, head.due - paidAmt);
-    const status: FeeRecord['status'] =
-      balance === 0 ? 'paid' : paidAmt > 0 ? 'partial' : 'pending';
-
-    const headVoucherNo = paidAmt > 0 && initialVoucherNo ? initialVoucherNo : undefined;
-    const payments: Payment[] =
-      paidAmt > 0 && headVoucherNo
-        ? [
-            {
-              id: `pay-${Date.now()}-${head.feeType}`,
-              amount: paidAmt,
-              date: nowIso,
-              method: mode,
-              receiptNo: headVoucherNo,
-              receivedBy: recordedBy,
-            },
-          ]
-        : [];
-
-    const feeRecord = await createFeeRecord({
-      studentId: savedStudent.id,
-      studentName: savedStudent.name,
+  try {
+    // 1. Create Student User with all BLS-Cash-Record fields
+    const savedStudent = await createUserWithRelations({
+      name: input.name.trim(),
+      role: 'student',
+      password: input.password || 'welcome123',
       classId: input.classId,
-      className: resolvedClassName,
-      feeType: head.feeType,
-      baseFee: head.feeType === 'monthly' ? baseMonthly : head.due,
-      totalFee: head.due,
-      paid: paidAmt,
-      balance,
-      dueDate,
-      status,
-      month: currentMonth,
-      year: currentYear,
-      payments,
-      concessionAmount: head.concessionAmount,
-      concessionType: head.concessionType,
-      voucherNo: headVoucherNo,
-      paymentMode: paidAmt > 0 ? mode : undefined,
-      recordedBy,
-      description: `${head.description}${paidAmt > 0 ? ' — collected at admission' : ' — billed at admission'}`,
-      createdAt: nowIso,
-    });
-
-    createdFeeRecords.push(feeRecord);
-  }
-
-  // Excess advance payment (matches BLS Cash Record AppViewModel.recordAdmissionInitialFee)
-  if (remaining > 0 && initialVoucherNo) {
-    const advanceRecord = await createFeeRecord({
-      studentId: savedStudent.id,
-      studentName: savedStudent.name,
-      classId: input.classId,
-      className: resolvedClassName,
-      feeType: 'monthly',
-      baseFee: remaining,
-      totalFee: remaining,
-      paid: remaining,
-      balance: 0,
-      dueDate,
-      status: 'paid',
-      month: `Advance (${currentMonth})`,
-      year: currentYear,
-      payments: [
-        {
-          id: `pay-${Date.now()}-advance`,
-          amount: remaining,
-          date: nowIso,
-          method: mode,
-          receiptNo: initialVoucherNo,
-          receivedBy: recordedBy,
-        },
-      ],
-      voucherNo: initialVoucherNo,
-      paymentMode: mode,
-      recordedBy,
-      description: 'Advance tuition payment collected at admission',
-      createdAt: nowIso,
-    });
-    createdFeeRecords.push(advanceRecord);
-  }
-
-  // 4. Record Audit Activity Log
-  await recordActivityLog({
-    action: `Admitted ${savedStudent.name} (${assignedRegNo}) into ${resolvedClassName}${
-      collected > 0
-        ? ` — Initial Rs. ${collected.toLocaleString()} collected via ${mode.toUpperCase()} [${initialVoucherNo}]`
-        : ''
-    }`,
-    user: recordedBy,
-    role: input.recordedByRole || 'principal',
-    type: 'user_management',
-    metadata: {
-      studentId: savedStudent.id,
-      regNo: assignedRegNo,
-      parentId: savedParent?.id || null,
+      email: input.email?.trim() || '',
+      phone: callPhone,
       whatsappPhone: resolvedWhatsappPhone,
-      initialFeeCollected: collected,
-      initialFeeMode: mode,
-      initialVoucherNo,
-      feeRecordsCount: createdFeeRecords.length,
-    },
-  });
+      address: input.address?.trim() || '',
+      profilePic: input.profilePic || '',
+      regNo: assignedRegNo,
+      parentAccessPassword,
+      fatherName: input.fatherName.trim(),
+      bFormNumber: input.bFormNumber?.trim() || '',
+      fatherCnic: input.fatherCnic?.trim() || '',
+      previousSchoolName: input.previousSchoolName?.trim() || '',
+      admissionDate: admissionDateIso,
+      studentLifecycleStatus: 'Active',
+      discountType,
+      monthlyFee: baseMonthly,
+      admissionFee: admDue,
+      annualCharges: annDue,
+      otherCharges: othDue,
+      documents: input.documents || {
+        schoolCertAttached: false,
+        formBAttached: false,
+        fatherCnicAttached: false,
+        picsAttached: false,
+      },
+      pin: input.pin?.trim() || undefined,
+      tenantId: activeTenantId,
+    });
+    createdStudentId = savedStudent.id;
 
-  return {
-    regNo: assignedRegNo,
-    student: savedStudent,
-    parent: savedParent,
-    feeRecords: createdFeeRecords,
-    feeRecord: createdFeeRecords[0] ?? null,
-    initialVoucherNo,
-    parentAccessPassword,
-  };
+    // 2. Create or Link Parent Account when requested & fatherName + phone/email present
+    let savedParent: User | null = null;
+    const shouldCreateParent = input.createParentAccount !== false;
+    if (shouldCreateParent && input.fatherName.trim() && (callPhone || input.email?.trim())) {
+      const normalizeDigits = (val?: string) => (val || '').replace(/\D/g, '');
+      const phoneDigits = normalizeDigits(callPhone);
+      const existingParent =
+        phoneDigits.length >= 7
+          ? existingUsers.find(
+              (u) =>
+                u.role === 'parent' &&
+                assertTenantIsolation(u.tenantId, activeTenantId) &&
+                normalizeDigits(u.phone) === phoneDigits
+            )
+          : undefined;
+
+      if (existingParent) {
+        updatedParentSnapshot = {
+          id: existingParent.id,
+          studentIds: [...(existingParent.studentIds || [])],
+          phone: existingParent.phone,
+          whatsappPhone: existingParent.whatsappPhone,
+        };
+        const mergedIds = Array.from(
+          new Set([...(existingParent.studentIds || []), savedStudent.id])
+        );
+        const existingHasPass = Boolean((existingParent as any).password || existingParent.parentAccessPassword);
+        savedParent = await updateUser(existingParent.id, {
+          studentIds: mergedIds,
+          phone: existingParent.phone || callPhone,
+          whatsappPhone:
+            input.whatsappPhone?.trim() ||
+            existingParent.whatsappPhone ||
+            resolvedWhatsappPhone,
+          ...(!existingHasPass ? { password: parentAccessPassword, parentAccessPassword } : {}),
+          ...(input.pin?.trim() ? { pin: input.pin.trim() } : {}),
+        });
+      } else {
+        savedParent = await createUserWithRelations({
+          name: input.fatherName.trim(),
+          role: 'parent',
+          email: input.email?.trim() || '',
+          phone: callPhone,
+          whatsappPhone: resolvedWhatsappPhone,
+          address: input.address?.trim() || '',
+          fatherCnic: input.fatherCnic?.trim() || '',
+          password: parentAccessPassword,
+          parentAccessPassword,
+          pin: input.pin?.trim() || undefined,
+          studentIds: [savedStudent.id],
+          tenantId: activeTenantId,
+        });
+        createdParentId = savedParent.id;
+      }
+    }
+
+    // 3. 4-Head Waterfall Initial Fee Allocation
+    const currentMonth = now.toLocaleString('en-US', { month: 'long' });
+    const currentYear = String(now.getFullYear());
+    const dueDate = admissionDateIso.split('T')[0];
+
+    const discountedMonthly = calculateDiscountedFee(baseMonthly, discountType);
+    const monthlyConcession = Math.max(0, baseMonthly - discountedMonthly);
+
+    const mode: 'cash' | 'bank' = input.initialFeeMode === 'bank' ? 'bank' : 'cash';
+    const recordedBy = input.recordedBy || 'Admissions Office';
+
+    const initialVoucherNo =
+      collected > 0 ? generateAtomicVoucherNo('BLS-REC', existingFees.length) : null;
+
+    let remaining = collected;
+
+    const heads: Array<{
+      feeType: FeeRecord['feeType'];
+      due: number;
+      alwaysCreateIfZeroBase?: boolean;
+      concessionAmount?: number;
+      concessionType?: string;
+      description: string;
+    }> = [
+      {
+        feeType: 'admission',
+        due: admDue,
+        description: 'One-time Admission Fee',
+      },
+      {
+        feeType: 'monthly',
+        due: discountedMonthly,
+        alwaysCreateIfZeroBase: baseMonthly > 0,
+        concessionAmount: monthlyConcession,
+        concessionType: discountType,
+        description: `1st Month Tuition Fee (${currentMonth} ${currentYear})`,
+      },
+      {
+        feeType: 'annual',
+        due: annDue,
+        description: 'Annual Session Charges',
+      },
+      {
+        feeType: 'other',
+        due: othDue,
+        description: 'Other / Prospectus Charges',
+      },
+    ];
+
+    for (const head of heads) {
+      if (head.due <= 0 && !head.alwaysCreateIfZeroBase) continue;
+
+      const paidAmt = head.due > 0 && remaining > 0 ? Math.min(remaining, head.due) : 0;
+      remaining = Math.max(0, remaining - paidAmt);
+      const balance = Math.max(0, head.due - paidAmt);
+      const status: FeeRecord['status'] =
+        balance === 0 ? 'paid' : paidAmt > 0 ? 'partial' : 'pending';
+
+      const headVoucherNo = paidAmt > 0 && initialVoucherNo ? initialVoucherNo : undefined;
+      const payments: Payment[] =
+        paidAmt > 0 && headVoucherNo
+          ? [
+              {
+                id: `pay-${Date.now()}-${head.feeType}`,
+                amount: paidAmt,
+                date: nowIso,
+                method: mode,
+                receiptNo: headVoucherNo,
+                receivedBy: recordedBy,
+              },
+            ]
+          : [];
+
+      const feeRecord = await createFeeRecord({
+        studentId: savedStudent.id,
+        studentName: savedStudent.name,
+        classId: input.classId,
+        className: resolvedClassName,
+        feeType: head.feeType,
+        baseFee: head.feeType === 'monthly' ? baseMonthly : head.due,
+        totalFee: head.due,
+        paid: paidAmt,
+        balance,
+        dueDate,
+        status,
+        month: currentMonth,
+        year: currentYear,
+        payments,
+        concessionAmount: head.concessionAmount,
+        concessionType: head.concessionType,
+        voucherNo: headVoucherNo,
+        paymentMode: paidAmt > 0 ? mode : undefined,
+        recordedBy,
+        description: `${head.description}${paidAmt > 0 ? ' — collected at admission' : ' — billed at admission'}`,
+        createdAt: nowIso,
+      });
+
+      createdFeeRecords.push(feeRecord);
+    }
+
+    // Excess advance payment (matches BLS Cash Record AppViewModel.recordAdmissionInitialFee)
+    if (remaining > 0 && initialVoucherNo) {
+      const advanceRecord = await createFeeRecord({
+        studentId: savedStudent.id,
+        studentName: savedStudent.name,
+        classId: input.classId,
+        className: resolvedClassName,
+        feeType: 'monthly',
+        baseFee: remaining,
+        totalFee: remaining,
+        paid: remaining,
+        balance: 0,
+        dueDate,
+        status: 'paid',
+        month: `Advance (${currentMonth})`,
+        year: currentYear,
+        payments: [
+          {
+            id: `pay-${Date.now()}-advance`,
+            amount: remaining,
+            date: nowIso,
+            method: mode,
+            receiptNo: initialVoucherNo,
+            receivedBy: recordedBy,
+          },
+        ],
+        voucherNo: initialVoucherNo,
+        paymentMode: mode,
+        recordedBy,
+        description: 'Advance tuition payment collected at admission',
+        createdAt: nowIso,
+      });
+      createdFeeRecords.push(advanceRecord);
+    }
+
+    // 4. Record Audit Activity Log
+    await recordActivityLog({
+      action: `Admitted ${savedStudent.name} (${assignedRegNo}) into ${resolvedClassName}${
+        collected > 0
+          ? ` — Initial Rs. ${collected.toLocaleString()} collected via ${mode.toUpperCase()} [${initialVoucherNo}]`
+          : ''
+      }`,
+      user: recordedBy,
+      role: input.recordedByRole || 'principal',
+      type: 'user_management',
+      metadata: {
+        studentId: savedStudent.id,
+        regNo: assignedRegNo,
+        parentId: savedParent?.id || null,
+        whatsappPhone: resolvedWhatsappPhone,
+        initialFeeCollected: collected,
+        initialFeeMode: mode,
+        initialVoucherNo,
+        feeRecordsCount: createdFeeRecords.length,
+      },
+    });
+
+    return {
+      regNo: assignedRegNo,
+      student: savedStudent,
+      parent: savedParent,
+      feeRecords: createdFeeRecords,
+      feeRecord: createdFeeRecords[0] ?? null,
+      initialVoucherNo,
+      parentAccessPassword,
+    };
+  } catch (err) {
+    // Compensating rollback in reverse order: feeRecords -> parent -> student
+    for (const fee of [...createdFeeRecords].reverse()) {
+      if (fee?.id) {
+        await deleteFeeRecord(fee.id).catch(() => {});
+      }
+    }
+    if (createdParentId) {
+      await deleteUser(createdParentId).catch(() => {});
+    } else if (updatedParentSnapshot) {
+      await updateUser(updatedParentSnapshot.id, {
+        studentIds: updatedParentSnapshot.studentIds,
+        phone: updatedParentSnapshot.phone,
+        whatsappPhone: updatedParentSnapshot.whatsappPhone,
+      }).catch(() => {});
+    }
+    if (createdStudentId) {
+      await deleteUser(createdStudentId).catch(() => {});
+    }
+    throw err;
+  }
 };
 
 export const registerStudentAndParent = admitStudentWithInitialFees;

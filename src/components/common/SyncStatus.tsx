@@ -25,17 +25,17 @@ export function SyncStatus({ className }: { className?: string }) {
   const isCloudLive = supabaseReady && isOnline;
 
   return (
-    <div className={cn('flex items-center gap-2', className)}>
+    <div className={cn('flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full', className)}>
       {/* Local Device Storage Indicator */}
-      <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
-        <HardDrive className="h-3 w-3 text-indigo-500" />
-        <span className="hidden sm:inline">Device Cache</span>
+      <div className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-300 min-w-0 max-w-full">
+        <HardDrive className="h-3 w-3 text-indigo-500 shrink-0" />
+        <span className="hidden sm:inline truncate">Device Cache</span>
       </div>
 
       {/* Live Supabase Online Cloud Indicator */}
       <div
         className={cn(
-          'flex items-center gap-1 px-2.5 py-1 rounded-full border text-[10px] font-semibold transition-colors',
+          'flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full border text-[10px] font-semibold transition-colors min-w-0 max-w-full',
           isCloudLive
             ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-800'
             : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-800'
@@ -43,13 +43,13 @@ export function SyncStatus({ className }: { className?: string }) {
       >
         {isCloudLive ? (
           <>
-            <Cloud className="h-3 w-3 text-emerald-500" />
-            <span>Supabase Online</span>
+            <Cloud className="h-3 w-3 text-emerald-500 shrink-0" />
+            <span className="truncate">Supabase Online</span>
           </>
         ) : (
           <>
-            <CloudOff className="h-3 w-3 text-amber-500" />
-            <span>Local Offline</span>
+            <CloudOff className="h-3 w-3 text-amber-500 shrink-0" />
+            <span className="truncate">Local Offline</span>
           </>
         )}
       </div>

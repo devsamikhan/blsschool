@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTheme } from 'next-themes';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
@@ -31,6 +31,18 @@ export function AdminDashboard() {
   const queryClient = useQueryClient();
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const update = () => setIsMobile(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
 
   const handleExportCSV = (data: Record<string, any>[], filename: string) => {
     if (!data || data.length === 0) {
@@ -127,6 +139,7 @@ export function AdminDashboard() {
     name: `${c.name} (${c.section})`,
     students: users.filter((u) => u.role === 'student' && u.classId === c.id).length,
   }));
+  const hasManyClasses = classData.length > 8;
 
   const recentUsers = [...users]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
@@ -146,7 +159,7 @@ export function AdminDashboard() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -169,38 +182,38 @@ export function AdminDashboard() {
           </div>
 
           {/* Action Toolbar */}
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto shrink-0">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto shrink-0">
             <Button
               asChild
-              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm justify-center"
+              className="min-h-[44px] h-auto py-2 px-2.5 sm:px-3.5 gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm justify-center whitespace-normal text-center leading-tight"
             >
               <Link to="/admin/users">
-                <Plus className="h-4 w-4 mr-1.5 shrink-0" /> Add User
+                <Plus className="h-4 w-4 shrink-0" /> Add User
               </Link>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
+              className="min-h-[44px] h-auto py-2 px-2.5 sm:px-3.5 gap-1.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center leading-tight"
             >
               <Link to="/admin/teacher-assignment">
-                <Users className="h-4 w-4 mr-1.5 shrink-0 text-slate-500 dark:text-slate-400" /> Assign Teacher
+                <Users className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> Assign Teacher
               </Link>
             </Button>
             <Button
               variant="outline"
               onClick={() => handleExportCSV(users, 'school_all_users')}
-              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
+              className="min-h-[44px] h-auto py-2 px-2.5 sm:px-3.5 gap-1.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center leading-tight"
             >
-              <Download className="h-4 w-4 mr-1.5 shrink-0 text-slate-500 dark:text-slate-400" /> Export CSV
+              <Download className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> Export CSV
             </Button>
             <Button
               asChild
               variant="outline"
-              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
+              className="min-h-[44px] h-auto py-2 px-2.5 sm:px-3.5 gap-1.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center leading-tight"
             >
               <Link to="/admin/settings">
-                <Settings className="h-4 w-4 mr-1.5 shrink-0 text-slate-500 dark:text-slate-400" /> Settings
+                <Settings className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> Settings
               </Link>
             </Button>
           </div>
@@ -212,48 +225,48 @@ export function AdminDashboard() {
 
       {/* 4 Key Statistics Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Enrolled Students</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active pupils</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold shrink-0">
             <GraduationCap className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Teaching Faculty</p>
             <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{teachers.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Subject teachers</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
             <Users className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Active Classrooms</p>
             <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Class sections</p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
             <BookOpen className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-          <div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Fee Challans</p>
             <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{pendingFeesCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
               Of {activeFees.length} active invoices
             </p>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+          <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
             <ReceiptText className="h-5 w-5" />
           </div>
         </div>
@@ -262,13 +275,13 @@ export function AdminDashboard() {
       {/* Analytics Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Class Enrollment Bar Chart */}
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between mb-6">
-            <div>
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6">
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class Enrollment Distribution</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Number of enrolled students per classroom</p>
             </div>
-            <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-xl">
+            <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-xl shrink-0">
               <TrendingUp className="h-4 w-4" />
             </div>
           </div>
@@ -281,42 +294,54 @@ export function AdminDashboard() {
               description="Create classrooms to visualize student enrollment distribution across sections."
               className="py-8"
               action={
-                <Button asChild size="sm" className="h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">
+                <Button asChild size="sm" className="min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">
                   <Link to="/admin/classes">Configure Classes</Link>
                 </Button>
               }
             />
           ) : (
-            <div className="h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={classData} margin={{ top: 8, right: 8, left: -12, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? '#1e293b' : '#f1f5f9'} />
-                  <XAxis
-                    dataKey="name"
-                    axisLine={false}
-                    tickLine={false}
-                    angle={-35}
-                    textAnchor="end"
-                    height={50}
-                    interval={0}
-                    tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 10 }}
-                  />
-                  <YAxis axisLine={false} tickLine={false} tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 11 }} allowDecimals={false} />
-                  <Tooltip
-                    cursor={{ fill: isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(15, 23, 42, 0.04)' }}
-                    contentStyle={tooltipContentStyle}
-                    itemStyle={{ color: isDark ? '#e2e8f0' : '#1e293b', fontWeight: 600 }}
-                    labelStyle={{ color: isDark ? '#94a3b8' : '#64748b', fontWeight: 700, marginBottom: '2px' }}
-                  />
-                  <Bar dataKey="students" fill="#4f46e5" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+            <div className={cn(hasManyClasses && 'w-full overflow-x-auto scroll-touch pb-1')}>
+              <div
+                className="h-72 w-full"
+                style={hasManyClasses ? { minWidth: `${Math.max(480, classData.length * 52)}px` } : undefined}
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={classData} margin={{ top: 8, right: 8, left: 0, bottom: 12 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? '#1e293b' : '#f1f5f9'} />
+                    <XAxis
+                      dataKey="name"
+                      axisLine={false}
+                      tickLine={false}
+                      angle={-35}
+                      textAnchor="end"
+                      height={54}
+                      minTickGap={12}
+                      interval={hasManyClasses ? 0 : isMobile ? 'preserveStartEnd' : 0}
+                      tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 10 }}
+                    />
+                    <YAxis
+                      width={32}
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 11 }}
+                      allowDecimals={false}
+                    />
+                    <Tooltip
+                      cursor={{ fill: isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(15, 23, 42, 0.04)' }}
+                      contentStyle={tooltipContentStyle}
+                      itemStyle={{ color: isDark ? '#e2e8f0' : '#1e293b', fontWeight: 600 }}
+                      labelStyle={{ color: isDark ? '#94a3b8' : '#64748b', fontWeight: 700, marginBottom: '2px' }}
+                    />
+                    <Bar dataKey="students" fill="#4f46e5" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           )}
         </div>
 
         {/* User Roles Donut Chart */}
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between min-w-0">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">User Directory Composition</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Breakdown by account roles</p>
@@ -356,12 +381,12 @@ export function AdminDashboard() {
 
               <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 {roleData.map((role, i) => (
-                  <div key={i} className="flex items-center justify-between text-xs p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
-                    <div className="flex items-center gap-1.5">
-                      <div className="w-2 h-2 rounded-full" style={{ backgroundColor: COLORS[i] }} />
-                      <span className="text-slate-600 dark:text-slate-300 font-medium">{role.name}</span>
+                  <div key={i} className="flex items-center justify-between gap-2 text-xs p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[i] }} />
+                      <span className="text-slate-600 dark:text-slate-300 font-medium truncate">{role.name}</span>
                     </div>
-                    <span className="font-bold text-slate-900 dark:text-white">{role.value}</span>
+                    <span className="font-bold text-slate-900 dark:text-white shrink-0">{role.value}</span>
                   </div>
                 ))}
               </div>
@@ -373,7 +398,7 @@ export function AdminDashboard() {
       {/* Quick Module Shortcuts & Recent Users */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Quick Module Shortcuts */}
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Admin Management Tools</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Quick access to school operational modules</p>
@@ -391,7 +416,7 @@ export function AdminDashboard() {
                 to={tool.href}
                 className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all flex items-start gap-3 group min-h-[44px]"
               >
-                <div className={cn('p-2 rounded-lg', tool.color)}>
+                <div className={cn('p-2 rounded-lg shrink-0', tool.color)}>
                   <tool.icon className="h-4 w-4" />
                 </div>
                 <div className="flex-1 min-w-0">
@@ -406,13 +431,13 @@ export function AdminDashboard() {
         </div>
 
         {/* Recently Registered Users */}
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recently Registered Members</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest additions to the school directory</p>
             </div>
-            <Button asChild variant="ghost" size="sm" className="text-xs text-indigo-600 dark:text-indigo-400 min-h-[40px]">
+            <Button asChild variant="ghost" size="sm" className="text-xs text-indigo-600 dark:text-indigo-400 min-h-[44px] shrink-0">
               <Link to="/admin/users">View All</Link>
             </Button>
           </div>
@@ -430,15 +455,15 @@ export function AdminDashboard() {
               {recentUsers.map((u) => (
                 <div
                   key={u.id}
-                  className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800"
+                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
                     <div className="h-8 w-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
                       {u.name.charAt(0).toUpperCase()}
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{u.name}</p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">{u.schoolId || 'ID'}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">{u.schoolId || 'ID'}</p>
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-300 shrink-0">

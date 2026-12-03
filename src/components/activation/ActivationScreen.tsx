@@ -124,12 +124,12 @@ export function ActivationScreen() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-hidden">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-center items-center overflow-x-clip py-6 pt-safe pb-safe p-3 sm:p-6 relative">
       {/* Background Ambience */}
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-indigo-600/15 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-10 right-10 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
 
-      <div className="w-full max-w-xl bg-slate-900/90 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-xl relative z-10 space-y-6">
+      <div className="w-full max-w-xl bg-slate-900/90 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-8 shadow-2xl backdrop-blur-xl relative z-10 space-y-4 sm:space-y-6">
         {/* Device Activation Visual Strip */}
         <div className="relative h-24 sm:h-28 w-full rounded-2xl overflow-hidden border border-slate-800 bg-slate-950">
           <img
@@ -138,9 +138,9 @@ export function ActivationScreen() {
             className="w-full h-full object-cover opacity-85"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/45 to-transparent" />
-          <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2">
+          <div className="absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-md border border-slate-700/70 text-[10px] font-bold uppercase tracking-wider text-indigo-300">
-              <Lock className="h-3 w-3 text-emerald-400" /> Hardware Key Provisioning
+              <Lock className="h-3 w-3 text-emerald-400 shrink-0" /> Hardware Key Provisioning
             </span>
             <span className="text-[10px] font-mono text-emerald-300 bg-slate-950/75 px-2 py-0.5 rounded-md border border-emerald-800/60">
               Ed25519 Ready
@@ -181,9 +181,9 @@ export function ActivationScreen() {
 
         {/* PROMINENT ROOT ADMIN ONE-CLICK LOGIN BUTTON */}
         <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-950/80 via-slate-900 to-indigo-950/80 border border-indigo-500/50 shadow-lg space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex items-center gap-2">
-              <Crown className="h-5 w-5 text-amber-400 animate-pulse" />
+              <Crown className="h-5 w-5 text-amber-400 animate-pulse shrink-0" />
               <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
                 Master Node Access
               </span>
@@ -194,11 +194,11 @@ export function ActivationScreen() {
             type="button"
             onClick={() => handleQuickActivate('admin')}
             disabled={isSubmitting}
-            className="w-full h-11 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white font-extrabold text-sm shadow-md flex items-center justify-center gap-2 active:scale-[0.99] transition-all"
+            className="w-full min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white font-extrabold text-sm shadow-md flex items-center justify-center gap-2 whitespace-normal text-center leading-tight active:scale-[0.99] transition-all"
           >
-            <Sparkles className="h-4 w-4 text-amber-300" />
-            {isSubmitting && selectedRole === 'admin' ? 'Booting Master Admin Node...' : 'Boot / Login as Root Admin (Master)'}
-            <ArrowRight className="h-4 w-4 ml-1" />
+            <Sparkles className="h-4 w-4 text-amber-300 shrink-0" />
+            <span>{isSubmitting && selectedRole === 'admin' ? 'Booting Master Admin Node...' : 'Boot / Login as Root Admin (Master)'}</span>
+            <ArrowRight className="h-4 w-4 shrink-0" />
           </Button>
         </div>
 
@@ -209,25 +209,25 @@ export function ActivationScreen() {
             className="rounded-xl bg-rose-950/60 border border-rose-500/40 px-3.5 py-2.5 flex items-start gap-2.5 text-rose-200 text-xs font-medium"
           >
             <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-            <span>{errorMessage}</span>
+            <span className="min-w-0 break-words">{errorMessage}</span>
           </div>
         )}
 
         {/* Token Input Card */}
         <div className="space-y-3 bg-slate-950/60 p-4 rounded-2xl border border-slate-800/80">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <label
               htmlFor="activation-token-input"
               className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
             >
-              <KeyRound className="h-3.5 w-3.5 text-indigo-400" /> Or Paste Provisioning Token
+              <KeyRound className="h-3.5 w-3.5 text-indigo-400 shrink-0" /> Or Paste Provisioning Token
             </label>
             <button
               type="button"
               onClick={handlePasteToken}
-              className="min-h-[40px] px-3 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-xs text-indigo-300 hover:text-indigo-200 font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[44px] h-auto py-2.5 px-3 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-xs text-indigo-300 hover:text-indigo-200 font-semibold inline-flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight transition-colors w-full min-[360px]:w-auto"
             >
-              <ClipboardPaste className="h-3.5 w-3.5" />
+              <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
               Paste from Clipboard
             </button>
           </div>
@@ -249,21 +249,21 @@ export function ActivationScreen() {
             type="button"
             onClick={() => handleActivate()}
             disabled={isSubmitting || !tokenInput.trim()}
-            className="w-full min-h-[40px] h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2"
+            className="w-full min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
           >
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            {isSubmitting && !selectedRole ? 'Verifying Ed25519 Signature...' : 'Verify Signature & Unlock Node'}
+            <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+            <span>{isSubmitting && !selectedRole ? 'Verifying Ed25519 Signature...' : 'Verify Signature & Unlock Node'}</span>
           </Button>
         </div>
 
         {/* Other Role Nodes Quick Provisioning */}
         <div className="space-y-2.5 pt-1">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
               Provision other device roles:
             </span>
             <span className="text-[10px] text-emerald-400 font-mono flex items-center gap-1">
-              <CheckCircle2 className="h-3 w-3" /> Ed25519 Signed
+              <CheckCircle2 className="h-3 w-3 shrink-0" /> Ed25519 Signed
             </span>
           </div>
 
@@ -272,11 +272,11 @@ export function ActivationScreen() {
               type="button"
               onClick={() => handleQuickActivate('teacher')}
               disabled={isSubmitting}
-              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 whitespace-normal text-center transition-all group active:scale-[0.98]"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-center gap-1.5">
                 <span className="text-xs font-bold text-slate-100 group-hover:text-white">Teacher Node</span>
-                <Laptop className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
+                <Laptop className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400 shrink-0" />
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">Attendance &amp; Class Diary</p>
             </button>
@@ -285,11 +285,11 @@ export function ActivationScreen() {
               type="button"
               onClick={() => handleQuickActivate('parent')}
               disabled={isSubmitting}
-              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 whitespace-normal text-center transition-all group active:scale-[0.98]"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-center gap-1.5">
                 <span className="text-xs font-bold text-slate-100 group-hover:text-white">Parent Node</span>
-                <Smartphone className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
+                <Smartphone className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400 shrink-0" />
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">Diary, Fees &amp; Alerts</p>
             </button>
@@ -298,11 +298,11 @@ export function ActivationScreen() {
               type="button"
               onClick={() => handleQuickActivate('principal')}
               disabled={isSubmitting}
-              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 whitespace-normal text-center transition-all group active:scale-[0.98]"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-center gap-1.5">
                 <span className="text-xs font-bold text-slate-100 group-hover:text-white">Principal Node</span>
-                <ShieldCheck className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
+                <ShieldCheck className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400 shrink-0" />
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">Academic Oversight</p>
             </button>
@@ -311,11 +311,11 @@ export function ActivationScreen() {
               type="button"
               onClick={() => handleQuickActivate('accountant')}
               disabled={isSubmitting}
-              className="min-h-[40px] p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 text-left transition-all group active:scale-[0.98]"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/40 whitespace-normal text-center transition-all group active:scale-[0.98]"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-center gap-1.5">
                 <span className="text-xs font-bold text-slate-100 group-hover:text-white">Accountant Node</span>
-                <Cpu className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400" />
+                <Cpu className="h-3.5 w-3.5 text-slate-400 group-hover:text-indigo-400 shrink-0" />
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">Fee Ledger &amp; Cash</p>
             </button>

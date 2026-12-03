@@ -123,7 +123,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     <>
       {isOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden transition-opacity"
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden transition-opacity print:hidden"
           onClick={() => setIsOpen(false)}
           aria-hidden="true"
         />
@@ -131,15 +131,15 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       <aside
         aria-label="Sidebar Navigation"
         className={cn(
-          'fixed inset-y-0 z-50 w-72 max-w-[85vw] transform transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 shrink-0 pt-safe pb-safe',
+          'fixed inset-y-0 z-50 w-72 max-w-[85vw] transform transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 shrink-0 pt-safe pb-safe print:hidden',
           isRtl
-            ? cn('right-0 border-l border-slate-900', isOpen ? 'translate-x-0' : 'translate-x-full')
-            : cn('left-0 border-r border-slate-900', isOpen ? 'translate-x-0' : '-translate-x-full'),
+            ? cn('right-0 border-l border-slate-900 pr-safe', isOpen ? 'translate-x-0' : 'translate-x-full')
+            : cn('left-0 border-r border-slate-900 pl-safe', isOpen ? 'translate-x-0' : '-translate-x-full'),
           'bg-slate-950 overflow-hidden'
         )}
       >
         <div className="relative h-full flex flex-col z-10">
-          <div className="p-6 pb-4">
+          <div className="p-4 sm:p-6 pb-3 sm:pb-4">
             <div className="flex items-center justify-between gap-3 mb-4">
               <div className="flex items-center gap-3 min-w-0 cursor-default">
                 <div className="p-2 bg-emerald-500 rounded-xl shadow-sm shrink-0">

@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod activation;
 mod daemons;
 mod db;
@@ -89,8 +91,12 @@ fn admin_create_user(
     user_id: String,
     permissions: Option<Vec<String>>,
     validity_days: Option<i64>,
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        activation::validate_admin_privilege(&conn)?;
+    }
     let perms = permissions.unwrap_or_else(|| vec!["all".to_string()]);
     let days = validity_days.unwrap_or(365);
     activation::generate_activation_token(school_id, user_id, name, role, perms, days)
@@ -99,6 +105,7 @@ fn admin_create_user(
 #[command]
 fn admin_purge_all_mock_data(state: State<'_, AppState>) -> Result<String, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    activation::validate_admin_privilege(&conn)?;
     db::purge_all_mock_data(&conn).map_err(|e| e.to_string())?;
     Ok("Mock data wiped. Only Root Admin (ADM001) retained.".to_string())
 }
@@ -186,6 +193,10 @@ fn query_native_sqlite(
         .query_map([], |row| {
             let mut obj = serde_json::Map::new();
             for (i, col) in column_names.iter().enumerate() {
+                if actual_table == "users" && col.eq_ignore_ascii_case("password") {
+                    obj.insert(col.clone(), serde_json::Value::String("[REDACTED]".to_string()));
+                    continue;
+                }
                 let val: rusqlite::types::Value = row.get(i)?;
                 let json_val = match val {
                     rusqlite::types::Value::Null => serde_json::Value::Null,
@@ -240,6 +251,7 @@ fn apply_remote_delta(mutations: Vec<SyncMutation>, state: State<'_, AppState>) 
 #[command]
 fn compact_sync_changelog(keep_days: i64, state: State<'_, AppState>) -> Result<usize, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    activation::validate_admin_privilege(&conn)?;
     db::compact_sync_changelog(&conn, keep_days).map_err(|e| e.to_string())
 }
 
@@ -294,12 +306,15 @@ struct InstallerLaunchResult {
     launched: bool,
 }
 
-fn sanitize_installer_filename(raw: Option<String>) -> String {
+fn sanitize_installer_filename(raw: Option<String>) -> Result<String, String> {
     let fallback = "BLS-School-Setup.exe".to_string();
     let candidate = match raw {
-        Some(v) if !v.trim().is_empty() => v,
-        _ => return fallback,
+        Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => return Ok(fallback),
     };
+    if candidate.contains("..") || candidate.contains('/') || candidate.contains('\\') {
+        return Err("Invalid installer filename: path traversal characters are not allowed".to_string());
+    }
     let clean: String = candidate
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
@@ -307,14 +322,27 @@ fn sanitize_installer_filename(raw: Option<String>) -> String {
     let base = PathBuf::from(&clean)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("BLS-School-Setup.exe")
+        .unwrap_or("")
         .to_string();
-    if base.is_empty() {
-        fallback
-    } else if base.ends_with(".exe") || base.ends_with(".msi") {
-        base
+    if base.is_empty() || base == "." || base == ".." || base.contains("..") {
+        return Err("Invalid installer filename".to_string());
+    }
+    let stem = base.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if reserved.contains(&stem.as_str()) {
+        return Err(format!(
+            "Invalid installer filename: '{}' is a reserved Windows device name",
+            stem
+        ));
+    }
+    if base.ends_with(".exe") || base.ends_with(".msi") {
+        Ok(base)
     } else {
-        format!("{}.exe", base)
+        Ok(format!("{}.exe", base))
     }
 }
 
@@ -326,12 +354,29 @@ async fn download_and_launch_installer(
     filename: Option<String>,
 ) -> Result<InstallerLaunchResult, String> {
     let trimmed_url = url.trim().to_string();
-    if !(trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://")) {
-        return Err("Invalid installer download URL: must use http:// or https://".to_string());
+    if !trimmed_url.starts_with("https://") {
+        return Err("Invalid installer download URL: HTTPS (https://) is required".to_string());
     }
 
-    let safe_name = sanitize_installer_filename(filename);
-    let updates_dir = std::env::temp_dir().join("bls-school-updates");
+    let expected_sha256_normalized = match expected_sha256 {
+        Some(ref s) => {
+            let norm = s.trim().to_ascii_lowercase();
+            if norm.len() != 64 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("Invalid expected_sha256: must be a non-empty 64-character hexadecimal SHA-256 digest".to_string());
+            }
+            norm
+        }
+        None => {
+            return Err("Missing expected_sha256: a valid 64-character SHA-256 digest is required".to_string());
+        }
+    };
+
+    let safe_name = sanitize_installer_filename(filename)?;
+    let local_data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("Failed to resolve app local data directory: {}", e))?;
+    let updates_dir = local_data_dir.join("updates");
     tokio::fs::create_dir_all(&updates_dir)
         .await
         .map_err(|e| format!("Failed to prepare updates directory: {}", e))?;
@@ -349,6 +394,15 @@ async fn download_and_launch_installer(
 
     let client = reqwest::Client::builder()
         .user_agent(format!("BLS-School-Updater/{}", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.url().scheme() != "https" {
+                attempt.error("Refusing non-HTTPS redirect for installer download")
+            } else if attempt.previous().len() > 5 {
+                attempt.error("Too many redirects during installer download")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
@@ -357,6 +411,10 @@ async fn download_and_launch_installer(
         .send()
         .await
         .map_err(|e| format!("Download request failed: {}", e))?;
+
+    if response.url().scheme() != "https" {
+        return Err("Refusing installer download from non-HTTPS final URL".to_string());
+    }
 
     if !response.status().is_success() {
         return Err(format!(
@@ -374,56 +432,61 @@ async fn download_and_launch_installer(
     let mut downloaded_bytes: u64 = 0;
     let mut last_percent: u8 = 0;
 
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| format!("Error reading download stream: {}", e))?
-    {
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Failed writing installer chunk: {}", e))?;
-        hasher.update(&chunk);
-        downloaded_bytes += chunk.len() as u64;
+    loop {
+        let chunk_res = response.chunk().await;
+        match chunk_res {
+            Ok(Some(chunk)) => {
+                if let Err(e) = file.write_all(&chunk).await {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&dest_path).await;
+                    return Err(format!("Failed writing installer chunk: {}", e));
+                }
+                hasher.update(&chunk);
+                downloaded_bytes += chunk.len() as u64;
 
-        let percent = match total_bytes {
-            Some(total) if total > 0 => ((downloaded_bytes.saturating_mul(100)) / total).min(100) as u8,
-            _ => 0,
-        };
+                let percent = match total_bytes {
+                    Some(total) if total > 0 => ((downloaded_bytes.saturating_mul(100)) / total).min(100) as u8,
+                    _ => 0,
+                };
 
-        if percent != last_percent || total_bytes.is_none() {
-            last_percent = percent;
-            let _ = app.emit(
-                "updater-download-progress",
-                InstallerDownloadProgress {
-                    downloaded_bytes,
-                    total_bytes,
-                    percent,
-                    stage: "downloading".to_string(),
-                },
-            );
+                if percent != last_percent || total_bytes.is_none() {
+                    last_percent = percent;
+                    let _ = app.emit(
+                        "updater-download-progress",
+                        InstallerDownloadProgress {
+                            downloaded_bytes,
+                            total_bytes,
+                            percent,
+                            stage: "downloading".to_string(),
+                        },
+                    );
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&dest_path).await;
+                return Err(format!("Error reading download stream: {}", e));
+            }
         }
     }
 
-    file.flush()
-        .await
-        .map_err(|e| format!("Failed to flush installer file: {}", e))?;
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        return Err(format!("Failed to flush installer file: {}", e));
+    }
     drop(file);
 
     let actual_sha256 = hex::encode(hasher.finalize());
-    let mut verified = false;
-    if let Some(expected) = expected_sha256 {
-        let normalized = expected.trim().to_lowercase();
-        if !normalized.is_empty() {
-            if actual_sha256 != normalized {
-                let _ = tokio::fs::remove_file(&dest_path).await;
-                return Err(format!(
-                    "SHA-256 verification failed. Expected {}, got {}",
-                    normalized, actual_sha256
-                ));
-            }
-            verified = true;
-        }
+    if actual_sha256 != expected_sha256_normalized {
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        return Err(format!(
+            "SHA-256 verification failed. Expected {}, got {}",
+            expected_sha256_normalized, actual_sha256
+        ));
     }
+    let verified = true;
 
     let _ = app.emit(
         "updater-download-progress",

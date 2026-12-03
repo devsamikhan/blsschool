@@ -156,9 +156,9 @@ export function DataTable<T extends object>({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       {/* Search, Filters, and Export Toolbar */}
-      <div className="flex flex-col md:flex-row md:flex-wrap justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="flex flex-col md:flex-row md:flex-wrap justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
         <div className="flex flex-col sm:flex-row sm:flex-wrap flex-1 items-stretch sm:items-center gap-2.5 sm:gap-3 min-w-0">
           {/* Search Input */}
           <div className="relative flex-1 min-w-0 sm:min-w-[220px]">
@@ -172,13 +172,13 @@ export function DataTable<T extends object>({
                 setSearchTerm(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full pl-10 pr-4 h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+              className="w-full min-w-0 pl-10 pr-4 h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
             />
           </div>
 
           {/* Filter Dropdowns */}
           {filters.map((f) => (
-            <div key={String(f.key)} className="w-full sm:w-auto sm:min-w-[140px]">
+            <div key={String(f.key)} className="w-full min-w-0 max-w-full sm:w-auto sm:min-w-[140px]">
               <select
                 aria-label={f.label}
                 value={activeFilters[String(f.key)] || 'all'}
@@ -186,7 +186,7 @@ export function DataTable<T extends object>({
                   setActiveFilters((prev) => ({ ...prev, [String(f.key)]: e.target.value }));
                   setCurrentPage(1);
                 }}
-                className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+                className="w-full min-w-0 max-w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
               >
                 <option value="all">{f.label}: All</option>
                 {f.options.map((opt) => (
@@ -200,17 +200,17 @@ export function DataTable<T extends object>({
         </div>
 
         {/* Export and Action Buttons */}
-        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0 min-w-0">
           <Button
             type="button"
             variant="outline"
             onClick={handleExportCSV}
             className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
           >
-            <Download className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400" /> Export CSV
+            <Download className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" /> Export CSV
           </Button>
           {actionButton && (
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 [&>*]:min-h-[44px]">
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 min-w-0 [&>*]:min-h-[44px] [&>*]:max-w-full">
               {actionButton}
             </div>
           )}
@@ -218,9 +218,9 @@ export function DataTable<T extends object>({
       </div>
 
       {/* Table / Responsive Mobile Cards Container */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden min-w-0">
         {/* Mobile Stacked Card View (< md) */}
-        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800 min-w-0">
           {paginatedData.length === 0 ? (
             <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
               {emptyState ?? 'No matching records found.'}
@@ -232,7 +232,7 @@ export function DataTable<T extends object>({
                   key={rIdx}
                   onClick={() => onRowClick && onRowClick(row)}
                   className={cn(
-                    'p-3.5 transition-colors',
+                    'p-3.5 min-w-0 transition-colors',
                     onRowClick && 'cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                   )}
                 >
@@ -243,26 +243,26 @@ export function DataTable<T extends object>({
                   key={rIdx}
                   onClick={() => onRowClick && onRowClick(row)}
                   className={cn(
-                    'p-3.5 space-y-2.5 transition-colors',
+                    'p-3.5 space-y-2.5 min-w-0 transition-colors',
                     onRowClick && 'cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                   )}
                 >
                   {primaryColumn && (
-                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800/80">
-                      <div className="min-w-0 flex-1 text-slate-900 dark:text-white font-semibold text-sm">
+                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800/80 min-w-0">
+                      <div className="min-w-0 flex-1 text-slate-900 dark:text-white font-semibold text-sm [overflow-wrap:anywhere]">
                         {renderCellContent(primaryColumn, row)}
                       </div>
                     </div>
                   )}
 
                   {detailColumns.length > 0 && (
-                    <div className="space-y-2">
+                    <div className="space-y-2 min-w-0">
                       {detailColumns.map((col, cIdx) => (
-                        <div key={cIdx} className="flex items-start justify-between gap-3 text-xs">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0 pt-0.5">
+                        <div key={cIdx} className="flex items-start justify-between gap-3 text-xs min-w-0">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 w-[42%] max-w-[140px] shrink-0 break-words leading-snug pt-0.5">
                             {col.header}
                           </span>
-                          <div className="text-right text-slate-700 dark:text-slate-200 min-w-0 break-words">
+                          <div className="flex-1 min-w-0 text-right text-slate-700 dark:text-slate-200 [overflow-wrap:anywhere] [&>*]:max-w-full">
                             {renderCellContent(col, row)}
                           </div>
                         </div>
@@ -273,7 +273,7 @@ export function DataTable<T extends object>({
                   {actionColumn && (
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-end gap-1.5 [&>*]:flex-wrap [&>*]:justify-end"
+                      className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-end gap-1.5 min-w-0 [&>*]:flex-wrap [&>*]:justify-end [&>*]:gap-2 [&>*]:max-w-full [&>*]:min-w-0"
                     >
                       {renderCellContent(actionColumn, row)}
                     </div>
@@ -371,7 +371,7 @@ export function DataTable<T extends object>({
             <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length}</span> entries
           </span>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <Button
               type="button"
               variant="outline"

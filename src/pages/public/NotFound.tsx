@@ -6,11 +6,14 @@ import { useAuth } from '@/contexts/AuthContext/AuthContext';
 
 export function NotFound() {
   const { user } = useAuth();
-  const returnPath = user?.role ? `/${user.role}/dashboard` : '/login';
-  const returnLabel = user?.role ? 'Return to Dashboard' : 'Go to Sign In';
+  const allowedDashboardRoles = ['superadmin', 'admin', 'principal', 'teacher', 'accountant', 'parent'];
+  const normalizedRole = user?.role ? String(user.role).toLowerCase() : '';
+  const hasDashboard = allowedDashboardRoles.includes(normalizedRole);
+  const returnPath = hasDashboard ? `/${normalizedRole}/dashboard` : '/login';
+  const returnLabel = hasDashboard ? 'Return to Dashboard' : 'Go to Sign In';
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-between px-4 sm:px-6 py-10 overflow-hidden relative">
+    <div className="min-h-[100dvh] pt-safe pb-safe pl-safe pr-safe bg-slate-950 text-slate-100 flex flex-col items-center justify-between px-4 sm:px-6 py-10 overflow-hidden relative">
       <div className="absolute inset-0 opacity-15 pointer-events-none">
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[520px] sm:w-[800px] h-[520px] sm:h-[800px] bg-emerald-500 rounded-full blur-[120px]" />
       </div>
@@ -38,10 +41,10 @@ export function NotFound() {
         <div className="pt-2">
           <Button
             asChild
-            className="min-h-[44px] h-12 px-7 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm sm:text-base shadow-xl shadow-emerald-500/20 inline-flex items-center gap-2.5"
+            className="min-h-[44px] h-12 px-7 w-full sm:w-auto max-w-xs sm:max-w-none justify-center rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm sm:text-base shadow-xl shadow-emerald-500/20 inline-flex items-center gap-2.5"
           >
             <Link to={returnPath}>
-              {user?.role ? <Home className="h-5 w-5" /> : <LogIn className="h-5 w-5" />}
+              {hasDashboard ? <Home className="h-5 w-5" /> : <LogIn className="h-5 w-5" />}
               {returnLabel}
             </Link>
           </Button>

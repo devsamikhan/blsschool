@@ -539,10 +539,10 @@ Welcome to the BLS School Community!`;
     window.open(url, '_blank');
   };
 
-  const steps: { id: WizardStep; label: string; sub: string; icon: React.ReactNode }[] = [
-    { id: 1, label: 'Profile & Photo', sub: 'Bio-data & Guardian', icon: <UserIcon className="h-3.5 w-3.5" /> },
-    { id: 2, label: 'NADRA & Docs', sub: `${docsVerifiedCount}/4 Verified`, icon: <ShieldCheck className="h-3.5 w-3.5" /> },
-    { id: 3, label: 'Fee & Counter', sub: `Rs. ${totalInitialPayable.toLocaleString()}`, icon: <Wallet className="h-3.5 w-3.5" /> },
+  const steps: { id: WizardStep; label: string; shortLabel: string; sub: string; icon: React.ReactNode }[] = [
+    { id: 1, label: 'Profile & Photo', shortLabel: 'Profile', sub: 'Bio-data & Guardian', icon: <UserIcon className="h-3.5 w-3.5" /> },
+    { id: 2, label: 'NADRA & Docs', shortLabel: 'NADRA', sub: `${docsVerifiedCount}/4 Verified`, icon: <ShieldCheck className="h-3.5 w-3.5" /> },
+    { id: 3, label: 'Fee & Counter', shortLabel: 'Fees', sub: `Rs. ${totalInitialPayable.toLocaleString()}`, icon: <Wallet className="h-3.5 w-3.5" /> },
   ];
 
   const completedCollectedTotal = completedResult
@@ -679,7 +679,7 @@ Welcome to the BLS School Community!`;
                   size="sm"
                   variant="outline"
                   onClick={handleCopyParentCredentials}
-                  className="h-8 px-3 rounded-lg border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                  className="min-h-[44px] h-11 sm:h-9 px-3 rounded-lg border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto whitespace-normal text-center"
                 >
                   {copiedParentAccess ? (
                     <>
@@ -696,7 +696,7 @@ Welcome to the BLS School Community!`;
 
             {completedResult.feeRecords.length > 0 && (
               <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                   <span className="font-bold text-slate-700 dark:text-slate-300">
                     4-Head Waterfall Fee Allocation
                     {completedResult.initialVoucherNo && (
@@ -705,7 +705,7 @@ Welcome to the BLS School Community!`;
                       </span>
                     )}
                   </span>
-                  <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
+                  <span className="font-extrabold text-emerald-600 dark:text-emerald-400 shrink-0">
                     Collected: Rs. {completedCollectedTotal.toLocaleString()}
                   </span>
                 </div>
@@ -925,34 +925,34 @@ Welcome to the BLS School Community!`;
             <Button
               type="button"
               onClick={handlePrintAdmissionForm}
-              className="h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2"
+              className="min-h-[44px] h-auto py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
             >
-              <Printer className="h-4 w-4" /> Print Admission Form
+              <Printer className="h-4 w-4 shrink-0" /> Print Admission Form
             </Button>
 
             <Button
               type="button"
               variant="outline"
               onClick={handleShareWhatsApp}
-              className="h-10 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-2"
+              className="min-h-[44px] h-auto py-2.5 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
             >
-              <Share2 className="h-4 w-4" /> Share WhatsApp Welcome
+              <Share2 className="h-4 w-4 shrink-0" /> Share WhatsApp Welcome
             </Button>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="ghost"
               onClick={resetForm}
-              className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 text-slate-600 dark:text-slate-300"
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 text-slate-600 dark:text-slate-300 whitespace-normal text-center leading-tight"
             >
-              <Plus className="h-3.5 w-3.5" /> Admit Another Student
+              <Plus className="h-3.5 w-3.5 shrink-0" /> Admit Another Student
             </Button>
             <Button
               type="button"
               onClick={onClose}
-              className="h-9 px-5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold"
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold whitespace-normal text-center leading-tight"
             >
               Done
             </Button>
@@ -964,7 +964,7 @@ Welcome to the BLS School Community!`;
            ============================================================== */
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* 3-Step Navigation Pills */}
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-3 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+          <div className="grid grid-cols-3 gap-1 sm:gap-3 p-1 sm:p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
             {steps.map((s) => {
               const active = step === s.id;
               return (
@@ -980,7 +980,7 @@ Welcome to the BLS School Community!`;
                     setStep(s.id);
                   }}
                   className={cn(
-                    'flex flex-col sm:flex-row items-center sm:items-center gap-1 sm:gap-2 px-2 sm:px-3 py-2 min-h-[44px] rounded-xl text-center sm:text-left transition-all min-w-0',
+                    'flex flex-col sm:flex-row items-center gap-1 sm:gap-2 px-1.5 sm:px-3 py-1.5 sm:py-2 min-h-[44px] rounded-xl text-center sm:text-left transition-all min-w-0',
                     active
                       ? 'bg-white dark:bg-slate-900 shadow-xs border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -998,8 +998,9 @@ Welcome to the BLS School Community!`;
                     <span className="hidden sm:inline-flex">{s.icon}</span>
                   </span>
                   <div className="min-w-0 w-full">
-                    <div className="text-[10px] sm:text-[11px] font-bold truncate">
-                      <span className="hidden sm:inline">{s.id}. </span>{s.label}
+                    <div className="text-[11px] font-bold leading-tight sm:truncate">
+                      <span className="sm:hidden">{s.shortLabel}</span>
+                      <span className="hidden sm:inline">{s.id}. {s.label}</span>
                     </div>
                     <div className="hidden sm:block text-[10px] text-slate-500 dark:text-slate-400 truncate">{s.sub}</div>
                   </div>
@@ -1031,7 +1032,7 @@ Welcome to the BLS School Community!`;
               </div>
 
               {/* Hairline Squircle Photo Picker */}
-              <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+              <div className="flex flex-col min-[380px]:flex-row items-start min-[380px]:items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1068,11 +1069,10 @@ Welcome to the BLS School Community!`;
                   {profilePic && (
                     <button
                       type="button"
-                      data-compact="true"
                       onClick={() => setProfilePic('')}
-                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-500"
+                      className="mt-1.5 min-h-[44px] px-2.5 -ml-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
                     >
-                      <X className="h-3 w-3" /> Remove Photo
+                      <X className="h-3.5 w-3.5 shrink-0" /> Remove Photo
                     </button>
                   )}
                 </div>
@@ -1080,21 +1080,20 @@ Welcome to the BLS School Community!`;
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                       Registration No *
                     </label>
                     {regNo !== autoRegNo && (
                       <button
                         type="button"
-                        data-compact="true"
                         onClick={() => {
                           setIsRegNoCustom(false);
                           setRegNo(autoRegNo);
                         }}
-                        className="text-[10px] font-bold text-emerald-600 hover:underline flex items-center gap-0.5"
+                        className="min-h-[44px] px-2 rounded-lg text-[11px] font-bold text-emerald-600 hover:underline inline-flex items-center gap-1"
                       >
-                        <RotateCcw className="h-2.5 w-2.5" /> Auto ({autoRegNo})
+                        <RotateCcw className="h-3 w-3 shrink-0" /> Auto ({autoRegNo})
                       </button>
                     )}
                   </div>
@@ -1106,7 +1105,7 @@ Welcome to the BLS School Community!`;
                       setIsRegNoCustom(true);
                     }}
                     placeholder={autoRegNo}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1118,7 +1117,7 @@ Welcome to the BLS School Community!`;
                     type="date"
                     value={admissionDate}
                     onChange={(e) => setAdmissionDate(e.target.value)}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1133,7 +1132,7 @@ Welcome to the BLS School Community!`;
                     onChange={(e) => setName(e.target.value)}
                     onBlur={() => setStep1Touched(true)}
                     placeholder="e.g. Muhammad Hamza"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1148,7 +1147,7 @@ Welcome to the BLS School Community!`;
                     onChange={(e) => setFatherName(e.target.value)}
                     onBlur={() => setStep1Touched(true)}
                     placeholder="e.g. Tariq Mahmood"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1159,7 +1158,7 @@ Welcome to the BLS School Community!`;
                   <select
                     value={classId}
                     onChange={(e) => setClassId(e.target.value)}
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   >
                     <option value="">Select Classroom</option>
                     {classes.map((c) => (
@@ -1171,7 +1170,7 @@ Welcome to the BLS School Community!`;
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
                       <Phone className="h-3 w-3 text-slate-500" />
                       Call Phone Number *
@@ -1193,17 +1192,17 @@ Welcome to the BLS School Community!`;
                     }}
                     onBlur={() => setStep1Touched(true)}
                     placeholder="03XX-XXXXXXX"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
                       <MessageCircle className="h-3 w-3 text-emerald-600" />
                       WhatsApp Number
                     </label>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer select-none">
+                    <label className="min-h-[44px] px-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={sameAsCallPhone}
@@ -1214,7 +1213,7 @@ Welcome to the BLS School Community!`;
                             setWhatsappPhone(phone);
                           }
                         }}
-                        className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                       />
                       <span>Same as Call Number</span>
                     </label>
@@ -1226,7 +1225,7 @@ Welcome to the BLS School Community!`;
                     onChange={(e) => setWhatsappPhone(formatPkPhoneDigits(e.target.value))}
                     placeholder="03XX-XXXXXXX"
                     className={cn(
-                      'w-full h-10 rounded-xl border px-3 text-xs font-mono focus:ring-2 focus:ring-emerald-500',
+                      'w-full min-h-[44px] h-11 sm:h-10 rounded-xl border px-3 text-xs font-mono focus:ring-2 focus:ring-emerald-500',
                       sameAsCallPhone
                         ? 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-slate-600 dark:text-slate-300 cursor-not-allowed'
                         : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
@@ -1243,7 +1242,7 @@ Welcome to the BLS School Community!`;
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="parent@blsschool.edu.pk"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1256,7 +1255,7 @@ Welcome to the BLS School Community!`;
                     value={previousSchoolName}
                     onChange={(e) => setPreviousSchoolName(e.target.value)}
                     placeholder="Fresh Admission or School Name"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1270,7 +1269,7 @@ Welcome to the BLS School Community!`;
                       value={address}
                       onChange={(e) => setAddress(e.target.value)}
                       placeholder="Mohalla / Street / Tehsil"
-                      className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                      className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
                   <div>
@@ -1284,7 +1283,7 @@ Welcome to the BLS School Community!`;
                       value={pin}
                       onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                       placeholder="e.g. 1234"
-                      className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                      className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
                 </div>
@@ -1342,7 +1341,7 @@ Welcome to the BLS School Community!`;
                     value={bFormNumber}
                     onChange={(e) => setBFormNumber(formatCnicDigits(e.target.value))}
                     placeholder="XXXXX-XXXXXXX-X"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1355,17 +1354,17 @@ Welcome to the BLS School Community!`;
                     value={fatherCnic}
                     onChange={(e) => setFatherCnic(formatCnicDigits(e.target.value))}
                     placeholder="XXXXX-XXXXXXX-X"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
 
               <div className="space-y-2 pt-1">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                     Verified Attachments at Admission
                   </span>
-                  <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                  <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
                     {docsVerifiedCount} of 4 Checked
                   </span>
                 </div>
@@ -1453,7 +1452,7 @@ Welcome to the BLS School Community!`;
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Monthly Fee (Rs.) *
@@ -1468,7 +1467,7 @@ Welcome to the BLS School Community!`;
                       setMonthlyFee(e.target.value);
                     }}
                     placeholder="3000"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1485,7 +1484,7 @@ Welcome to the BLS School Community!`;
                       setAdmissionFee(e.target.value);
                     }}
                     placeholder="2000"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1502,7 +1501,7 @@ Welcome to the BLS School Community!`;
                       setAnnualCharges(e.target.value);
                     }}
                     placeholder="0"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1519,7 +1518,7 @@ Welcome to the BLS School Community!`;
                       setOtherCharges(e.target.value);
                     }}
                     placeholder="0"
-                    className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
@@ -1531,7 +1530,7 @@ Welcome to the BLS School Community!`;
                 <select
                   value={discountType}
                   onChange={(e) => setDiscountType(e.target.value as DiscountPolicyType)}
-                  className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 >
                   {DISCOUNT_POLICIES.map((policy) => (
                     <option key={policy} value={policy}>
@@ -1547,16 +1546,16 @@ Welcome to the BLS School Community!`;
                   Allocated Fee Package Breakdown
                 </div>
 
-                <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                   <span>Base Monthly Tuition:</span>
-                  <span className="font-semibold">Rs. {parsedMonthly.toLocaleString()}</span>
+                  <span className="font-semibold shrink-0">Rs. {parsedMonthly.toLocaleString()}</span>
                 </div>
 
                 {monthlyConcessionAmount > 0 && (
                   <>
-                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-semibold">
+                    <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-emerald-700 dark:text-emerald-400 font-semibold">
                       <span>Monthly Concession ({discountType}):</span>
-                      <span>-Rs. {monthlyConcessionAmount.toLocaleString()}</span>
+                      <span className="shrink-0">-Rs. {monthlyConcessionAmount.toLocaleString()}</span>
                     </div>
                     <p className="text-[10px] text-slate-500">
                       Note: Discount applies strictly to monthly tuition only.
@@ -1564,42 +1563,42 @@ Welcome to the BLS School Community!`;
                   </>
                 )}
 
-                <div className="flex justify-between font-bold text-emerald-700 dark:text-emerald-400">
+                <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 font-bold text-emerald-700 dark:text-emerald-400">
                   <span>Discounted Monthly Fee (Recurring):</span>
-                  <span>Rs. {discountedMonthlyFee.toLocaleString()} / month</span>
+                  <span className="shrink-0">Rs. {discountedMonthlyFee.toLocaleString()} / month</span>
                 </div>
 
                 {parsedAdmission > 0 && (
-                  <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                     <span>Admission Fee (One-Time):</span>
-                    <span className="font-semibold">Rs. {parsedAdmission.toLocaleString()}</span>
+                    <span className="font-semibold shrink-0">Rs. {parsedAdmission.toLocaleString()}</span>
                   </div>
                 )}
 
                 {parsedAnnual > 0 && (
-                  <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                     <span>Annual Session Charges:</span>
-                    <span className="font-semibold">Rs. {parsedAnnual.toLocaleString()}</span>
+                    <span className="font-semibold shrink-0">Rs. {parsedAnnual.toLocaleString()}</span>
                   </div>
                 )}
 
                 {parsedOther > 0 && (
-                  <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                     <span>Other / Prospectus Charges:</span>
-                    <span className="font-semibold">Rs. {parsedOther.toLocaleString()}</span>
+                    <span className="font-semibold shrink-0">Rs. {parsedOther.toLocaleString()}</span>
                   </div>
                 )}
 
-                <div className="flex items-center justify-between pt-2 border-t border-emerald-200 dark:border-emerald-800">
-                  <div>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-2 border-t border-emerald-200 dark:border-emerald-800">
+                  <div className="min-w-0">
                     <span className="font-extrabold text-slate-900 dark:text-white block">
                       Total Initial Payable:
                     </span>
-                    <span className="text-[10px] text-slate-500">
+                    <span className="text-[10px] text-slate-500 break-words">
                       {convertNumberToWords(totalInitialPayable)}
                     </span>
                   </div>
-                  <span className="text-base font-black text-emerald-700 dark:text-emerald-400">
+                  <span className="text-base font-black text-emerald-700 dark:text-emerald-400 shrink-0">
                     Rs. {totalInitialPayable.toLocaleString()}
                   </span>
                 </div>
@@ -1614,8 +1613,8 @@ Welcome to the BLS School Community!`;
                     : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                 )}
               >
-                <div className="flex items-center justify-between gap-3">
-                  <div>
+                <div className="flex items-center justify-between gap-3 min-h-[44px]">
+                  <div className="min-w-0">
                     <p className="text-xs font-extrabold text-slate-900 dark:text-white">
                       Collect Initial Fee Now?
                     </p>
@@ -1627,6 +1626,7 @@ Welcome to the BLS School Community!`;
                     type="button"
                     role="switch"
                     aria-checked={collectInitialFeeNow}
+                    aria-label="Collect Initial Fee Now"
                     onClick={() => {
                       const next = !collectInitialFeeNow;
                       setCollectInitialFeeNow(next);
@@ -1634,17 +1634,21 @@ Welcome to the BLS School Community!`;
                         setInitialFeeCollected(String(Math.round(totalInitialPayable)));
                       }
                     }}
-                    className={cn(
-                      'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors',
-                      collectInitialFeeNow ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-600'
-                    )}
+                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center shrink-0 cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                   >
                     <span
                       className={cn(
-                        'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform',
-                        collectInitialFeeNow ? 'translate-x-5' : 'translate-x-0'
+                        'relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors',
+                        collectInitialFeeNow ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-600'
                       )}
-                    />
+                    >
+                      <span
+                        className={cn(
+                          'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform',
+                          collectInitialFeeNow ? 'translate-x-5' : 'translate-x-0'
+                        )}
+                      />
+                    </span>
                   </button>
                 </div>
 
@@ -1661,7 +1665,7 @@ Welcome to the BLS School Community!`;
                           value={initialFeeCollected}
                           onChange={(e) => setInitialFeeCollected(e.target.value)}
                           placeholder={String(totalInitialPayable)}
-                          className="w-full h-10 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-3 text-xs font-extrabold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                          className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-3 text-xs font-extrabold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
 
@@ -1669,37 +1673,37 @@ Welcome to the BLS School Community!`;
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                           Wallet / Payment Mode
                         </label>
-                        <div className="grid grid-cols-2 gap-2 h-10">
+                        <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
                             onClick={() => setInitialFeeMode('cash')}
                             className={cn(
-                              'rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
+                              'min-h-[44px] h-11 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
                               initialFeeMode === 'cash'
                                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                                 : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                             )}
                           >
-                            <Banknote className="h-3.5 w-3.5" /> Cash Box
+                            <Banknote className="h-3.5 w-3.5 shrink-0" /> Cash Box
                           </button>
                           <button
                             type="button"
                             onClick={() => setInitialFeeMode('bank')}
                             className={cn(
-                              'rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
+                              'min-h-[44px] h-11 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
                               initialFeeMode === 'bank'
                                 ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                                 : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                             )}
                           >
-                            <Building2 className="h-3.5 w-3.5" /> Bank
+                            <Building2 className="h-3.5 w-3.5 shrink-0" /> Bank
                           </button>
                         </div>
                       </div>
                     </div>
 
                     {/* Live Waterfall Allocation Preview */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                       {[
                         { label: '1. Admission', data: waterfallPreview.admission },
                         { label: '2. 1st Month', data: waterfallPreview.monthly },
@@ -1739,13 +1743,13 @@ Welcome to the BLS School Community!`;
           )}
 
           {/* Footer Navigation & Submit */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2 w-full sm:w-auto">
               <Button
                 type="button"
                 variant="outline"
                 onClick={onClose}
-                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
+                className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-normal text-center leading-tight"
               >
                 Cancel
               </Button>
@@ -1754,14 +1758,14 @@ Welcome to the BLS School Community!`;
                   type="button"
                   variant="ghost"
                   onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
-                  className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-semibold flex items-center gap-1"
+                  className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-normal text-center leading-tight"
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" /> Back
+                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> Back
                 </Button>
               )}
             </div>
 
-            <div className="flex items-center gap-2 ml-auto">
+            <div className="flex items-center gap-2 w-full sm:w-auto sm:ml-auto">
               {step < 3 ? (
                 <Button
                   type="button"
@@ -1777,22 +1781,24 @@ Welcome to the BLS School Community!`;
                       setStep(3);
                     }
                   }}
-                  className="min-h-[44px] h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5"
+                  className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
                 >
-                  Next Step <ArrowRight className="h-3.5 w-3.5" />
+                  Next Step <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                 </Button>
               ) : (
                 <Button
                   type="submit"
                   disabled={isSubmitting || !isFormValid}
-                  className="min-h-[44px] h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm flex items-center gap-1.5"
+                  className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
                 >
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  {isSubmitting
-                    ? 'Processing Admission...'
-                    : collectInitialFeeNow && parsedCollected > 0
-                    ? `Save Admission & Receive Rs. ${parsedCollected.toLocaleString()}`
-                    : 'Register Student'}
+                  <span>
+                    {isSubmitting
+                      ? 'Processing Admission...'
+                      : collectInitialFeeNow && parsedCollected > 0
+                      ? `Save Admission & Receive Rs. ${parsedCollected.toLocaleString()}`
+                      : 'Register Student'}
+                  </span>
                 </Button>
               )}
             </div>

@@ -35,17 +35,16 @@ export function UserWelcomeSlipModal({
   const displayPassword = password || 'welcome123';
   const contactPhone = user.whatsappPhone || user.phone || '';
 
-  // Clean WhatsApp & Share Text
-  const shareMessage = `🏫 *BLS ESAKHEL — Official Access Pass*
+  const displayPin = user.pin || displayPassword;
+
+  // Clean WhatsApp & Share Text (Credentials-only, zero confusing token dumps)
+  const shareMessage = `🏫 *BLS School — Official Login Credentials*
 👤 Name: ${user.name}
 🏷️ Role: ${roleTitle}
-🆔 School ID: ${user.schoolId}
-🔑 Password: ${displayPassword}
+🆔 Login ID: ${user.regNo || user.schoolId}
+${contactPhone ? `📱 Phone: ${contactPhone}\n` : ''}🔑 Password / PIN: ${displayPin}
 ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
-📲 *Activation Token Bundle:*
-${tokenBundle}
-
-📱 *How to Login:* Open BLS School App, scan the QR code or enter School ID & Password.`;
+📲 *How to Login:* Open BLS School App, pick ${roleTitle === 'Student' || roleTitle === 'Parent' ? 'Parent Portal' : 'Staff & Admin'}, and enter your Login ID / Phone with Password or PIN.`;
 
   const handleCopyAll = async () => {
     try {
@@ -60,12 +59,13 @@ ${tokenBundle}
 
   const handleCopyToken = async () => {
     try {
-      await navigator.clipboard.writeText(tokenBundle);
+      const quickCred = `${user.regNo || user.schoolId} | ${displayPin}`;
+      await navigator.clipboard.writeText(quickCred);
       setCopiedToken(true);
-      toast.success('Token bundle copied!');
+      toast.success('ID & PIN copied!');
       setTimeout(() => setCopiedToken(false), 2000);
     } catch {
-      toast.error('Failed to copy token');
+      toast.error('Failed to copy credentials');
     }
   };
 
@@ -218,7 +218,7 @@ ${tokenBundle}
         {/* Printable Pass Card */}
         <div
           id="printable-slip-card"
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4 text-slate-900 dark:text-white"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 shadow-xs space-y-4 text-slate-900 dark:text-white"
         >
           {/* Card Header */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
@@ -244,33 +244,33 @@ ${tokenBundle}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 sm:gap-5 items-center">
 
             {/* User Credentials (Left 7 Cols) */}
-            <div className="sm:col-span-7 space-y-3">
-              <div>
+            <div className="sm:col-span-7 space-y-3 min-w-0">
+              <div className="min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Full Name
                 </span>
-                <p className="text-base font-extrabold text-slate-900 dark:text-white capitalize mt-0.5">
+                <p className="text-base font-extrabold text-slate-900 dark:text-white capitalize mt-0.5 break-words">
                   {user.name}
                 </p>
               </div>
 
               <div className="space-y-2">
                 {/* Full School ID Box without truncation */}
-                <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800">
+                <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 min-w-0">
                   <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
                     School ID / Username
                   </span>
-                  <span className="text-xs font-mono font-bold text-slate-900 dark:text-slate-100 block mt-0.5 select-all">
+                  <span className="text-xs font-mono font-bold text-slate-900 dark:text-slate-100 block mt-0.5 select-all break-all">
                     {user.schoolId}
                   </span>
                 </div>
 
                 {/* Password Box */}
-                <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800">
+                <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 min-w-0">
                   <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
                     Account Password
                   </span>
-                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5 select-all">
+                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5 select-all break-all">
                     {displayPassword}
                   </span>
                 </div>
@@ -279,50 +279,50 @@ ${tokenBundle}
               {/* Extra Info */}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 pt-0.5">
                 {classNameTitle && (
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-slate-400">Class: </span>
-                    <span className="font-bold text-slate-800 dark:text-slate-200">{classNameTitle}</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-200 break-words">{classNameTitle}</span>
                   </div>
                 )}
                 {contactPhone && (
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-slate-400">Contact: </span>
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{contactPhone}</span>
+                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 break-all">{contactPhone}</span>
                   </div>
                 )}
               </div>
             </div>
 
             {/* Compact High-Tech QR Code Frame (Right 5 Cols) */}
-            <div className="sm:col-span-5 flex flex-col items-center justify-center p-3.5 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-center">
-              <div className="bg-white p-2 rounded-xl shadow-xs border border-slate-100">
+            <div className="sm:col-span-5 w-full flex flex-col items-center justify-center p-3.5 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-center min-w-0">
+              <div className="bg-white p-2 rounded-xl shadow-xs border border-slate-100 max-w-full">
                 <QRCodeSVG
                   value={tokenBundle}
                   size={112}
                   level="M"
                   includeMargin={false}
+                  className="max-w-full h-auto"
                 />
               </div>
               <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mt-2 flex items-center gap-1">
-                <QrCode className="h-3.5 w-3.5 text-indigo-500" /> Scan in App
+                <QrCode className="h-3.5 w-3.5 text-indigo-500 shrink-0" /> Scan in App
               </span>
             </div>
 
           </div>
 
-          {/* Quick Token Copy Footer */}
-          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-            <span className="text-[11px] font-mono text-slate-400 truncate min-w-0 flex-1">
-              Token: {tokenBundle.substring(0, 28)}...
+          {/* Quick Credentials Copy Footer */}
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all min-w-0 flex-1">
+              Login ID: {user.regNo || user.schoolId} &bull; PIN: {user.pin || displayPassword}
             </span>
             <button
               type="button"
-              data-compact="true"
               onClick={handleCopyToken}
-              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 shrink-0 min-h-[36px] px-1.5"
+              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold inline-flex items-center gap-1 shrink-0 min-h-[44px] px-2.5 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
             >
-              {copiedToken ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedToken ? 'Copied' : 'Copy Token'}
+              {copiedToken ? <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" /> : <Copy className="h-3.5 w-3.5 shrink-0" />}
+              {copiedToken ? 'Copied' : 'Copy ID & PIN'}
             </button>
           </div>
         </div>
@@ -333,9 +333,9 @@ ${tokenBundle}
           <Button
             type="button"
             onClick={handleWhatsApp}
-            className="w-full min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2"
+            className="w-full min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
           >
-            <Share2 className="h-4 w-4" /> Send Login Pass via WhatsApp
+            <Share2 className="h-4 w-4 shrink-0" /> Send Login Pass via WhatsApp
           </Button>
 
           {/* Secondary Actions: Copy & Print */}
@@ -344,9 +344,9 @@ ${tokenBundle}
               type="button"
               onClick={handleCopyAll}
               variant="outline"
-              className="min-h-[44px] h-11 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
             >
-              {copiedAll ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4 text-indigo-500" />}
+              {copiedAll ? <Check className="h-4 w-4 text-emerald-500 shrink-0" /> : <Copy className="h-4 w-4 text-indigo-500 shrink-0" />}
               {copiedAll ? 'Copied Details!' : 'Copy Full Details'}
             </Button>
 
@@ -354,9 +354,9 @@ ${tokenBundle}
               type="button"
               onClick={handlePrintSlip}
               variant="outline"
-              className="min-h-[44px] h-11 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
             >
-              <Printer className="h-4 w-4 text-slate-500 dark:text-slate-400" /> Print Joining Slip
+              <Printer className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" /> Print Joining Slip
             </Button>
           </div>
         </div>

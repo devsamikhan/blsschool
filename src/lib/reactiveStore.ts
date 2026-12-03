@@ -21,6 +21,7 @@ import {
   stopSupabaseRealtimeEngine,
   syncSingleResource,
 } from './supabase/supabaseSync';
+import { getEffectiveTenantStatus, getTenantRecordById } from './saas/tenantManager';
 
 export interface DeltaMutation<T = any> {
   id: string;
@@ -201,23 +202,52 @@ class ReactiveStore {
     }
   }
 
+  private isSuperAdminSession(options?: { superadminContext?: boolean }): boolean {
+    if (options?.superadminContext) return true;
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      const rawUser = localStorage.getItem('bls_user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser) as { role?: string };
+        if (parsed?.role === 'superadmin') return true;
+      }
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+
   // ─────────────────────────────────────────
   // CRDT MUTATION ENGINE (0ms Optimistic)
   // ─────────────────────────────────────────
   public mutate<T extends { id?: string; tenantId?: string }>(
     rawResource: string,
     mutationType: 'INSERT' | 'UPDATE' | 'DELETE',
-    item: T
+    item: T,
+    options?: { superadminContext?: boolean }
   ): T {
     const resource = normalizeResource(rawResource);
-    this.lamportClock += 1;
-
     const activeTenantId = this.getActiveTenantId();
-    const targetTenantId = item?.tenantId
-      ? item.tenantId === SUPERADMIN_TENANT_ID
-        ? SUPERADMIN_TENANT_ID
-        : normalizeTenantId(item.tenantId)
-      : activeTenantId;
+    const isSuperAdmin = this.isSuperAdminSession(options);
+
+    const targetTenantId =
+      isSuperAdmin && item?.tenantId
+        ? item.tenantId === SUPERADMIN_TENANT_ID
+          ? SUPERADMIN_TENANT_ID
+          : normalizeTenantId(item.tenantId)
+        : activeTenantId;
+
+    if (!isSuperAdmin) {
+      const tenant = getTenantRecordById(targetTenantId);
+      const effectiveStatus = getEffectiveTenantStatus(tenant);
+      if (effectiveStatus === 'suspended' || effectiveStatus === 'archived') {
+        throw new Error(
+          `Tenant "${targetTenantId}" is ${effectiveStatus}. Write mutations are blocked.`
+        );
+      }
+    }
+
+    this.lamportClock += 1;
 
     const currentList = this.getCollection<any>(resource, targetTenantId);
     const targetId = item.id || `${resource}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -389,14 +419,22 @@ class ReactiveStore {
   // ─────────────────────────────────────────
   public applyIncomingDelta(delta: DeltaMutation, broadcastLocally: boolean = false) {
     if (!delta || !delta.resource || !delta.item) return;
+    const rawDeltaTenant =
+      typeof delta.tenantId === 'string' && delta.tenantId.trim()
+        ? delta.tenantId.trim()
+        : typeof delta.item?.tenantId === 'string' && delta.item.tenantId.trim()
+          ? delta.item.tenantId.trim()
+          : '';
+    if (!rawDeltaTenant) {
+      return;
+    }
+
     const resource = normalizeResource(delta.resource);
     const activeTenantId = this.getActiveTenantId();
-    const rawDeltaTenant = delta.tenantId || delta.item?.tenantId;
-    const deltaTenantId = rawDeltaTenant
-      ? rawDeltaTenant === SUPERADMIN_TENANT_ID
+    const deltaTenantId =
+      rawDeltaTenant === SUPERADMIN_TENANT_ID
         ? SUPERADMIN_TENANT_ID
-        : normalizeTenantId(rawDeltaTenant)
-      : activeTenantId;
+        : normalizeTenantId(rawDeltaTenant);
 
     // Prevent cross-tenant BroadcastChannel/Realtime pollution
     if (deltaTenantId !== activeTenantId) {

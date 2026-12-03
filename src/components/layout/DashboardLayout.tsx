@@ -5,9 +5,9 @@ import { Header } from './Header';
 import { MobileBottomNav } from './MobileBottomNav';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
+import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CommandPalette } from '../ui/CommandPalette';
-import { RoleIllustrationBanner, inferModuleTopicFromPath } from '../ui/RoleIllustration';
 import { AlertTriangle, ArrowLeft, ShieldAlert, X } from 'lucide-react';
 
 export function DashboardLayout() {
@@ -54,10 +54,10 @@ export function DashboardLayout() {
   const schoolName = activeTenant?.schoolName || 'BLS Esakhel';
 
   return (
-    <div className="flex h-[100dvh] bg-slate-50 dark:bg-slate-950 overflow-hidden transition-colors duration-300" dir={dir} lang={language}>
+    <div className="flex h-[100dvh] print:h-auto bg-slate-50 dark:bg-slate-950 overflow-hidden print:overflow-visible transition-colors duration-300" dir={dir} lang={language}>
       <Sidebar isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
 
-      <div className="flex flex-col flex-1 w-full min-w-0 min-h-0 relative">
+      <div className="flex flex-col flex-1 w-full min-w-0 min-h-0 print:h-auto print:overflow-visible relative">
         <Header
           toggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
@@ -66,7 +66,7 @@ export function DashboardLayout() {
         {showImpersonationBanner && (
           <div
             role="status"
-            className="sticky top-0 z-20 shrink-0 pl-safe pr-safe bg-gradient-to-r from-amber-500/15 via-indigo-500/10 to-amber-500/15 dark:from-amber-950/80 dark:via-indigo-950/70 dark:to-amber-950/80 border-b border-amber-300/80 dark:border-amber-700/70 backdrop-blur-md"
+            className="sticky top-0 z-20 shrink-0 pl-safe pr-safe print:hidden bg-gradient-to-r from-amber-500/15 via-indigo-500/10 to-amber-500/15 dark:from-amber-950/80 dark:via-indigo-950/70 dark:to-amber-950/80 border-b border-amber-300/80 dark:border-amber-700/70 backdrop-blur-md"
           >
             <div className="px-3 sm:px-5 lg:px-6 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0 text-xs font-semibold text-amber-950 dark:text-amber-200">
@@ -92,12 +92,12 @@ export function DashboardLayout() {
         {showGraceBanner && (
           <div
             role="alert"
-            className="shrink-0 pl-safe pr-safe bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/70"
+            className="shrink-0 pl-safe pr-safe print:hidden bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/70"
           >
             <div className="px-3 sm:px-5 lg:px-6 py-2 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0 text-xs text-amber-900 dark:text-amber-200">
+              <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200">
                 <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <p className="font-medium leading-snug">
+                <p className="text-[11px] sm:text-xs font-medium leading-snug line-clamp-2 sm:line-clamp-none">
                   <strong className="font-bold">Subscription Renewal Grace Period:</strong>{' '}
                   {schoolName} is currently in grace period
                   {activeTenant?.graceEndsAt
@@ -119,28 +119,27 @@ export function DashboardLayout() {
           </div>
         )}
 
-        <main className="flex-1 min-w-0 overflow-y-auto scroll-touch px-3.5 pt-3.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6 lg:px-8 lg:pt-8 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8 bg-slate-50 dark:bg-slate-950 transition-colors">
-          {user && (
-            <RoleIllustrationBanner
-              compact
-              illustrationKey={user.role || 'admin'}
-              topic={inferModuleTopicFromPath(location.pathname)}
-              title={`${user.name} • ${(user.role || 'admin').charAt(0).toUpperCase() + (user.role || 'admin').slice(1)} Workspace`}
-              subtitle={`${schoolName} LMS • ID: ${user.schoolId}`}
-              className="mb-4 sm:mb-5"
-            />
-          )}
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={location.pathname}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Outlet />
-            </motion.div>
-          </AnimatePresence>
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden print:h-auto print:overflow-visible scroll-touch pl-safe pr-safe bg-slate-50 dark:bg-slate-950 transition-colors">
+          <div
+            className={cn(
+              'px-2.5 pt-2.5 sm:px-5 sm:pt-5 md:px-6 md:pt-6 lg:px-8 lg:pt-8 print:p-0',
+              user?.role !== 'student'
+                ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
+                : 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
+            )}
+          >
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={location.pathname}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <Outlet />
+              </motion.div>
+            </AnimatePresence>
+          </div>
         </main>
       </div>
 

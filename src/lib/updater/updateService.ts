@@ -271,6 +271,43 @@ export function versionToBuildNumber(version: string): number {
   return major * 10000 + minor * 100 + patch;
 }
 
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Enforces HTTPS-only release URLs, rejecting http://, file://, javascript:, data:, etc.
+ */
+export function assertHttpsReleaseUrl(rawUrl: string): string {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) {
+    throw new Error('Release URL is required.');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid release URL: "${trimmed}"`);
+  }
+
+  if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    throw new Error(`Insecure release URL rejected (https:// required): "${trimmed}"`);
+  }
+
+  return parsed.toString();
+}
+
+function normalizeAndValidateSha256(raw?: string | null): string {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (!SHA256_HEX_REGEX.test(normalized)) {
+    throw new Error('A valid 64-character hex SHA-256 checksum is required.');
+  }
+  return normalized;
+}
+
+function sanitizeVersionForFilename(version: string): string {
+  return version.trim().replace(/[^a-zA-Z0-9._-]/g, '') || 'latest';
+}
+
 /**
  * Computes lowercase hex SHA-256 digest in browser / WebView using WebCrypto.
  */
@@ -412,9 +449,36 @@ export async function publishAppRelease(
     };
   }
 
-  const downloadUrl = input.download_url.trim();
-  if (!downloadUrl) {
-    return { success: false, error: 'Download URL is required.' };
+  let downloadUrl: string;
+  try {
+    downloadUrl = assertHttpsReleaseUrl(input.download_url);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Download URL must use https://.',
+    };
+  }
+
+  let updaterManifestUrl = '';
+  if (input.updater_manifest_url?.trim()) {
+    try {
+      updaterManifestUrl = assertHttpsReleaseUrl(input.updater_manifest_url);
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Updater manifest URL must use https://.',
+      };
+    }
+  }
+
+  let sha256: string;
+  try {
+    sha256 = normalizeAndValidateSha256(input.sha256);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Valid 64-character hex SHA-256 checksum is required.',
+    };
   }
 
   const buildNumber =
@@ -436,9 +500,9 @@ export async function publishAppRelease(
     is_mandatory: Boolean(input.is_mandatory),
     is_active: input.is_active !== false,
     download_url: downloadUrl,
-    updater_manifest_url: input.updater_manifest_url?.trim() || '',
+    updater_manifest_url: updaterManifestUrl,
     updater_signature: input.updater_signature?.trim() || '',
-    sha256: input.sha256?.trim().toLowerCase() || '',
+    sha256,
     file_size_bytes: Math.max(0, Math.round(input.file_size_bytes || 0)),
     release_notes: input.release_notes?.trim() || '',
     published_by: input.published_by || 'SUP001',
@@ -581,6 +645,29 @@ export async function installAppUpdate(
     onProgress?.(p);
   };
 
+  // Enforce version downgrade protection whenever a target release is provided
+  if (release) {
+    const runtime = await getInstalledRuntimeInfo();
+    const semverCmp = compareSemver(release.version, runtime.version);
+    if (
+      semverCmp < 0 ||
+      (semverCmp === 0 && (release.build_number || 0) <= runtime.buildNumber)
+    ) {
+      const msg = `Update blocked: release v${release.version} (build ${release.build_number}) is not newer than installed v${runtime.version} (build ${runtime.buildNumber}).`;
+      emit({
+        stage: 'error',
+        percent: 0,
+        downloadedBytes: 0,
+        message: msg,
+      });
+      return {
+        success: false,
+        status: 'failed',
+        message: msg,
+      };
+    }
+  }
+
   // --- WINDOWS DESKTOP (TAURI v2) ---
   if (platform === 'windows') {
     // Path A: Try Tauri v2 signed updater if manifest/built-in endpoint is active
@@ -649,6 +736,9 @@ export async function installAppUpdate(
     if (release?.download_url) {
       let unlisten: (() => void) | undefined;
       try {
+        const verifiedUrl = assertHttpsReleaseUrl(release.download_url);
+        const verifiedSha256 = normalizeAndValidateSha256(release.sha256);
+
         const { invoke } = await import('@tauri-apps/api/core');
         const { listen } = await import('@tauri-apps/api/event');
 
@@ -678,15 +768,16 @@ export async function installAppUpdate(
           message: 'Connecting to release server...',
         });
 
-        const filename = `BLS-School-Setup-${release.version}.exe`;
+        const safeVersion = sanitizeVersionForFilename(release.version);
+        const filename = `BLS-School-Setup-${safeVersion}.exe`;
         const res = await invoke<{
           file_path: string;
           sha256: string;
           verified: boolean;
           launched: boolean;
         }>('download_and_launch_installer', {
-          url: release.download_url,
-          expectedSha256: release.sha256 || null,
+          url: verifiedUrl,
+          expectedSha256: verifiedSha256,
           filename,
         });
 
@@ -740,6 +831,9 @@ export async function installAppUpdate(
 
     let listener: PluginListenerHandle | undefined;
     try {
+      const verifiedUrl = assertHttpsReleaseUrl(release.download_url);
+      const verifiedSha256 = normalizeAndValidateSha256(release.sha256);
+
       listener = await ApkUpdater.addListener('downloadProgress', (data) => {
         const stageMap: Record<string, UpdateInstallStage> = {
           connecting: 'connecting',
@@ -770,8 +864,8 @@ export async function installAppUpdate(
       });
 
       const res = await ApkUpdater.downloadAndInstallApk({
-        url: release.download_url,
-        expectedSha256: release.sha256 || '',
+        url: verifiedUrl,
+        expectedSha256: verifiedSha256,
         version: release.version,
       });
 
@@ -862,7 +956,8 @@ export async function installAppUpdate(
     }
 
     if (release?.download_url && release.download_url !== '/') {
-      window.open(release.download_url, '_blank', 'noopener,noreferrer');
+      const verifiedUrl = assertHttpsReleaseUrl(release.download_url);
+      window.open(verifiedUrl, '_blank', 'noopener,noreferrer');
       return {
         success: true,
         status: 'browser_fallback',

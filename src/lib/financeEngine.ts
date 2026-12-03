@@ -49,6 +49,47 @@ export const EXPENSE_CATEGORIES: { value: Expense['category']; label: string }[]
   { value: 'other', label: 'Other Expense' },
 ];
 
+/**
+ * Sanitizes a monetary input: rejects NaN, Infinity, and negative values, and bounds to [0, max].
+ */
+export function sanitizeMoney(val: unknown, max: number = 1e12): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  const safeMax = Number.isFinite(max) && max >= 0 ? max : 1e12;
+  return Math.min(n, safeMax);
+}
+
+/**
+ * Rounds a monetary value to 2 decimal places (paisa precision) using EPSILON adjustment.
+ */
+export function roundMoney(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  const rounded = Math.round((val + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function parseLocalDate(dateStr?: string): Date | null {
+  if (!dateStr) return null;
+  const trimmed = dateStr.trim();
+  const ymd = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]) - 1;
+    const day = Number(ymd[3]);
+    const d = new Date(year, month, day, 12, 0, 0, 0);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function isCashToBankContra(exp: Expense): boolean {
+  if (exp.contraDirection === 'cash_to_bank') return true;
+  if (exp.contraDirection === 'bank_to_cash') return false;
+  const cat = (exp.category || '').trim().toLowerCase();
+  return cat === 'bank_deposit' || cat === 'bank deposit' || cat === 'cash deposit';
+}
+
 export function isContraTransfer(category?: string): boolean {
   if (!category) return false;
   return CONTRA_CATEGORIES.some((c) => c.toLowerCase() === category.trim().toLowerCase());
@@ -58,22 +99,22 @@ export function isContraTransfer(category?: string): boolean {
  * Pure business logic calculation for applying concession discount to standard monthly fee.
  */
 export function calculateDiscountedFee(baseMonthlyFee: number, discountType?: string): number {
-  const fee = Math.max(0, Number(baseMonthlyFee) || 0);
-  switch ((discountType || 'None').trim()) {
-    case 'Sibling 20%':
+  const fee = sanitizeMoney(baseMonthlyFee);
+  switch ((discountType || 'none').trim().toLowerCase()) {
+    case 'sibling 20%':
       return Math.round(fee * 0.8);
-    case 'Sibling 40%':
+    case 'sibling 40%':
       return Math.round(fee * 0.6);
-    case 'Orphan 50%':
-    case 'Teacher son 50%':
+    case 'orphan 50%':
+    case 'teacher son 50%':
       return Math.round(fee * 0.5);
-    case 'Poor Free':
-    case 'Owner Discount 100%':
+    case 'poor free':
+    case 'owner discount 100%':
       return 0;
-    case 'Special Discount 10%':
+    case 'special discount 10%':
       return Math.round(fee * 0.9);
     default:
-      return fee;
+      return Math.round(fee);
   }
 }
 
@@ -81,7 +122,7 @@ export function calculateDiscountedFee(baseMonthlyFee: number, discountType?: st
  * Converts a numeric Rupee amount to English legal words for official fee challans & SLCs.
  */
 export function convertNumberToWords(amount: number): string {
-  const n = Math.floor(Math.max(0, Number(amount) || 0));
+  const n = Math.floor(sanitizeMoney(amount, 9_999_999_999));
   if (n <= 0) return 'Zero Rupees Only';
 
   const units = [
@@ -182,7 +223,10 @@ export function calculateMultiMonthArrears(
   unbilledMonths: string[];
   billedPendingBalance: number;
 } {
-  if (discountedMonthlyFee <= 0 && studentFeeRecords.length === 0) {
+  const safeMonthlyFee = roundMoney(sanitizeMoney(discountedMonthlyFee));
+  const safeRefDate = Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
+
+  if (safeMonthlyFee <= 0 && studentFeeRecords.length === 0) {
     return {
       arrearsAmount: 0,
       unpaidMonths: [],
@@ -192,9 +236,8 @@ export function calculateMultiMonthArrears(
     };
   }
 
-  const admDate = admissionDateIso
-    ? new Date(admissionDateIso)
-    : new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
+  const parsedAdm = parseLocalDate(admissionDateIso);
+  const admDate = parsedAdm || new Date(safeRefDate.getFullYear(), safeRefDate.getMonth(), 1);
   const admMonthStart = new Date(admDate.getFullYear(), admDate.getMonth(), 1);
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -209,7 +252,7 @@ export function calculateMultiMonthArrears(
   let billedPendingBalance = 0;
 
   for (let i = 1; i <= 12; i++) {
-    const d = new Date(referenceDate.getFullYear(), referenceDate.getMonth() - i, 1);
+    const d = new Date(safeRefDate.getFullYear(), safeRefDate.getMonth() - i, 1);
     if (d < admMonthStart) break;
     const monthName = monthNames[d.getMonth()];
     const yearStr = String(d.getFullYear());
@@ -223,29 +266,31 @@ export function calculateMultiMonthArrears(
     );
 
     if (monthInvoices.length > 0) {
-      const remainingForMonth = monthInvoices.reduce(
-        (sum, inv) => sum + Math.max(0, (Number(inv.totalFee) || 0) - (Number(inv.paid) || 0)),
-        0
+      const remainingForMonth = roundMoney(
+        monthInvoices.reduce(
+          (sum, inv) => sum + Math.max(0, sanitizeMoney(inv.totalFee) - sanitizeMoney(inv.paid)),
+          0
+        )
       );
       if (remainingForMonth > 0) {
         unpaidMonths.push(label);
         arrearsAmount += remainingForMonth;
         billedPendingBalance += remainingForMonth;
       }
-    } else if (discountedMonthlyFee > 0) {
+    } else if (safeMonthlyFee > 0) {
       unpaidMonths.push(label);
       unbilledMonths.push(label);
-      arrearsAmount += discountedMonthlyFee;
-      unbilledArrearsAmount += discountedMonthlyFee;
+      arrearsAmount += safeMonthlyFee;
+      unbilledArrearsAmount += safeMonthlyFee;
     }
   }
 
   return {
-    arrearsAmount,
+    arrearsAmount: roundMoney(arrearsAmount),
     unpaidMonths,
-    unbilledArrearsAmount,
+    unbilledArrearsAmount: roundMoney(unbilledArrearsAmount),
     unbilledMonths,
-    billedPendingBalance,
+    billedPendingBalance: roundMoney(billedPendingBalance),
   };
 }
 
@@ -263,26 +308,29 @@ export function calculateStudentAdvanceWallet(studentFeeRecords: FeeRecord[]): {
   for (const fee of active) {
     const descLower = (fee.description || '').toLowerCase();
     const isMarkedApplied = descLower.includes('[applied');
+    const safePaid = sanitizeMoney(fee.paid);
+    const safeTotalFee = sanitizeMoney(fee.totalFee);
     const excessOverTotal = isMarkedApplied
       ? 0
-      : Math.max(0, (Number(fee.paid) || 0) - (Number(fee.totalFee) || 0));
+      : Math.max(0, roundMoney(safePaid - safeTotalFee));
     const isExplicitAdvanceDeposit =
       descLower.includes('advance') &&
       !isMarkedApplied &&
       fee.status === 'paid' &&
-      (Number(fee.totalFee) || 0) === (Number(fee.paid) || 0) &&
+      safePaid > 0 &&
+      roundMoney(safeTotalFee) === roundMoney(safePaid) &&
       (fee.month || '').toLowerCase().includes('advance');
 
     if (excessOverTotal > 0) {
       advanceBalance += excessOverTotal;
       advanceRecords.push(fee);
     } else if (isExplicitAdvanceDeposit) {
-      advanceBalance += Number(fee.paid) || 0;
+      advanceBalance += safePaid;
       advanceRecords.push(fee);
     }
   }
 
-  return { advanceBalance, advanceRecords };
+  return { advanceBalance: roundMoney(advanceBalance), advanceRecords };
 }
 
 /**
@@ -295,19 +343,25 @@ export function computeLateFineSuggestion(
   defaultLateFine: number = 300,
   referenceDate: Date = new Date()
 ): { isPastDue: boolean; suggestedFine: number } {
-  const dayOfMonth = referenceDate.getDate();
+  const safeRefDate = Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
+  const safeFine = roundMoney(sanitizeMoney(defaultLateFine));
+  const safeDueDay = Number.isFinite(dueDayOfMonth)
+    ? Math.min(28, Math.max(1, Math.floor(dueDayOfMonth)))
+    : 8;
+  const dayOfMonth = safeRefDate.getDate();
+
   if (dueDateStr) {
-    const parsedDue = new Date(dueDateStr);
-    if (!Number.isNaN(parsedDue.getTime())) {
-      const dueMidnight = new Date(parsedDue.getFullYear(), parsedDue.getMonth(), parsedDue.getDate(), 23, 59, 59);
-      if (referenceDate.getTime() > dueMidnight.getTime()) {
-        return { isPastDue: true, suggestedFine: defaultLateFine };
+    const parsedDue = parseLocalDate(dueDateStr);
+    if (parsedDue) {
+      const dueMidnight = new Date(parsedDue.getFullYear(), parsedDue.getMonth(), parsedDue.getDate(), 23, 59, 59, 999);
+      if (safeRefDate.getTime() > dueMidnight.getTime()) {
+        return { isPastDue: true, suggestedFine: safeFine };
       }
       return { isPastDue: false, suggestedFine: 0 };
     }
   }
-  if (dayOfMonth > dueDayOfMonth) {
-    return { isPastDue: true, suggestedFine: defaultLateFine };
+  if (dayOfMonth > safeDueDay) {
+    return { isPastDue: true, suggestedFine: safeFine };
   }
   return { isPastDue: false, suggestedFine: 0 };
 }
@@ -327,17 +381,20 @@ export function recalculateFeeWithDiscountAndFine(params: {
   concessionAmount: number;
   totalFee: number;
   balance: number;
+  overpayment: number;
   status: FeeRecord['status'];
 } {
-  const safeBase = Math.max(0, Number(params.baseFee) || 0);
-  const discountedBase = calculateDiscountedFee(safeBase, params.discountType);
-  const concessionAmount = Math.max(0, safeBase - discountedBase);
-  const safeFine = Math.max(0, Number(params.lateFine) || 0);
-  const totalFee = discountedBase + safeFine;
-  const safePaid = Math.max(0, Number(params.paid) || 0);
-  const balance = Math.max(0, totalFee - safePaid);
+  const safeBase = roundMoney(sanitizeMoney(params.baseFee));
+  const discountedBase = roundMoney(calculateDiscountedFee(safeBase, params.discountType));
+  const concessionAmount = roundMoney(Math.max(0, safeBase - discountedBase));
+  const safeFine = roundMoney(sanitizeMoney(params.lateFine));
+  const totalFee = roundMoney(discountedBase + safeFine);
+  const safePaid = roundMoney(sanitizeMoney(params.paid));
+  const rawDiff = totalFee - safePaid;
+  const balance = rawDiff <= 0.005 ? 0 : roundMoney(rawDiff);
+  const overpayment = safePaid - totalFee > 0.005 ? roundMoney(safePaid - totalFee) : 0;
   const status: FeeRecord['status'] =
-    balance === 0 ? 'paid' : safePaid > 0 ? 'partial' : 'pending';
+    balance <= 0.005 ? 'paid' : safePaid > 0.005 ? 'partial' : 'pending';
 
   return {
     baseFee: safeBase,
@@ -345,6 +402,7 @@ export function recalculateFeeWithDiscountAndFine(params: {
     concessionAmount,
     totalFee,
     balance,
+    overpayment,
     status,
   };
 }
@@ -382,6 +440,41 @@ export interface DualWalletStats {
 }
 
 /**
+ * Checks whether a given date (YYYY-MM-DD or ISO timestamp) has a sealed/closed DailyClosing.
+ */
+export function isDateClosed(dateString: string, closings: DailyClosing[] = []): boolean {
+  if (!dateString || !Array.isArray(closings)) return false;
+  const targetDay = dateString.trim().slice(0, 10);
+  if (!targetDay) return false;
+  return closings.some(
+    (c) => c.isClosed === true && (c.dateString || '').trim().slice(0, 10) === targetDay
+  );
+}
+
+/**
+ * Throws an Error if the given date is closed and immutable.
+ */
+export function assertDateNotClosed(dateString: string, closings: DailyClosing[] = []): void {
+  if (isDateClosed(dateString, closings)) {
+    throw new Error(`Ledger date ${dateString.trim().slice(0, 10)} is closed and immutable.`);
+  }
+}
+
+function shouldSkipDuplicateContraPair(exp: Expense, seenPairs: Set<string>): boolean {
+  const pairTag = extractPairVoucher(exp.description).toLowerCase();
+  if (!pairTag) return false;
+  const receiptKey = (exp.receiptNo || '').trim().toLowerCase();
+  const canonicalPair = receiptKey ? [receiptKey, pairTag].sort().join('|') : pairTag;
+  if (seenPairs.has(pairTag) || seenPairs.has(canonicalPair)) {
+    return true;
+  }
+  seenPairs.add(pairTag);
+  seenPairs.add(canonicalPair);
+  if (receiptKey) seenPairs.add(receiptKey);
+  return false;
+}
+
+/**
  * Dual-Wallet Cash vs. Bank Accounting Aggregator.
  * Uses payment method / paymentMode split across active (non-deleted) fees and expenses.
  * Contra transfers adjust Cash <-> Bank wallets cleanly without inflating real income/expense KPIs when paired.
@@ -395,18 +488,19 @@ export function computeDualWalletStats(fees: FeeRecord[], expenses: Expense[]): 
   let pureExpenseBank = 0;
   let contraCashIn = 0;
   let contraBankIn = 0;
+  const seenContraPairs = new Set<string>();
 
   for (const fee of fees) {
     if (fee.isDeleted) continue;
     if (fee.payments && fee.payments.length > 0) {
       for (const p of fee.payments) {
         if (p.method === 'advance') continue;
-        const amt = Number(p.amount) || 0;
+        const amt = sanitizeMoney(p.amount);
         if (p.method === 'cash') totalCashIncome += amt;
         else totalBankIncome += amt;
       }
-    } else if ((Number(fee.paid) || 0) > 0) {
-      const amt = Number(fee.paid) || 0;
+    } else if (sanitizeMoney(fee.paid) > 0) {
+      const amt = sanitizeMoney(fee.paid);
       if (fee.paymentMode === 'bank') totalBankIncome += amt;
       else totalCashIncome += amt;
     }
@@ -414,11 +508,12 @@ export function computeDualWalletStats(fees: FeeRecord[], expenses: Expense[]): 
 
   for (const exp of expenses) {
     if (exp.isDeleted) continue;
-    const amt = Number(exp.amount) || 0;
+    const amt = sanitizeMoney(exp.amount);
     const isContra = exp.isContra || isContraTransfer(exp.category);
     if (isContra) {
+      if (shouldSkipDuplicateContraPair(exp, seenContraPairs)) continue;
       // Cash Deposit to Bank: Cash goes out, Bank goes in
-      if (exp.contraDirection === 'cash_to_bank' || exp.category === 'bank_deposit') {
+      if (isCashToBankContra(exp)) {
         totalCashExpense += amt;
         contraBankIn += amt;
       } else {
@@ -437,17 +532,21 @@ export function computeDualWalletStats(fees: FeeRecord[], expenses: Expense[]): 
     }
   }
 
-  const cashBalance = totalCashIncome + contraCashIn - totalCashExpense;
-  const bankBalance = totalBankIncome + contraBankIn - totalBankExpense;
-  const totalIncome = totalCashIncome + totalBankIncome;
-  const totalExpense = pureExpenseCash + pureExpenseBank;
-  const netBalance = cashBalance + bankBalance;
+  const rCashIn = roundMoney(totalCashIncome);
+  const rBankIn = roundMoney(totalBankIncome);
+  const rCashOut = roundMoney(totalCashExpense);
+  const rBankOut = roundMoney(totalBankExpense);
+  const cashBalance = roundMoney(rCashIn + contraCashIn - rCashOut);
+  const bankBalance = roundMoney(rBankIn + contraBankIn - rBankOut);
+  const totalIncome = roundMoney(rCashIn + rBankIn);
+  const totalExpense = roundMoney(pureExpenseCash + pureExpenseBank);
+  const netBalance = roundMoney(cashBalance + bankBalance);
 
   return {
-    totalCashIncome,
-    totalBankIncome,
-    totalCashExpense,
-    totalBankExpense,
+    totalCashIncome: rCashIn,
+    totalBankIncome: rBankIn,
+    totalCashExpense: rCashOut,
+    totalBankExpense: rBankOut,
     cashBalance,
     bankBalance,
     totalIncome,
@@ -455,6 +554,8 @@ export function computeDualWalletStats(fees: FeeRecord[], expenses: Expense[]): 
     netBalance,
   };
 }
+
+export type DailyClosingResult = DailyClosing & { tamperDetected?: boolean };
 
 /**
  * Computes opening, day inflows/outflows, and closing balances for a given YYYY-MM-DD date.
@@ -464,9 +565,14 @@ export function calculateDailyClosingState(
   fees: FeeRecord[],
   expenses: Expense[],
   existingClosing?: DailyClosing | null
-): DailyClosing {
-  const targetDayStart = new Date(`${dateString}T00:00:00`).getTime();
-  const targetDayEnd = new Date(`${dateString}T23:59:59.999`).getTime();
+): DailyClosingResult {
+  const ymd = (dateString || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const targetDayStart = ymd
+    ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 0, 0, 0, 0).getTime()
+    : new Date(`${dateString}T00:00:00`).getTime();
+  const targetDayEnd = ymd
+    ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 23, 59, 59, 999).getTime()
+    : new Date(`${dateString}T23:59:59.999`).getTime();
 
   let prevInCash = 0;
   let prevInBank = 0;
@@ -478,18 +584,22 @@ export function calculateDailyClosingState(
   let dayOutCash = 0;
   let dayOutBank = 0;
 
+  const seenContraPairs = new Set<string>();
+
   for (const fee of fees) {
     if (fee.isDeleted) continue;
     const payments = fee.payments && fee.payments.length > 0
       ? fee.payments
-      : (Number(fee.paid) || 0) > 0
+      : sanitizeMoney(fee.paid) > 0
       ? [{ id: fee.id, amount: fee.paid, date: fee.createdAt, method: fee.paymentMode || 'cash', receiptNo: fee.voucherNo || fee.id, receivedBy: fee.recordedBy || 'Accountant' }]
       : [];
 
     for (const p of payments) {
-      const ts = new Date(p.date).getTime();
-      if (isNaN(ts)) continue;
-      const amt = Number(p.amount) || 0;
+      if (p.method === 'advance') continue;
+      const parsedDate = parseLocalDate(p.date);
+      if (!parsedDate) continue;
+      const ts = parsedDate.getTime();
+      const amt = sanitizeMoney(p.amount);
       const isCash = p.method === 'cash';
       if (ts < targetDayStart) {
         if (isCash) prevInCash += amt;
@@ -503,13 +613,15 @@ export function calculateDailyClosingState(
 
   for (const exp of expenses) {
     if (exp.isDeleted) continue;
-    const ts = new Date(exp.date.includes('T') ? exp.date : `${exp.date}T12:00:00`).getTime();
-    if (isNaN(ts)) continue;
-    const amt = Number(exp.amount) || 0;
+    const parsedDate = parseLocalDate(exp.date);
+    if (!parsedDate) continue;
+    const ts = parsedDate.getTime();
+    const amt = sanitizeMoney(exp.amount);
     const isContra = exp.isContra || isContraTransfer(exp.category);
 
     if (isContra) {
-      const cashToBank = exp.contraDirection === 'cash_to_bank' || exp.category === 'bank_deposit';
+      if (shouldSkipDuplicateContraPair(exp, seenContraPairs)) continue;
+      const cashToBank = isCashToBankContra(exp);
       if (ts < targetDayStart) {
         if (cashToBank) {
           prevOutCash += amt;
@@ -539,25 +651,56 @@ export function calculateDailyClosingState(
     }
   }
 
-  const openingCash = prevInCash - prevOutCash;
-  const openingBank = prevInBank - prevOutBank;
-  const closingCash = openingCash + dayInCash - dayOutCash;
-  const closingBank = openingBank + dayInBank - dayOutBank;
+  const openingCash = roundMoney(prevInCash - prevOutCash);
+  const openingBank = roundMoney(prevInBank - prevOutBank);
+  const rDayInCash = roundMoney(dayInCash);
+  const rDayInBank = roundMoney(dayInBank);
+  const rDayOutCash = roundMoney(dayOutCash);
+  const rDayOutBank = roundMoney(dayOutBank);
+  const closingCash = roundMoney(openingCash + rDayInCash - rDayOutCash);
+  const closingBank = roundMoney(openingBank + rDayInBank - rDayOutBank);
+
+  if (existingClosing?.isClosed === true) {
+    const diverges =
+      Math.abs(roundMoney(existingClosing.openingCash) - openingCash) > 0.005 ||
+      Math.abs(roundMoney(existingClosing.openingBank) - openingBank) > 0.005 ||
+      Math.abs(roundMoney(existingClosing.totalIncomeCash) - rDayInCash) > 0.005 ||
+      Math.abs(roundMoney(existingClosing.totalIncomeBank) - rDayInBank) > 0.005 ||
+      Math.abs(roundMoney(existingClosing.totalExpenseCash) - rDayOutCash) > 0.005 ||
+      Math.abs(roundMoney(existingClosing.totalExpenseBank) - rDayOutBank) > 0.005 ||
+      Math.abs(roundMoney(existingClosing.closingCash) - closingCash) > 0.005 ||
+      Math.abs(roundMoney(existingClosing.closingBank) - closingBank) > 0.005;
+
+    return {
+      ...existingClosing,
+      openingCash: roundMoney(existingClosing.openingCash),
+      openingBank: roundMoney(existingClosing.openingBank),
+      totalIncomeCash: roundMoney(existingClosing.totalIncomeCash),
+      totalIncomeBank: roundMoney(existingClosing.totalIncomeBank),
+      totalExpenseCash: roundMoney(existingClosing.totalExpenseCash),
+      totalExpenseBank: roundMoney(existingClosing.totalExpenseBank),
+      closingCash: roundMoney(existingClosing.closingCash),
+      closingBank: roundMoney(existingClosing.closingBank),
+      isClosed: true,
+      tamperDetected: diverges,
+    };
+  }
 
   return {
     id: existingClosing?.id || `closing-${dateString}`,
     dateString,
     openingCash,
     openingBank,
-    totalIncomeCash: dayInCash,
-    totalIncomeBank: dayInBank,
-    totalExpenseCash: dayOutCash,
-    totalExpenseBank: dayOutBank,
+    totalIncomeCash: rDayInCash,
+    totalIncomeBank: rDayInBank,
+    totalExpenseCash: rDayOutCash,
+    totalExpenseBank: rDayOutBank,
     closingCash,
     closingBank,
     isClosed: existingClosing?.isClosed || false,
     closedBy: existingClosing?.closedBy || '',
     closedAt: existingClosing?.closedAt || '',
+    tamperDetected: false,
   };
 }
 

@@ -177,7 +177,7 @@ export function RoleIllustrationBanner({
   return (
     <div
       className={cn(
-        'relative overflow-hidden rounded-xl sm:rounded-2xl border bg-gradient-to-r px-3 py-2 sm:p-4 shadow-sm transition-all',
+        'relative overflow-hidden rounded-xl sm:rounded-2xl border bg-gradient-to-r px-3 py-2 sm:p-4 shadow-sm transition-all print:hidden',
         accentClasses,
         className
       )}
@@ -185,12 +185,12 @@ export function RoleIllustrationBanner({
       <div className="flex items-center justify-between gap-2 sm:gap-4 min-h-[26px] sm:min-h-0">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <ModuleSpotSvg topic={topic} className="hidden sm:block" />
-          <div className="flex sm:block items-center gap-2 min-w-0 flex-1">
+          <div className="flex flex-col items-start gap-1 sm:block min-w-0 flex-1">
             <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-slate-700 shrink-0">
               {isSuperAdmin && topic === 'dashboard' ? 'SaaS Control Plane' : meta.badge}
             </span>
             {title && (
-              <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate sm:mt-1 min-w-0">
+              <p className="w-full text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate sm:mt-1 min-w-0">
                 {title}
               </p>
             )}

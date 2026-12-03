@@ -263,7 +263,7 @@ export function ClassManagement() {
             const progressPercentage = Math.min(100, Math.round((studentCount / (cls.maxStudents || 30)) * 100));
             return (
               <div key={cls.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow dark:bg-slate-900 dark:border-slate-800">
-                <div className="p-5 sm:p-6">
+                <div className="p-4 sm:p-6">
                   <div className="flex justify-between items-start gap-2 mb-4">
                     <div className="min-w-0">
                       <h3 className="text-xl font-bold text-gray-900 dark:text-white flex flex-wrap items-center gap-1.5">
@@ -378,7 +378,7 @@ export function ClassManagement() {
                   min="0"
                   value={formData.defaultMonthlyFee}
                   onChange={e => setFormData({ ...formData, defaultMonthlyFee: e.target.value })}
-                  className="form-input h-10 text-xs"
+                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
                   placeholder="2500"
                 />
               </div>
@@ -389,7 +389,7 @@ export function ClassManagement() {
                   min="0"
                   value={formData.defaultAdmissionFee}
                   onChange={e => setFormData({ ...formData, defaultAdmissionFee: e.target.value })}
-                  className="form-input h-10 text-xs"
+                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
                   placeholder="3000"
                 />
               </div>
@@ -400,7 +400,7 @@ export function ClassManagement() {
                   min="0"
                   value={formData.defaultAnnualCharges}
                   onChange={e => setFormData({ ...formData, defaultAnnualCharges: e.target.value })}
-                  className="form-input h-10 text-xs"
+                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
                   placeholder="2000"
                 />
               </div>
@@ -411,7 +411,7 @@ export function ClassManagement() {
                   min="0"
                   value={formData.defaultOtherCharges}
                   onChange={e => setFormData({ ...formData, defaultOtherCharges: e.target.value })}
-                  className="form-input h-10 text-xs"
+                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
                   placeholder="0"
                 />
               </div>
@@ -427,7 +427,7 @@ export function ClassManagement() {
                     const clamped = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
                     setFormData(prev => ({ ...prev, dueDayOfMonth: String(clamped) }));
                   }}
-                  className="form-input h-10 text-xs"
+                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
                   placeholder="8"
                 />
               </div>
@@ -440,7 +440,7 @@ export function ClassManagement() {
                   min="0"
                   value={formData.defaultLateFine}
                   onChange={e => setFormData({ ...formData, defaultLateFine: e.target.value })}
-                  className="form-input h-10 text-xs"
+                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
                   placeholder="300"
                 />
               </div>
@@ -473,20 +473,20 @@ export function ClassManagement() {
               </p>
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Capacity:</span>
-                <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.maxStudents} students</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.maxStudents} students</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Default Monthly Fee:</span>
-                <span className="font-bold text-slate-900 dark:text-white">Rs {(deleteTarget.defaultMonthlyFee ?? 2500).toLocaleString()}</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right break-words">Rs {(deleteTarget.defaultMonthlyFee ?? 2500).toLocaleString()}</span>
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="h-10 rounded-xl px-4 text-xs font-semibold">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold">
                 Cancel
               </Button>
-              <Button type="button" disabled={isDeleting} onClick={confirmDelete} className="h-10 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
+              <Button type="button" disabled={isDeleting} onClick={confirmDelete} className="min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
                 {isDeleting ? 'Deleting...' : 'Delete Class'}
               </Button>
             </div>
@@ -548,8 +548,8 @@ export function ClassManagement() {
               </div>
             )}
 
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-1 min-h-[40px]">
-              <input type="checkbox" checked={applyAnnualCharges} onChange={(e) => setApplyAnnualCharges(e.target.checked)} className="h-4 w-4 rounded" />
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-1 min-h-[44px]">
+              <input type="checkbox" checked={applyAnnualCharges} onChange={(e) => setApplyAnnualCharges(e.target.checked)} className="h-4 w-4 rounded shrink-0" />
               Apply Annual Session Charges Challan on Rollover
             </label>
             {applyAnnualCharges && (
@@ -591,7 +591,7 @@ export function ClassManagement() {
                   setIsPromoting(false);
                 }
               }}
-              className="min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 whitespace-normal text-center leading-tight"
             >
               {isPromoting ? 'Promoting...' : `Confirm Promotion (${sourceStudentsCount})`}
             </Button>

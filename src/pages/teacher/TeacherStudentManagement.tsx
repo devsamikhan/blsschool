@@ -333,7 +333,9 @@ export function TeacherStudentManagement() {
       const parent = allUsers.find((u) => u.role === 'parent' && u.studentIds?.includes(s.id));
       return {
         ...s,
-        className: cls ? `Grade ${cls.name} (${cls.section})` : 'Class Section',
+        className: cls
+          ? `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`
+          : 'Class Section',
         guardianName: parent?.name || 'Not Registered',
         guardianPhone: parent?.phone || s.phone || 'N/A',
       };
@@ -342,7 +344,7 @@ export function TeacherStudentManagement() {
 
   const classOptions = useMemo(() => {
     return assignedClasses.map((c) => ({
-      label: `Grade ${c.name} (${c.section})`,
+      label: `Grade ${c.name}${c.section ? ` (${c.section})` : ''}`,
       value: c.id,
     }));
   }, [assignedClasses]);
@@ -438,9 +440,9 @@ export function TeacherStudentManagement() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
+      <div className="space-y-6 animate-pulse pb-24 lg:pb-8">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -450,7 +452,7 @@ export function TeacherStudentManagement() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-24 lg:pb-8">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="min-w-0">
@@ -469,7 +471,7 @@ export function TeacherStudentManagement() {
               type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
+                'min-h-[44px] min-w-[44px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -482,7 +484,7 @@ export function TeacherStudentManagement() {
               type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
+                'min-h-[44px] min-w-[44px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -503,32 +505,32 @@ export function TeacherStudentManagement() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Enrolled</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Total Enrolled</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Enrolled candidates</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Pupils</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Active Pupils</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {students.filter((s) => s.status === 'active').length}
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Active standing</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Assigned Classes</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Assigned Classes</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
             {assignedClasses.length}
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Teaching sections</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Turn-in Average</p>
-          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{turnInAverage}</h3>
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Turn-in Average</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{turnInAverage}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Homework completion</p>
         </div>
       </div>
@@ -578,19 +580,19 @@ export function TeacherStudentManagement() {
                     <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
                       <div className="flex justify-between items-center gap-2">
                         <span className="text-slate-400 shrink-0">Classroom:</span>
-                        <span className="font-semibold text-slate-800 dark:text-slate-200 text-right break-words">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 text-right break-words min-w-0">
                           {student.className}
                         </span>
                       </div>
                       <div className="flex justify-between items-center gap-2">
                         <span className="text-slate-400 shrink-0">Guardian:</span>
-                        <span className="font-medium text-slate-700 dark:text-slate-300 text-right break-words">
+                        <span className="font-medium text-slate-700 dark:text-slate-300 text-right break-words min-w-0">
                           {student.guardianName}
                         </span>
                       </div>
                       <div className="flex justify-between items-center gap-2 font-mono text-[11px]">
                         <span className="text-slate-400 shrink-0">Contact:</span>
-                        <span className="text-slate-600 dark:text-slate-400 text-right break-all">{student.guardianPhone}</span>
+                        <span className="text-slate-600 dark:text-slate-400 text-right break-all min-w-0">{student.guardianPhone}</span>
                       </div>
                     </div>
                   </div>
@@ -601,7 +603,9 @@ export function TeacherStudentManagement() {
                       onClick={() => handleOpenInsights(student)}
                       className="min-h-[44px] flex-1 sm:flex-initial px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5"
                     >
-                      <BarChart2 className="h-3.5 w-3.5 shrink-0" /> Performance Insights
+                      <BarChart2 className="h-3.5 w-3.5 shrink-0" />
+                      <span className="sm:hidden">Insights</span>
+                      <span className="hidden sm:inline">Performance Insights</span>
                     </Button>
 
                     <div className="flex items-center gap-1 shrink-0">
@@ -660,24 +664,24 @@ export function TeacherStudentManagement() {
         maxWidth="md"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2.5 sm:gap-3">
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Attendance</p>
-              <h4 className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            <div className="p-2.5 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center min-w-0">
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider truncate">Attendance</p>
+              <h4 className="text-base sm:text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
                 {insights.totalAttendanceDays > 0 ? `${insights.attendanceRate}%` : 'N/A'}
               </h4>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Homework Turn-in</p>
-              <h4 className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400 mt-1">
+            <div className="p-2.5 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center min-w-0">
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider truncate">Homework</p>
+              <h4 className="text-base sm:text-xl font-extrabold text-indigo-600 dark:text-indigo-400 mt-1">
                 {insights.totalHomework > 0 ? `${insights.homeworkCompletion}%` : 'N/A'}
               </h4>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Exam Standing</p>
-              <h4 className="text-xl font-extrabold text-blue-600 dark:text-blue-400 mt-1">
+            <div className="p-2.5 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center min-w-0">
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider truncate">Exam Avg</p>
+              <h4 className="text-base sm:text-xl font-extrabold text-blue-600 dark:text-blue-400 mt-1">
                 {insights.avgGrade}
               </h4>
             </div>
@@ -686,7 +690,7 @@ export function TeacherStudentManagement() {
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
             <div className="flex flex-wrap justify-between items-center gap-2">
               <span className="text-slate-500">Submitted Homework:</span>
-              <span className="font-bold text-slate-900 dark:text-white">
+              <span className="font-bold text-slate-900 dark:text-white min-w-0">
                 {insights.submittedHomework} of {insights.totalHomework} tasks
               </span>
             </div>
@@ -694,7 +698,7 @@ export function TeacherStudentManagement() {
               <span className="text-slate-500">Class Participation Status:</span>
               <span
                 className={cn(
-                  'font-bold',
+                  'font-bold min-w-0',
                   insights.participationStatus === 'Regular & Good Standing'
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : insights.participationStatus === 'Satisfactory'
@@ -741,7 +745,7 @@ export function TeacherStudentManagement() {
                 placeholder="e.g. Bilal Ahmed"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -753,12 +757,12 @@ export function TeacherStudentManagement() {
                 required
                 value={formData.classId}
                 onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 <option value="">Select Classroom</option>
                 {assignedClasses.map((c) => (
                   <option key={c.id} value={c.id}>
-                    Grade {c.name} ({c.section})
+                    Grade {c.name}{c.section ? ` (${c.section})` : ''}
                   </option>
                 ))}
               </select>
@@ -773,7 +777,7 @@ export function TeacherStudentManagement() {
                 placeholder="e.g. Tariq Ahmed"
                 value={parentData.name}
                 onChange={(e) => setParentData({ ...parentData, name: e.target.value })}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -782,11 +786,12 @@ export function TeacherStudentManagement() {
                 Guardian Phone / Contact
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 placeholder="0300-1234567"
                 value={parentData.phone}
                 onChange={(e) => setParentData({ ...parentData, phone: e.target.value })}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
           </div>

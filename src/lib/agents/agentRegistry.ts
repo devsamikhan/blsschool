@@ -627,6 +627,30 @@ export const AI_AGENT_REGISTRY: AgentDefinition[] = [
   },
 ];
 
+// Freeze registry definitions and limitations at module load to enforce runtime immutability.
+for (const agent of AI_AGENT_REGISTRY) {
+  Object.freeze(agent.limitations.allowedRoles);
+  Object.freeze(agent.limitations.allowedResources);
+  Object.freeze(agent.limitations.forbiddenActions);
+  Object.freeze(agent.limitations);
+  Object.freeze(agent);
+}
+Object.freeze(AI_AGENT_REGISTRY);
+
+export function hasValidAgentInvariants(agent: AgentDefinition): boolean {
+  return (
+    agent.limitations.canMutateFinance === false &&
+    agent.limitations.canDeleteData === false &&
+    agent.limitations.piiMaskingRequired === true &&
+    Number.isFinite(agent.limitations.rateLimitPerMinute) &&
+    agent.limitations.rateLimitPerMinute > 0 &&
+    Number.isFinite(agent.limitations.maxOutputTokens) &&
+    agent.limitations.maxOutputTokens > 0
+  );
+}
+
 export function getAgentById(id: string): AgentDefinition | undefined {
-  return AI_AGENT_REGISTRY.find((a) => a.id === id);
+  if (typeof id !== 'string') return undefined;
+  const trimmed = id.trim();
+  return AI_AGENT_REGISTRY.find((a) => a.id === trimmed);
 }

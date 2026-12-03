@@ -189,9 +189,9 @@ export function TeacherHomeworkDetail() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 pb-16 animate-pulse">
+      <div className="space-y-6 pb-24 lg:pb-8 animate-pulse">
         <Skeleton className="h-24 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4">
           {[1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}
         </div>
         <Skeleton className="h-96 rounded-2xl" />
@@ -213,7 +213,7 @@ export function TeacherHomeworkDetail() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-24 lg:pb-8">
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
           <Button
@@ -230,7 +230,7 @@ export function TeacherHomeworkDetail() {
                 {homework.subject}
               </span>
               <span className="text-xs text-slate-500 font-medium">
-                {cls ? `Grade ${cls.name} (${cls.section})` : 'Class Assignment'}
+                {cls ? `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}` : 'Class Assignment'}
               </span>
             </div>
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight mt-1 break-words">
@@ -614,12 +614,13 @@ export function TeacherHomeworkDetail() {
               <div className="flex flex-wrap items-center gap-3">
                 <Input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   max={homework.totalMarks || 100}
                   value={marks}
                   onChange={(e) => setMarks(e.target.value === '' ? '' : Number(e.target.value))}
                   placeholder={`Enter score (0 - ${homework.totalMarks || 100})`}
-                  className="min-h-[44px] text-base font-bold w-40 sm:w-48 rounded-xl"
+                  className="min-h-[44px] text-base not-italic font-bold w-40 sm:w-48 rounded-xl"
                 />
                 <span className="text-sm font-semibold text-slate-400">/ {homework.totalMarks || 100} Marks</span>
               </div>
@@ -629,13 +630,13 @@ export function TeacherHomeworkDetail() {
               <label className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">
                 Quick Feedback Presets:
               </label>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto sm:overflow-visible pb-1.5 sm:pb-0">
                 {QUICK_FEEDBACK_PRESETS.map((preset, idx) => (
                   <button
                     key={idx}
                     type="button"
                     onClick={() => setFeedback(preset)}
-                    className="min-h-[44px] text-[11px] px-3 py-2 bg-slate-100 hover:bg-indigo-50 dark:bg-slate-800 dark:hover:bg-indigo-950/50 hover:text-indigo-600 rounded-lg border border-slate-200 dark:border-slate-700 font-medium transition-colors text-left"
+                    className="min-h-[44px] shrink-0 whitespace-nowrap sm:whitespace-normal text-xs sm:text-[11px] px-3 py-2 bg-slate-100 hover:bg-indigo-50 dark:bg-slate-800 dark:hover:bg-indigo-950/50 hover:text-indigo-600 rounded-xl border border-slate-200 dark:border-slate-700 font-medium transition-colors text-left"
                   >
                     {preset}
                   </button>
@@ -652,7 +653,7 @@ export function TeacherHomeworkDetail() {
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
                 placeholder="Write specific feedback, suggestions, or corrections..."
-                className="text-xs rounded-xl"
+                className="text-sm sm:text-xs rounded-xl"
               />
             </div>
 

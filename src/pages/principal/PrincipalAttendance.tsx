@@ -506,77 +506,77 @@ export function PrincipalAttendance() {
 
       {/* School-Wide Totals Banner */}
       <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Classes</p>
-            <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Classes</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">
               {schoolTotals.totalClasses}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active sections</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active sections</p>
           </div>
-          <div className="h-11 w-11 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
-            <BookOpen className="h-5 w-5" />
+          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
+            <BookOpen className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
+            <p className="text-[10px] sm:text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-normal sm:tracking-wider">
               Submitted
             </p>
-            <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
               {schoolTotals.submittedClasses} / {schoolTotals.totalClasses}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Locked registers</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Locked registers</p>
           </div>
-          <div className="h-11 w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-            <Lock className="h-5 w-5" />
+          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+            <Lock className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2">
+        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">
+            <p className="text-[10px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-normal sm:tracking-wider">
               Total Present
             </p>
-            <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
               {schoolTotals.totalPresent}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Marked present</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Marked present</p>
           </div>
-          <div className="h-11 w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-            <UserCheck className="h-5 w-5" />
+          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+            <UserCheck className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
         <button
           type="button"
           onClick={() => setActiveTab('all_absent')}
-          className="w-full min-h-[44px] text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400/60 shadow-sm flex items-center justify-between gap-2 transition-all"
+          className="w-full min-h-[44px] text-left p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400/60 shadow-sm flex items-center justify-between gap-2 transition-all min-w-0"
         >
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">
+            <p className="text-[10px] sm:text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-normal sm:tracking-wider">
               Total Absent
             </p>
-            <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
               {schoolTotals.totalAbsent}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Click to view all absentees</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Click to view all absentees</p>
           </div>
-          <div className="h-11 w-11 shrink-0 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-            <AlertTriangle className="h-5 w-5" />
+          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+            <AlertTriangle className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </button>
       </div>
 
       {/* View Switcher: Classroom Grid vs All Absentees Today */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
+        <div className="grid grid-cols-2 sm:inline-flex items-stretch gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setActiveTab('classes')}
             className={cn(
-              'flex-1 sm:flex-initial px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all text-center',
+              'px-2.5 sm:px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all text-center whitespace-normal leading-tight flex items-center justify-center',
               activeTab === 'classes'
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -588,14 +588,15 @@ export function PrincipalAttendance() {
             type="button"
             onClick={() => setActiveTab('all_absent')}
             className={cn(
-              'flex-1 sm:flex-initial px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5',
+              'px-2.5 sm:px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 text-center whitespace-normal leading-tight',
               activeTab === 'all_absent'
                 ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             )}
           >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span>All Absentees Today ({allAbsentForDate.length})</span>
+            <span className="sm:hidden">Absentees ({allAbsentForDate.length})</span>
+            <span className="hidden sm:inline">All Absentees Today ({allAbsentForDate.length})</span>
           </button>
         </div>
 
@@ -657,12 +658,12 @@ export function PrincipalAttendance() {
                 return (
                   <div
                     key={`${student.classId}-${student.studentId}`}
-                    className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/10 space-y-3"
+                    className="p-3 sm:p-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/10 space-y-3 min-w-0"
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white break-words">
                             {student.studentName}
                           </span>
                           <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
@@ -678,14 +679,14 @@ export function PrincipalAttendance() {
                           )}
                         </div>
                         {student.fatherName && (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 break-words">
                             Father / Guardian: {student.fatherName}
                           </p>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
-                        <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium break-all">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs min-w-0">
+                        <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium whitespace-nowrap">
                           <Phone className="h-3.5 w-3.5 text-slate-500 shrink-0" />
                           <strong className="font-mono">{student.callPhone || 'N/A'}</strong>
                         </span>
@@ -696,29 +697,34 @@ export function PrincipalAttendance() {
                             setActiveTab('classes');
                             handleSelectClass(student.classId);
                           }}
-                          className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold"
+                          className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                         >
                           Open Class Register
                         </Button>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
+                    <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
                       <Button
                         type="button"
                         disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
                         onClick={() => handleSendWhatsAppNotice(student)}
-                        className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex-1 sm:flex-initial justify-center"
+                        className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                       >
                         <MessageCircle className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                        {sendingKey === `wa-${student.studentId}` ? 'Opening...' : 'Send WhatsApp Notice'}
+                        <span className="sm:hidden">
+                          {sendingKey === `wa-${student.studentId}` ? 'Opening...' : 'WhatsApp'}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {sendingKey === `wa-${student.studentId}` ? 'Opening...' : 'Send WhatsApp Notice'}
+                        </span>
                       </Button>
 
                       {student.callPhone ? (
                         <Button
                           asChild
                           variant="outline"
-                          className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex-1 sm:flex-initial justify-center"
+                          className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                         >
                           <a href={`tel:${student.callPhone}`}>
                             <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600 shrink-0" /> Call Parent
@@ -729,7 +735,7 @@ export function PrincipalAttendance() {
                           type="button"
                           variant="outline"
                           disabled
-                          className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex-1 sm:flex-initial justify-center"
+                          className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                         >
                           <Phone className="h-3.5 w-3.5 mr-1.5 shrink-0" /> No Phone
                         </Button>
@@ -740,10 +746,10 @@ export function PrincipalAttendance() {
                         variant="outline"
                         disabled={sendingKey === `push-${student.studentId}`}
                         onClick={() => handleSendPushNotice(student)}
-                        className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center"
+                        className="min-[340px]:col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                       >
                         <Send className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                        {sendingKey === `push-${student.studentId}` ? 'Sending...' : 'Send Push Notice'}
+                        {sendingKey === `push-${student.studentId}` ? 'Sending...' : 'Send Push Notice to Parent App'}
                       </Button>
                     </div>
                   </div>
@@ -1003,12 +1009,12 @@ export function PrincipalAttendance() {
                         return (
                           <div
                             key={student.studentId}
-                            className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/10 space-y-3"
+                            className="p-3 sm:p-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/10 space-y-3 min-w-0"
                           >
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                  <span className="text-sm font-bold text-slate-900 dark:text-white break-words">
                                     {student.studentName}
                                   </span>
                                   <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300">
@@ -1024,18 +1030,18 @@ export function PrincipalAttendance() {
                                   )}
                                 </div>
                                 {student.fatherName && (
-                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                  <p className="text-[11px] text-slate-500 mt-0.5 break-words">
                                     Father / Guardian: {student.fatherName}
                                   </p>
                                 )}
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
-                                <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium break-all">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs min-w-0">
+                                <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium whitespace-nowrap">
                                   <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                                   Call: <strong className="font-mono">{student.callPhone || 'N/A'}</strong>
                                 </span>
-                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium break-all">
+                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium whitespace-nowrap">
                                   <MessageCircle className="h-3.5 w-3.5 shrink-0" />
                                   WhatsApp:{' '}
                                   <strong className="font-mono">{student.waPhone || 'N/A'}</strong>
@@ -1044,24 +1050,29 @@ export function PrincipalAttendance() {
                             </div>
 
                             {/* Action Controls */}
-                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
+                            <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
                               <Button
                                 type="button"
                                 disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
                                 onClick={() => handleSendWhatsAppNotice(student)}
-                                className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex-1 sm:flex-initial justify-center"
+                                className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                               >
                                 <MessageCircle className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                                {sendingKey === `wa-${student.studentId}`
-                                  ? 'Opening...'
-                                  : 'Send WhatsApp Notice'}
+                                <span className="sm:hidden">
+                                  {sendingKey === `wa-${student.studentId}` ? 'Opening...' : 'WhatsApp'}
+                                </span>
+                                <span className="hidden sm:inline">
+                                  {sendingKey === `wa-${student.studentId}`
+                                    ? 'Opening...'
+                                    : 'Send WhatsApp Notice'}
+                                </span>
                               </Button>
 
                               {student.callPhone ? (
                                 <Button
                                   asChild
                                   variant="outline"
-                                  className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex-1 sm:flex-initial justify-center"
+                                  className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                                 >
                                   <a href={`tel:${student.callPhone}`}>
                                     <Phone className="h-3.5 w-3.5 mr-1.5 text-blue-600 shrink-0" /> Call Parent
@@ -1072,7 +1083,7 @@ export function PrincipalAttendance() {
                                   type="button"
                                   variant="outline"
                                   disabled
-                                  className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex-1 sm:flex-initial justify-center"
+                                  className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                                 >
                                   <Phone className="h-3.5 w-3.5 mr-1.5 shrink-0" /> No Phone
                                 </Button>
@@ -1083,7 +1094,7 @@ export function PrincipalAttendance() {
                                 variant="outline"
                                 disabled={sendingKey === `push-${student.studentId}`}
                                 onClick={() => handleSendPushNotice(student)}
-                                className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center"
+                                className="min-[340px]:col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                               >
                                 <Send className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                                 {sendingKey === `push-${student.studentId}`
@@ -1182,7 +1193,7 @@ export function PrincipalAttendance() {
               variant="outline"
               disabled={isBulkSending}
               onClick={() => setIsBulkConfirmOpen(false)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center whitespace-normal text-center"
             >
               Cancel
             </Button>
@@ -1190,7 +1201,7 @@ export function PrincipalAttendance() {
               type="button"
               disabled={isBulkSending || bulkTargetStudents.length === 0}
               onClick={handleBulkPushAbsentParents}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
               {isBulkSending
                 ? 'Sending...'

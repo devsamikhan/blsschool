@@ -61,7 +61,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { AppModal } from '../../components/common/AppModal';
 import { ILLUSTRATION_ASSETS, ModuleSpotSvg } from '../../components/ui/RoleIllustration';
 import { FeeVoucherModal } from '@/components/FeeVoucherModal';
-import { downloadSubjectWiseDiaryPdf } from '../../lib/pdf/diaryPdfGenerator';
+import {
+  exportSubjectWiseDiaryPdf,
+  isAndroidWebViewEnvironment,
+} from '../../lib/pdf/diaryPdfGenerator';
 import { toast } from 'sonner';
 
 type ParentPopupKey = 'attendance' | 'absent' | 'fees' | 'diary' | 'results' | null;
@@ -533,15 +536,15 @@ export function ParentDashboard() {
       <div className="space-y-6 max-w-6xl mx-auto">
         <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-4 min-w-0 flex-1">
               <Skeleton className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl shrink-0" />
-              <div className="space-y-2">
-                <Skeleton className="h-4 w-36 rounded-full" />
-                <Skeleton className="h-7 w-52 rounded-lg" />
-                <Skeleton className="h-4 w-44 rounded-lg" />
+              <div className="space-y-2 min-w-0 flex-1">
+                <Skeleton className="h-4 w-36 max-w-full rounded-full" />
+                <Skeleton className="h-7 w-full max-w-[13rem] rounded-lg" />
+                <Skeleton className="h-4 w-full max-w-[11rem] rounded-lg" />
               </div>
             </div>
-            <Skeleton className="h-10 w-44 rounded-xl" />
+            <Skeleton className="h-10 w-full sm:w-44 rounded-xl shrink-0" />
           </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5">
@@ -553,13 +556,13 @@ export function ParentDashboard() {
                 idx < 3 ? 'lg:col-span-2' : idx === 3 ? 'lg:col-span-3' : 'sm:col-span-2 lg:col-span-3'
               )}
             >
-              <div className="flex items-start justify-between">
-                <Skeleton className="w-14 h-11 rounded-xl" />
-                <Skeleton className="h-6 w-20 rounded-full" />
+              <div className="flex items-start justify-between gap-2">
+                <Skeleton className="w-14 h-11 rounded-xl shrink-0" />
+                <Skeleton className="h-6 w-20 rounded-full shrink-0" />
               </div>
-              <div className="space-y-2">
-                <Skeleton className="h-5 w-40 rounded-md" />
-                <Skeleton className="h-3.5 w-52 rounded-md" />
+              <div className="space-y-2 min-w-0">
+                <Skeleton className="h-5 w-40 max-w-full rounded-md" />
+                <Skeleton className="h-3.5 w-52 max-w-full rounded-md" />
               </div>
             </div>
           ))}
@@ -623,7 +626,7 @@ export function ParentDashboard() {
     <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-3 duration-500">
       {/* Multi-Child Minimalist Switcher Pill */}
       {linkedChildren.length > 1 && (
-        <div className="flex items-center gap-2 overflow-x-auto scroll-touch bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-2.5 shrink-0">
             Children
           </span>
@@ -642,16 +645,16 @@ export function ParentDashboard() {
                 type="button"
                 onClick={() => handleStudentSwitch(childItem.id)}
                 className={cn(
-                  'min-h-[44px] shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
+                  'min-h-[44px] max-w-full min-w-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
                   isActive
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
               >
-                <span>{childItem.name}</span>
+                <span className="truncate min-w-0">{childItem.name}</span>
                 <span
                   className={cn(
-                    'text-[10px] font-semibold px-1.5 py-0.5 rounded-md',
+                    'text-[10px] font-semibold px-1.5 py-0.5 rounded-md truncate max-w-[120px] shrink-0',
                     isActive
                       ? 'bg-white/20 text-white'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
@@ -661,7 +664,7 @@ export function ParentDashboard() {
                 </span>
                 <span
                   className={cn(
-                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md hidden sm:inline',
+                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md hidden sm:inline shrink-0',
                     isActive
                       ? 'bg-white/15 text-white'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
@@ -672,7 +675,7 @@ export function ParentDashboard() {
                 {childUnreadCount > 0 && (
                   <span
                     className={cn(
-                      'px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                      'shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold',
                       isActive
                         ? 'bg-rose-500 text-white'
                         : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
@@ -688,7 +691,7 @@ export function ParentDashboard() {
       )}
 
       {/* Serene Minimalist Hero Strip */}
-      <div className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br from-white via-emerald-50/40 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/20 p-5 sm:p-7 shadow-sm">
+      <div className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br from-white via-emerald-50/40 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/20 p-4 sm:p-7 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-center gap-4 sm:gap-5 min-w-0">
             <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-emerald-200/80 dark:border-emerald-800/60 shadow-sm shrink-0 bg-white dark:bg-slate-950">
@@ -699,12 +702,12 @@ export function ParentDashboard() {
               />
             </div>
 
-            <div className="min-w-0 space-y-1.5">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
-                  <Sparkles className="h-3 w-3" /> Guardian Desk
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold shrink-0">
+                  <Sparkles className="h-3 w-3 shrink-0" /> Guardian Desk
                 </span>
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono text-[11px] font-bold border border-slate-200/80 dark:border-slate-700">
+                <span className="inline-flex items-center max-w-full truncate px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono text-[11px] font-bold border border-slate-200/80 dark:border-slate-700">
                   RegNo: {childRegNo}
                 </span>
               </div>
@@ -717,12 +720,12 @@ export function ParentDashboard() {
               </h1>
 
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-medium flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 text-slate-800 dark:text-slate-200 font-semibold">
-                  <GraduationCap className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span className="inline-flex items-center gap-1.5 text-slate-800 dark:text-slate-200 font-semibold min-w-0 break-words">
+                  <GraduationCap className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   Class {classLabel}
                 </span>
                 {student?.fatherName && (
-                  <span className="text-slate-600 dark:text-slate-300">
+                  <span className="text-slate-600 dark:text-slate-300 break-words">
                     &bull; S/O {student.fatherName}
                   </span>
                 )}
@@ -764,11 +767,11 @@ export function ParentDashboard() {
         <button
           type="button"
           onClick={() => setActivePopup('absent')}
-          className="w-full min-h-[44px] text-left rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/90 dark:bg-rose-950/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-rose-100/80 dark:hover:bg-rose-950/50 transition-all group"
+          className="w-full min-h-[44px] text-left rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/90 dark:bg-rose-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-rose-100/80 dark:hover:bg-rose-950/50 transition-all group"
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <span className="inline-flex rounded-full h-2.5 w-2.5 bg-rose-600 shrink-0" />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-rose-900 dark:text-rose-200 truncate">
                 {unreadAbsentNotifications[0].title}
               </p>
@@ -799,10 +802,10 @@ export function ParentDashboard() {
           className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-cyan-300 dark:hover:border-cyan-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
-            <ModuleSpotSvg topic="attendance" className="w-14 h-11" />
+            <ModuleSpotSvg topic="attendance" className="w-14 h-11 shrink-0" />
             <span
               className={cn(
-                'px-2.5 py-1 rounded-full text-[11px] font-bold border',
+                'shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold border',
                 attendanceStats.percent >= 75
                   ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                   : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
@@ -811,10 +814,10 @@ export function ParentDashboard() {
               {attendanceStats.percent}% Rate
             </span>
           </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
-              Attendance Summary
-              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-cyan-500 transition-all" />
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
+              <span className="truncate">Attendance Summary</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-cyan-500 transition-all" />
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {attendanceStats.present} Present &bull; {attendanceStats.absent} Absent &bull;{' '}
@@ -843,22 +846,22 @@ export function ParentDashboard() {
           )}
         >
           <div className="flex items-start justify-between gap-3">
-            <ModuleSpotSvg topic="announcements" className="w-14 h-11" />
+            <ModuleSpotSvg topic="announcements" className="w-14 h-11 shrink-0" />
             {unreadAlertCount > 0 ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600 text-white shadow-sm">
-                <BellRing className="h-3 w-3" />
+              <span className="shrink-0 max-w-[160px] truncate inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600 text-white shadow-sm">
+                <BellRing className="h-3 w-3 shrink-0" />
                 {unreadAlertCount} Unread
               </span>
             ) : (
-              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+              <span className="shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                 {absentLogs.length + alertNotifications.length} Logged
               </span>
             )}
           </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
-              Alerts &amp; Absent Notices
-              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-rose-500 transition-all" />
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
+              <span className="truncate">Alerts &amp; Absent Notices</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-rose-500 transition-all" />
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {absentLogs.length} absence {absentLogs.length === 1 ? 'date' : 'dates'} &bull;{' '}
@@ -882,10 +885,10 @@ export function ParentDashboard() {
           className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-emerald-300 dark:hover:border-emerald-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
-            <ModuleSpotSvg topic="fees" className="w-14 h-11" />
+            <ModuleSpotSvg topic="fees" className="w-14 h-11 shrink-0" />
             <span
               className={cn(
-                'px-2.5 py-1 rounded-full text-[11px] font-bold border',
+                'shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold border',
                 feeStats.totalPending > 0
                   ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                   : 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -894,10 +897,10 @@ export function ParentDashboard() {
               {feeStats.totalPending > 0 ? `Rs ${feeStats.totalPending.toLocaleString()} Due` : 'All Clear'}
             </span>
           </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
-              Fee Summary
-              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-500 transition-all" />
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
+              <span className="truncate">Fee Summary</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-500 transition-all" />
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               Paid Rs {feeStats.totalPaid.toLocaleString()} &bull; {feeStats.count}{' '}
@@ -920,15 +923,15 @@ export function ParentDashboard() {
           className="lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-amber-300 dark:hover:border-amber-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
-            <ModuleSpotSvg topic="diary" className="w-14 h-11" />
-            <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+            <ModuleSpotSvg topic="diary" className="w-14 h-11 shrink-0" />
+            <span className="shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
               {homeworkStats.total} Tasks
             </span>
           </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
-              Home Diary
-              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-amber-500 transition-all" />
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
+              <span className="truncate">Home Diary</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-amber-500 transition-all" />
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {homeworkStats.submitted} Submitted &bull; {homeworkStats.pending} Pending
@@ -950,20 +953,20 @@ export function ParentDashboard() {
           className="sm:col-span-2 lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-indigo-300 dark:hover:border-indigo-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
-            <ModuleSpotSvg topic="results" className="w-14 h-11" />
+            <ModuleSpotSvg topic="results" className="w-14 h-11 shrink-0" />
             <span
               className={cn(
-                'px-2.5 py-1 rounded-full text-[11px] font-bold border uppercase',
+                'shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold border uppercase',
                 standingBadgeClass
               )}
             >
               {latestResult?.standing || 'In Progress'}
             </span>
           </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
-              Results &amp; Feedback
-              <ChevronRight className="h-4 w-4 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-indigo-500 transition-all" />
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
+              <span className="truncate">Results &amp; Feedback</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-indigo-500 transition-all" />
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {examResults.length} report {examResults.length === 1 ? 'card' : 'cards'} &bull;{' '}
@@ -1045,7 +1048,7 @@ export function ParentDashboard() {
                 No attendance records logged yet.
               </div>
             ) : (
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              <div className="space-y-2 sm:max-h-72 sm:overflow-y-auto sm:pr-1">
                 {attendanceLogs.map((log) => (
                   <div
                     key={`${log.id}-${log.date}`}
@@ -1149,24 +1152,24 @@ export function ParentDashboard() {
                       )}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
                             <span
                               className={cn(
-                                'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
+                                'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase shrink-0',
                                 cfg.badgeClass
                               )}
                             >
                               {cfg.label}
                             </span>
-                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 min-w-0 break-words">
                               {notif.senderName} ({notif.senderRole})
                             </span>
                           </div>
-                          <h5 className="text-sm font-bold text-slate-900 dark:text-white">
+                          <h5 className="text-sm font-bold text-slate-900 dark:text-white break-words">
                             {notif.title}
                           </h5>
-                          <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                          <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed break-words">
                             {notif.message}
                           </p>
                         </div>
@@ -1208,18 +1211,18 @@ export function ParentDashboard() {
                     key={ann.id}
                     className="p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white break-words">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white min-w-0 break-words">
                         {ann.title}
                       </span>
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300 shrink-0">
                         {ann.type || 'general'}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line break-words">
                       {ann.message}
                     </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
                       {ann.createdByName || 'School Office'} &bull;{' '}
                       {new Date(ann.createdAt).toLocaleDateString()}
                     </p>
@@ -1379,10 +1382,17 @@ export function ParentDashboard() {
       >
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
-            <div className="text-xs text-indigo-900 dark:text-indigo-200 font-semibold">
-              Daily Home Diary &amp; Subject PDF
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-xs text-indigo-900 dark:text-indigo-200 font-semibold">
+                Daily Home Diary &amp; Subject PDF
+              </div>
+              {isAndroidWebViewEnvironment() && (
+                <p className="text-[11px] text-indigo-700/90 dark:text-indigo-300/90">
+                  Android APK: PDF opens in viewer or saves to Downloads; allow popups if prompted.
+                </p>
+              )}
             </div>
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
               <Button
                 asChild
                 size="sm"
@@ -1401,7 +1411,7 @@ export function ParentDashboard() {
                   onClick={() => {
                     setIsDownloadingPdf(true);
                     try {
-                      const filename = downloadSubjectWiseDiaryPdf({
+                      const result = exportSubjectWiseDiaryPdf({
                         className: classLabel,
                         studentName: student?.name || 'Student',
                         studentRegNo: childRegNo,
@@ -1409,7 +1419,15 @@ export function ParentDashboard() {
                           childHomeworks[0]?.diaryDate || new Date().toISOString().split('T')[0],
                         entries: childHomeworks,
                       });
-                      toast.success(`Downloaded PDF: ${filename}`);
+                      if (result.outcome === 'opened') {
+                        toast.success('Opened Subject-Wise Diary PDF');
+                      } else if (result.outcome === 'blocked-fallback') {
+                        toast.warning(
+                          `Popup blocked on Android WebView. Attempted direct save (${result.filename}) — check Downloads or open in Chrome if needed.`
+                        );
+                      } else {
+                        toast.success(`Downloaded PDF: ${result.filename}`);
+                      }
                     } catch (err) {
                       console.error('Failed to generate diary PDF:', err);
                       toast.error('Could not generate diary PDF. Please try again.');
@@ -1447,54 +1465,54 @@ export function ParentDashboard() {
                 return (
                   <div
                     key={hw.id}
-                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
+                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 min-w-0"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0 max-w-full truncate">
                           {hw.subject}
                         </span>
-                        <h5 className="text-sm font-bold text-slate-900 dark:text-white break-words">
+                        <h5 className="text-sm font-bold text-slate-900 dark:text-white min-w-0 break-words">
                           {hw.title}
                         </h5>
                       </div>
 
                       {sub?.status === 'checked' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 shrink-0">
                           <CheckCircle2 className="h-3 w-3" /> Submitted &bull; {sub.marks ?? '-'}/
                           {hw.totalMarks}
                         </span>
                       ) : sub?.status === 'pending' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 shrink-0">
                           <CheckCircle2 className="h-3 w-3" /> Submitted
                         </span>
                       ) : sub?.status === 'returned' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 shrink-0">
                           <AlertTriangle className="h-3 w-3" /> Revision Requested
                         </span>
                       ) : isOverdue ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 shrink-0">
                           <Clock className="h-3 w-3" /> Pending (Overdue)
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 shrink-0">
                           <Clock className="h-3 w-3" /> Pending
                         </span>
                       )}
                     </div>
 
                     {displayBody && (
-                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line break-words">
                         {displayBody}
                       </p>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-100 dark:border-slate-800">
-                      <span className="inline-flex items-center gap-1">
-                        <BookOpen className="h-3 w-3" /> {hw.teacherName}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-100 dark:border-slate-800 min-w-0">
+                      <span className="inline-flex items-center gap-1 min-w-0 break-words">
+                        <BookOpen className="h-3 w-3 shrink-0" /> {hw.teacherName}
                         {hw.approvedBy ? ` • Verified by ${hw.approvedBy}` : ''}
                       </span>
-                      <span>Due: {formatLocalDate(hw.dueDate)}</span>
+                      <span className="shrink-0">Due: {formatLocalDate(hw.dueDate)}</span>
                     </div>
                   </div>
                 );
@@ -1613,7 +1631,7 @@ export function ParentDashboard() {
                     </div>
 
                     {res.remarks && (
-                      <p className="text-xs italic text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200/60 dark:border-slate-800">
+                      <p className="text-xs italic text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200/60 dark:border-slate-800 break-words">
                         <span className="font-semibold not-italic">Exam Remarks: </span>
                         {res.remarks}
                       </p>
@@ -1627,7 +1645,7 @@ export function ParentDashboard() {
           {/* Teacher Homework Grading Feedback */}
           <div className="space-y-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-              <MessageSquare className="h-3.5 w-3.5 text-indigo-500" /> Teacher Homework Grading
+              <MessageSquare className="h-3.5 w-3.5 text-indigo-500 shrink-0" /> Teacher Homework Grading
               Feedback ({gradedFeedbackItems.length})
             </h4>
 
@@ -1640,23 +1658,23 @@ export function ParentDashboard() {
                 {gradedFeedbackItems.map(({ sub, hw }) => (
                   <div
                     key={sub.id}
-                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
+                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 min-w-0"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                         {hw?.subject && (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 shrink-0">
                             {hw.subject}
                           </span>
                         )}
-                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white min-w-0 break-words">
                           {hw?.title || 'Homework Assignment'}
                         </span>
                       </div>
 
                       <span
                         className={cn(
-                          'px-2.5 py-0.5 rounded-full text-[11px] font-bold',
+                          'px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0',
                           sub.status === 'checked'
                             ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                             : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
@@ -1669,14 +1687,16 @@ export function ParentDashboard() {
                     </div>
 
                     {sub.feedback && (
-                      <p className="text-xs text-slate-700 dark:text-slate-300 italic bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800">
+                      <p className="text-xs text-slate-700 dark:text-slate-300 italic bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 break-words">
                         &ldquo;{sub.feedback}&rdquo;
                       </p>
                     )}
 
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>Checked by {sub.checkedBy || hw?.teacherName || 'Teacher'}</span>
-                      <span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 min-w-0">
+                      <span className="min-w-0 break-words">
+                        Checked by {sub.checkedBy || hw?.teacherName || 'Teacher'}
+                      </span>
+                      <span className="shrink-0">
                         {new Date(sub.checkedAt || sub.submittedAt).toLocaleDateString()}
                       </span>
                     </div>

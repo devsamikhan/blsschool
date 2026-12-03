@@ -18,7 +18,6 @@ import {
   TENANT_CONFIG_STORAGE_KEY,
   TENANT_IMPERSONATION_STORAGE_KEY,
   normalizeTenantId,
-  pushMutationToSupabase,
   resolveActiveTenantIdFromStorage,
 } from '@/lib/supabase/supabaseSync';
 import type {
@@ -267,16 +266,36 @@ export function setImpersonatedTenantId(tenantId: string | null): void {
   }
 }
 
-export function getActiveTenantRecord(): SaaSTenant {
-  const activeId = getActiveTenantId();
+export function getEffectiveTenantStatus(tenant: SaaSTenant): TenantStatus {
+  if (tenant.status === 'suspended' || tenant.status === 'archived') {
+    return tenant.status;
+  }
+  const nowMs = Date.now();
+  if (tenant.status === 'trial' && tenant.trialEndsAt) {
+    const trialEndMs = Date.parse(tenant.trialEndsAt);
+    if (!Number.isNaN(trialEndMs) && trialEndMs <= nowMs) {
+      return 'suspended';
+    }
+  }
+  if (tenant.status === 'grace_period' && tenant.graceEndsAt) {
+    const graceEndMs = Date.parse(tenant.graceEndsAt);
+    if (!Number.isNaN(graceEndMs) && graceEndMs <= nowMs) {
+      return 'suspended';
+    }
+  }
+  return tenant.status;
+}
+
+export function getTenantRecordById(tenantId: string): SaaSTenant {
+  const normalized = normalizeTenantId(tenantId);
   const cachedTenants = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, []);
-  const matched = cachedTenants.find((t) => normalizeTenantId(t.id) === activeId);
+  const matched = cachedTenants.find((t) => normalizeTenantId(t.id) === normalized);
   if (matched) return matched;
 
   // Merge legacy TenantConfig overrides if present
   const legacyRaw = readJsonCache<Partial<TenantConfig> | null>(TENANT_CONFIG_STORAGE_KEY, null);
-  const base = getDefaultTenantRecord(activeId);
-  if (legacyRaw && (!legacyRaw.tenantId || normalizeTenantId(legacyRaw.tenantId) === activeId)) {
+  const base = getDefaultTenantRecord(normalized);
+  if (legacyRaw && (!legacyRaw.tenantId || normalizeTenantId(legacyRaw.tenantId) === normalized)) {
     return {
       ...base,
       schoolName: legacyRaw.schoolName || base.schoolName,
@@ -287,6 +306,10 @@ export function getActiveTenantRecord(): SaaSTenant {
     };
   }
   return base;
+}
+
+export function getActiveTenantRecord(): SaaSTenant {
+  return getTenantRecordById(getActiveTenantId());
 }
 
 export function getTenantConfig(): TenantConfig {
@@ -352,9 +375,29 @@ export function saveTenantConfig(config: Partial<TenantConfig>): TenantConfig {
   return next;
 }
 
+function syncTenantMonthlyAiReset(
+  tenantId: string,
+  aiCallsThisMonth: number,
+  currentMonth: string
+): void {
+  const normalizedId = normalizeTenantId(tenantId);
+  const cachedTenants = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, []);
+  const idx = cachedTenants.findIndex((t) => normalizeTenantId(t.id) === normalizedId);
+  if (idx >= 0) {
+    cachedTenants[idx] = {
+      ...cachedTenants[idx],
+      aiCallsThisMonth,
+      aiQuotaResetMonth: currentMonth,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonCache(TENANTS_CACHE_KEY, cachedTenants);
+  }
+}
+
 export function hasModuleEnabled(module: SaaSModuleKey, tenantOverride?: SaaSTenant | null): boolean {
   const tenant = tenantOverride || getActiveTenantRecord();
-  if (tenant.status === 'suspended' || tenant.status === 'archived') {
+  const effectiveStatus = getEffectiveTenantStatus(tenant);
+  if (effectiveStatus === 'suspended' || effectiveStatus === 'archived') {
     return false;
   }
 
@@ -379,14 +422,20 @@ export function hasModuleEnabled(module: SaaSModuleKey, tenantOverride?: SaaSTen
   return true;
 }
 
-export function checkTenantQuota(kind: 'students' | 'teachers'): {
+export function checkTenantQuota(
+  kind: 'students' | 'teachers',
+  tenantIdOverride?: string
+): {
   allowed: boolean;
   current: number;
   max: number;
   tenantId: string;
 } {
-  const activeTenantId = getActiveTenantId();
-  const tenant = getActiveTenantRecord();
+  const targetTenantId = tenantIdOverride
+    ? normalizeTenantId(tenantIdOverride)
+    : getActiveTenantId();
+  const tenant = getTenantRecordById(targetTenantId);
+  const effectiveStatus = getEffectiveTenantStatus(tenant);
   const plans = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
   const plan = plans.find((p) => p.id === tenant.planId);
   const tierSpec = SAAS_TIERS[tenant.planId as SaaSTierId] || SAAS_TIERS.ai_enterprise;
@@ -396,20 +445,22 @@ export function checkTenantQuota(kind: 'students' | 'teachers'): {
       ? Number(tenant.quotaOverrides?.maxStudents ?? plan?.maxStudents ?? tierSpec.maxStudents)
       : Number(tenant.quotaOverrides?.maxTeachers ?? plan?.maxTeachers ?? tierSpec.maxTeachers);
 
-  const users = reactiveStore.getCollection<User>('users', activeTenantId);
+  const users = reactiveStore.getCollection<User>('users', targetTenantId);
   const targetRole = kind === 'students' ? 'student' : 'teacher';
   const current = users.filter(
     (u) =>
-      assertTenantIsolation(u.tenantId, activeTenantId) &&
+      assertTenantIsolation(u.tenantId, targetTenantId) &&
       u.role === targetRole &&
       u.status !== 'inactive'
   ).length;
 
+  const statusAllowed = effectiveStatus !== 'suspended' && effectiveStatus !== 'archived';
+
   return {
-    allowed: current < max,
+    allowed: statusAllowed && current < max,
     current,
     max,
-    tenantId: activeTenantId,
+    tenantId: targetTenantId,
   };
 }
 
@@ -419,20 +470,35 @@ export function incrementTenantAiUsage(): { allowed: boolean; used: number; quot
   const cfg = getTenantConfig();
   const plans = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
   const plan = plans.find((p) => p.id === tenant.planId);
-  const spec = SAAS_TIERS[cfg.tier] || SAAS_TIERS.ai_enterprise;
+  const spec = SAAS_TIERS[tenant.planId as SaaSTierId] || SAAS_TIERS[cfg.tier] || SAAS_TIERS.ai_enterprise;
   const quota = Number(
     tenant.quotaOverrides?.aiMonthlyCallQuota ?? plan?.aiMonthlyCallQuota ?? spec.aiMonthlyCallQuota
   );
 
-  if (tenant.status === 'suspended' || tenant.status === 'archived') {
-    return { allowed: false, used: cfg.aiCallsThisMonth, quota };
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const needsRollover = tenant.aiQuotaResetMonth !== currentMonth;
+  const currentUsed = needsRollover ? 0 : cfg.aiCallsThisMonth;
+  const effectiveStatus = getEffectiveTenantStatus(tenant);
+
+  if (effectiveStatus === 'suspended' || effectiveStatus === 'archived') {
+    if (needsRollover) {
+      saveTenantConfig({ aiCallsThisMonth: 0 });
+      syncTenantMonthlyAiReset(activeTenantId, 0, currentMonth);
+    }
+    return { allowed: false, used: currentUsed, quota };
   }
 
-  if (cfg.aiCallsThisMonth >= quota) {
-    return { allowed: false, used: cfg.aiCallsThisMonth, quota };
+  if (currentUsed >= quota) {
+    if (needsRollover) {
+      saveTenantConfig({ aiCallsThisMonth: 0 });
+      syncTenantMonthlyAiReset(activeTenantId, 0, currentMonth);
+    }
+    return { allowed: false, used: currentUsed, quota };
   }
 
-  const updated = saveTenantConfig({ aiCallsThisMonth: cfg.aiCallsThisMonth + 1 });
+  const nextUsed = currentUsed + 1;
+  const updated = saveTenantConfig({ aiCallsThisMonth: nextUsed });
+  syncTenantMonthlyAiReset(activeTenantId, nextUsed, currentMonth);
 
   // Fire-and-forget atomic Supabase RPC increment when online
   const client = getSupabaseClient();
@@ -449,7 +515,9 @@ export function getTenantUsageMetrics() {
   const activeTenantId = getActiveTenantId();
   const cfg = getTenantConfig();
   const tenant = getActiveTenantRecord();
-  const spec = SAAS_TIERS[cfg.tier] || SAAS_TIERS.ai_enterprise;
+  const plans = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
+  const plan = plans.find((p) => p.id === tenant.planId);
+  const spec = SAAS_TIERS[tenant.planId as SaaSTierId] || SAAS_TIERS[cfg.tier] || SAAS_TIERS.ai_enterprise;
   const users = reactiveStore.getCollection<User>('users', activeTenantId);
   const scopedUsers = users.filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
   const activeStudents = scopedUsers.filter(
@@ -457,8 +525,22 @@ export function getTenantUsageMetrics() {
   ).length;
   const teachers = scopedUsers.filter((u) => u.role === 'teacher').length;
 
-  const maxStudents = Number(tenant.quotaOverrides?.maxStudents ?? spec.maxStudents);
-  const aiQuota = Number(tenant.quotaOverrides?.aiMonthlyCallQuota ?? spec.aiMonthlyCallQuota);
+  const maxStudents = Number(
+    tenant.quotaOverrides?.maxStudents ?? plan?.maxStudents ?? spec.maxStudents
+  );
+  const aiQuota = Number(
+    tenant.quotaOverrides?.aiMonthlyCallQuota ?? plan?.aiMonthlyCallQuota ?? spec.aiMonthlyCallQuota
+  );
+
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const needsRollover = tenant.aiQuotaResetMonth !== currentMonth;
+  const aiCallsUsed = needsRollover ? 0 : cfg.aiCallsThisMonth;
+  if (needsRollover) {
+    saveTenantConfig({ aiCallsThisMonth: 0 });
+    syncTenantMonthlyAiReset(activeTenantId, 0, currentMonth);
+  }
+
+  const effectiveStatus = getEffectiveTenantStatus(tenant);
 
   return {
     tenantId: activeTenantId,
@@ -469,12 +551,12 @@ export function getTenantUsageMetrics() {
     teachers,
     studentUtilizationPct:
       maxStudents > 0 ? Math.min(100, Math.round((activeStudents / maxStudents) * 100)) : 0,
-    aiCallsUsed: cfg.aiCallsThisMonth,
+    aiCallsUsed,
     aiMonthlyQuota: aiQuota,
     aiUtilizationPct:
-      aiQuota > 0 ? Math.min(100, Math.round((cfg.aiCallsThisMonth / aiQuota) * 100)) : 0,
+      aiQuota > 0 ? Math.min(100, Math.round((aiCallsUsed / aiQuota) * 100)) : 0,
     cloudSyncMode: cfg.cloudSyncMode,
-    status: cfg.status,
+    status: effectiveStatus,
   };
 }
 
@@ -728,13 +810,13 @@ export async function fetchAllSaasTenants(): Promise<SaaSTenant[]> {
 }
 
 export async function upsertSaasTenant(
-  tenant: Partial<SaaSTenant> & { id: string }
+  tenant: Partial<SaaSTenant> & { id: string },
+  options?: { throwOnCloudError?: boolean }
 ): Promise<SaaSTenant> {
   const nowIso = new Date().toISOString();
   const normalizedId = normalizeTenantId(tenant.id);
-  const cached = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, [
-    getDefaultTenantRecord(DEFAULT_TENANT_ID),
-  ]);
+  const rawPrevCache = readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null);
+  const cached = rawPrevCache || [getDefaultTenantRecord(DEFAULT_TENANT_ID)];
   const existing = cached.find((t) => normalizeTenantId(t.id) === normalizedId);
   const base = existing || getDefaultTenantRecord(normalizedId);
 
@@ -751,6 +833,20 @@ export async function upsertSaasTenant(
     : [...cached, full];
   writeJsonCache(TENANTS_CACHE_KEY, nextCache);
 
+  const rollbackCache = () => {
+    if (rawPrevCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(TENANTS_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(TENANTS_CACHE_KEY, rawPrevCache);
+    }
+  };
+
   const client = getSupabaseClient();
   if (client) {
     try {
@@ -759,7 +855,12 @@ export async function upsertSaasTenant(
         .upsert(tenantToRow(full), { onConflict: 'id' })
         .select()
         .single();
-      if (!error && data) {
+      if (error) {
+        if (options?.throwOnCloudError) {
+          rollbackCache();
+          throw new Error(error.message || 'Failed to upsert SaaS tenant in Supabase.');
+        }
+      } else if (data) {
         const mapped = tenantFromRow(data);
         writeJsonCache(
           TENANTS_CACHE_KEY,
@@ -767,7 +868,11 @@ export async function upsertSaasTenant(
         );
         return mapped;
       }
-    } catch {
+    } catch (err) {
+      if (options?.throwOnCloudError) {
+        rollbackCache();
+        throw err;
+      }
       /* offline cache remains updated */
     }
   }
@@ -921,17 +1026,20 @@ export async function updateSaasInvoiceStatus(
   return updated;
 }
 
-export async function onboardNewSchool(input: {
-  schoolName: string;
-  schoolCode: string;
-  planId: string;
-  adminName: string;
-  adminEmail: string;
-  adminPassword: string;
-  address?: string;
-  phone?: string;
-  academicYear?: string;
-}): Promise<{ tenant: SaaSTenant; adminUser: User }> {
+export async function onboardNewSchool(
+  input: {
+    schoolName: string;
+    schoolCode: string;
+    planId: string;
+    adminName: string;
+    adminEmail: string;
+    adminPassword: string;
+    address?: string;
+    phone?: string;
+    academicYear?: string;
+  },
+  options?: { throwOnCloudError?: boolean }
+): Promise<{ tenant: SaaSTenant; adminUser: User }> {
   const cleanCode = input.schoolCode.trim().toUpperCase();
   const baseSlug =
     input.schoolCode
@@ -939,6 +1047,23 @@ export async function onboardNewSchool(input: {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || `campus-${Date.now()}`;
+
+  const throwOnCloudError = options?.throwOnCloudError ?? true;
+  const client = getSupabaseClient();
+
+  if (client) {
+    const { data: existingCloud, error: checkError } = await client
+      .from('saas_tenants')
+      .select('id, school_code')
+      .ilike('school_code', cleanCode)
+      .limit(1);
+    if (checkError && throwOnCloudError) {
+      throw new Error(checkError.message || 'Failed to verify School Code uniqueness in Supabase.');
+    }
+    if (Array.isArray(existingCloud) && existingCloud.length > 0) {
+      throw new Error(`School Code "${cleanCode}" is already registered to another campus.`);
+    }
+  }
 
   const [existingTenants, plans] = await Promise.all([
     fetchAllSaasTenants(),
@@ -963,24 +1088,28 @@ export async function onboardNewSchool(input: {
     getDefaultSaasPlans()[2];
 
   const nowIso = new Date().toISOString();
+  const previousTenantsCache = readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null);
 
-  const tenant = await upsertSaasTenant({
-    id: tenantId,
-    schoolCode: cleanCode,
-    schoolName: input.schoolName.trim(),
-    address: input.address?.trim() || '',
-    phone: input.phone?.trim() || '',
-    email: input.adminEmail.trim(),
-    academicYear: input.academicYear?.trim() || '2026-2027',
-    planId: selectedPlan.id,
-    status: 'active',
-    enabledModules: { ...ALL_MODULES_ENABLED, ...(selectedPlan.defaultModules || {}) },
-    aiCallsThisMonth: 0,
-    aiQuotaResetMonth: nowIso.slice(0, 7),
-    cloudSyncMode: selectedPlan.id === 'campus_offline' ? 'lan_only' : 'saas_postgres_gateway',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  });
+  const tenant = await upsertSaasTenant(
+    {
+      id: tenantId,
+      schoolCode: cleanCode,
+      schoolName: input.schoolName.trim(),
+      address: input.address?.trim() || '',
+      phone: input.phone?.trim() || '',
+      email: input.adminEmail.trim(),
+      academicYear: input.academicYear?.trim() || '2026-2027',
+      planId: selectedPlan.id,
+      status: 'active',
+      enabledModules: { ...ALL_MODULES_ENABLED, ...(selectedPlan.defaultModules || {}) },
+      aiCallsThisMonth: 0,
+      aiQuotaResetMonth: nowIso.slice(0, 7),
+      cloudSyncMode: selectedPlan.id === 'campus_offline' ? 'lan_only' : 'saas_postgres_gateway',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    { throwOnCloudError }
+  );
 
   const adminUser: User = {
     id: `user-admin-${tenantId}`,
@@ -1000,8 +1129,29 @@ export async function onboardNewSchool(input: {
     createdAt: nowIso,
   };
 
-  reactiveStore.mutate('users', 'INSERT', adminUser);
-  await pushMutationToSupabase('users', 'INSERT', adminUser).catch(() => {});
+  try {
+    reactiveStore.mutate('users', 'INSERT', adminUser, { superadminContext: true });
+  } catch (err) {
+    if (previousTenantsCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(TENANTS_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(TENANTS_CACHE_KEY, previousTenantsCache);
+    }
+    if (client) {
+      try {
+        await client.from('saas_tenants').delete().eq('id', tenant.id);
+      } catch {
+        /* best-effort cloud rollback */
+      }
+    }
+    throw err;
+  }
 
   return { tenant, adminUser };
 }

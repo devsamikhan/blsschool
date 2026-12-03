@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { Homework } from '@/types';
 
 export interface DiaryPdfInput {
@@ -229,6 +230,25 @@ export function buildSubjectWiseDiaryPdfBytes(input: DiaryPdfInput): Uint8Array 
 }
 
 /**
+ * Detects Android Capacitor native shell or Android WebView environments
+ * where popup windows or blob downloads may behave differently.
+ */
+export function isAndroidWebViewEnvironment(): boolean {
+  try {
+    if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      return true;
+    }
+  } catch {
+    /* ignore non-Capacitor runtime */
+  }
+  return (
+    typeof navigator !== 'undefined' &&
+    /\bAndroid\b/i.test(navigator.userAgent) &&
+    /\bwv\b/i.test(navigator.userAgent)
+  );
+}
+
+/**
  * Triggers instant browser download of the generated subject-wise Daily Home Diary PDF.
  */
 export function downloadSubjectWiseDiaryPdf(input: DiaryPdfInput): string {
@@ -247,4 +267,40 @@ export function downloadSubjectWiseDiaryPdf(input: DiaryPdfInput): string {
   document.body.removeChild(anchor);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
   return filename;
+}
+
+/**
+ * Exports subject-wise diary PDF with Android WebView/Capacitor popup + fallback handling.
+ */
+export function exportSubjectWiseDiaryPdf(input: DiaryPdfInput): {
+  filename: string;
+  outcome: 'opened' | 'downloaded' | 'blocked-fallback';
+} {
+  const safeReg = (input.studentRegNo || 'student').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeDate = (input.diaryDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '');
+  const filename = `BLS_Home_Diary_${safeReg}_${safeDate}.pdf`;
+
+  if (isAndroidWebViewEnvironment()) {
+    const bytes = buildSubjectWiseDiaryPdfBytes(input);
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+    const blobUrl = URL.createObjectURL(blob);
+    let popup: Window | null = null;
+    try {
+      popup = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    } catch {
+      popup = null;
+    }
+
+    if (popup) {
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+      return { filename, outcome: 'opened' };
+    }
+
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    downloadSubjectWiseDiaryPdf(input);
+    return { filename, outcome: 'blocked-fallback' };
+  }
+
+  downloadSubjectWiseDiaryPdf(input);
+  return { filename, outcome: 'downloaded' };
 }

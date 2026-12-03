@@ -3,10 +3,8 @@ import { toast } from 'sonner';
 import { SaaSTenant, User } from '../types';
 import {
   loginUser as apiLoginUser,
-  getAllUsers,
   sanitizeUser,
   syncResourceFromSupabase,
-  resolveStudentToParentSession,
 } from '../lib/api';
 import { reactiveStore } from '../lib/reactiveStore';
 import { dispatchCustomEvent, EVENTS } from '../lib/events';
@@ -17,7 +15,6 @@ import { tauriP2PEngine } from '../lib/p2p/tauriP2P';
 import {
   DEFAULT_TENANT_ID,
   SUPERADMIN_TENANT_ID,
-  assertTenantIsolation,
   fetchAllSaasTenants,
   getActiveTenantId,
   getActiveTenantRecord,
@@ -27,6 +24,160 @@ import {
   setActiveTenantId as persistActiveTenantId,
   setImpersonatedTenantId as persistImpersonatedTenantId,
 } from '../lib/saas/tenantManager';
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_SEAL_DOMAIN = 'bls-school-auth-seal-v1';
+
+interface SealedSessionPayload {
+  v: 1;
+  id: string;
+  role: User['role'];
+  tenantId: string;
+  iat: number;
+  exp: number;
+  nonce: string;
+  seal: string;
+}
+
+function generateSessionNonce(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function computeSessionSeal(payload: {
+  id: string;
+  role: string;
+  tenantId: string;
+  exp: number;
+  nonce: string;
+}): string {
+  const input = `${SESSION_SEAL_DOMAIN}|${payload.nonce}|${payload.id}|${payload.role}|${payload.tenantId}|${payload.exp}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 ^= h2 >>> 15;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 16;
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function createSealedSessionToken(user: User, expOverride?: number): string {
+  const tenantId =
+    user.role === 'superadmin' ? SUPERADMIN_TENANT_ID : normalizeTenantId(user.tenantId);
+  const iat = Date.now();
+  const exp = expOverride ?? iat + SESSION_TTL_MS;
+  const nonce = generateSessionNonce();
+  const seal = computeSessionSeal({
+    id: user.id,
+    role: user.role,
+    tenantId,
+    exp,
+    nonce,
+  });
+  const payload: SealedSessionPayload = {
+    v: 1,
+    id: user.id,
+    role: user.role,
+    tenantId,
+    iat,
+    exp,
+    nonce,
+    seal,
+  };
+  return btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+}
+
+function verifyAndUpgradeSessionToken(
+  rawSession: string,
+  user: User
+): { valid: boolean; token: string } {
+  let decoded = '';
+  try {
+    decoded = decodeURIComponent(escape(atob(rawSession)));
+  } catch {
+    try {
+      decoded = atob(rawSession);
+    } catch {
+      return { valid: false, token: '' };
+    }
+  }
+
+  const expectedTenantId =
+    user.role === 'superadmin' ? SUPERADMIN_TENANT_ID : normalizeTenantId(user.tenantId);
+  const now = Date.now();
+
+  if (decoded.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(decoded) as Partial<SealedSessionPayload>;
+      if (
+        parsed.v !== 1 ||
+        typeof parsed.id !== 'string' ||
+        typeof parsed.role !== 'string' ||
+        typeof parsed.tenantId !== 'string' ||
+        typeof parsed.exp !== 'number' ||
+        !Number.isFinite(parsed.exp) ||
+        typeof parsed.nonce !== 'string' ||
+        parsed.nonce.length < 16 ||
+        typeof parsed.seal !== 'string'
+      ) {
+        return { valid: false, token: '' };
+      }
+
+      if (now > parsed.exp || parsed.exp - now > SESSION_TTL_MS + 60_000) {
+        return { valid: false, token: '' };
+      }
+
+      if (
+        parsed.id !== user.id ||
+        parsed.role !== user.role ||
+        parsed.tenantId !== expectedTenantId
+      ) {
+        return { valid: false, token: '' };
+      }
+
+      const expectedSeal = computeSessionSeal({
+        id: parsed.id,
+        role: parsed.role,
+        tenantId: parsed.tenantId,
+        exp: parsed.exp,
+        nonce: parsed.nonce,
+      });
+
+      if (parsed.seal !== expectedSeal) {
+        return { valid: false, token: '' };
+      }
+
+      return { valid: true, token: rawSession };
+    } catch {
+      return { valid: false, token: '' };
+    }
+  }
+
+  // Legacy token format: `${userId}-${issuedAtMs}`
+  const legacyMatch = decoded.match(/^(.+)-(\d{10,15})$/);
+  if (!legacyMatch || legacyMatch[1] !== user.id) {
+    return { valid: false, token: '' };
+  }
+
+  const issuedAt = Number(legacyMatch[2]);
+  if (!Number.isFinite(issuedAt) || issuedAt > now + 60_000 || now - issuedAt > SESSION_TTL_MS) {
+    return { valid: false, token: '' };
+  }
+
+  // Upgrade valid legacy session to a cryptographically sealed session
+  const upgradedToken = createSealedSessionToken(user, issuedAt + SESSION_TTL_MS);
+  return { valid: true, token: upgradedToken };
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -124,98 +275,125 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (storedUser && storedSession) {
         try {
           const parsed = JSON.parse(storedUser) as User;
-          if (parsed && parsed.id) {
-            if (parsed.role === 'student') {
-              localStorage.removeItem('bls_user');
-              localStorage.removeItem('bls_session');
-              Cookies.remove('bls_user');
-              Cookies.remove('bls_session');
-              setIsLoading(false);
-              return;
-            }
+          if (!parsed || !parsed.id || parsed.role === 'student' || parsed.status === 'inactive') {
+            logout();
+            setIsLoading(false);
+            return;
+          }
 
-            // Resolve active tenant before starting Supabase Realtime sync
-            if (parsed.role === 'superadmin') {
-              const imp = getImpersonatedTenantId();
-              const resolvedId = imp || getActiveTenantId();
-              setImpersonatedTenantIdState(imp);
-              setActiveTenantIdState(resolvedId);
-            } else {
-              const userTenantId = normalizeTenantId(parsed.tenantId);
-              persistImpersonatedTenantId(null);
-              persistActiveTenantId(userTenantId);
-              setImpersonatedTenantIdState(null);
-              setActiveTenantIdState(userTenantId);
-            }
+          const sessionCheck = verifyAndUpgradeSessionToken(storedSession, parsed);
+          if (!sessionCheck.valid) {
+            logout();
+            setIsLoading(false);
+            return;
+          }
+          const activeSessionToken = sessionCheck.token;
 
-            // Restore user immediately
-            setUser(parsed);
-            setIsResumedSession(true);
+          // Resolve active tenant before starting Supabase Realtime sync
+          if (parsed.role === 'superadmin') {
+            const imp = getImpersonatedTenantId();
+            const resolvedId = imp || getActiveTenantId();
+            setImpersonatedTenantIdState(imp);
+            setActiveTenantIdState(resolvedId);
+          } else {
+            const userTenantId = normalizeTenantId(parsed.tenantId);
+            persistImpersonatedTenantId(null);
+            persistActiveTenantId(userTenantId);
+            setImpersonatedTenantIdState(null);
+            setActiveTenantIdState(userTenantId);
+          }
 
-            // Sync both layers if one was missing
-            if (!localStorage.getItem('bls_user')) localStorage.setItem('bls_user', storedUser);
-            if (!Cookies.get('bls_user')) Cookies.set('bls_user', storedUser);
+          // Restore user immediately
+          setUser(parsed);
+          setIsResumedSession(true);
 
-            // Check campus lifecycle status & sync cloud database
-            const resolvedTenant = await refreshTenantConfig();
-            if (
-              parsed.role !== 'superadmin' &&
-              resolvedTenant &&
-              (resolvedTenant.status === 'suspended' || resolvedTenant.status === 'archived')
-            ) {
-              setIsLoading(false);
-              return;
-            }
+          // Sync both layers if one was missing or upgraded
+          if (localStorage.getItem('bls_user') !== storedUser) {
+            localStorage.setItem('bls_user', storedUser);
+          }
+          if (Cookies.get('bls_user') !== storedUser) {
+            Cookies.set('bls_user', storedUser, 7);
+          }
+          if (localStorage.getItem('bls_session') !== activeSessionToken) {
+            localStorage.setItem('bls_session', activeSessionToken);
+          }
+          if (Cookies.get('bls_session') !== activeSessionToken) {
+            Cookies.set('bls_session', activeSessionToken, 7);
+          }
 
-            await reactiveStore.initSupabaseCloudSync().catch(() => {});
+          // Check campus lifecycle status & sync cloud database
+          const resolvedTenant = await refreshTenantConfig();
+          if (
+            parsed.role !== 'superadmin' &&
+            resolvedTenant &&
+            (resolvedTenant.status === 'suspended' || resolvedTenant.status === 'archived')
+          ) {
+            setIsLoading(false);
+            return;
+          }
 
-            // Background Integrity Check: Sync latest user status from Supabase Cloud DB
-            try {
-              const targetSyncTenant =
-                parsed.role === 'superadmin'
-                  ? SUPERADMIN_TENANT_ID
-                  : normalizeTenantId(parsed.tenantId);
-              const latestUsers = await reactiveStore
-                .syncResource<User>('users', targetSyncTenant)
-                .catch(() => syncResourceFromSupabase<User>('users'));
+          await reactiveStore.initSupabaseCloudSync().catch(() => {});
+
+          // Background Integrity Check: Sync latest user status from Supabase Cloud DB
+          try {
+            const targetSyncTenant =
+              parsed.role === 'superadmin'
+                ? SUPERADMIN_TENANT_ID
+                : normalizeTenantId(parsed.tenantId);
+            const latestUsers = await reactiveStore
+              .syncResource<User>('users', targetSyncTenant)
+              .catch(() => syncResourceFromSupabase<User>('users'));
+            if (latestUsers.length > 0) {
               const latestUser = latestUsers.find((u) => u.id === parsed.id);
-              if (latestUser && latestUser.status === 'active') {
-                const clean = sanitizeUser({
-                  ...latestUser,
-                  tenantId:
-                    parsed.role === 'superadmin'
-                      ? SUPERADMIN_TENANT_ID
-                      : normalizeTenantId(latestUser.tenantId || parsed.tenantId),
-                });
-                setUser(clean);
-                const userStr = JSON.stringify(clean);
-                localStorage.setItem('bls_user', userStr);
-                Cookies.set('bls_user', userStr, 7);
-              } else if (latestUser && latestUser.status === 'inactive') {
-                logout();
-              } else if (parsed.id?.startsWith('parent-')) {
+              const isVirtualParent = parsed.id?.startsWith('parent-');
+              if (latestUser) {
+                if (latestUser.status !== 'active' || latestUser.role !== parsed.role) {
+                  logout();
+                } else {
+                  const clean = sanitizeUser({
+                    ...latestUser,
+                    tenantId:
+                      parsed.role === 'superadmin'
+                        ? SUPERADMIN_TENANT_ID
+                        : normalizeTenantId(latestUser.tenantId || parsed.tenantId),
+                  });
+                  setUser(clean);
+                  const userStr = JSON.stringify(clean);
+                  localStorage.setItem('bls_user', userStr);
+                  Cookies.set('bls_user', userStr, 7);
+                }
+              } else if (isVirtualParent) {
                 const linkedStuId = parsed.id.replace(/^parent-/, '');
                 const linkedStu = latestUsers.find((u) => u.id === linkedStuId);
-                if (linkedStu && linkedStu.status === 'inactive') {
+                if (!linkedStu || linkedStu.status !== 'active') {
                   logout();
                 }
+              } else {
+                logout();
               }
-            } catch {
-              // Offline fallback — local session stays active
             }
-
-            syncEngine.start(parsed.id);
-            tauriP2PEngine.init({
-              id: parsed.id,
-              role: parsed.role,
-              schoolId: parsed.schoolId || 'SCH001',
-              name: parsed.name,
-            });
+          } catch {
+            // Offline fallback — local session stays active
           }
+
+          syncEngine.start(parsed.id);
+          tauriP2PEngine.init({
+            id: parsed.id,
+            role: parsed.role,
+            schoolId: parsed.schoolId || 'SCH001',
+            name: parsed.name,
+          });
         } catch (e) {
           console.error('Session Integrity Corrupted', e);
+          logout();
         }
       } else {
+        if (storedUser || storedSession) {
+          localStorage.removeItem('bls_user');
+          localStorage.removeItem('bls_session');
+          Cookies.remove('bls_user');
+          Cookies.remove('bls_session');
+        }
         await refreshTenantConfig().catch(() => null);
         await reactiveStore.initSupabaseCloudSync().catch(() => {});
       }
@@ -236,7 +414,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           .getCollection<User>('users', lookupTenant)
           .find((u) => u.id === parsed.id);
         if (fresh) {
-          if (fresh.status === 'inactive') {
+          if (fresh.status !== 'active' || fresh.role !== parsed.role) {
             logout();
             return;
           }
@@ -277,7 +455,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('bls_user', userStr);
     Cookies.set('bls_user', userStr, 7);
 
-    const sessionToken = btoa(`${loggedInUser.id}-${Date.now()}`);
+    const sessionToken = createSealedSessionToken(loggedInUser);
     localStorage.setItem('bls_session', sessionToken);
     Cookies.set('bls_session', sessionToken, 7);
 
@@ -297,148 +475,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     dispatchCustomEvent(EVENTS.USER_CHANGE);
   };
 
-  const loginWithToken = async (tokenBundle: string): Promise<User> => {
-    let payload: any = null;
-    const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-
-    if (isTauri) {
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
-        const session: any = await invoke('activate_user_session', { tokenBundle });
-        if (session && (session.user_id || session.school_id)) {
-          payload = {
-            user_id: session.user_id,
-            school_id: session.school_id,
-            name: session.name,
-            role: session.role,
-            permissions: session.permissions,
-            tenant_id: session.tenant_id,
-          };
-        }
-      } catch (e) {
-        console.warn('Tauri token activation fallback:', e);
-      }
-    }
-
-    if (!payload) {
-      try {
-        const clean = tokenBundle.trim();
-        const parsed = JSON.parse(clean);
-        if (parsed.payload_b64) {
-          payload = JSON.parse(atob(parsed.payload_b64));
-        } else {
-          payload = parsed;
-        }
-      } catch {
-        try {
-          payload = JSON.parse(atob(tokenBundle.trim()));
-        } catch {
-          throw new Error('Invalid or corrupted Token Bundle format.');
-        }
-      }
-    }
-
-    if (!payload || (!payload.user_id && !payload.school_id && !payload.userId && !payload.schoolId)) {
-      throw new Error('Unrecognized token structure.');
-    }
-
-    const schoolId = (payload.school_id || payload.schoolId || payload.user_id || payload.userId || '').toUpperCase();
-    const name = payload.name || payload.userName || 'Authenticated Member';
-    const role = (payload.role || 'student').toLowerCase();
-    const tokenTenantId = normalizeTenantId(payload.tenant_id || payload.tenantId || getActiveTenantId());
-
-    persistImpersonatedTenantId(null);
-    persistActiveTenantId(tokenTenantId);
-    setImpersonatedTenantIdState(null);
-    setActiveTenantIdState(tokenTenantId);
-
-    const tenants = await fetchAllSaasTenants().catch(() => []);
-    const matchedTenant = tenants.find((t) => t.id === tokenTenantId);
-    if (matchedTenant?.status === 'suspended' || matchedTenant?.status === 'archived') {
-      throw new Error(`Campus "${matchedTenant.schoolName}" is currently ${matchedTenant.status}.`);
-    }
-
-    let allUsers: User[] = [];
-    let matchedUser: User | undefined;
-    try {
-      await reactiveStore.syncResource('users', tokenTenantId).catch(() => {});
-      allUsers = (await getAllUsers()).filter((u) =>
-        assertTenantIsolation(u.tenantId, tokenTenantId)
-      );
-      matchedUser = allUsers.find(
-        (u) =>
-          (u.schoolId && u.schoolId.toUpperCase() === schoolId) ||
-          (u.regNo && u.regNo.toUpperCase() === schoolId) ||
-          (u.id && u.id.toLowerCase() === schoolId.toLowerCase())
-      );
-      if (matchedUser && matchedUser.status === 'inactive') {
-        throw new Error('Account has been deactivated by Administrator.');
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('deactivated')) {
-        throw err;
-      }
-    }
-
-    if ((matchedUser?.role || role) === 'student') {
-      matchedUser = resolveStudentToParentSession(
-        matchedUser ? { ...matchedUser, tenantId: tokenTenantId } : undefined,
-        allUsers,
-        schoolId,
-        name
-      );
-    }
-
-    if (!matchedUser) {
-      matchedUser = {
-        id: `user-${schoolId.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
-        schoolId: schoolId,
-        name: name,
-        role: role as User['role'],
-        password: '',
-        email: `${schoolId.toLowerCase()}@blsschool.edu.pk`,
-        phone: '',
-        address: '',
-        classId: '',
-        subjects: [],
-        profilePic: '',
-        status: 'active',
-        tenantId: tokenTenantId,
-        createdAt: new Date().toISOString(),
-      };
-    }
-
-    setUser(matchedUser);
-    const userStr = JSON.stringify(matchedUser);
-    localStorage.setItem('bls_user', userStr);
-    Cookies.set('bls_user', userStr, 30);
-
-    const sessionToken = btoa(`${matchedUser.id}-${Date.now()}`);
-    localStorage.setItem('bls_session', sessionToken);
-    Cookies.set('bls_session', sessionToken, 30);
-
-    await reactiveStore.initSupabaseCloudSync().catch(() => {});
-    await refreshTenantConfig().catch(() => null);
-
-    syncEngine.start(matchedUser.id);
-    tauriP2PEngine.init({
-      id: matchedUser.id,
-      role: matchedUser.role,
-      schoolId: matchedUser.schoolId || 'SCH001',
-      name: matchedUser.name,
-    });
-
-    dispatchCustomEvent(EVENTS.USER_CHANGE);
-    return matchedUser;
-  };
-
   return (
     <AuthContext.Provider
       value={{
         user,
         isAuthenticated: !!user,
         login,
-        loginWithToken,
         logout,
         isLoading,
         isResumedSession,

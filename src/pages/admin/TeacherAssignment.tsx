@@ -168,9 +168,9 @@ export function TeacherAssignment() {
       header: 'Assigned Classroom',
       accessorKey: 'className',
       sortable: true,
-      className: 'min-w-[140px] whitespace-nowrap',
+      className: 'min-w-[140px] md:whitespace-nowrap',
       cell: (row) => (
-        <span className="inline-flex items-center px-2.5 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 whitespace-nowrap">
+        <span className="inline-flex items-center px-2.5 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 md:whitespace-nowrap text-left max-w-full break-words">
           <BookOpen className="h-3 w-3 mr-1 text-blue-500 shrink-0" />
           {row.className}
         </span>
@@ -180,9 +180,9 @@ export function TeacherAssignment() {
       header: 'Teaching Subject',
       accessorKey: 'subject',
       sortable: true,
-      className: 'min-w-[130px] whitespace-nowrap',
+      className: 'min-w-[130px] md:whitespace-nowrap',
       cell: (row) => (
-        <span className="inline-flex items-center px-2.5 py-1 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 text-xs font-medium rounded-md border border-purple-200 dark:border-purple-800 whitespace-nowrap">
+        <span className="inline-flex items-center px-2.5 py-1 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 text-xs font-medium rounded-md border border-purple-200 dark:border-purple-800 md:whitespace-nowrap text-left max-w-full break-words">
           <Tag className="h-3 w-3 mr-1 text-purple-500 shrink-0" />
           {row.subject}
         </span>
@@ -190,7 +190,7 @@ export function TeacherAssignment() {
     },
     {
       header: 'Action',
-      className: 'text-right whitespace-nowrap',
+      className: 'text-right md:whitespace-nowrap',
       cell: (row) => (
         <Button
           size="sm"
@@ -222,7 +222,7 @@ export function TeacherAssignment() {
   return (
     <div className="space-y-6 pb-12">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Faculty Class &amp; Subject Assignments
@@ -244,26 +244,26 @@ export function TeacherAssignment() {
         {/* ─── Left Column: Direct Assignment Form Card ─── */}
         <div className="lg:col-span-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden lg:sticky lg:top-6">
-            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3 bg-slate-50/50 dark:bg-slate-800/50">
-              <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <div>
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3 bg-slate-50/50 dark:bg-slate-800/50">
+              <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <div className="min-w-0">
                 <h2 className="font-bold text-slate-900 dark:text-white text-sm">Create New Allocation</h2>
                 <p className="text-slate-500 dark:text-slate-400 text-xs">Select faculty, subject, and classrooms</p>
               </div>
             </div>
 
-            <form onSubmit={handleAssign} className="p-5 space-y-4">
+            <form onSubmit={handleAssign} className="p-4 sm:p-5 space-y-4">
               {/* Step 1: Select Teacher */}
               <div>
                 <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold">1</span>
+                  <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold shrink-0">1</span>
                   Select Faculty Teacher *
                 </label>
                 <select
                   required
                   value={selectedTeacherId}
                   onChange={(e) => handleTeacherChange(e.target.value)}
-                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="">— Choose Teacher —</option>
                   {teachers.map((t) => (
@@ -282,7 +282,7 @@ export function TeacherAssignment() {
                       to="/admin/users"
                       className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200 hover:underline min-h-[44px]"
                     >
-                      Open User Management <ArrowRight className="h-3.5 w-3.5" />
+                      Open User Management <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                     </Link>
                   </div>
                 )}
@@ -292,7 +292,7 @@ export function TeacherAssignment() {
               {selectedTeacherId && teacherSubjects.length > 0 && (
                 <div className="animate-in fade-in duration-200">
                   <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold">2</span>
+                    <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold shrink-0">2</span>
                     Select Teaching Subject *
                   </label>
                   <div className="flex flex-wrap gap-1.5">
@@ -302,7 +302,7 @@ export function TeacherAssignment() {
                         type="button"
                         onClick={() => handleSubjectChange(sub)}
                         className={cn(
-                          'px-3 py-2 min-h-[44px] rounded-lg text-xs font-medium border transition-colors',
+                          'px-3 py-2 min-h-[44px] rounded-lg text-xs font-medium border transition-colors text-left max-w-full break-words',
                           selectedSubject === sub
                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                             : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -318,12 +318,12 @@ export function TeacherAssignment() {
               {/* Step 3: Select Classrooms */}
               {selectedSubject && (
                 <div className="animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold">3</span>
-                      Target Classrooms *
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 min-w-0">
+                      <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold shrink-0">3</span>
+                      <span className="truncate">Target Classrooms *</span>
                     </label>
-                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
                       {selectedClassIds.length} Selected
                     </span>
                   </div>
@@ -340,7 +340,7 @@ export function TeacherAssignment() {
                         <label
                           key={cls.id}
                           className={cn(
-                            'flex items-center justify-between px-3 py-2.5 min-h-[44px] cursor-pointer transition-colors text-xs',
+                            'flex items-center justify-between gap-2 px-3 py-2.5 min-h-[44px] cursor-pointer transition-colors text-xs',
                             alreadyAssigned
                               ? 'bg-slate-100/70 dark:bg-slate-800/50 cursor-not-allowed opacity-50'
                               : isChecked
@@ -348,18 +348,18 @@ export function TeacherAssignment() {
                               : 'hover:bg-slate-100/50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
                           )}
                         >
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             <input
                               type="checkbox"
                               disabled={alreadyAssigned}
                               checked={isChecked}
                               onChange={() => toggleClass(cls.id)}
-                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 shrink-0"
                             />
-                            <span>{cls.name} ({cls.section})</span>
+                            <span className="truncate">{cls.name} ({cls.section})</span>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 shrink-0">
                             {alreadyAssigned ? (
                               <span className="text-[10px] bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded font-medium">
                                 Assigned
@@ -380,9 +380,9 @@ export function TeacherAssignment() {
               <Button
                 type="submit"
                 disabled={isSubmitting || !selectedTeacherId || !selectedSubject || selectedClassIds.length === 0}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm disabled:opacity-40 mt-2"
+                className="w-full min-h-[44px] h-auto py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm disabled:opacity-40 mt-2 whitespace-normal text-center leading-tight"
               >
-                <Plus className="w-4 h-4 mr-1.5" />
+                <Plus className="w-4 h-4 mr-1.5 shrink-0" />
                 {isSubmitting ? 'Saving Allocation...' : 'Confirm Class Allocation'}
               </Button>
             </form>

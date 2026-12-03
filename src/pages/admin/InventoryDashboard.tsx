@@ -198,9 +198,9 @@ export function InventoryDashboard() {
       header: 'Category',
       accessorKey: 'category',
       sortable: true,
-      className: 'min-w-[120px] whitespace-nowrap',
+      className: 'min-w-[120px] md:whitespace-nowrap',
       cell: (item) => (
-        <span className="inline-flex items-center px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-md border border-slate-200 dark:border-slate-700 capitalize whitespace-nowrap">
+        <span className="inline-flex items-center px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-md border border-slate-200 dark:border-slate-700 capitalize md:whitespace-nowrap max-w-full break-words">
           <Tag className="h-3 w-3 mr-1 text-slate-400 shrink-0" />
           {item.category || 'general'}
         </span>
@@ -212,11 +212,11 @@ export function InventoryDashboard() {
       sortable: true,
       className: 'min-w-[150px]',
       cell: (item) => (
-        <div>
-          <div className="text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-slate-800 dark:text-slate-200 md:whitespace-nowrap">
             Qty: <span className="font-bold">{item.quantity || 1} units</span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-end md:justify-start gap-1 mt-0.5 min-w-0">
             <MapPin className="h-3 w-3 shrink-0" /> <span className="truncate">{item.location || 'Campus'}</span>
           </div>
         </div>
@@ -226,9 +226,9 @@ export function InventoryDashboard() {
       header: 'Condition / Status',
       accessorKey: 'status',
       sortable: true,
-      className: 'min-w-[130px] whitespace-nowrap',
+      className: 'min-w-[130px] md:whitespace-nowrap',
       cell: (item) => (
-        <div className="space-y-1">
+        <div className="space-y-1 flex flex-col items-end md:items-start">
           <span
             className={cn(
               'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
@@ -250,16 +250,16 @@ export function InventoryDashboard() {
       header: 'Unit Cost',
       accessorKey: 'cost',
       sortable: true,
-      className: 'min-w-[100px] whitespace-nowrap',
+      className: 'min-w-[100px] md:whitespace-nowrap',
       cell: (item) => (
-        <span className="font-semibold text-xs text-slate-900 dark:text-white whitespace-nowrap">
+        <span className="font-semibold text-xs text-slate-900 dark:text-white md:whitespace-nowrap">
           Rs {Number(item.cost || 0).toLocaleString()}
         </span>
       ),
     },
     {
       header: 'Actions',
-      className: 'text-right whitespace-nowrap',
+      className: 'text-right md:whitespace-nowrap',
       cell: (item) => (
         <div className="flex items-center justify-end gap-1">
           <Button
@@ -304,8 +304,8 @@ export function InventoryDashboard() {
   return (
     <div className="space-y-6 pb-12">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="min-w-0">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Asset &amp; Inventory Management
           </h1>
@@ -318,7 +318,7 @@ export function InventoryDashboard() {
           onClick={() => openModal()}
           className="min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 shrink-0 w-full sm:w-auto"
         >
-          <Plus className="h-4 w-4" /> Add Asset Item
+          <Plus className="h-4 w-4 shrink-0" /> Add Asset Item
         </Button>
       </div>
 
@@ -398,7 +398,7 @@ export function InventoryDashboard() {
                 placeholder="e.g. Student Wooden Desks Set (20 pcs)"
                 value={formData.name || ''}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -409,7 +409,7 @@ export function InventoryDashboard() {
               <select
                 value={formData.category}
                 onChange={(e) => setFormData({ ...formData, category: e.target.value as any })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 {CATEGORIES.map((cat) => (
                   <option key={cat.value} value={cat.value}>
@@ -430,7 +430,7 @@ export function InventoryDashboard() {
                 value={quantityInput}
                 onChange={(e) => setQuantityInput(e.target.value)}
                 placeholder="1"
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -444,7 +444,7 @@ export function InventoryDashboard() {
                 placeholder="e.g. Room 104, 1st Floor"
                 value={formData.location || ''}
                 onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -459,7 +459,7 @@ export function InventoryDashboard() {
                 value={costInput}
                 onChange={(e) => setCostInput(e.target.value)}
                 placeholder="0"
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -470,7 +470,7 @@ export function InventoryDashboard() {
               <select
                 value={formData.condition}
                 onChange={(e) => setFormData({ ...formData, condition: e.target.value as any })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 <option value="new">New</option>
                 <option value="good">Good</option>
@@ -487,7 +487,7 @@ export function InventoryDashboard() {
               <select
                 value={formData.status}
                 onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 <option value="in-use">In Use</option>
                 <option value="stored">In Storage</option>
@@ -505,7 +505,7 @@ export function InventoryDashboard() {
                 placeholder="e.g. Science Lab / Sir Tariq"
                 value={formData.assignedTo || ''}
                 onChange={(e) => setFormData({ ...formData, assignedTo: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -517,7 +517,7 @@ export function InventoryDashboard() {
                 type="date"
                 value={formData.purchaseDate || ''}
                 onChange={(e) => setFormData({ ...formData, purchaseDate: e.target.value })}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
           </div>
@@ -559,17 +559,17 @@ export function InventoryDashboard() {
               </p>
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Category:</span>
-                <span className="font-bold capitalize text-slate-900 dark:text-white">{deleteTarget.category}</span>
+                <span className="font-bold capitalize text-slate-900 dark:text-white text-right break-words">{deleteTarget.category}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Quantity:</span>
-                <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.quantity || 1} units</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.quantity || 1} units</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Location:</span>
-                <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.location || 'Campus'}</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.location || 'Campus'}</span>
               </div>
             </div>
             <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">

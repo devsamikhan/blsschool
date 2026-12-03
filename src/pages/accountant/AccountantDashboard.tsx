@@ -302,7 +302,7 @@ export function AccountantDashboard() {
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
             <Button
               asChild
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 text-center"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
             >
               <Link to="/accountant/fees">
                 <CreditCard className="h-4 w-4 shrink-0" /> <span>Collect Fee</span>
@@ -312,14 +312,14 @@ export function AccountantDashboard() {
               type="button"
               variant="outline"
               onClick={() => setIsContraOpen(true)}
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center justify-center gap-1.5 text-center"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
             >
               <ArrowLeftRight className="h-4 w-4 shrink-0" /> <span>Cash &harr; Bank</span>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-center"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
             >
               <Link to="/accountant/expenses">
                 <Receipt className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> <span>Expenses &amp; Payroll</span>
@@ -328,7 +328,7 @@ export function AccountantDashboard() {
             <Button
               asChild
               variant="outline"
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-center"
+              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
             >
               <Link to="/accountant/reports">
                 <FileText className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> <span>Fiscal Reports</span>
@@ -340,47 +340,47 @@ export function AccountantDashboard() {
 
       {/* 2-Card Dual Wallet Hero */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/60 shadow-sm flex items-center justify-between gap-4">
-          <div className="min-w-0">
+        <div className="p-4 sm:p-5 lg:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/60 shadow-sm flex items-center justify-between gap-3 sm:gap-4">
+          <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
               Cash Box Balance
             </p>
-            <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 break-words">
+            <h3 className="text-xl min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
               Rs {wallet.cashBalance.toLocaleString()}
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words tabular-nums">
               Physical cash-in-hand &bull; Inflow Rs {wallet.totalCashIncome.toLocaleString()}
             </p>
           </div>
-          <div className="h-12 w-12 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800 flex items-center justify-center shrink-0">
-            <Wallet className="h-6 w-6" />
+          <div className="h-11 w-11 sm:h-12 sm:w-12 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800 flex items-center justify-center shrink-0">
+            <Wallet className="h-5 w-5 sm:h-6 sm:w-6" />
           </div>
         </div>
 
-        <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200/80 dark:border-blue-900/60 shadow-sm flex items-center justify-between gap-4">
-          <div className="min-w-0">
+        <div className="p-4 sm:p-5 lg:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200/80 dark:border-blue-900/60 shadow-sm flex items-center justify-between gap-3 sm:gap-4">
+          <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-blue-700 dark:text-blue-400 uppercase tracking-wider">
               Bank Account Balance
             </p>
-            <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 break-words">
+            <h3 className="text-xl min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
               Rs {wallet.bankBalance.toLocaleString()}
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words tabular-nums">
               Bank / online deposits &bull; Inflow Rs {wallet.totalBankIncome.toLocaleString()}
             </p>
           </div>
-          <div className="h-12 w-12 rounded-2xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-800 flex items-center justify-center shrink-0">
-            <Landmark className="h-6 w-6" />
+          <div className="h-11 w-11 sm:h-12 sm:w-12 rounded-2xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-800 flex items-center justify-center shrink-0">
+            <Landmark className="h-5 w-5 sm:h-6 sm:w-6" />
           </div>
         </div>
       </div>
 
       {/* 3-Card Summary Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Collected</p>
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums whitespace-nowrap">
               Rs {wallet.totalIncome.toLocaleString()}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Gross fee receipts</p>
@@ -390,10 +390,10 @@ export function AccountantDashboard() {
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenses</p>
-            <h3 className="text-xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+            <h3 className="text-xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums whitespace-nowrap">
               Rs {wallet.totalExpense.toLocaleString()}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Payroll &amp; bills</p>
@@ -403,13 +403,13 @@ export function AccountantDashboard() {
           </div>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 sm:col-span-2 lg:col-span-1">
           <div className="min-w-0">
             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Arrears</p>
-            <h3 className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+            <h3 className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums whitespace-nowrap">
               Rs {totalPending.toLocaleString()}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{overdueAlerts.length} unpaid alerts</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">{overdueAlerts.length} unpaid alerts</p>
           </div>
           <div className="h-10 w-10 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
             <AlertCircle className="h-5 w-5" />
@@ -427,7 +427,7 @@ export function AccountantDashboard() {
               </h2>
               <span
                 className={cn(
-                  'px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border',
+                  'px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border max-w-full truncate',
                   dailyClosing.isClosed
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                     : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
@@ -446,15 +446,15 @@ export function AccountantDashboard() {
               type="button"
               variant="outline"
               onClick={handleRunPreClosingAudit}
-              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
             >
-              <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> FIN-04 Audit Check
+              <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>FIN-04 Audit Check</span>
             </Button>
             {!dailyClosing.isClosed ? (
               <Button
                 type="button"
                 onClick={() => setIsCloseConfirmOpen(true)}
-                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
               >
                 <Lock className="h-4 w-4 shrink-0" /> <span>Sign &amp; Close Day + Backup</span>
               </Button>
@@ -463,9 +463,9 @@ export function AccountantDashboard() {
                 type="button"
                 variant="outline"
                 onClick={handleReopenDay}
-                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold flex items-center justify-center gap-1.5"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
               >
-                <Unlock className="h-4 w-4 shrink-0" /> Admin Reopen Day
+                <Unlock className="h-4 w-4 shrink-0" /> <span>Admin Reopen Day</span>
               </Button>
             ) : null}
           </div>
@@ -477,18 +477,18 @@ export function AccountantDashboard() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 space-y-1.5">
             <span className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold block">
               Opening Balance
             </span>
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-400">Cash:</span>
-              <span className="font-bold text-slate-900 dark:text-white">Rs {dailyClosing.openingCash.toLocaleString()}</span>
+              <span className="font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.openingCash.toLocaleString()}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-400">Bank:</span>
-              <span className="font-bold text-slate-900 dark:text-white">Rs {dailyClosing.openingBank.toLocaleString()}</span>
+              <span className="font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.openingBank.toLocaleString()}</span>
             </div>
           </div>
 
@@ -498,11 +498,11 @@ export function AccountantDashboard() {
             </span>
             <div className="flex items-center justify-between gap-2">
               <span className="text-emerald-700/80 dark:text-emerald-400">Cash:</span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-300">+Rs {dailyClosing.totalIncomeCash.toLocaleString()}</span>
+              <span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">+Rs {dailyClosing.totalIncomeCash.toLocaleString()}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-emerald-700/80 dark:text-emerald-400">Bank:</span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-300">+Rs {dailyClosing.totalIncomeBank.toLocaleString()}</span>
+              <span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">+Rs {dailyClosing.totalIncomeBank.toLocaleString()}</span>
             </div>
           </div>
 
@@ -512,11 +512,11 @@ export function AccountantDashboard() {
             </span>
             <div className="flex items-center justify-between gap-2">
               <span className="text-rose-700/80 dark:text-rose-400">Cash:</span>
-              <span className="font-bold text-rose-700 dark:text-rose-300">-Rs {dailyClosing.totalExpenseCash.toLocaleString()}</span>
+              <span className="font-bold text-rose-700 dark:text-rose-300 tabular-nums whitespace-nowrap">-Rs {dailyClosing.totalExpenseCash.toLocaleString()}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-rose-700/80 dark:text-rose-400">Bank:</span>
-              <span className="font-bold text-rose-700 dark:text-rose-300">-Rs {dailyClosing.totalExpenseBank.toLocaleString()}</span>
+              <span className="font-bold text-rose-700 dark:text-rose-300 tabular-nums whitespace-nowrap">-Rs {dailyClosing.totalExpenseBank.toLocaleString()}</span>
             </div>
           </div>
 
@@ -526,11 +526,11 @@ export function AccountantDashboard() {
             </span>
             <div className="flex items-center justify-between gap-2">
               <span className="text-indigo-700/80 dark:text-indigo-300">Cash:</span>
-              <span className="font-extrabold text-indigo-950 dark:text-white">Rs {dailyClosing.closingCash.toLocaleString()}</span>
+              <span className="font-extrabold text-indigo-950 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.closingCash.toLocaleString()}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-indigo-700/80 dark:text-indigo-300">Bank:</span>
-              <span className="font-extrabold text-indigo-950 dark:text-white">Rs {dailyClosing.closingBank.toLocaleString()}</span>
+              <span className="font-extrabold text-indigo-950 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.closingBank.toLocaleString()}</span>
             </div>
           </div>
         </div>
@@ -541,7 +541,7 @@ export function AccountantDashboard() {
 
       {/* Transactions Feed & Overdue Arrears Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Payment Receipts</h2>
@@ -562,10 +562,10 @@ export function AccountantDashboard() {
               recentPayments.map((p, idx) => (
                 <div
                   key={idx}
-                  className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 hover:border-emerald-200 dark:hover:border-emerald-900/40 transition-all"
+                  className="flex flex-wrap min-[380px]:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 p-3 sm:p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 hover:border-emerald-200 dark:hover:border-emerald-900/40 transition-all"
                 >
-                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                    <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
+                  <div className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1">
+                    <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
                       Rs
                     </div>
                     <div className="min-w-0 flex-1">
@@ -576,8 +576,8 @@ export function AccountantDashboard() {
                     </div>
                   </div>
 
-                  <div className="text-right shrink-0">
-                    <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                  <div className="text-right shrink-0 ml-auto">
+                    <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                       +Rs {Number(p.amount || 0).toLocaleString()}
                     </div>
                     <div className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-mono mt-0.5">
@@ -590,7 +590,7 @@ export function AccountantDashboard() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 flex flex-col justify-between">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -619,7 +619,7 @@ export function AccountantDashboard() {
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{record.className}</p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                      <p className="text-xs font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
                         Rs {record.balance.toLocaleString()}
                       </p>
                       <span className="text-[9px] font-semibold uppercase text-slate-500 dark:text-slate-400">Due</span>
@@ -653,21 +653,21 @@ export function AccountantDashboard() {
       >
         <div className="space-y-4">
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-2">
               <span className="text-slate-500 dark:text-slate-400 font-medium">Closing Cash Box:</span>
-              <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
+              <span className="font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                 Rs {dailyClosing.closingCash.toLocaleString()}
               </span>
             </div>
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-2">
               <span className="text-slate-500 dark:text-slate-400 font-medium">Closing Bank Account:</span>
-              <span className="font-extrabold text-blue-600 dark:text-blue-400">
+              <span className="font-extrabold text-blue-600 dark:text-blue-400 tabular-nums whitespace-nowrap">
                 Rs {dailyClosing.closingBank.toLocaleString()}
               </span>
             </div>
-            <div className="flex justify-between items-center pt-1.5 border-t border-slate-200 dark:border-slate-700">
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-1.5 border-t border-slate-200 dark:border-slate-700">
               <span className="text-slate-700 dark:text-slate-200 font-bold">Total Verified Balance:</span>
-              <span className="font-extrabold text-slate-900 dark:text-white">
+              <span className="font-extrabold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
                 Rs {(dailyClosing.closingCash + dailyClosing.closingBank).toLocaleString()}
               </span>
             </div>
@@ -711,12 +711,12 @@ export function AccountantDashboard() {
         maxWidth="sm"
       >
         <form onSubmit={handleContraSubmit} className="space-y-4">
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-500 dark:text-slate-400">
-              Cash: <strong className="text-emerald-600 dark:text-emerald-400">Rs {wallet.cashBalance.toLocaleString()}</strong>
+              Cash: <strong className="text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">Rs {wallet.cashBalance.toLocaleString()}</strong>
             </span>
             <span className="text-slate-500 dark:text-slate-400">
-              Bank: <strong className="text-blue-600 dark:text-blue-400">Rs {wallet.bankBalance.toLocaleString()}</strong>
+              Bank: <strong className="text-blue-600 dark:text-blue-400 tabular-nums whitespace-nowrap">Rs {wallet.bankBalance.toLocaleString()}</strong>
             </span>
           </div>
 
@@ -724,12 +724,12 @@ export function AccountantDashboard() {
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
               Transfer Direction
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 min-[340px]:grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setContraDirection('cash_to_bank')}
                 className={cn(
-                  'min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition-all',
+                  'min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all whitespace-normal leading-tight text-center',
                   contraDirection === 'cash_to_bank'
                     ? 'bg-blue-50 border-blue-400 text-blue-700 dark:bg-blue-950/50 dark:border-blue-600 dark:text-blue-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -741,7 +741,7 @@ export function AccountantDashboard() {
                 type="button"
                 onClick={() => setContraDirection('bank_to_cash')}
                 className={cn(
-                  'min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition-all',
+                  'min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all whitespace-normal leading-tight text-center',
                   contraDirection === 'bank_to_cash'
                     ? 'bg-emerald-50 border-emerald-400 text-emerald-700 dark:bg-emerald-950/50 dark:border-emerald-600 dark:text-emerald-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -763,7 +763,7 @@ export function AccountantDashboard() {
               value={contraAmount}
               onChange={(e) => setContraAmount(e.target.value)}
               placeholder="e.g. 25000"
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white placeholder:text-slate-400"
             />
           </div>
 
@@ -776,7 +776,7 @@ export function AccountantDashboard() {
               value={contraRemarks}
               onChange={(e) => setContraRemarks(e.target.value)}
               placeholder="e.g. HBL Deposit Slip #4421"
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
             />
           </div>
 

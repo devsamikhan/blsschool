@@ -153,10 +153,10 @@ export function PrincipalClasses() {
       accessorKey: 'occupancyRate',
       sortable: true,
       cell: (row) => (
-        <div className="space-y-1 w-36 sm:w-44">
-          <div className="flex justify-between text-xs font-medium">
-            <span className="text-slate-500">{row.studentCount} / {row.maxStudents} seats</span>
-            <span className="font-bold text-slate-700 dark:text-slate-300">{row.occupancyRate}%</span>
+        <div className="space-y-1 w-full max-w-[130px] sm:max-w-[176px] md:w-44 ml-auto md:ml-0">
+          <div className="flex justify-between gap-2 text-xs font-medium">
+            <span className="text-slate-500 truncate">{row.studentCount} / {row.maxStudents} seats</span>
+            <span className="font-bold text-slate-700 dark:text-slate-300 shrink-0">{row.occupancyRate}%</span>
           </div>
           <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
             <div
@@ -275,30 +275,30 @@ export function PrincipalClasses() {
 
       {/* Capacity Overview Stats */}
       <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Classrooms</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active sections</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Classrooms</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{classes.length}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active sections</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Enrolled Students</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{totalEnrolled}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Assigned to classes</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Enrolled Students</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{totalEnrolled}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned to classes</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Capacity</p>
-          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{totalSeats}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Max student capacity</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Capacity</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{totalSeats}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Max student capacity</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Occupancy Rate</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Occupancy Rate</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
             {totalSeats > 0 ? Math.round((totalEnrolled / totalSeats) * 100) : 0}%
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Overall utilization</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Overall utilization</p>
         </div>
       </div>
 
@@ -333,23 +333,23 @@ export function PrincipalClasses() {
                 key={cls.id}
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between min-w-0"
               >
-                <div>
-                  <div className="flex justify-between items-start mb-4">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                <div className="min-w-0">
+                  <div className="flex justify-between items-start gap-2 mb-4 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
                         Class {cls.name}
                       </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Section {cls.section}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">Section {cls.section}</p>
                     </div>
-                    <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+                    <div className="h-9 w-9 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
                       {cls.name.charAt(0)}
                     </div>
                   </div>
 
                   <div className="space-y-3 my-4">
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="text-slate-500 dark:text-slate-400 font-medium">Enrollment</span>
-                      <span className="font-bold text-slate-900 dark:text-white">
+                    <div className="flex justify-between items-center gap-2 text-xs">
+                      <span className="text-slate-500 dark:text-slate-400 font-medium truncate">Enrollment</span>
+                      <span className="font-bold text-slate-900 dark:text-white shrink-0">
                         {studentCount} / {max} students
                       </span>
                     </div>
@@ -374,10 +374,10 @@ export function PrincipalClasses() {
                   <Button
                     asChild
                     variant="outline"
-                    className="flex-1 min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 hover:text-emerald-600"
+                    className="flex-1 min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 hover:text-emerald-600 justify-center whitespace-normal text-center leading-tight"
                   >
                     <Link to={`/principal/students?classId=${cls.id}`}>
-                      View Roster <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                      View Roster <ArrowRight className="h-3.5 w-3.5 ml-1 shrink-0" />
                     </Link>
                   </Button>
 
@@ -407,6 +407,68 @@ export function PrincipalClasses() {
           searchKeys={['name', 'section']}
           exportFilename="principal_classes_roster"
           pageSize={10}
+          mobileCardRender={(row) => (
+            <div className="space-y-3 min-w-0">
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="h-9 w-9 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+                    {row.name.charAt(0)}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 dark:text-white text-sm truncate">Grade {row.name}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate">Section {row.section}</div>
+                  </div>
+                </div>
+                <span className="font-bold text-xs text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+                  {row.studentCount} Students
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex justify-between gap-2 text-xs font-medium">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {row.studentCount} / {row.maxStudents} seats
+                  </span>
+                  <span className="font-bold text-slate-700 dark:text-slate-300 shrink-0">{row.occupancyRate}%</span>
+                </div>
+                <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                  <div
+                    className={cn(
+                      'h-full rounded-full transition-all',
+                      row.occupancyRate >= 90
+                        ? 'bg-rose-500'
+                        : row.occupancyRate >= 75
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
+                    )}
+                    style={{ width: `${row.occupancyRate}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                <Button
+                  asChild
+                  size="sm"
+                  variant="outline"
+                  className="flex-1 min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center"
+                >
+                  <Link to={`/principal/students?classId=${row.id}`}>
+                    View Students <ArrowRight className="h-3.5 w-3.5 ml-1 shrink-0" />
+                  </Link>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})` })}
+                  className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
+                  title="Delete Class"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          )}
         />
       )}
 
@@ -468,14 +530,14 @@ export function PrincipalClasses() {
               variant="outline"
               disabled={createMutation.isPending}
               onClick={() => setIsModalOpen(false)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center whitespace-normal text-center"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={createMutation.isPending}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
               {createMutation.isPending ? 'Creating...' : 'Create Classroom'}
             </Button>
@@ -504,7 +566,7 @@ export function PrincipalClasses() {
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center whitespace-normal text-center"
             >
               Cancel
             </Button>
@@ -512,7 +574,7 @@ export function PrincipalClasses() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDeleteClass}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
               {isDeleting ? 'Deleting...' : 'Delete Classroom'}
             </Button>

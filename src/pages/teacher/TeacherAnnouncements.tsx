@@ -154,9 +154,9 @@ export function TeacherAnnouncements() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
+      <div className="space-y-6 animate-pulse pb-24 lg:pb-8">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -166,7 +166,7 @@ export function TeacherAnnouncements() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-24 lg:pb-8">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="flex items-center gap-4 min-w-0">
@@ -190,28 +190,28 @@ export function TeacherAnnouncements() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Notices</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{announcements.length}</h3>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Total Notices</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{announcements.length}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Active bulletin notices</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">My Broadcasts</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{myPostsCount}</h3>
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">My Broadcasts</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{myPostsCount}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Posted by you</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Urgent Alerts</p>
-          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Urgent Alerts</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">High priority notices</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Campus Events</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{eventsCount}</h3>
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Campus Events</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{eventsCount}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Scheduled activities</p>
         </div>
       </div>
@@ -225,14 +225,14 @@ export function TeacherAnnouncements() {
             placeholder="Search circulars by headline, keywords, or author..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white"
+            className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm sm:text-xs font-medium text-slate-900 dark:text-white"
           />
         </div>
 
         <select
           value={selectedType}
           onChange={(e) => setSelectedType(e.target.value)}
-          className="min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white w-full sm:w-48"
+          className="min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white w-full sm:w-48"
         >
           <option value="ALL">All Categories</option>
           <option value="general">General Notice</option>
@@ -390,7 +390,7 @@ export function TeacherAnnouncements() {
               placeholder="e.g. Science Fair Project Submission Deadline"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
@@ -400,8 +400,8 @@ export function TeacherAnnouncements() {
             </label>
             <select
               value={type}
-              onChange={(e) => setType(e.target.value as any)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              onChange={(e) => setType(e.target.value as 'general' | 'event' | 'exam' | 'urgent')}
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
             >
               <option value="general">General Notice</option>
               <option value="event">Campus Event</option>
@@ -411,9 +411,30 @@ export function TeacherAnnouncements() {
           </div>
 
           <div>
-            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 block">
-              Target Classrooms *
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 mb-0">
+                Target Classrooms *
+              </label>
+              {assignedClasses.length > 0 && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setTargetClasses(assignedClasses.map((c) => c.id))}
+                    className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                  >
+                    Select All
+                  </button>
+                  <span className="text-slate-300 dark:text-slate-600">/</span>
+                  <button
+                    type="button"
+                    onClick={() => setTargetClasses([])}
+                    className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    None
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-2 space-y-1 max-h-40 overflow-y-auto bg-slate-50 dark:bg-slate-800/50">
               {assignedClasses.length === 0 ? (
                 <p className="text-xs text-slate-400 italic p-2">No assigned classes found.</p>
@@ -429,7 +450,7 @@ export function TeacherAnnouncements() {
                       }}
                       className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                     />
-                    <span>Grade {c.name} ({c.section})</span>
+                    <span>Grade {c.name}{c.section ? ` (${c.section})` : ''}</span>
                   </label>
                 ))
               )}
@@ -446,7 +467,7 @@ export function TeacherAnnouncements() {
               placeholder="Write the full announcement message, dates, and instructions..."
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 resize-none leading-relaxed"
+              className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 resize-none leading-relaxed"
             />
           </div>
 

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Button } from '../ui/button';
-import { Printer, ShieldCheck, Award, FileText, CheckCircle2 } from 'lucide-react';
+import { Printer } from 'lucide-react';
 import blsLogo from '../../assets/logo-bls.jpeg';
 
 interface ReportTemplateProps {
@@ -11,15 +11,18 @@ interface ReportTemplateProps {
 }
 
 export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemplateProps) {
+  const reactId = useId();
+  const cid = reactId.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'BLS';
+
   const handlePrint = () => {
     window.print();
   };
 
   const currentYear = new Date().getFullYear();
-  const dateStr = new Date().toLocaleDateString('en-US', { 
-    day: 'numeric', 
-    month: 'long', 
-    year: 'numeric' 
+  const dateStr = new Date().toLocaleDateString('en-US', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
   });
 
   return (
@@ -35,8 +38,10 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
           @media screen {
             .app-report-container {
               min-height: 100vh;
+              width: 100%;
+              min-width: 0;
               background: #f1f5f9;
-              padding: clamp(16px, 3vw, 40px) clamp(10px, 3vw, 20px);
+              padding: clamp(12px, 3vw, 40px) clamp(8px, 3vw, 20px);
               display: flex;
               flex-direction: column;
               align-items: center;
@@ -48,14 +53,44 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
             .a4-paper {
               width: 100%;
               max-width: 210mm;
+              min-width: 0;
               min-height: 297mm;
               background: #ffffff;
               color: #0f172a;
               box-shadow: 0 0 0 1px rgba(0,0,0,0.05), 0 25px 50px -12px rgba(0, 0, 0, 0.1);
-              padding: clamp(16px, 4vw, 20mm);
+              padding: clamp(14px, 4vw, 20mm);
               position: relative;
               margin: 0 auto;
               border-radius: 0.5rem;
+              overflow-x: hidden;
+            }
+            .a4-table {
+              display: block;
+              width: 100%;
+              max-width: 100%;
+              table-layout: fixed;
+            }
+            .a4-table > thead,
+            .a4-table > tbody,
+            .a4-table > tfoot,
+            .a4-table > thead > tr,
+            .a4-table > tbody > tr,
+            .a4-table > tfoot > tr,
+            .a4-table > thead > tr > td,
+            .a4-table > tbody > tr > td,
+            .a4-table > tfoot > tr > td {
+              display: block;
+              width: 100%;
+              min-width: 0;
+            }
+          }
+
+          @media screen and (max-width: 767px) {
+            .app-report-container {
+              min-height: auto;
+            }
+            .a4-paper {
+              min-height: auto;
             }
           }
 
@@ -96,11 +131,11 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
               box-shadow: none !important;
             }
 
-            .a4-table { 
-              width: 100% !important; 
+            .a4-table {
+              width: 100% !important;
               display: table !important;
             }
-            
+
             thead { display: table-header-group !important; }
             tfoot { display: table-footer-group !important; }
           }
@@ -113,33 +148,39 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
 
       <div className="report-root-container app-report-container printable-zone">
         {/* Floating Print Toolbar */}
-        <div className="print:hidden w-full max-w-[210mm] flex justify-center mb-6 sm:mb-10 sticky top-0 py-3 sm:py-4 z-[100] backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
-          <Button 
-            onClick={handlePrint} 
-            size="lg" 
-            className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white border-2 border-slate-800 shadow-xl px-6 sm:px-10 h-12 sm:h-14 hover:scale-105 transition-transform"
+        <div className="print:hidden w-full max-w-[210mm] flex justify-center mb-4 sm:mb-10 sticky top-0 py-2.5 sm:py-4 z-20 backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
+          <Button
+            onClick={handlePrint}
+            size="lg"
+            className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white border-2 border-slate-800 shadow-xl px-5 sm:px-10 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-105 transition-transform"
           >
-            <Printer className="h-4 w-4 mr-3" />
+            <Printer className="h-4 w-4 shrink-0" />
             <span className="font-bold uppercase tracking-widest text-xs">Print Official Report</span>
           </Button>
         </div>
 
         <div className="a4-paper font-sans bg-white text-slate-900">
           <div className="watermark-bg">BLS SCHOOL</div>
-          
+
           <table className="w-full border-collapse a4-table">
             <thead>
               <tr>
                 <td className="p-0">
-                  <div className="pb-4 mb-8 border-b-2 border-slate-900 text-center">
-                    <div className="flex flex-col items-center gap-2">
+                  <div className="pb-4 mb-6 sm:mb-8 border-b-2 border-slate-900 text-center">
+                    <div className="flex flex-col items-center gap-2 min-w-0">
                       <img src={blsLogo} alt="Logo" className="h-10 w-auto mb-1" />
-                      <h1 className="text-2xl font-bold text-slate-900 tracking-tight uppercase underline underline-offset-8 decoration-slate-900">BLS ISAKHEL</h1>
-                      <p className="text-[10px] font-bold text-slate-500 uppercase tracking-[0.4em] mt-1 italic">Knowledge is Power • Established Excellence</p>
+                      <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight uppercase underline underline-offset-8 decoration-slate-900 break-words">
+                        BLS ISAKHEL
+                      </h1>
+                      <p className="text-[10px] font-bold text-slate-500 uppercase tracking-[0.15em] sm:tracking-[0.4em] mt-1 italic break-words">
+                        Knowledge is Power • Established Excellence
+                      </p>
                     </div>
-                    <div className="mt-8">
-                      <h2 className="text-xl font-bold text-slate-900 uppercase leading-none mb-1 tracking-widest">{title}</h2>
-                      <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest font-mono">
+                    <div className="mt-6 sm:mt-8 min-w-0">
+                      <h2 className="text-lg sm:text-xl font-bold text-slate-900 uppercase leading-tight mb-1 tracking-wider sm:tracking-widest break-words">
+                        {title}
+                      </h2>
+                      <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider sm:tracking-widest font-mono break-words">
                         {docRef || `ADM-REF: ${currentYear}`} | {dateStr}
                       </p>
                     </div>
@@ -151,13 +192,15 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
             <tbody>
               <tr>
                 <td className="p-0">
-                  <div className="py-1">
+                  <div className="py-1 min-w-0">
                     {subtitle && (
-                      <div className="mb-10 pb-4 border-b border-slate-200">
-                        <p className="text-sm font-bold text-slate-900 uppercase tracking-tight italic decoration-slate-900">Subject: {subtitle}</p>
+                      <div className="mb-6 sm:mb-10 pb-4 border-b border-slate-200 min-w-0">
+                        <p className="text-sm font-bold text-slate-900 uppercase tracking-tight italic decoration-slate-900 break-words">
+                          Subject: {subtitle}
+                        </p>
                       </div>
                     )}
-                    <div className="relative z-10 w-full text-[13px]">
+                    <div className="relative z-10 w-full min-w-0 text-[13px]">
                       {children}
                     </div>
                   </div>
@@ -167,27 +210,23 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
 
             <tfoot>
               <tr>
-                <td className="p-0 pt-20">
-                  <table className="w-full border-collapse">
-                    <tbody>
-                      <tr>
-                        <td className="w-1/2 p-4 text-center">
-                          <div className="border-b-2 border-slate-900 mb-2 h-10 w-36 sm:w-48 mx-auto" />
-                          <p className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Office Signature</p>
-                          <p className="text-[8px] font-medium text-slate-500 uppercase mt-1 italic">Verified Registrar Registry</p>
-                        </td>
-                        <td className="w-1/2 p-4 text-center">
-                          <div className="border-b-2 border-slate-900 mb-2 h-10 w-36 sm:w-48 mx-auto" />
-                          <p className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Executive Signature</p>
-                          <p className="text-[8px] font-medium text-slate-500 uppercase mt-1 italic">School Principal Approval</p>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                  
-                  <div className="flex flex-wrap justify-between items-center gap-2 text-[7px] font-bold text-slate-500 pt-3 border-t border-slate-200 uppercase tracking-tighter">
+                <td className="p-0 pt-12 sm:pt-20 print:pt-20">
+                  <div className="grid grid-cols-1 min-[420px]:grid-cols-2 print:grid-cols-2 gap-6 sm:gap-8">
+                    <div className="p-2 sm:p-4 text-center min-w-0">
+                      <div className="border-b-2 border-slate-900 mb-2 h-10 w-full max-w-[12rem] mx-auto" />
+                      <p className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Office Signature</p>
+                      <p className="text-[8px] font-medium text-slate-500 uppercase mt-1 italic">Verified Registrar Registry</p>
+                    </div>
+                    <div className="p-2 sm:p-4 text-center min-w-0">
+                      <div className="border-b-2 border-slate-900 mb-2 h-10 w-full max-w-[12rem] mx-auto" />
+                      <p className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Executive Signature</p>
+                      <p className="text-[8px] font-medium text-slate-500 uppercase mt-1 italic">School Principal Approval</p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap justify-between items-center gap-2 text-[7px] font-bold text-slate-500 pt-3 mt-4 border-t border-slate-200 uppercase tracking-tighter">
                     <p>Institutional Record • Mianwali, Punjab, Pakistan • BLS registry • Digital Archive</p>
-                    <p className="font-mono">CID: {Math.random().toString(36).substring(8).toUpperCase()}</p>
+                    <p className="font-mono">CID: {cid}</p>
                   </div>
                 </td>
               </tr>

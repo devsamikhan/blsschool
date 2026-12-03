@@ -9,6 +9,7 @@
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
     -webkit-overflow-scrolling: touch;
+    overflow-x: clip;
   }
 
   html.dark {
@@ -53,10 +54,10 @@
 
   /* Standardized Responsive Layout & Grid Alignment */
   .ui-page-container {
-    @apply max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 sm:space-y-8;
+    @apply max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-6 sm:space-y-8;
   }
   .ui-card-container {
-    @apply bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-sm hover:shadow-md transition-all duration-300;
+    @apply bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-3.5 sm:p-6 shadow-sm hover:shadow-md transition-all duration-300;
   }
   .ui-flex-header {
     @apply flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-200/60 dark:border-slate-800/60;
@@ -254,6 +255,15 @@
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
   }
+
+  /* Hide scrollbars cleanly for horizontal chip and tab rails */
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
 }
 
 /* Ergonomic Touch-Target Sizing for Coarse Pointers (Android APK / Touchscreens) */
@@ -274,17 +284,19 @@
     min-height: 48px;
   }
 
-  button:not([role="checkbox"]):not([role="switch"]):not([role="radio"]):not([data-compact="true"]),
-  [role="button"]:not([role="checkbox"]):not([role="switch"]):not([role="radio"]):not([data-compact="true"]),
-  [role="menuitem"]:not([data-compact="true"]),
-  [role="tab"]:not([data-compact="true"]),
   .touch-target:not([data-compact="true"]) {
     min-height: 44px;
     min-width: 44px;
   }
 
   nav a:not([data-compact="true"]),
-  aside a:not([data-compact="true"]) {
+  aside a:not([data-compact="true"]),
+  nav button:not([data-compact="true"]),
+  aside button:not([data-compact="true"]),
+  [role="menuitem"]:not([data-compact="true"]),
+  form button:not([role="checkbox"]):not([role="switch"]):not([role="radio"]):not([data-compact="true"]),
+  button[type="submit"]:not([data-compact="true"]),
+  button[type="reset"]:not([data-compact="true"]) {
     min-height: 44px;
   }
 }

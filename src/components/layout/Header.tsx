@@ -84,11 +84,11 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const runtimePlatform = detectRuntimePlatform();
 
   return (
-    <header className="sticky top-0 z-30 min-h-[4rem] pt-safe pl-safe pr-safe border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md transition-all select-none">
-      <div className="min-h-[4rem] px-2.5 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1 sm:gap-4 max-w-full min-w-0">
+    <header className="sticky top-0 z-30 min-h-[4rem] pt-safe pl-safe pr-safe print:hidden border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md transition-all select-none">
+      <div className="min-h-[4rem] px-2.5 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1 sm:gap-3 lg:gap-4 max-w-full min-w-0">
 
         {/* Left Section: Mobile Menu & School Identity */}
-        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 md:flex-initial">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 lg:flex-initial lg:max-w-[240px] xl:max-w-[300px]">
           <button
             type="button"
             data-compact="true"
@@ -102,12 +102,12 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
           <button
             type="button"
             data-compact="true"
-            className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group min-w-0 min-h-[44px] text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group min-w-0 w-full overflow-hidden min-h-[44px] text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             onClick={() => navigate('/')}
             aria-label="Go to dashboard home"
           >
             {/* Crisp Circular School Emblem Badge */}
-            <div className="hidden min-[380px]:flex h-8 w-8 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-center justify-center p-1 group-hover:border-indigo-500/60 transition-all shrink-0">
+            <div className="hidden min-[420px]:flex h-8 w-8 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-center justify-center p-1 group-hover:border-indigo-500/60 transition-all shrink-0">
               <img
                 src="/assets/logo.png"
                 alt={schoolTitle}
@@ -125,7 +125,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
                 </span>
                 <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
               </div>
-              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tracking-wider uppercase mt-0.5 whitespace-nowrap hidden sm:inline-block">
+              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tracking-wider uppercase mt-0.5 truncate hidden sm:block">
                 {activeTenant?.schoolCode ? `${activeTenant.schoolCode} • 21st Century Skills` : '21st Century Skills'}
               </span>
             </div>
@@ -133,7 +133,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
         </div>
 
         {/* Center Section: Responsive Command Palette Search Bar */}
-        <div className="hidden md:flex items-center justify-center flex-1 min-w-0 max-w-xs lg:max-w-sm mx-2">
+        <div className="hidden lg:flex items-center justify-center flex-1 min-w-[180px] max-w-xs xl:max-w-sm mx-2 overflow-hidden">
           <button
             type="button"
             onClick={onOpenCommandPalette}
@@ -150,21 +150,21 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
         </div>
 
         {/* Right Section: Search, Cloud Sync Status, Updates, System Actions & User Profile */}
-        <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1.5 md:gap-2 shrink-0">
 
-          {/* Mobile Command Palette Search Trigger */}
+          {/* Mobile & Tablet Command Palette Search Trigger */}
           <button
             type="button"
             data-compact="true"
             onClick={onOpenCommandPalette}
-            className="md:hidden h-10 w-10 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="lg:hidden h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             title="Search records & pages"
             aria-label="Search records and pages"
           >
             <Search className="h-4 w-4" />
           </button>
 
-          {/* Live Supabase Cloud Status Pill (compact icon+dot on <sm, full pill on sm+) */}
+          {/* Live Supabase Cloud Status Pill (compact icon+dot on <md, full pill on md+) */}
           <button
             type="button"
             data-compact="true"
@@ -177,7 +177,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
               toast.success('Synced live with Supabase Cloud Database!');
             }}
             className={cn(
-              'relative flex h-10 min-h-[44px] px-2 sm:px-2.5 rounded-xl border text-[10px] font-bold uppercase tracking-wider items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
+              'relative flex h-10 min-h-[44px] px-2 md:px-2.5 rounded-xl border text-[10px] font-bold uppercase tracking-wider items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
               isOnline && isSupabaseConfigured()
                 ? 'bg-emerald-50/80 text-emerald-700 border-emerald-200/80 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/60'
                 : 'bg-amber-50/80 text-amber-700 border-amber-200/80 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/60'
@@ -196,20 +196,23 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             )}
             <span
               className={cn(
-                'sm:hidden w-1.5 h-1.5 rounded-full shrink-0',
+                'md:hidden w-1.5 h-1.5 rounded-full shrink-0',
                 isOnline && isSupabaseConfigured() ? 'bg-emerald-500' : 'bg-amber-500'
               )}
               aria-hidden="true"
             />
-            <span className="hidden sm:inline">{isOnline && isSupabaseConfigured() ? 'Supabase Online' : 'Offline'}</span>
+            <span className="hidden md:inline">{isOnline && isSupabaseConfigured() ? 'Supabase Online' : 'Offline'}</span>
           </button>
 
-          {/* OTA App Update Check Button */}
+          {/* OTA App Update Check Button (hidden on <sm unless an update is available) */}
           <button
             type="button"
             data-compact="true"
             onClick={handleOpenUpdater}
-            className="relative h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 hover:text-indigo-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-emerald-400 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className={cn(
+              'relative h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl items-center justify-center text-slate-600 hover:text-indigo-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-emerald-400 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
+              updateAvailable ? 'flex' : 'hidden sm:flex'
+            )}
             title={
               updateAvailable
                 ? `Update available! (Current: v${CURRENT_APP_VERSION} • ${runtimePlatform})`

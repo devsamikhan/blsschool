@@ -224,11 +224,13 @@ export function NotificationCenter() {
         aria-modal="true"
         aria-label={t('notifications') || 'Notifications'}
         className={cn(
-          'fixed inset-x-3 top-[4.5rem] z-[90] sm:inset-x-auto sm:w-96 p-0 overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col max-h-[calc(100dvh-6rem)] animate-in fade-in slide-in-from-top-2 duration-200',
-          dir === 'rtl' ? 'sm:left-5 lg:left-6 origin-top-left' : 'sm:right-5 lg:right-6 origin-top-right'
+          'fixed left-[max(0.75rem,env(safe-area-inset-left,0px))] right-[max(0.75rem,env(safe-area-inset-right,0px))] top-[calc(4.25rem+env(safe-area-inset-top,0px))] z-[90] sm:w-96 p-0 overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col min-h-0 max-h-[calc(100dvh-5.5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] animate-in fade-in slide-in-from-top-2 duration-200',
+          dir === 'rtl'
+            ? 'sm:left-5 lg:left-6 sm:right-auto origin-top-left'
+            : 'sm:right-5 lg:right-6 sm:left-auto origin-top-right'
         )}
       >
-        <div className="bg-slate-900 dark:bg-slate-950 text-white px-5 py-4 flex justify-between items-center gap-3 border-b border-slate-800 shrink-0">
+        <div className="bg-slate-900 dark:bg-slate-950 text-white px-4 sm:px-5 py-3.5 sm:py-4 flex justify-between items-center gap-3 border-b border-slate-800 shrink-0">
           <div className="min-w-0">
             <h3 className="font-bold text-base tracking-tight leading-none truncate">
               {t('notifications')}
@@ -243,8 +245,9 @@ export function NotificationCenter() {
                 type="button"
                 variant="ghost"
                 size="sm"
+                data-compact="true"
                 onClick={() => void handleMarkAllRead()}
-                className="min-h-[40px] px-2.5 text-[11px] font-semibold text-emerald-300 hover:text-white hover:bg-white/10 rounded-xl gap-1.5"
+                className="min-h-[36px] px-2.5 text-[11px] font-semibold text-emerald-300 hover:text-white hover:bg-white/10 rounded-xl gap-1.5"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 <span>Mark all read</span>
@@ -254,6 +257,7 @@ export function NotificationCenter() {
               type="button"
               variant="ghost"
               size="icon"
+              data-compact="true"
               onClick={() => setIsOpen(false)}
               aria-label="Close notifications"
               className="h-10 w-10 text-slate-300 hover:text-white hover:bg-white/10 rounded-xl"
@@ -263,7 +267,7 @@ export function NotificationCenter() {
           </div>
         </div>
 
-        <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 scroll-touch flex-1">
+        <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 scroll-touch flex-1 min-h-0">
           {notifications.length === 0 ? (
             <div className="p-12 text-center text-slate-500 dark:text-slate-400">
               <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-4">
@@ -326,6 +330,7 @@ export function NotificationCenter() {
                     {!isRead && (
                       <button
                         type="button"
+                        data-compact="true"
                         onClick={(e) => {
                           e.stopPropagation();
                           void handleMarkAsRead(n);
@@ -353,15 +358,16 @@ export function NotificationCenter() {
         type="button"
         variant="ghost"
         size="icon"
+        data-compact="true"
         aria-label={t('notifications') || 'Notifications'}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        className="relative h-10 w-10 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+        className="relative h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0"
         onClick={() => setIsOpen((prev) => !prev)}
       >
-        <Bell className="h-5 w-5 text-slate-600 dark:text-slate-300" />
+        <Bell className="h-4 w-4" />
         {unreadCount > 0 && (
-          <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[1rem] px-0.5 shrink-0">
+          <span className="absolute top-1.5 right-1 sm:right-1.5 flex h-4 min-w-[1rem] px-0.5 shrink-0">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
             <span className="relative inline-flex rounded-full h-4 min-w-[1rem] px-1 bg-rose-600 text-[10px] text-white font-bold items-center justify-center">
               {unreadCount > 99 ? '99+' : unreadCount}

@@ -4,9 +4,16 @@
  * Used by PrincipalExamResults to auto-calculate grades from marks.
  */
 
+function sanitizeFiniteNonNegative(val: number): number {
+  return Number.isFinite(val) && val >= 0 ? val : 0;
+}
+
 export function autoGrade(obtained: number, total: number): string {
-  if (total <= 0) return 'N/A';
+  if (!Number.isFinite(obtained) || !Number.isFinite(total) || total <= 0 || obtained < 0) {
+    return 'N/A';
+  }
   const pct = (obtained / total) * 100;
+  if (!Number.isFinite(pct)) return 'N/A';
   if (pct >= 90) return 'A+';
   if (pct >= 80) return 'A';
   if (pct >= 70) return 'B+';
@@ -17,18 +24,20 @@ export function autoGrade(obtained: number, total: number): string {
 }
 
 export function autoStanding(percentage: number): 'PROMOTED' | 'HELD' | 'PROBATION' {
-  if (percentage >= 50) return 'PROMOTED';
-  if (percentage >= 33) return 'PROBATION';
+  const pct = sanitizeFiniteNonNegative(percentage);
+  if (pct >= 50) return 'PROMOTED';
+  if (pct >= 33) return 'PROBATION';
   return 'HELD';
 }
 
 export function calculateGPA(percentage: number): number {
-  if (percentage >= 90) return 4.0;
-  if (percentage >= 80) return 3.7;
-  if (percentage >= 70) return 3.3;
-  if (percentage >= 60) return 2.7;
-  if (percentage >= 50) return 2.0;
-  if (percentage >= 40) return 1.0;
+  const pct = sanitizeFiniteNonNegative(percentage);
+  if (pct >= 90) return 4.0;
+  if (pct >= 80) return 3.7;
+  if (pct >= 70) return 3.3;
+  if (pct >= 60) return 2.7;
+  if (pct >= 50) return 2.0;
+  if (pct >= 40) return 1.0;
   return 0.0;
 }
 
@@ -45,18 +54,33 @@ export function getGradeColor(grade: string): string {
 }
 
 export function calculateExamSummary(exams: { totalMarks: number; obtainedMarks: number }[]) {
-  const total = exams.reduce((s, e) => s + e.totalMarks, 0);
-  const obtained = exams.reduce((s, e) => s + e.obtainedMarks, 0);
-  const percentage = total > 0 ? (obtained / total) * 100 : 0;
+  let total = 0;
+  let obtained = 0;
+  for (const e of exams) {
+    const safeTotal = Number.isFinite(e.totalMarks) && e.totalMarks > 0 ? e.totalMarks : 0;
+    const safeObtained = sanitizeFiniteNonNegative(e.obtainedMarks);
+    total += safeTotal;
+    obtained += safeObtained;
+  }
+  const rawPct = total > 0 ? (obtained / total) * 100 : 0;
+  const percentage = Number.isFinite(rawPct) ? parseFloat(rawPct.toFixed(1)) : 0;
   const gpa = calculateGPA(percentage);
-  return { total, obtained, percentage: parseFloat(percentage.toFixed(1)), gpa };
+  return { total, obtained, percentage, gpa };
 }
 
 export function calculateClassRanks(results: Array<{ id: string; percentage: number }>): Map<string, number> {
-  const sorted = [...results].sort((a, b) => b.percentage - a.percentage);
+  const normalized = results.map((item) => ({
+    id: item.id,
+    percentage: sanitizeFiniteNonNegative(item.percentage),
+  }));
+  const sorted = [...normalized].sort((a, b) => b.percentage - a.percentage);
   const rankMap = new Map<string, number>();
+  let currentRank = 1;
   sorted.forEach((item, index) => {
-    rankMap.set(item.id, index + 1);
+    if (index > 0 && item.percentage < sorted[index - 1].percentage) {
+      currentRank = index + 1;
+    }
+    rankMap.set(item.id, currentRank);
   });
   return rankMap;
 }

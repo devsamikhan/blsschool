@@ -386,9 +386,9 @@ export function SuperAdminReleases() {
               type="button"
               variant="outline"
               onClick={() => queryClient.invalidateQueries({ queryKey: ['saas-app-releases-all'] })}
-              className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
-              <RefreshCw className="h-4 w-4 mr-1.5" />
+              <RefreshCw className="h-4 w-4 mr-1.5 shrink-0" />
               Refresh
             </Button>
             <Button
@@ -397,9 +397,9 @@ export function SuperAdminReleases() {
                 resetPublishForm();
                 setIsPublishOpen(true);
               }}
-              className="flex-1 sm:flex-initial min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm whitespace-normal text-center"
             >
-              <Plus className="h-4 w-4 mr-1.5" />
+              <Plus className="h-4 w-4 mr-1.5 shrink-0" />
               Publish New Release
             </Button>
           </div>
@@ -557,7 +557,7 @@ export function SuperAdminReleases() {
                         Build #{rel.build_number} • Min supported v{rel.min_supported_version || '1.0.0'}
                       </p>
                     </div>
-                    <div className="text-right text-xs text-slate-500 dark:text-slate-400">
+                    <div className="text-left min-[360px]:text-right text-xs text-slate-500 dark:text-slate-400">
                       <p className="font-semibold text-slate-700 dark:text-slate-200">
                         {rel.file_size_bytes > 0 ? formatBytes(rel.file_size_bytes) : 'Size N/A'}
                       </p>
@@ -577,7 +577,7 @@ export function SuperAdminReleases() {
                         href={rel.download_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold truncate hover:underline min-w-0"
+                        className="inline-flex items-center gap-1 min-h-[44px] px-1 text-indigo-600 dark:text-indigo-400 font-semibold truncate hover:underline min-w-0"
                       >
                         <span className="truncate">{rel.download_url}</span>
                         <ExternalLink className="h-3 w-3 shrink-0" />
@@ -592,7 +592,7 @@ export function SuperAdminReleases() {
                         <button
                           type="button"
                           onClick={() => handleCopySha(rel.id, rel.sha256 || '')}
-                          className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 truncate min-w-0 min-h-[32px]"
+                          className="inline-flex items-center gap-1.5 min-h-[44px] px-1 font-mono text-[11px] text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 truncate min-w-0"
                           title="Copy SHA-256"
                         >
                           <span className="truncate">{rel.sha256}</span>
@@ -615,15 +615,15 @@ export function SuperAdminReleases() {
                 </div>
 
                 {/* Quick Controls */}
-                <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                   <Button
                     type="button"
                     variant="outline"
                     disabled={busy}
                     onClick={() => handleToggleReleaseField(rel, 'is_active')}
-                    className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2"
+                    className="min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2"
                   >
-                    <span className="truncate">{rel.is_active ? 'Pause' : 'Activate'}</span>
+                    <span>{rel.is_active ? 'Pause' : 'Activate'}</span>
                   </Button>
                   <Button
                     type="button"
@@ -631,23 +631,23 @@ export function SuperAdminReleases() {
                     disabled={busy}
                     onClick={() => handleToggleReleaseField(rel, 'is_mandatory')}
                     className={cn(
-                      'min-h-[44px] h-11 rounded-xl text-xs font-semibold px-2',
+                      'min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold px-2',
                       rel.is_mandatory
                         ? 'border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400'
                         : 'border-slate-200 dark:border-slate-700'
                     )}
                   >
-                    <span className="truncate">{rel.is_mandatory ? 'Optional' : 'Mandatory'}</span>
+                    <span>{rel.is_mandatory ? 'Optional' : 'Mandatory'}</span>
                   </Button>
                   <Button
                     type="button"
                     variant="outline"
                     disabled={busy}
                     onClick={() => setDeletingRelease(rel)}
-                    className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 px-2"
+                    className="min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 px-2"
                   >
                     <Trash2 className="h-3.5 w-3.5 mr-1 shrink-0" />
-                    <span className="truncate">Delete</span>
+                    <span>Delete</span>
                   </Button>
                 </div>
               </div>
@@ -917,14 +917,14 @@ export function SuperAdminReleases() {
               type="button"
               variant="outline"
               onClick={() => setIsPublishOpen(false)}
-              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isPublishing || isHashingFile}
-              className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
             >
               {isPublishing ? 'Publishing Release...' : 'Publish Release'}
             </Button>
@@ -954,7 +954,7 @@ export function SuperAdminReleases() {
                 type="button"
                 variant="outline"
                 onClick={() => setDeletingRelease(null)}
-                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
               >
                 Cancel
               </Button>
@@ -962,7 +962,7 @@ export function SuperAdminReleases() {
                 type="button"
                 disabled={isDeleting}
                 onClick={handleConfirmDelete}
-                className="min-h-[44px] h-11 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
               >
                 {isDeleting ? 'Deleting...' : 'Confirm Delete'}
               </Button>

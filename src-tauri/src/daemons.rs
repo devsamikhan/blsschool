@@ -24,13 +24,31 @@ pub struct ActivePeer {
     pub last_seen: u64,
 }
 
+fn mutation_matches_tenant(mutation: &SyncMutation, local_school_id: &str) -> bool {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&mutation.payload_json) {
+        if let Some(payload_school_id) = val
+            .get("school_id")
+            .or_else(|| val.get("schoolId"))
+            .and_then(|v| v.as_str())
+        {
+            return !payload_school_id.is_empty() && payload_school_id == local_school_id;
+        }
+    }
+    true
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", content = "data")]
 pub enum LanPacket {
     Beacon(ActivePeer),
     Delta(SyncMutation),
     PullRequest { requester_node_id: String, since_clock: i64 },
-    BatchResponse { responder_node_id: String, mutations: Vec<SyncMutation> },
+    BatchResponse {
+        responder_node_id: String,
+        #[serde(default)]
+        school_id: String,
+        mutations: Vec<SyncMutation>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -134,14 +152,21 @@ impl RoleDaemonManager {
 
                                 // A. Try Parsing as Structured LanPacket
                                 if let Ok(packet) = serde_json::from_slice::<LanPacket>(packet_bytes) {
+                                    let (current_id, local_school_id) = {
+                                        let local = local_session_arc.read().await;
+                                        match local.as_ref() {
+                                            Some(l) => (l.node_id.clone(), l.school_id.clone()),
+                                            None => (String::new(), String::new()),
+                                        }
+                                    };
+
+                                    if local_school_id.is_empty() {
+                                        continue;
+                                    }
+
                                     match packet {
                                         LanPacket::Beacon(peer) => {
-                                            let current_id = {
-                                                let local = local_session_arc.read().await;
-                                                local.as_ref().map(|l| l.node_id.clone()).unwrap_or_default()
-                                            };
-
-                                            if peer.node_id != current_id {
+                                            if peer.node_id != current_id && peer.school_id == local_school_id {
                                                 let mut enriched = peer.clone();
                                                 enriched.ip_address = src.ip().to_string();
                                                 enriched.is_lan = true;
@@ -152,12 +177,17 @@ impl RoleDaemonManager {
                                             }
                                         }
                                         LanPacket::Delta(mutation) => {
-                                            let current_id = {
-                                                let local = local_session_arc.read().await;
-                                                local.as_ref().map(|l| l.node_id.clone()).unwrap_or_default()
+                                            let sender_authorized = {
+                                                let map = peers_map.read().await;
+                                                map.get(&mutation.device_id)
+                                                    .map(|p| p.school_id == local_school_id)
+                                                    .unwrap_or(false)
                                             };
 
-                                            if mutation.device_id != current_id {
+                                            if mutation.device_id != current_id
+                                                && sender_authorized
+                                                && mutation_matches_tenant(&mutation, &local_school_id)
+                                            {
                                                 println!("[LAN Mesh] Received Remote Delta ({} - {}): {}", mutation.entity_type, mutation.mutation_type, mutation.entity_id);
                                                 if let Ok(mut conn) = db_arc.lock() {
                                                     let _ = db::apply_remote_delta(&mut conn, vec![mutation.clone()]);
@@ -171,15 +201,19 @@ impl RoleDaemonManager {
                                                 if let Some(handle) = maybe_handle {
                                                     let _ = handle.emit("bls_native_lan_delta", &mutation);
                                                 }
+                                            } else if mutation.device_id != current_id {
+                                                println!("[LAN Mesh] Rejected cross-school or unverified Delta from {}", mutation.device_id);
                                             }
                                         }
                                         LanPacket::PullRequest { requester_node_id, since_clock } => {
-                                            let current_id = {
-                                                let local = local_session_arc.read().await;
-                                                local.as_ref().map(|l| l.node_id.clone()).unwrap_or_default()
+                                            let requester_authorized = {
+                                                let map = peers_map.read().await;
+                                                map.get(&requester_node_id)
+                                                    .map(|p| p.school_id == local_school_id)
+                                                    .unwrap_or(false)
                                             };
 
-                                            if requester_node_id != current_id {
+                                            if requester_node_id != current_id && requester_authorized {
                                                 println!("[LAN Mesh] Peer {} requested sync since clock {}", requester_node_id, since_clock);
                                                 let pending_mutations = {
                                                     if let Ok(conn) = db_arc.lock() {
@@ -192,6 +226,7 @@ impl RoleDaemonManager {
                                                 if !pending_mutations.is_empty() {
                                                     let resp = LanPacket::BatchResponse {
                                                         responder_node_id: current_id,
+                                                        school_id: local_school_id,
                                                         mutations: pending_mutations,
                                                     };
                                                     if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
@@ -201,37 +236,56 @@ impl RoleDaemonManager {
                                                 }
                                             }
                                         }
-                                        LanPacket::BatchResponse { responder_node_id, mutations } => {
-                                            let current_id = {
-                                                let local = local_session_arc.read().await;
-                                                local.as_ref().map(|l| l.node_id.clone()).unwrap_or_default()
+                                        LanPacket::BatchResponse { responder_node_id, school_id, mutations } => {
+                                            let responder_authorized = {
+                                                let map = peers_map.read().await;
+                                                map.get(&responder_node_id)
+                                                    .map(|p| p.school_id == local_school_id)
+                                                    .unwrap_or(false)
                                             };
+                                            let header_school_ok = !school_id.is_empty() && school_id == local_school_id;
 
-                                            if responder_node_id != current_id && !mutations.is_empty() {
-                                                println!("[LAN Mesh] Received Batch Sync with {} mutations from {}", mutations.len(), responder_node_id);
-                                                if let Ok(mut conn) = db_arc.lock() {
-                                                    let _ = db::apply_remote_delta(&mut conn, mutations.clone());
-                                                }
+                                            if responder_node_id != current_id
+                                                && responder_authorized
+                                                && header_school_ok
+                                                && !mutations.is_empty()
+                                            {
+                                                let valid_mutations: Vec<SyncMutation> = mutations
+                                                    .into_iter()
+                                                    .filter(|m| mutation_matches_tenant(m, &local_school_id))
+                                                    .collect();
 
-                                                let maybe_handle = {
-                                                    let h = app_handle_arc.read().await;
-                                                    h.clone()
-                                                };
-                                                if let Some(handle) = maybe_handle {
-                                                    let _ = handle.emit("bls_native_lan_batch_sync", &mutations);
+                                                if !valid_mutations.is_empty() {
+                                                    println!("[LAN Mesh] Received Batch Sync with {} mutations from {}", valid_mutations.len(), responder_node_id);
+                                                    if let Ok(mut conn) = db_arc.lock() {
+                                                        let _ = db::apply_remote_delta(&mut conn, valid_mutations.clone());
+                                                    }
+
+                                                    let maybe_handle = {
+                                                        let h = app_handle_arc.read().await;
+                                                        h.clone()
+                                                    };
+                                                    if let Some(handle) = maybe_handle {
+                                                        let _ = handle.emit("bls_native_lan_batch_sync", &valid_mutations);
+                                                    }
                                                 }
+                                            } else if responder_node_id != current_id {
+                                                println!("[LAN Mesh] Rejected cross-school or unverified BatchResponse from {}", responder_node_id);
                                             }
                                         }
                                     }
                                 }
                                 // B. Fallback: Parse as raw ActivePeer legacy packet
                                 else if let Ok(peer) = serde_json::from_slice::<ActivePeer>(packet_bytes) {
-                                    let current_id = {
+                                    let (current_id, local_school_id) = {
                                         let local = local_session_arc.read().await;
-                                        local.as_ref().map(|l| l.node_id.clone()).unwrap_or_default()
+                                        match local.as_ref() {
+                                            Some(l) => (l.node_id.clone(), l.school_id.clone()),
+                                            None => (String::new(), String::new()),
+                                        }
                                     };
 
-                                    if peer.node_id != current_id {
+                                    if !local_school_id.is_empty() && peer.node_id != current_id && peer.school_id == local_school_id {
                                         let mut enriched = peer.clone();
                                         enriched.ip_address = src.ip().to_string();
                                         enriched.is_lan = true;
@@ -286,7 +340,8 @@ impl RoleDaemonManager {
         self.request_lan_sync(0).await;
     }
 
-    pub async fn broadcast_mutation_over_lan(&self, mutation: SyncMutation) -> Result<(), String> {
+    pub async fn broadcast_mutation_over_lan(&self, mut mutation: SyncMutation) -> Result<(), String> {
+        mutation.payload_json = db::sanitize_sync_payload(&mutation.entity_type, &mutation.payload_json);
         let packet = LanPacket::Delta(mutation);
         let bytes = serde_json::to_vec(&packet).map_err(|e| e.to_string())?;
 

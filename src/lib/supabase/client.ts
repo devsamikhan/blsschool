@@ -13,6 +13,40 @@ const isTestEnv =
 export const isSupabaseConfigured = (): boolean =>
   Boolean(!isTestEnv && SUPABASE_URL && SUPABASE_KEY);
 
+const SUPABASE_FETCH_TIMEOUT_MS = 15_000;
+
+function createFetchWithTimeout(timeoutMs: number = SUPABASE_FETCH_TIMEOUT_MS): typeof fetch {
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const controller = new AbortController();
+    const externalSignal = init?.signal;
+
+    const onExternalAbort = () => controller.abort(externalSignal?.reason);
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    const timeoutId = setTimeout(() => {
+      controller.abort(new Error(`Supabase request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    try {
+      return await fetch(input, {
+        ...init,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  };
+}
+
 let cachedClient: SupabaseClient | null = null;
 
 /**
@@ -26,6 +60,9 @@ export function getSupabaseClient(): SupabaseClient | null {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
+      },
+      global: {
+        fetch: createFetchWithTimeout(),
       },
       realtime: {
         params: {

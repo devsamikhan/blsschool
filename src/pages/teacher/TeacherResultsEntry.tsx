@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { User, Class, ExamResult } from '../../types';
@@ -15,7 +15,7 @@ import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
-import { Save, ArrowLeft, Trophy } from 'lucide-react';
+import { Save, ArrowLeft, Trophy, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -27,9 +27,14 @@ export default function TeacherResultsEntry() {
   const [assignedSubject, setAssignedSubject] = useState<string>('');
   const [selectedSubject, setSelectedSubject] = useState<string>('');
   const [session, setSession] = useState<string>('Final Term 2026');
+  const [defaultTotalMarks, setDefaultTotalMarks] = useState<string>('100');
   const [students, setStudents] = useState<User[]>([]);
   const [existingResults, setExistingResults] = useState<ExamResult[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const mobileObtainedRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const desktopObtainedRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Marks state: { studentId: { obtained, total, grade, remarks } }
   const [marksData, setMarksData] = useState<Record<string, { obtained: string, total: string, grade: string, remarks: string }>>({});
@@ -72,7 +77,13 @@ export default function TeacherResultsEntry() {
   }, [assignedClasses, selectedClass, user]);
 
   const buildInitialMarks = useCallback(
-    (studentList: User[], subjectName: string, sessionName: string, resultsList: ExamResult[]) => {
+    (
+      studentList: User[],
+      subjectName: string,
+      sessionName: string,
+      resultsList: ExamResult[],
+      fallbackTotal = '100'
+    ) => {
       const normalizedSession = sessionName.trim().toLowerCase();
       const normalizedSubject = subjectName.trim().toLowerCase();
       const initial: Record<string, { obtained: string; total: string; grade: string; remarks: string }> = {};
@@ -95,7 +106,7 @@ export default function TeacherResultsEntry() {
         } else {
           initial[s.id] = {
             obtained: '',
-            total: '100',
+            total: fallbackTotal || '100',
             grade: '-',
             remarks: existing?.remarks || '',
           };
@@ -119,7 +130,7 @@ export default function TeacherResultsEntry() {
       !subject || subject === 'All Subjects' ? subjectChoices[0] || 'English' : subject;
     setSelectedSubject(resolvedSubject);
 
-    setIsLoading(true);
+    setIsSaving(true);
     try {
       const [allUsers, allResults] = await Promise.all([
         getAllUsers(),
@@ -130,7 +141,7 @@ export default function TeacherResultsEntry() {
         (u) => u.role === 'student' && u.status === 'active' && u.classId === classId
       );
       setStudents(filtered);
-      setMarksData(buildInitialMarks(filtered, resolvedSubject, session, allResults));
+      setMarksData(buildInitialMarks(filtered, resolvedSubject, session, allResults, defaultTotalMarks));
     } catch {
       toast.error('Failed to load students');
     } finally {
@@ -140,8 +151,8 @@ export default function TeacherResultsEntry() {
 
   useEffect(() => {
     if (!selectedClass || !selectedSubject || students.length === 0) return;
-    setMarksData(buildInitialMarks(students, selectedSubject, session, existingResults));
-  }, [selectedClass, selectedSubject, session, students, existingResults, buildInitialMarks]);
+    setMarksData(buildInitialMarks(students, selectedSubject, session, existingResults, defaultTotalMarks));
+  }, [selectedClass, selectedSubject, session, students, existingResults, buildInitialMarks, defaultTotalMarks]);
 
   const calculateGrade = (obtained: number, total: number) => {
     if (total <= 0) return 'F';
@@ -154,9 +165,27 @@ export default function TeacherResultsEntry() {
     return 'F';
   };
 
+  const handleDefaultTotalChange = (value: string) => {
+    setDefaultTotalMarks(value);
+    const parsedTotal = parseFloat(value) || 100;
+    setMarksData((prev) => {
+      const next: typeof prev = {};
+      Object.entries(prev).forEach(([sid, entry]) => {
+        const hasObtained = entry.obtained.trim() !== '';
+        const obs = parseFloat(entry.obtained) || 0;
+        next[sid] = {
+          ...entry,
+          total: value,
+          grade: hasObtained ? calculateGrade(obs, parsedTotal) : '-',
+        };
+      });
+      return next;
+    });
+  };
+
   const handleMarkChange = (studentId: string, field: string, value: string) => {
     setMarksData(prev => {
-      const current = prev[studentId] || { obtained: '', total: '100', grade: '-', remarks: '' };
+      const current = prev[studentId] || { obtained: '', total: defaultTotalMarks || '100', grade: '-', remarks: '' };
       const updated = { ...current, [field]: value };
       if (field === 'obtained' || field === 'total') {
         if (updated.obtained.trim() === '') {
@@ -203,7 +232,7 @@ export default function TeacherResultsEntry() {
       }
     }
 
-    setIsLoading(true);
+    setIsSaving(true);
     try {
       const clsObj = assignedClasses.find((c) => c.id === selectedClass);
       const clsLabel = clsObj
@@ -292,7 +321,7 @@ export default function TeacherResultsEntry() {
     } catch {
       toast.error('Failed to submit results');
     } finally {
-      setIsLoading(false);
+      setIsSaving(false);
     }
   };
 
@@ -303,7 +332,7 @@ export default function TeacherResultsEntry() {
   );
 
   return (
-    <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto pb-20 md:pb-16">
+    <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto pb-28 md:pb-16">
       <div className="flex flex-wrap items-center gap-3 sm:gap-4 mb-2 sm:mb-4">
         <Button
           variant="ghost"
@@ -330,7 +359,10 @@ export default function TeacherResultsEntry() {
                 <Trophy className="h-6 w-6" />
               </div>
               <h3 className="lms-card-title break-words">
-                {cls.name} <span className="text-sm font-normal text-slate-400">({cls.section})</span>
+                {cls.name}{' '}
+                {cls.section ? (
+                  <span className="text-sm font-normal text-slate-400">({cls.section})</span>
+                ) : null}
               </h3>
               <p className="lms-meta mt-1.5 break-words">Subject: {cls.subject}</p>
               <div className="mt-4 sm:mt-5 flex items-center gap-2 text-primary font-semibold text-sm">
@@ -340,8 +372,8 @@ export default function TeacherResultsEntry() {
           ))}
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden dark:bg-slate-900 dark:border-slate-800">
-          <div className="p-4 sm:p-6 border-b border-slate-100 flex flex-col lg:flex-row justify-between lg:items-center gap-4 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-800/30">
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm dark:bg-slate-900 dark:border-slate-800">
+          <div className="p-4 sm:p-6 rounded-t-2xl border-b border-slate-100 flex flex-col lg:flex-row justify-between lg:items-center gap-4 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-800/30">
             <div className="min-w-0">
               <h2 className="lms-section-title break-words">
                 Class {assignedClasses.find(c => c.id === selectedClass)?.name} — {selectedSubject}
@@ -350,8 +382,8 @@ export default function TeacherResultsEntry() {
                 Enter marks for students in this class. Blank rows are skipped.
               </p>
             </div>
-            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-end gap-3 w-full lg:w-auto">
-              <div className="w-full sm:w-44">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-end gap-2.5 sm:gap-3 w-full lg:w-auto">
+              <div className="col-span-2 sm:w-44">
                 <Label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
                   Term / Session
                 </Label>
@@ -360,18 +392,32 @@ export default function TeacherResultsEntry() {
                   value={session}
                   onChange={(e) => setSession(e.target.value)}
                   placeholder="e.g. Final Term 2026"
-                  className="min-h-[44px] w-full text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] w-full text-base sm:text-xs not-italic font-semibold rounded-xl"
+                />
+              </div>
+              <div className="col-span-1 sm:w-28">
+                <Label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                  Total Marks
+                </Label>
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  min={1}
+                  value={defaultTotalMarks}
+                  onChange={(e) => handleDefaultTotalChange(e.target.value)}
+                  placeholder="100"
+                  className="min-h-[44px] w-full text-center text-base sm:text-xs not-italic font-bold rounded-xl"
                 />
               </div>
               {(!assignedSubject || assignedSubject === 'All Subjects') && (
-                <div className="w-full sm:w-auto">
+                <div className="col-span-1 sm:w-auto">
                   <Label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
                     Subject
                   </Label>
                   <select
                     value={selectedSubject}
                     onChange={(e) => setSelectedSubject(e.target.value)}
-                    className="min-h-[44px] w-full sm:w-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                    className="min-h-[44px] w-full sm:w-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white"
                   >
                     {availableSubjects.map((subj) => (
                       <option key={subj} value={subj}>
@@ -383,10 +429,18 @@ export default function TeacherResultsEntry() {
               )}
               <Button
                 onClick={handleSaveResults}
-                disabled={isLoading || students.length === 0}
-                className="font-semibold text-sm px-6 min-h-[44px] w-full sm:w-auto rounded-xl"
+                disabled={isLoading || isSaving || students.length === 0}
+                className="hidden md:inline-flex font-semibold text-sm px-6 min-h-[44px] rounded-xl shrink-0"
               >
-                <Save className="h-4 w-4 mr-2 shrink-0" /> Submit to Principal
+                {isSaving ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 shrink-0 animate-spin" /> Saving...
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4 mr-2 shrink-0" /> Submit to Principal
+                  </>
+                )}
               </Button>
             </div>
           </div>
@@ -398,9 +452,15 @@ export default function TeacherResultsEntry() {
                 No active students enrolled in this class yet.
               </div>
             ) : (
-              students.map((s) => {
-                const rowData = marksData[s.id] || { obtained: '', total: '100', grade: '-', remarks: '' };
+              students.map((s, index) => {
+                const rowData = marksData[s.id] || {
+                  obtained: '',
+                  total: defaultTotalMarks || '100',
+                  grade: '-',
+                  remarks: '',
+                };
                 const rollLabel = s.regNo || s.schoolId || 'STU-ID';
+                const isLast = index >= students.length - 1;
 
                 return (
                   <div key={s.id} className="p-4 space-y-3 bg-white dark:bg-slate-900">
@@ -437,27 +497,43 @@ export default function TeacherResultsEntry() {
                           Obtained Marks
                         </Label>
                         <Input
+                          ref={(el) => {
+                            mobileObtainedRefs.current[s.id] = el;
+                          }}
                           type="number"
                           inputMode="decimal"
+                          enterKeyHint={isLast ? 'done' : 'next'}
                           min={0}
                           value={rowData.obtained}
                           onChange={(e) => handleMarkChange(s.id, 'obtained', e.target.value)}
-                          className="min-h-[44px] w-full text-center font-bold rounded-xl"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const nextStudent = students[index + 1];
+                              if (nextStudent) {
+                                mobileObtainedRefs.current[nextStudent.id]?.focus();
+                              } else {
+                                (e.currentTarget as HTMLInputElement).blur();
+                              }
+                            }
+                          }}
+                          className="min-h-[44px] w-full text-center text-base not-italic font-bold rounded-xl scroll-mb-32 scroll-mt-20"
                           placeholder="--"
                         />
                       </div>
                       <div>
                         <Label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
-                          Total Marks
+                          Total (Custom)
                         </Label>
                         <Input
                           type="number"
                           inputMode="decimal"
+                          tabIndex={-1}
                           min={1}
                           value={rowData.total}
                           onChange={(e) => handleMarkChange(s.id, 'total', e.target.value)}
-                          className="min-h-[44px] w-full text-center font-semibold rounded-xl opacity-85"
-                          placeholder="100"
+                          className="min-h-[44px] w-full text-center text-base not-italic font-semibold rounded-xl opacity-85 scroll-mb-32 scroll-mt-20"
+                          placeholder={defaultTotalMarks || '100'}
                         />
                       </div>
                     </div>
@@ -470,7 +546,7 @@ export default function TeacherResultsEntry() {
                       <Input
                         value={rowData.remarks}
                         onChange={(e) => handleMarkChange(s.id, 'remarks', e.target.value)}
-                        className="min-h-[44px] w-full rounded-xl"
+                        className="min-h-[44px] w-full text-base not-italic rounded-xl scroll-mb-32 scroll-mt-20"
                         placeholder="e.g. Excellent progress..."
                       />
                     </div>
@@ -480,15 +556,23 @@ export default function TeacherResultsEntry() {
             )}
           </div>
 
-          {/* Mobile Bottom Submit Bar */}
+          {/* Sticky Mobile Bottom Submit Bar */}
           {students.length > 0 && (
-            <div className="md:hidden p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
+            <div className="md:hidden sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-30 p-3.5 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-[0_-4px_20px_rgba(15,23,42,0.08)] rounded-b-2xl">
               <Button
                 onClick={handleSaveResults}
-                disabled={isLoading || students.length === 0}
+                disabled={isLoading || isSaving || students.length === 0}
                 className="font-semibold text-sm w-full min-h-[44px] rounded-xl"
               >
-                <Save className="h-4 w-4 mr-2 shrink-0" /> Submit to Principal
+                {isSaving ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 shrink-0 animate-spin" /> Saving Results...
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4 mr-2 shrink-0" /> Submit to Principal
+                  </>
+                )}
               </Button>
             </div>
           )}
@@ -513,7 +597,7 @@ export default function TeacherResultsEntry() {
                     </td>
                   </tr>
                 ) : (
-                  students.map(s => (
+                  students.map((s, index) => (
                     <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
                       <td className="px-6 py-5">
                         <div className="text-sm font-semibold text-slate-900 dark:text-white">{s.name}</div>
@@ -521,22 +605,38 @@ export default function TeacherResultsEntry() {
                       </td>
                       <td className="px-8 py-6 text-center">
                         <Input
+                          ref={(el) => {
+                            desktopObtainedRefs.current[s.id] = el;
+                          }}
                           type="number"
+                          inputMode="decimal"
+                          enterKeyHint={index < students.length - 1 ? 'next' : 'done'}
                           min={0}
                           value={marksData[s.id]?.obtained ?? ''}
                           onChange={(e) => handleMarkChange(s.id, 'obtained', e.target.value)}
-                          className="w-24 mx-auto text-center"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const nextStudent = students[index + 1];
+                              if (nextStudent) {
+                                desktopObtainedRefs.current[nextStudent.id]?.focus();
+                              }
+                            }
+                          }}
+                          className="w-24 mx-auto text-center not-italic font-bold"
                           placeholder="--"
                         />
                       </td>
                       <td className="px-8 py-6 text-center">
                         <Input
                           type="number"
+                          inputMode="decimal"
+                          tabIndex={-1}
                           min={1}
-                          value={marksData[s.id]?.total ?? '100'}
+                          value={marksData[s.id]?.total ?? (defaultTotalMarks || '100')}
                           onChange={(e) => handleMarkChange(s.id, 'total', e.target.value)}
-                          className="w-24 mx-auto text-center opacity-70"
-                          placeholder="100"
+                          className="w-24 mx-auto text-center not-italic opacity-70"
+                          placeholder={defaultTotalMarks || '100'}
                         />
                       </td>
                       <td className="px-8 py-6 text-center">
@@ -552,7 +652,7 @@ export default function TeacherResultsEntry() {
                         <Input
                           value={marksData[s.id]?.remarks ?? ''}
                           onChange={(e) => handleMarkChange(s.id, 'remarks', e.target.value)}
-                          className="min-w-[200px]"
+                          className="min-w-[200px] not-italic"
                           placeholder="e.g. Excellent progress..."
                         />
                       </td>

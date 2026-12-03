@@ -360,7 +360,7 @@ export function TeacherAttendance() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
+      <div className="space-y-6 animate-pulse pb-24 lg:pb-8">
         <Skeleton className="h-28 w-full rounded-2xl" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
@@ -374,7 +374,7 @@ export function TeacherAttendance() {
   // STEP 1: Class Selection View
   if (!selectedClassId) {
     return (
-      <div className="space-y-6 pb-16">
+      <div className="space-y-6 pb-24 lg:pb-8">
         {/* Header & Date Selector */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="min-w-0">
@@ -400,7 +400,7 @@ export function TeacherAttendance() {
               value={date}
               max={getLocalDateString()}
               onChange={(e) => setDate(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
             />
           </div>
         </div>
@@ -450,11 +450,15 @@ export function TeacherAttendance() {
 
                     {submitted ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
-                        <Lock className="h-3 w-3" /> Locked / Submitted
+                        <Lock className="h-3 w-3" />
+                        <span className="sm:hidden">Locked</span>
+                        <span className="hidden sm:inline">Locked / Submitted</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
-                        <Clock className="h-3 w-3" /> Pending Today
+                        <Clock className="h-3 w-3" />
+                        <span className="sm:hidden">Pending</span>
+                        <span className="hidden sm:inline">Pending Today</span>
                       </span>
                     )}
                   </div>
@@ -490,7 +494,7 @@ export function TeacherAttendance() {
 
   // STEP 2: Class Register View
   return (
-    <div className="space-y-5 sm:space-y-6 pb-28">
+    <div className="space-y-5 sm:space-y-6 pb-28 lg:pb-8">
       {/* Top Bar with Back to Classes */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 print:hidden">
         <div className="flex items-start sm:items-center gap-3 flex-col sm:flex-row min-w-0">
@@ -514,7 +518,8 @@ export function TeacherAttendance() {
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                  Pending Submission
+                  <span className="sm:hidden">Pending</span>
+                  <span className="hidden sm:inline">Pending Submission</span>
                 </span>
               )}
             </div>
@@ -524,21 +529,21 @@ export function TeacherAttendance() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-between sm:justify-end">
+        <div className="flex flex-col min-[400px]:flex-row min-[400px]:flex-wrap items-stretch min-[400px]:items-center gap-2.5 w-full lg:w-auto justify-between sm:justify-end">
           <input
             type="date"
             value={date}
             max={getLocalDateString()}
             onChange={(e) => setDate(e.target.value)}
-            className="min-h-[44px] flex-1 sm:flex-initial min-w-[150px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+            className="min-h-[44px] w-full min-[400px]:w-auto min-[400px]:flex-1 sm:flex-initial min-w-0 sm:min-w-[150px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
           />
 
-          <div className="flex items-center min-h-[44px] bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
+          <div className="grid grid-cols-2 w-full min-[400px]:w-auto items-center min-h-[44px] bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
             <button
               type="button"
               onClick={() => setViewMode('interactive')}
               className={cn(
-                'min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-all',
+                'min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center',
                 viewMode === 'interactive'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
@@ -550,7 +555,7 @@ export function TeacherAttendance() {
               type="button"
               onClick={() => setViewMode('report')}
               className={cn(
-                'min-h-[36px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all',
+                'min-h-[36px] px-3.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-all',
                 viewMode === 'report'
                   ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
@@ -624,7 +629,7 @@ export function TeacherAttendance() {
                 placeholder="Search student or RegNo..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm sm:text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
@@ -646,7 +651,7 @@ export function TeacherAttendance() {
                 onClick={handleOpenConfirmModal}
                 disabled={isLocked || isSaving || currentClassStudents.length === 0}
                 className={cn(
-                  'min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5',
+                  'hidden lg:inline-flex min-h-[44px] px-4 rounded-xl text-xs font-semibold shadow-sm items-center justify-center gap-1.5',
                   isLocked
                     ? 'bg-slate-200 text-slate-500 dark:bg-slate-800 dark:text-slate-400 cursor-not-allowed'
                     : 'bg-emerald-600 hover:bg-emerald-500 text-white'
@@ -871,7 +876,7 @@ export function TeacherAttendance() {
 
       {/* Sticky Bottom Action Bar while marking */}
       {viewMode === 'interactive' && !isLocked && currentClassStudents.length > 0 && (
-        <div className="sticky bottom-3 z-30 print:hidden">
+        <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-3 z-30 print:hidden">
           <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 rounded-2xl px-3.5 sm:px-4 py-3 shadow-lg flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
             <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 text-xs">
               <span className="font-semibold text-slate-600 dark:text-slate-300">

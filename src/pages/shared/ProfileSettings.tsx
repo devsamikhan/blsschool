@@ -171,7 +171,7 @@ export function ProfileSettings() {
 
     if (isVirtualParentSession) {
       toast.info(
-        'You are signed in via a child Registration No / Access Pass. Contact the school office to reset the student portal PIN.'
+        'You are signed in via your child Registration No or Mobile PIN. Contact the school office to reset the portal PIN.'
       );
       return;
     }
@@ -231,9 +231,9 @@ export function ProfileSettings() {
   };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto pb-16">
+    <div className="space-y-6 max-w-5xl mx-auto pb-4 lg:pb-8">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Account Settings
@@ -273,8 +273,8 @@ export function ProfileSettings() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-        {/* Responsive Horizontal Pills (mobile) -> Vertical Sidebar (desktop) */}
-        <div className="md:col-span-1 flex md:flex-col gap-2 overflow-x-auto pb-1 md:pb-0">
+        {/* Responsive 2-Col Pills (mobile) -> Vertical Sidebar (desktop) */}
+        <div className="md:col-span-1 grid grid-cols-2 md:flex md:flex-col gap-2">
           {[
             { id: 'profile', label: 'Profile Details', icon: User },
             { id: 'security', label: 'Security & Password', icon: Lock },
@@ -284,7 +284,7 @@ export function ProfileSettings() {
               type="button"
               onClick={() => setActiveTab(tab.id as 'profile' | 'security')}
               className={cn(
-                'min-h-[44px] shrink-0 md:w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all text-left border',
+                'min-h-[44px] w-full flex items-center justify-center md:justify-start gap-2 px-3 sm:px-4 py-2.5 rounded-xl text-xs font-semibold transition-all text-center md:text-left border min-w-0',
                 activeTab === tab.id
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border-slate-200 dark:border-slate-800 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 border-transparent bg-slate-100/70 dark:bg-slate-800/40 md:bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
@@ -298,21 +298,21 @@ export function ProfileSettings() {
                     : 'text-slate-500 dark:text-slate-400'
                 )}
               />
-              {tab.label}
+              <span className="truncate">{tab.label}</span>
             </button>
           ))}
         </div>
 
         {/* Content Area Card */}
-        <div className="md:col-span-3">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-8 space-y-5">
+        <div className="md:col-span-3 min-w-0">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-8 space-y-5">
             {isVirtualParentSession && (
               <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-3">
                 <Info className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1 leading-relaxed">
                   <p className="font-bold">Child-Pass Guardian Session (Read-Only Credentials)</p>
                   <p>
-                    You signed in using your child&apos;s Registration No or Access Pass, so there is no separate guardian record in the school directory. Please contact the BLS Esakhel office to update contact info or reset the portal PIN.
+                    You signed in using your child&apos;s Registration No or Mobile PIN, so there is no separate guardian record in the school directory. Please contact your school office to update contact info or reset the portal PIN.
                   </p>
                 </div>
               </div>
@@ -334,15 +334,18 @@ export function ProfileSettings() {
                       user?.name?.charAt(0)?.toUpperCase() || 'U'
                     )}
                   </div>
-                  <div className="min-w-0">
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                  <div className="min-w-0 max-w-full flex-1">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2 min-w-0">
                       <span className="truncate">{user?.name}</span>
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
                         {user?.role?.toUpperCase()}
                       </span>
                     </h3>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                      School ID: <span className="font-mono font-semibold">{user?.schoolId || '—'}</span>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 min-w-0 max-w-full break-all">
+                      School ID:{' '}
+                      <span className="font-mono font-semibold break-all">
+                        {user?.schoolId || '—'}
+                      </span>
                     </p>
                   </div>
                 </div>
@@ -478,7 +481,10 @@ export function ProfileSettings() {
                         value={currentPassword}
                         onChange={(e) => setCurrentPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
-                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        className={cn(
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                          isVirtualParentSession && 'opacity-70 cursor-not-allowed'
+                        )}
                       />
                       <button
                         type="button"
@@ -510,7 +516,10 @@ export function ProfileSettings() {
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
-                        className="w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        className={cn(
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                          isVirtualParentSession && 'opacity-70 cursor-not-allowed'
+                        )}
                       />
                       <button
                         type="button"
@@ -546,7 +555,8 @@ export function ProfileSettings() {
                           'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2',
                           passwordsMismatch
                             ? 'border-rose-400 dark:border-rose-700 focus:ring-rose-500'
-                            : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500'
+                            : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500',
+                          isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                         )}
                       />
                       <button
@@ -583,7 +593,7 @@ export function ProfileSettings() {
           </div>
 
           {/* Software Updates & Platform Info Card */}
-          <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-8 space-y-5">
+          <div className="mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-8 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
               <div className="space-y-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -616,26 +626,26 @@ export function ProfileSettings() {
               </Button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   App Version
                 </p>
-                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1">
+                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1 truncate">
                   v{CURRENT_APP_VERSION}
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Build Number
                 </p>
-                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1">
+                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1 truncate">
                   #{CURRENT_BUILD_NUMBER}
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70">
+              <div className="col-span-2 lg:col-span-1 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
                   Update Channel
                 </p>

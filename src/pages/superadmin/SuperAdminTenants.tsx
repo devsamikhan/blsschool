@@ -411,7 +411,7 @@ export function SuperAdminTenants() {
       accessorKey: 'schoolName',
       sortable: true,
       cell: (row) => (
-        <div className="min-w-[180px] max-w-[260px]">
+        <div className="min-w-0 md:min-w-[180px] max-w-full md:max-w-[260px]">
           <p className="font-bold text-slate-900 dark:text-white truncate">{row.schoolName || row.schoolCode}</p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
             Code: <span className="font-semibold text-indigo-600 dark:text-indigo-400">{row.schoolCode}</span> • {row.academicYear}
@@ -464,7 +464,7 @@ export function SuperAdminTenants() {
       header: 'Contact',
       accessorKey: 'email',
       cell: (row) => (
-        <div className="min-w-[140px] max-w-[200px] text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="min-w-0 md:min-w-[140px] max-w-full md:max-w-[200px] text-[11px] text-slate-500 dark:text-slate-400">
           <p className="truncate">{row.email || '—'}</p>
           <p className="truncate">{row.phone || '—'}</p>
         </div>
@@ -473,7 +473,7 @@ export function SuperAdminTenants() {
     {
       header: 'Actions',
       cell: (row) => (
-        <div className="flex items-center gap-2 whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
@@ -481,9 +481,9 @@ export function SuperAdminTenants() {
               e.stopPropagation();
               openGovernanceModal(row);
             }}
-            className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+            className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
           >
-            <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5" />
+            <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5 shrink-0" />
             Controls
           </Button>
           <Button
@@ -493,15 +493,123 @@ export function SuperAdminTenants() {
               void handleImpersonate(row);
             }}
             disabled={impersonatingId === row.id}
-            className="min-h-[44px] h-11 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            className="min-h-[44px] h-auto py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
           >
-            <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+            <ExternalLink className="h-3.5 w-3.5 mr-1.5 shrink-0" />
             {impersonatingId === row.id ? 'Opening...' : 'View as School'}
           </Button>
         </div>
       ),
     },
   ];
+
+  const renderTenantCard = (tenant: SaaSTenant) => {
+    const plan = effectivePlans.find((p) => p.id === tenant.planId);
+    const tier = SAAS_TIERS[tenant.planId as SaaSTierId];
+    const aiQuota =
+      tenant.quotaOverrides?.aiMonthlyCallQuota ??
+      plan?.aiMonthlyCallQuota ??
+      tier?.aiMonthlyCallQuota ??
+      200;
+    const enabledCount = MODULE_DEFINITIONS.filter(
+      (m) => tenant.enabledModules?.[m.key] !== false
+    ).length;
+
+    return (
+      <div
+        key={tenant.id}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-4 min-w-0"
+      >
+        <div className="space-y-3 min-w-0">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 text-[11px] font-bold">
+                  {tenant.schoolCode}
+                </span>
+                <span
+                  className={cn(
+                    'px-2 py-0.5 rounded-md border text-[11px] font-bold',
+                    STATUS_BADGE_MAP[tenant.status]
+                  )}
+                >
+                  {STATUS_LABEL_MAP[tenant.status] || tenant.status}
+                </span>
+              </div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mt-2 break-words">
+                {tenant.schoolName || tenant.schoolCode}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
+                {planNameMap.get(tenant.planId) || tenant.planId} • AY {tenant.academicYear}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-100 dark:border-slate-800">
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                AI Calls / Mo
+              </span>
+              <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1 mt-0.5">
+                <Cpu className="h-3.5 w-3.5 text-violet-500 shrink-0" />
+                {tenant.aiCallsThisMonth || 0} / {aiQuota.toLocaleString()}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Active Modules
+              </span>
+              <span className="font-bold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                {enabledCount} / {MODULE_DEFINITIONS.length} enabled
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-1 text-xs text-slate-500 dark:text-slate-400">
+            {tenant.email && (
+              <p className="flex items-center gap-1.5 min-w-0">
+                <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span className="truncate">{tenant.email}</span>
+              </p>
+            )}
+            {tenant.phone && (
+              <p className="flex items-center gap-1.5 min-w-0">
+                <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span className="truncate">{tenant.phone}</span>
+              </p>
+            )}
+            {tenant.address && (
+              <p className="flex items-center gap-1.5 min-w-0">
+                <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span className="truncate">{tenant.address}</span>
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => openGovernanceModal(tenant)}
+            className="min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2.5 whitespace-normal text-center"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+            <span>Governance</span>
+          </Button>
+          <Button
+            type="button"
+            onClick={() => handleImpersonate(tenant)}
+            disabled={impersonatingId === tenant.id}
+            className="min-h-[44px] h-auto py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-2.5 whitespace-normal text-center"
+          >
+            <ExternalLink className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+            <span>{impersonatingId === tenant.id ? 'Opening...' : 'View as School'}</span>
+          </Button>
+        </div>
+      </div>
+    );
+  };
 
   if (tenantsLoading) {
     return (
@@ -540,17 +648,17 @@ export function SuperAdminTenants() {
               type="button"
               variant="outline"
               onClick={() => queryClient.invalidateQueries({ queryKey: ['saas-tenants'] })}
-              className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
-              <RefreshCw className="h-4 w-4 mr-1.5" />
+              <RefreshCw className="h-4 w-4 mr-1.5 shrink-0" />
               Sync
             </Button>
             <Button
               type="button"
               onClick={openOnboardModal}
-              className="flex-1 sm:flex-initial min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm"
             >
-              <Plus className="h-4 w-4 mr-1.5" />
+              <Plus className="h-4 w-4 mr-1.5 shrink-0" />
               Onboard New School
             </Button>
           </div>
@@ -577,7 +685,7 @@ export function SuperAdminTenants() {
               type="button"
               onClick={() => setViewMode('cards')}
               className={cn(
-                'inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-all',
+                'inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                 viewMode === 'cards'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -590,7 +698,7 @@ export function SuperAdminTenants() {
               type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-all',
+                'inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -658,115 +766,7 @@ export function SuperAdminTenants() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {filteredTenants.map((tenant) => {
-              const plan = effectivePlans.find((p) => p.id === tenant.planId);
-              const tier = SAAS_TIERS[tenant.planId as SaaSTierId];
-              const aiQuota =
-                tenant.quotaOverrides?.aiMonthlyCallQuota ??
-                plan?.aiMonthlyCallQuota ??
-                tier?.aiMonthlyCallQuota ??
-                200;
-              const enabledCount = MODULE_DEFINITIONS.filter(
-                (m) => tenant.enabledModules?.[m.key] !== false
-              ).length;
-
-              return (
-                <div
-                  key={tenant.id}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-4 min-w-0"
-                >
-                  <div className="space-y-3 min-w-0">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 text-[11px] font-bold">
-                            {tenant.schoolCode}
-                          </span>
-                          <span
-                            className={cn(
-                              'px-2 py-0.5 rounded-md border text-[11px] font-bold',
-                              STATUS_BADGE_MAP[tenant.status]
-                            )}
-                          >
-                            {STATUS_LABEL_MAP[tenant.status] || tenant.status}
-                          </span>
-                        </div>
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white mt-2 truncate">
-                          {tenant.schoolName || tenant.schoolCode}
-                        </h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {planNameMap.get(tenant.planId) || tenant.planId} • AY {tenant.academicYear}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-100 dark:border-slate-800">
-                      <div className="min-w-0">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                          AI Calls / Mo
-                        </span>
-                        <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1 mt-0.5">
-                          <Cpu className="h-3.5 w-3.5 text-violet-500 shrink-0" />
-                          {tenant.aiCallsThisMonth || 0} / {aiQuota.toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                          Active Modules
-                        </span>
-                        <span className="font-bold text-slate-800 dark:text-slate-100 mt-0.5 block">
-                          {enabledCount} / {MODULE_DEFINITIONS.length} enabled
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1 text-xs text-slate-500 dark:text-slate-400">
-                      {tenant.email && (
-                        <p className="flex items-center gap-1.5 truncate">
-                          <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                          <span className="truncate">{tenant.email}</span>
-                        </p>
-                      )}
-                      {tenant.phone && (
-                        <p className="flex items-center gap-1.5 truncate">
-                          <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                          <span className="truncate">{tenant.phone}</span>
-                        </p>
-                      )}
-                      {tenant.address && (
-                        <p className="flex items-center gap-1.5 truncate">
-                          <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                          <span className="truncate">{tenant.address}</span>
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => openGovernanceModal(tenant)}
-                      className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2.5"
-                    >
-                      <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                      <span className="truncate">Governance</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      onClick={() => handleImpersonate(tenant)}
-                      disabled={impersonatingId === tenant.id}
-                      className="min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-2.5"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                      <span className="truncate">
-                        {impersonatingId === tenant.id ? 'Opening...' : 'View as School'}
-                      </span>
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
+            {filteredTenants.map((tenant) => renderTenantCard(tenant))}
           </div>
         )
       ) : (
@@ -777,6 +777,7 @@ export function SuperAdminTenants() {
           searchPlaceholder="Filter table rows..."
           exportFilename="bls_saas_tenants"
           pageSize={10}
+          mobileCardRender={(row) => renderTenantCard(row)}
           emptyState={
             <EmptyState
               icon={Building2}
@@ -846,9 +847,9 @@ export function SuperAdminTenants() {
                 type="button"
                 variant="outline"
                 onClick={handleCopyCredentials}
-                className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                className="min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
               >
-                {copiedSlip ? <Check className="h-4 w-4 mr-1.5 text-emerald-500" /> : <Copy className="h-4 w-4 mr-1.5" />}
+                {copiedSlip ? <Check className="h-4 w-4 mr-1.5 text-emerald-500 shrink-0" /> : <Copy className="h-4 w-4 mr-1.5 shrink-0" />}
                 {copiedSlip ? 'Copied!' : 'Copy Credentials'}
               </Button>
               <Button
@@ -858,16 +859,16 @@ export function SuperAdminTenants() {
                   setIsOnboardOpen(false);
                   void handleImpersonate(t);
                 }}
-                className="min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                className="min-h-[44px] h-auto py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
               >
-                <ExternalLink className="h-4 w-4 mr-1.5" />
+                <ExternalLink className="h-4 w-4 mr-1.5 shrink-0" />
                 View as School
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setIsOnboardOpen(false)}
-                className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                className="min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
               >
                 Done
               </Button>
@@ -993,7 +994,7 @@ export function SuperAdminTenants() {
                 <label className="form-label" htmlFor="onboard-admin-password">
                   Temporary Password *
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col min-[380px]:flex-row gap-2">
                   <div className="relative flex-1 min-w-0">
                     <input
                       id="onboard-admin-password"
@@ -1001,13 +1002,13 @@ export function SuperAdminTenants() {
                       required
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
-                      className="form-input pr-11 font-mono"
+                      className="form-input pr-12 font-mono"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((p) => !p)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                      className="absolute right-0.5 top-1/2 -translate-y-1/2 h-11 w-11 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
@@ -1016,9 +1017,9 @@ export function SuperAdminTenants() {
                     type="button"
                     variant="outline"
                     onClick={() => setAdminPassword(generateTempPassword())}
-                    className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-semibold shrink-0 border-slate-200 dark:border-slate-700"
+                    className="min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold shrink-0 border-slate-200 dark:border-slate-700"
                   >
-                    <KeyRound className="h-3.5 w-3.5 mr-1" />
+                    <KeyRound className="h-3.5 w-3.5 mr-1 shrink-0" />
                     Generate
                   </Button>
                 </div>
@@ -1058,14 +1059,14 @@ export function SuperAdminTenants() {
                 type="button"
                 variant="outline"
                 onClick={() => setIsOnboardOpen(false)}
-                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
                 disabled={isOnboarding}
-                className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
               >
                 {isOnboarding ? 'Provisioning Campus...' : 'Provision Campus & Admin'}
               </Button>
@@ -1218,9 +1219,9 @@ export function SuperAdminTenants() {
                   setEditingTenant(null);
                   void handleImpersonate(target);
                 }}
-                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-400"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-400"
               >
-                <ExternalLink className="h-4 w-4 mr-1.5" />
+                <ExternalLink className="h-4 w-4 mr-1.5 shrink-0" />
                 View as School
               </Button>
 
@@ -1229,14 +1230,14 @@ export function SuperAdminTenants() {
                   type="button"
                   variant="outline"
                   onClick={() => setEditingTenant(null)}
-                  className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                  className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
                 >
                   Cancel
                 </Button>
                 <Button
                   type="submit"
                   disabled={isSavingGov}
-                  className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                  className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
                 >
                   {isSavingGov ? 'Saving...' : 'Save Governance Rules'}
                 </Button>

@@ -177,7 +177,7 @@ export function PrincipalNewsManage() {
       accessorKey: 'title',
       sortable: true,
       cell: (row) => (
-        <div className="flex items-start gap-3 max-w-md">
+        <div className="flex items-start gap-3 min-w-0 w-full md:max-w-md">
           <div className="h-10 w-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700 text-slate-500 overflow-hidden">
             <SafeNewsImage
               src={row.imageUrl}
@@ -186,9 +186,13 @@ export function PrincipalNewsManage() {
               fallback={<Newspaper className="h-4 w-4" />}
             />
           </div>
-          <div>
-            <div className="font-bold text-slate-900 dark:text-white text-xs line-clamp-1">{row.title}</div>
-            <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{row.content}</div>
+          <div className="min-w-0 flex-1">
+            <div className="font-bold text-slate-900 dark:text-white text-xs line-clamp-1 [overflow-wrap:anywhere]">
+              {row.title}
+            </div>
+            <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5 [overflow-wrap:anywhere]">
+              {row.content}
+            </div>
           </div>
         </div>
       ),
@@ -200,7 +204,12 @@ export function PrincipalNewsManage() {
       cell: (row) => {
         const catConfig = CATEGORIES.find((c) => c.value === row.category) || CATEGORIES[0];
         return (
-          <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', catConfig.color)}>
+          <span
+            className={cn(
+              'inline-block max-w-full truncate px-2 py-0.5 rounded text-[10px] font-bold uppercase border',
+              catConfig.color
+            )}
+          >
             {catConfig.label}
           </span>
         );
@@ -243,6 +252,8 @@ export function PrincipalNewsManage() {
             onClick={() => handleToggleVisibility(row)}
             className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
             title={row.isActive ? 'Hide from public' : 'Publish live'}
+            aria-label={row.isActive ? `Hide ${row.title} from public` : `Publish ${row.title} live`}
+            aria-pressed={row.isActive}
           >
             {row.isActive ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
           </Button>
@@ -252,6 +263,7 @@ export function PrincipalNewsManage() {
             onClick={() => handleOpenModal(row)}
             className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             title="Edit Article"
+            aria-label={`Edit ${row.title}`}
           >
             <Edit2 className="h-4 w-4" />
           </Button>
@@ -261,6 +273,7 @@ export function PrincipalNewsManage() {
             onClick={() => setDeleteTarget({ id: row.id, title: row.title })}
             className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Article"
+            aria-label={`Delete ${row.title}`}
           >
             <Trash2 className="h-4 w-4" />
           </Button>
@@ -301,6 +314,8 @@ export function PrincipalNewsManage() {
             <button
               type="button"
               onClick={() => setViewMode('grid')}
+              aria-label="Grid View"
+              aria-pressed={viewMode === 'grid'}
               className={cn(
                 'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'grid'
@@ -314,6 +329,8 @@ export function PrincipalNewsManage() {
             <button
               type="button"
               onClick={() => setViewMode('table')}
+              aria-label="Table View"
+              aria-pressed={viewMode === 'table'}
               className={cn(
                 'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
                 viewMode === 'table'
@@ -414,14 +431,19 @@ export function PrincipalNewsManage() {
                     </div>
                   ) : null}
 
-                  <div className="p-4 sm:p-5">
+                  <div className="p-4 sm:p-5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                      <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', catConfig.color)}>
+                      <span
+                        className={cn(
+                          'inline-block max-w-full truncate px-2 py-0.5 rounded text-[10px] font-bold uppercase border',
+                          catConfig.color
+                        )}
+                      >
                         {catConfig.label}
                       </span>
                       <span
                         className={cn(
-                          'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border',
+                          'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border shrink-0',
                           item.isActive
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                             : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400'
@@ -431,10 +453,10 @@ export function PrincipalNewsManage() {
                       </span>
                     </div>
 
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug min-w-0 [overflow-wrap:anywhere]">
                       {item.title}
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-3 leading-relaxed mt-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-3 leading-relaxed mt-2 min-w-0 [overflow-wrap:anywhere]">
                       {item.content}
                     </p>
                   </div>
@@ -453,6 +475,8 @@ export function PrincipalNewsManage() {
                       onClick={() => handleToggleVisibility(item)}
                       className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                       title={item.isActive ? 'Hide from public' : 'Publish live'}
+                      aria-label={item.isActive ? `Hide ${item.title} from public` : `Publish ${item.title} live`}
+                      aria-pressed={item.isActive}
                     >
                       {item.isActive ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
                     </Button>
@@ -462,6 +486,7 @@ export function PrincipalNewsManage() {
                       onClick={() => handleOpenModal(item)}
                       className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Edit Article"
+                      aria-label={`Edit ${item.title}`}
                     >
                       <Edit2 className="h-4 w-4" />
                     </Button>
@@ -471,6 +496,7 @@ export function PrincipalNewsManage() {
                       onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
                       className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                       title="Delete Article"
+                      aria-label={`Delete ${item.title}`}
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
@@ -498,7 +524,7 @@ export function PrincipalNewsManage() {
       {/* Compose Article AppModal */}
       <AppModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => !isSubmitting && setIsModalOpen(false)}
         title={editingId ? 'Edit News Article' : 'Publish Portal News'}
         subtitle="Compose an official press release or academic update."
         maxWidth="lg"
@@ -597,21 +623,22 @@ export function PrincipalNewsManage() {
             </label>
           </div>
 
-          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
+              disabled={isSubmitting}
               onClick={() => setIsModalOpen(false)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 w-full sm:w-auto"
             >
-              <Send className="h-4 w-4" />
+              <Send className="h-4 w-4 shrink-0" />
               {isSubmitting ? 'Publishing...' : editingId ? 'Update Article' : 'Publish Article'}
             </Button>
           </div>
@@ -629,17 +656,17 @@ export function PrincipalNewsManage() {
         <div className="space-y-4">
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
             <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed min-w-0 [overflow-wrap:anywhere]">
               Are you sure you want to delete article <strong className="font-bold">{deleteTarget?.title}</strong>? This action cannot be undone.
             </p>
           </div>
-          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
             >
               Cancel
             </Button>
@@ -647,7 +674,7 @@ export function PrincipalNewsManage() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDelete}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
             >
               {isDeleting ? 'Deleting...' : 'Delete Article'}
             </Button>

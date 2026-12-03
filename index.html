@@ -32,16 +32,6 @@
 
   <body>
     <div id="root"></div>
-    <script>
-      // Global PWA Event Capture
-      window.deferredPWAEvent = null;
-      window.addEventListener('beforeinstallprompt', (e) => {
-        e.preventDefault();
-        window.deferredPWAEvent = e;
-        // Dispatch custom event for React to pick up if already mounted
-        window.dispatchEvent(new CustomEvent('pwa-prompt-ready'));
-      });
-    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

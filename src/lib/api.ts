@@ -47,6 +47,7 @@ import {
   DEFAULT_TENANT_ID,
   SUPERADMIN_TENANT_ID,
   assertTenantIsolation,
+  checkTenantQuota,
   fetchAllSaasTenants,
   getActiveTenantId,
   getDefaultTenantRecord,
@@ -54,6 +55,123 @@ import {
   setActiveTenantId,
 } from './saas/tenantManager';
 import type { SaaSTenant } from '../types';
+
+const URL_FIELD_NAMES = new Set([
+  'profilePic',
+  'avatar',
+  'avatarUrl',
+  'photo',
+  'image',
+  'imageUrl',
+  'url',
+  'attachmentUrl',
+  'logoUrl',
+  'downloadUrl',
+  'signatureUrl',
+  'fileUrl',
+]);
+
+const SKIP_TEXT_SANITIZE_FIELDS = new Set([
+  'password',
+  'pin',
+  'parentAccessPassword',
+]);
+
+/**
+ * Strips null bytes, dangerous control characters, and inline script/HTML injection vectors.
+ */
+export function sanitizeText(value: string): string {
+  return String(value)
+    .replace(/\0/g, '')
+    .replace(/[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<\/?(script|iframe|object|embed|applet|meta|link|base)\b[^>]*>/gi, '')
+    .replace(/<([^>]+)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)([^>]*)>/gi, '<$1$2>')
+    .replace(/(?:javascript|vbscript)\s*:/gi, '')
+    .replace(/data\s*:\s*text\/html/gi, '');
+}
+
+/**
+ * Allows only safe http:, https:, and base64 raster image data URLs (png, jpeg, webp, gif).
+ * Blocks javascript:, data:text/html, image/svg+xml, vbscript:, file:, etc.
+ */
+export function sanitizeUrl(value: string): string {
+  const cleaned = String(value)
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .trim();
+  if (!cleaned) return '';
+
+  if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(cleaned)) {
+    return cleaned;
+  }
+
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return cleaned;
+      }
+    } catch {
+      return '';
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Recursively sanitizes record fields before persistence, guarding against XSS and prototype pollution.
+ */
+export function sanitizeRecordFields<T>(record: T): T {
+  if (typeof record === 'string') {
+    return sanitizeText(record) as unknown as T;
+  }
+  if (Array.isArray(record)) {
+    return record.map((item) => sanitizeRecordFields(item)) as unknown as T;
+  }
+  if (record && typeof record === 'object') {
+    const out: Record<string, any> = {};
+    for (const [key, val] of Object.entries(record as Record<string, any>)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
+      if (typeof val === 'string') {
+        if (SKIP_TEXT_SANITIZE_FIELDS.has(key)) {
+          out[key] = val.replace(/\0/g, '');
+        } else if (URL_FIELD_NAMES.has(key)) {
+          out[key] = sanitizeUrl(val);
+        } else {
+          out[key] = sanitizeText(val);
+        }
+      } else if (val && typeof val === 'object') {
+        out[key] = sanitizeRecordFields(val);
+      } else {
+        out[key] = val;
+      }
+    }
+    return out as T;
+  }
+  return record;
+}
+
+function parseRequestBody(body: BodyInit | null | undefined): Record<string, any> {
+  if (!body) return {};
+  if (typeof body !== 'string') {
+    throw new Error('Invalid request payload: expected JSON string.');
+  }
+  try {
+    const parsed = JSON.parse(body);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid request payload: expected JSON object.');
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Invalid request payload:')) {
+      throw err;
+    }
+    throw new Error('Invalid JSON payload in request body.');
+  }
+}
 
 // Generic Local-First API Fetcher with In-Memory Reactive Cache & Remote Mirroring
 export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> {
@@ -91,19 +209,56 @@ export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Prom
   }
 
   if (method === 'POST') {
-    const newItem = JSON.parse(options?.body as string || '{}');
-    const saved = reactiveStore.mutate(resource, 'INSERT', newItem);
+    const rawItem = parseRequestBody(options?.body);
+    const sanitizedItem = sanitizeRecordFields(rawItem);
+    const pinnedTenantId =
+      activeTenantId === SUPERADMIN_TENANT_ID && sanitizedItem.tenantId
+        ? normalizeTenantId(sanitizedItem.tenantId)
+        : activeTenantId;
+    const saved = reactiveStore.mutate(resource, 'INSERT', {
+      ...sanitizedItem,
+      tenantId: pinnedTenantId,
+    });
     return saved as T;
   }
 
   if (method === 'PATCH' || method === 'PUT') {
-    const updateData = JSON.parse(options?.body as string || '{}');
-    const targetPayload = { ...updateData, id: resourceId || updateData.id };
+    const rawUpdate = parseRequestBody(options?.body);
+    const updateData = sanitizeRecordFields(rawUpdate);
+    const targetId = resourceId || updateData.id;
+    if (
+      updateData.tenantId !== undefined &&
+      activeTenantId !== SUPERADMIN_TENANT_ID &&
+      normalizeTenantId(updateData.tenantId) !== activeTenantId
+    ) {
+      throw new Error('Cross-tenant tenantId mutation denied.');
+    }
+    const existingItem = targetId
+      ? reactiveStore.getCollection<any>(resource, activeTenantId).find((i) => i.id === targetId)
+      : undefined;
+    if (
+      existingItem &&
+      activeTenantId !== SUPERADMIN_TENANT_ID &&
+      !assertTenantIsolation(existingItem.tenantId, activeTenantId)
+    ) {
+      throw new Error('Cross-tenant mutation denied.');
+    }
+    const targetPayload = { ...updateData, id: targetId };
     const updated = reactiveStore.mutate(resource, 'UPDATE', targetPayload);
     return updated as T;
   }
 
   if (method === 'DELETE') {
+    const existingItem = resourceId
+      ? reactiveStore.getCollection<any>(resource, activeTenantId).find((i) => i.id === resourceId)
+      : undefined;
+    if (
+      existingItem &&
+      activeTenantId !== SUPERADMIN_TENANT_ID &&
+      !assertTenantIsolation(existingItem.tenantId, activeTenantId)
+    ) {
+      throw new Error('Cross-tenant deletion denied.');
+    }
     reactiveStore.mutate(resource, 'DELETE', { id: resourceId });
     return {} as T;
   }
@@ -114,12 +269,20 @@ export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Prom
 }
 
 // Function to apply incoming remote delta to device storage & memory cache
-export const applyRemoteDeltaToStorage = (resource: string, mutationType: string, item: any) => {
+export const applyRemoteDeltaToStorage = (
+  resource: string,
+  mutationType: string,
+  item: any,
+  tenantIdOverride?: string
+) => {
+  const resolvedTenant = tenantIdOverride || item?.tenantId;
+  if (!resolvedTenant) return;
   const delta: DeltaMutation = {
     id: `remote-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     resource,
     mutationType: mutationType as 'INSERT' | 'UPDATE' | 'DELETE',
-    item,
+    item: { ...item, tenantId: resolvedTenant },
+    tenantId: resolvedTenant,
     lamportClock: Date.now(),
     deviceId: 'remote-peer',
     timestamp: new Date().toISOString(),
@@ -181,11 +344,43 @@ export const getUsersByRole = async (role: string) => {
   return users.filter(u => u.role === role).map(sanitizeUser);
 };
 
+const runTenantQuotaCheck = (kind: 'students' | 'teachers', tenantId: string) =>
+  (
+    checkTenantQuota as (
+      k: 'students' | 'teachers',
+      tId?: string
+    ) => ReturnType<typeof checkTenantQuota>
+  )(kind, tenantId);
+
 export const createUser = async (user: Omit<User, 'id'>) => {
   if (user.role === 'superadmin') {
     throw new Error('SuperAdmin accounts cannot be created via campus user management.');
   }
-  const targetTenantId = normalizeTenantId(user.tenantId || getActiveTenantId());
+  const activeTenantId = getActiveTenantId();
+  if (
+    user.tenantId &&
+    activeTenantId !== SUPERADMIN_TENANT_ID &&
+    normalizeTenantId(user.tenantId) !== activeTenantId
+  ) {
+    throw new Error('Cross-tenant user creation denied.');
+  }
+  const targetTenantId = normalizeTenantId(user.tenantId || activeTenantId);
+  if (user.role === 'student' && user.status !== 'inactive') {
+    const quota = runTenantQuotaCheck('students', targetTenantId);
+    if (!quota.allowed) {
+      throw new Error(
+        `Campus student quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+      );
+    }
+  }
+  if (user.role === 'teacher' && user.status !== 'inactive') {
+    const quota = runTenantQuotaCheck('teachers', targetTenantId);
+    if (!quota.allowed) {
+      throw new Error(
+        `Campus teacher quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+      );
+    }
+  }
   if (user.role === 'admin') {
     const existingUsers = reactiveStore
       .getCollection<User>('users', targetTenantId)
@@ -208,11 +403,50 @@ export const updateUser = async (id: string, data: Partial<User>) => {
   if (data.role === 'superadmin' && id !== 'user-superadmin') {
     throw new Error('SuperAdmin role cannot be assigned to campus accounts.');
   }
+  const activeTenantId = getActiveTenantId();
+  if (
+    data.tenantId !== undefined &&
+    activeTenantId !== SUPERADMIN_TENANT_ID &&
+    normalizeTenantId(data.tenantId) !== activeTenantId
+  ) {
+    throw new Error('Cross-tenant tenantId mutation denied.');
+  }
+
+  const allInBucket = reactiveStore.getCollection<User>('users', activeTenantId);
+  const targetUser = allInBucket.find((u) => u.id === id);
+  if (
+    targetUser &&
+    activeTenantId !== SUPERADMIN_TENANT_ID &&
+    !assertTenantIsolation(targetUser.tenantId, activeTenantId)
+  ) {
+    throw new Error('Cross-tenant user update denied.');
+  }
+
+  const nextRole = data.role ?? targetUser?.role;
+  const nextStatus = data.status ?? targetUser?.status ?? 'active';
+  const wasActiveStudent = targetUser?.role === 'student' && targetUser?.status !== 'inactive';
+  const wasActiveTeacher = targetUser?.role === 'teacher' && targetUser?.status !== 'inactive';
+  const targetTenantId = normalizeTenantId(targetUser?.tenantId || activeTenantId);
+
+  if (nextRole === 'student' && nextStatus !== 'inactive' && !wasActiveStudent) {
+    const quota = runTenantQuotaCheck('students', targetTenantId);
+    if (!quota.allowed) {
+      throw new Error(
+        `Campus student quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+      );
+    }
+  }
+  if (nextRole === 'teacher' && nextStatus !== 'inactive' && !wasActiveTeacher) {
+    const quota = runTenantQuotaCheck('teachers', targetTenantId);
+    if (!quota.allowed) {
+      throw new Error(
+        `Campus teacher quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+      );
+    }
+  }
+
   if (data.role === 'admin') {
-    const activeTenantId = getActiveTenantId();
-    const existingUsers = reactiveStore
-      .getCollection<User>('users', activeTenantId)
-      .filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
+    const existingUsers = allInBucket.filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
     const currentUser = existingUsers.find((u) => u.id === id);
     const otherAdmin = existingUsers.find((u) => u.role === 'admin' && u.id !== id);
     if (id !== 'user-root-admin' && currentUser?.role !== 'admin' && otherAdmin) {
@@ -328,6 +562,87 @@ async function findSuperAdminRecord(): Promise<User | null> {
   return dummyUsers.find((u) => u.id === 'user-superadmin' || u.schoolId === 'SUP001') || null;
 }
 
+function normalizePhoneKey(raw?: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('92') && digits.length >= 12) {
+    return digits.slice(-10);
+  }
+  if (digits.startsWith('0') && digits.length === 11) {
+    return digits.slice(-10);
+  }
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+const LOGIN_RATE_LIMIT_KEY = 'bls_login_rate_limit_v1';
+const MAX_LOGIN_ATTEMPTS = 5;
+const BASE_LOCKOUT_MS = 30_000;
+const MAX_LOCKOUT_MS = 15 * 60_000;
+const memoryRateLimits = new Map<string, { attempts: number; lockedUntil: number }>();
+
+function readRateLimitMap(): Record<string, { attempts: number; lockedUntil: number }> {
+  if (typeof localStorage === 'undefined') {
+    return Object.fromEntries(memoryRateLimits.entries());
+  }
+  try {
+    const raw = localStorage.getItem(LOGIN_RATE_LIMIT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRateLimitMap(map: Record<string, { attempts: number; lockedUntil: number }>): void {
+  if (typeof localStorage === 'undefined') {
+    memoryRateLimits.clear();
+    for (const [k, v] of Object.entries(map)) {
+      memoryRateLimits.set(k, v);
+    }
+    return;
+  }
+  try {
+    localStorage.setItem(LOGIN_RATE_LIMIT_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+function checkLoginRateLimit(identifierKey: string): void {
+  const key = identifierKey || '__anon__';
+  const map = readRateLimitMap();
+  const entry = map[key];
+  if (entry && entry.lockedUntil > Date.now()) {
+    const remainingSec = Math.max(1, Math.ceil((entry.lockedUntil - Date.now()) / 1000));
+    throw new Error(
+      `Too many failed login attempts. Please wait ${remainingSec} seconds before trying again.`
+    );
+  }
+}
+
+function recordFailedLoginAttempt(identifierKey: string): void {
+  const key = identifierKey || '__anon__';
+  const map = readRateLimitMap();
+  const prev = map[key] || { attempts: 0, lockedUntil: 0 };
+  const attempts = prev.attempts + 1;
+  const lockedUntil =
+    attempts >= MAX_LOGIN_ATTEMPTS
+      ? Date.now() + Math.min(MAX_LOCKOUT_MS, BASE_LOCKOUT_MS * Math.pow(2, attempts - MAX_LOGIN_ATTEMPTS))
+      : 0;
+  map[key] = { attempts, lockedUntil };
+  writeRateLimitMap(map);
+}
+
+function resetLoginRateLimit(identifierKey: string): void {
+  const key = identifierKey || '__anon__';
+  const map = readRateLimitMap();
+  if (key in map) {
+    delete map[key];
+    writeRateLimitMap(map);
+  }
+}
+
 export const loginUser = async (
   schoolId: string,
   password: string,
@@ -336,6 +651,10 @@ export const loginUser = async (
   const cleanId = schoolId.trim();
   const cleanPass = password.trim();
   const cleanUpperId = cleanId.toUpperCase();
+  const cleanPhoneKey = normalizePhoneKey(cleanId);
+  const rateLimitKey = cleanUpperId || cleanPhoneKey || '__anon__';
+
+  checkLoginRateLimit(rateLimitKey);
 
   // 0A. PLATFORM SUPERADMIN AUTHENTICATION (SUP001 / superadmin@blsschool.edu.pk)
   if (
@@ -345,93 +664,25 @@ export const loginUser = async (
   ) {
     const superAdmin = await findSuperAdminRecord();
     if (!superAdmin) {
+      recordFailedLoginAttempt(rateLimitKey);
       throw new Error('Platform SuperAdmin account is not configured.');
-    }
-    if (superAdmin.status === 'inactive') {
-      throw new Error('Account has been deactivated by Administrator.');
     }
     const expectedPass = superAdmin.password || 'superadmin123';
     const expectedPin = superAdmin.pin ? String(superAdmin.pin).trim() : '';
     if (cleanPass === expectedPass || (expectedPin !== '' && cleanPass === expectedPin)) {
+      if (superAdmin.status === 'inactive') {
+        throw new Error('Account has been deactivated by Administrator.');
+      }
+      resetLoginRateLimit(rateLimitKey);
       return sanitizeUser({ ...superAdmin, tenantId: SUPERADMIN_TENANT_ID });
     }
+    recordFailedLoginAttempt(rateLimitKey);
     throw new Error('Invalid SuperAdmin credentials. Please verify password or PIN.');
   }
 
-  // 0B. TOKEN BUNDLE RECOGNITION & INSTANT AUTHENTICATION
-  if (cleanId.includes('payload_b64') || cleanId.length > 50) {
-    try {
-      let parsed: any;
-      try {
-        parsed = JSON.parse(cleanId);
-        if (parsed.payload_b64) parsed = JSON.parse(atob(parsed.payload_b64));
-      } catch {
-        parsed = JSON.parse(atob(cleanId));
-      }
-
-      if (parsed && (parsed.school_id || parsed.user_id || parsed.schoolId || parsed.userId)) {
-        const targetId = (parsed.school_id || parsed.schoolId || parsed.user_id || parsed.userId || '').toUpperCase();
-        const role = (parsed.role || 'student').toLowerCase();
-        const name = parsed.name || 'Authenticated Member';
-
-        const tenants = await fetchAllSaasTenants().catch(() => []);
-        let tokenTenantId = normalizeTenantId(parsed.tenant_id || parsed.tenantId || optionalTenantCode || getActiveTenantId());
-        if (optionalTenantCode?.trim()) {
-          const matchedTenant = tenants.find(
-            (t) =>
-              t.schoolCode.toUpperCase() === optionalTenantCode.trim().toUpperCase() ||
-              t.id.toLowerCase() === optionalTenantCode.trim().toLowerCase()
-          );
-          if (matchedTenant) tokenTenantId = matchedTenant.id;
-        }
-        const tokenTenant = tenants.find((t) => t.id === tokenTenantId);
-        if (tokenTenant?.status === 'suspended') {
-          throw new Error(`Campus "${tokenTenant.schoolName}" is currently suspended. Please contact billing support.`);
-        }
-        if (tokenTenant?.status === 'archived') {
-          throw new Error(`Campus "${tokenTenant.schoolName}" has been archived.`);
-        }
-
-        await reactiveStore.syncResource('users', tokenTenantId).catch(() => {});
-        const rawUsers = reactiveStore
-          .getCollection<any>('users', tokenTenantId)
-          .filter((u) => assertTenantIsolation(u.tenantId, tokenTenantId));
-        let found = rawUsers.find(
-          u => u.schoolId?.toUpperCase() === targetId || u.regNo?.toUpperCase() === targetId || u.id?.toUpperCase() === targetId
-        );
-        if (!found) {
-          found = reactiveStore.mutate('users', 'INSERT', {
-            id: `user-${targetId.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
-            schoolId: targetId,
-            name: name,
-            role: role as any,
-            email: `${targetId.toLowerCase()}@blsschool.edu.pk`,
-            status: 'active',
-            tenantId: tokenTenantId,
-            createdAt: new Date().toISOString(),
-          });
-        }
-        if (found.status === 'inactive') {
-          throw new Error('Account has been deactivated by Administrator.');
-        }
-        setActiveTenantId(tokenTenantId);
-        if ((found.role || role) === 'student') {
-          return resolveStudentToParentSession({ ...found, tenantId: tokenTenantId }, rawUsers, targetId, name);
-        }
-        return sanitizeUser({ ...found, tenantId: tokenTenantId });
-      }
-    } catch (err) {
-      if (
-        err instanceof Error &&
-        (err.message.includes('deactivated') ||
-          err.message.includes('disabled') ||
-          err.message.includes('suspended') ||
-          err.message.includes('archived'))
-      ) {
-        throw err;
-      }
-      // Continue to standard password check
-    }
+  // 0B. TOKEN LOGIN REMOVED: Reject legacy token bundles clearly
+  if (cleanId.includes('payload_b64') || (cleanId.startsWith('{') && cleanId.includes('signature'))) {
+    throw new Error('Token-based login has been disabled. Please sign in with your ID / Phone and Password / PIN.');
   }
 
   // 1. RESOLVE TARGET CAMPUS (optionalTenantCode -> global Supabase email lookup -> activeTenantId)
@@ -538,6 +789,9 @@ export const loginUser = async (
       const rootPassword = storedRootAdmin?.password || 'welcome123';
       const rootPin = storedRootAdmin?.pin ? String(storedRootAdmin.pin).trim() : '';
       if (cleanPass === rootPassword || (rootPin !== '' && cleanPass === rootPin)) {
+        if (storedRootAdmin?.status === 'inactive') {
+          throw new Error('Account has been deactivated by Administrator.');
+        }
         const masterAdmin: User = storedRootAdmin || {
           id: 'user-root-admin',
           name: 'Institutional Root Admin',
@@ -564,88 +818,94 @@ export const loginUser = async (
           } as any);
         }
 
+        resetLoginRateLimit(rateLimitKey);
         setActiveTenantId(DEFAULT_TENANT_ID);
         return sanitizeUser({ ...masterAdmin, tenantId: DEFAULT_TENANT_ID });
       }
     }
   }
 
-  // 3a. Direct Parent Portal Login via Child Registration ID (e.g., BLS-25-0001) + App-Generated Parent Password
-  const studentByRegNo = rawUsers.find(
-    u => u.role === 'student' && u.regNo?.trim().toUpperCase() === cleanUpperId
+  // 3a. Direct Parent Portal Login via Child Registration ID (e.g., BLS-25-0001) or Registered Phone + PIN/Password
+  const matchesPhone = (u: Partial<User>) =>
+    cleanPhoneKey.length >= 10 &&
+    (normalizePhoneKey(u.phone) === cleanPhoneKey || normalizePhoneKey(u.whatsappPhone) === cleanPhoneKey);
+
+  const studentByIdentifier = rawUsers.find(
+    (u) =>
+      u.role === 'student' &&
+      (u.regNo?.trim().toUpperCase() === cleanUpperId || matchesPhone(u))
   );
-  if (studentByRegNo) {
+  if (studentByIdentifier) {
     const linkedParents = rawUsers.filter(
-      u => u.role === 'parent' && Array.isArray(u.studentIds) && u.studentIds.includes(studentByRegNo.id)
+      (u) => u.role === 'parent' && Array.isArray(u.studentIds) && u.studentIds.includes(studentByIdentifier.id)
     );
-    const matchesStudentParentPass =
-      Boolean(studentByRegNo.parentAccessPassword) &&
-      String(studentByRegNo.parentAccessPassword).trim() === cleanPass;
+    const matchesStudentCredentials =
+      (Boolean(studentByIdentifier.parentAccessPassword) &&
+        String(studentByIdentifier.parentAccessPassword).trim() === cleanPass) ||
+      (studentByIdentifier.pin !== undefined &&
+        studentByIdentifier.pin !== null &&
+        String(studentByIdentifier.pin).trim() !== '' &&
+        String(studentByIdentifier.pin).trim() === cleanPass) ||
+      (Boolean(studentByIdentifier.password) &&
+        String(studentByIdentifier.password).trim() === cleanPass);
     const matchedLinkedParent = linkedParents.find(
-      p =>
+      (p) =>
         String(p.password || '').trim() === cleanPass ||
         (p.pin !== undefined && p.pin !== null && String(p.pin).trim() !== '' && String(p.pin).trim() === cleanPass)
     );
 
-    if (matchesStudentParentPass || matchedLinkedParent) {
-      setActiveTenantId(resolvedTenantId);
+    if (matchesStudentCredentials || matchedLinkedParent) {
       if (matchedLinkedParent) {
-        if (studentByRegNo.status === 'inactive') {
+        if (studentByIdentifier.status === 'inactive') {
           throw new Error('Student account has been deactivated by Administrator.');
         }
         if (matchedLinkedParent.status === 'inactive') {
           throw new Error('Parent account has been deactivated by Administrator.');
         }
+        resetLoginRateLimit(rateLimitKey);
+        setActiveTenantId(resolvedTenantId);
         return sanitizeUser({
           ...matchedLinkedParent,
-          studentIds: Array.from(new Set([...(matchedLinkedParent.studentIds || []), studentByRegNo.id])),
-          regNo: studentByRegNo.regNo,
-          tenantId: studentByRegNo.tenantId || matchedLinkedParent.tenantId || resolvedTenantId,
+          studentIds: Array.from(new Set([...(matchedLinkedParent.studentIds || []), studentByIdentifier.id])),
+          regNo: studentByIdentifier.regNo,
+          tenantId: studentByIdentifier.tenantId || matchedLinkedParent.tenantId || resolvedTenantId,
         });
       }
-      return resolveStudentToParentSession(
-        { ...studentByRegNo, tenantId: studentByRegNo.tenantId || resolvedTenantId },
+      const parentSession = resolveStudentToParentSession(
+        { ...studentByIdentifier, tenantId: studentByIdentifier.tenantId || resolvedTenantId },
         rawUsers
       );
+      resetLoginRateLimit(rateLimitKey);
+      setActiveTenantId(resolvedTenantId);
+      return parentSession;
     }
   }
 
-  // 3b. Exact match by schoolId, regNo, email, name, or id using normalized cleanUpperId + stored password or 4-digit PIN
+  // 3b. Exact match by schoolId, regNo, email, id, or normalized phone using stored password or 4-digit PIN
   const found = rawUsers.find(u =>
     (u.schoolId?.trim().toUpperCase() === cleanUpperId ||
      u.regNo?.trim().toUpperCase() === cleanUpperId ||
-     u.name?.trim().toUpperCase() === cleanUpperId ||
      u.email?.trim().toUpperCase() === cleanUpperId ||
-     u.id?.trim().toUpperCase() === cleanUpperId) &&
+     u.id?.trim().toUpperCase() === cleanUpperId ||
+     matchesPhone(u)) &&
     ((u.password && u.password === cleanPass) ||
      (u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== '' && String(u.pin).trim() === cleanPass))
   );
-
-  if (!found) {
-    const inactiveMatch = rawUsers.find(u =>
-      (u.schoolId?.trim().toUpperCase() === cleanUpperId ||
-       u.regNo?.trim().toUpperCase() === cleanUpperId ||
-       u.email?.trim().toUpperCase() === cleanUpperId ||
-       u.id?.trim().toUpperCase() === cleanUpperId) &&
-      u.status === 'inactive'
-    );
-    if (inactiveMatch) {
-      throw new Error('Account has been deactivated by Administrator.');
-    }
-  }
 
   if (found) {
     if (found.status === 'inactive') {
       throw new Error('Account has been deactivated by Administrator.');
     }
     if (found.role === 'student') {
-      throw new Error('Student portal is disabled. Please login with your Parent account (Child RegNo & Parent PIN).');
+      throw new Error('Student portal is disabled. Please login with your Parent account (Child RegNo / Phone & PIN).');
     }
+    resetLoginRateLimit(rateLimitKey);
     setActiveTenantId(resolvedTenantId);
     return sanitizeUser({ ...found, tenantId: resolvedTenantId });
   }
 
-  throw new Error('Invalid School ID, Email, or Password/PIN. Please check your credentials (Default: ADM001 / welcome123).');
+  recordFailedLoginAttempt(rateLimitKey);
+  throw new Error('Invalid ID, Phone, Email, or Password/PIN. Please verify your credentials or contact the school office.');
 };
 
 // Classes API

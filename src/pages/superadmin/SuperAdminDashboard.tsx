@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTheme } from 'next-themes';
 import { Link, useNavigate } from 'react-router-dom';
@@ -80,6 +80,18 @@ export function SuperAdminDashboard() {
 
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isCompactChart, setIsCompactChart] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 480 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 479px)');
+    const update = () => setIsCompactChart(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
 
   const { data: tenants = [], isLoading: tenantsLoading } = useQuery({
     queryKey: ['saas-tenants'],
@@ -314,7 +326,7 @@ export function SuperAdminDashboard() {
     return (
       <div className="space-y-6 pb-16">
         <Skeleton className="h-36 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-32 rounded-2xl" />
           ))}
@@ -352,39 +364,39 @@ export function SuperAdminDashboard() {
         </div>
 
         {/* Quick Action Strip */}
-        <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
+        <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex sm:flex-wrap gap-2">
           <Button
             type="button"
             onClick={() => navigate('/superadmin/tenants?action=onboard')}
-            className="min-h-[44px] h-auto px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm justify-center"
+            className="min-h-[44px] h-auto px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm justify-center whitespace-normal text-center"
           >
             <Plus className="h-4 w-4 mr-1.5 shrink-0" />
-            <span className="truncate">Onboard New School</span>
+            <span>Onboard New School</span>
           </Button>
           <Button
             type="button"
             variant="outline"
             onClick={() => navigate('/superadmin/plans')}
-            className="min-h-[44px] h-auto px-3.5 py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
+            className="min-h-[44px] h-auto px-3.5 py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center"
           >
             <Layers className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400 shrink-0" />
-            <span className="truncate">Manage Plans &amp; Billing</span>
+            <span>Manage Plans &amp; Billing</span>
           </Button>
           <Button
             type="button"
             variant="outline"
             onClick={() => navigate('/superadmin/releases?action=publish')}
-            className="min-h-[44px] h-auto px-3.5 py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
+            className="min-h-[44px] h-auto px-3.5 py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center"
           >
             <Rocket className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400 shrink-0" />
-            <span className="truncate">Publish App Release</span>
+            <span>Publish App Release</span>
           </Button>
           <Button
             type="button"
             variant="outline"
             onClick={handleRefreshAll}
             disabled={isRefreshing}
-            className="min-h-[44px] h-auto px-3.5 py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center"
+            className="min-h-[44px] h-auto px-3.5 py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center"
           >
             <RefreshCw
               className={cn(
@@ -392,13 +404,13 @@ export function SuperAdminDashboard() {
                 isRefreshing && 'animate-spin'
               )}
             />
-            <span className="truncate">Refresh Platform Data</span>
+            <span>Refresh Platform Data</span>
           </Button>
         </div>
       </div>
 
       {/* Executive KPI Bento */}
-      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* KPI 1: Total Registered Schools */}
         <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-3 min-w-0">
           <div className="flex items-start justify-between gap-2">
@@ -406,7 +418,7 @@ export function SuperAdminDashboard() {
               <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
                 Registered Schools
               </p>
-              <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
+              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
                 {metrics.totalTenants}
               </h3>
             </div>
@@ -436,7 +448,7 @@ export function SuperAdminDashboard() {
               <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
                 Estimated MRR
               </p>
-              <h3 className="text-2xl sm:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1 truncate">
+              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1 truncate">
                 PKR {metrics.estimatedPlanMrrPkr.toLocaleString()}
               </h3>
             </div>
@@ -461,7 +473,7 @@ export function SuperAdminDashboard() {
               <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
                 AI Calls / Health
               </p>
-              <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
+              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
                 {metrics.totalAiCalls.toLocaleString()}
               </h3>
             </div>
@@ -469,7 +481,7 @@ export function SuperAdminDashboard() {
               <Cpu className="h-5 w-5" />
             </div>
           </div>
-          <div className="flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
             <span className="text-slate-500 dark:text-slate-400 truncate">
               Quota: {metrics.totalAiQuota.toLocaleString()} / mo
             </span>
@@ -523,9 +535,9 @@ export function SuperAdminDashboard() {
             variant="outline"
             onClick={handleQuickUpdateCheck}
             disabled={isCheckingUpdate}
-            className="w-full min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+            className="w-full min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 whitespace-normal text-center"
           >
-            <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', isCheckingUpdate && 'animate-spin')} />
+            <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5 shrink-0', isCheckingUpdate && 'animate-spin')} />
             {isCheckingUpdate ? 'Checking Releases...' : 'Quick Update Check'}
           </Button>
         </div>
@@ -535,9 +547,9 @@ export function SuperAdminDashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Schools by Plan Tier Bar Chart */}
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <div className="flex items-center justify-between mb-4 sm:mb-6">
+          <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6">
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                 Schools by Subscription Plan Tier
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -559,7 +571,7 @@ export function SuperAdminDashboard() {
           ) : (
             <div className="h-64 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={planDistributionData} margin={{ top: 8, right: 12, left: -16, bottom: 18 }}>
+                <BarChart data={planDistributionData} margin={{ top: 8, right: 8, left: 0, bottom: 16 }}>
                   <CartesianGrid
                     strokeDasharray="3 3"
                     vertical={false}
@@ -570,12 +582,16 @@ export function SuperAdminDashboard() {
                     axisLine={false}
                     tickLine={false}
                     interval={0}
-                    angle={-20}
+                    angle={isCompactChart ? -30 : -20}
                     textAnchor="end"
-                    height={54}
+                    height={64}
+                    tickFormatter={(val: string) =>
+                      isCompactChart && val.length > 10 ? `${val.slice(0, 9)}…` : val
+                    }
                     tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 10 }}
                   />
                   <YAxis
+                    width={32}
                     axisLine={false}
                     tickLine={false}
                     allowDecimals={false}
@@ -644,7 +660,7 @@ export function SuperAdminDashboard() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 {statusBreakdownData.map((entry) => (
                   <div key={entry.key} className="flex items-center justify-between gap-2 text-xs min-w-0">
                     <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
@@ -669,9 +685,9 @@ export function SuperAdminDashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Recent Onboarded Schools */}
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-6 min-w-0">
-          <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                 Recent Onboarded Schools
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -735,9 +751,9 @@ export function SuperAdminDashboard() {
 
         {/* Recent Subscription Invoices */}
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-6 min-w-0">
-          <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                 Recent Subscription Invoices
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">

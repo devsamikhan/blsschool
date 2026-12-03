@@ -8,7 +8,7 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { 
   Megaphone, Plus, Trash2, Calendar, AlertTriangle, 
-  Users, ShieldCheck, CheckCircle2, Search, Bell, Sparkles, Filter 
+  Users, ShieldCheck, CheckCircle2, Search, Bell, Sparkles, Filter, X 
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
@@ -215,19 +215,30 @@ export function PrincipalAnnouncements() {
       </div>
 
       {/* Search & Category Filter Toolbar */}
-      <div className="flex flex-col md:flex-row gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="flex flex-col lg:flex-row lg:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div className="relative flex-1 min-w-0">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
           <input
             type="text"
+            aria-label="Search announcements"
             placeholder="Search announcements by keyword, title, or publisher..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-10 pr-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-10 pr-11 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear search"
+              className="absolute right-0 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible scroll-touch pb-1 sm:pb-0">
           {[
             { label: 'All Notices', value: 'all' },
             { label: 'General', value: 'general' },
@@ -238,12 +249,13 @@ export function PrincipalAnnouncements() {
             <button
               key={tab.value}
               type="button"
+              aria-pressed={filterType === tab.value}
               onClick={() => setFilterType(tab.value)}
               className={cn(
-                'px-3.5 min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border',
+                'shrink-0 px-3.5 min-h-[44px] h-auto py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-all border',
                 filterType === tab.value
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-300'
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-300 shadow-xs'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               )}
             >
               {tab.label}
@@ -316,8 +328,8 @@ export function PrincipalAnnouncements() {
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white break-words">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white min-w-0 max-w-full [overflow-wrap:anywhere]">
                           {ann.title}
                         </h3>
                         <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0', typeConfig.color)}>
@@ -345,6 +357,7 @@ export function PrincipalAnnouncements() {
                       onClick={() => setDeleteTarget({ id: ann.id, title: ann.title })}
                       className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                       title="Delete Announcement"
+                      aria-label={`Delete announcement ${ann.title}`}
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
@@ -352,7 +365,7 @@ export function PrincipalAnnouncements() {
                 </div>
 
                 {/* Message Body */}
-                <p className="mt-4 text-xs sm:text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                <p className="mt-4 text-xs sm:text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed min-w-0 max-w-full [overflow-wrap:anywhere]">
                   {ann.message}
                 </p>
 
@@ -382,7 +395,7 @@ export function PrincipalAnnouncements() {
       {/* Create Announcement Modal */}
       <AppModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => !isSubmitting && setIsModalOpen(false)}
         title="Publish Official Announcement"
         subtitle="Broadcast a school notice, event alert, or urgent message."
         maxWidth="lg"
@@ -403,13 +416,13 @@ export function PrincipalAnnouncements() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
+            <div className="sm:col-span-2">
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Notice Category *
               </label>
               <select
                 value={type}
-                onChange={(e) => setType(e.target.value as any)}
+                onChange={(e) => setType(e.target.value as 'general' | 'event' | 'exam' | 'urgent')}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="general">General Notice</option>
@@ -419,7 +432,7 @@ export function PrincipalAnnouncements() {
               </select>
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Target Roles
               </label>
@@ -430,6 +443,7 @@ export function PrincipalAnnouncements() {
                     <button
                       key={role}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => toggleRole(role)}
                       className={cn(
                         'px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold border capitalize transition-all',
@@ -451,13 +465,14 @@ export function PrincipalAnnouncements() {
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Target Specific Classes (Optional)
               </label>
-              <div className="flex flex-wrap gap-1.5 pt-1.5 max-h-36 overflow-y-auto custom-scrollbar">
+              <div className="flex flex-wrap gap-1.5 pt-1.5 max-h-44 overflow-y-auto scroll-touch pb-1">
                 {classes.map((cls) => {
                   const selected = targetClasses.includes(cls.id);
                   return (
                     <button
                       key={cls.id}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => toggleClassTarget(cls.id)}
                       className={cn(
                         'px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold border transition-all',
@@ -488,21 +503,22 @@ export function PrincipalAnnouncements() {
             />
           </div>
 
-          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="pt-4 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
+              disabled={isSubmitting}
               onClick={() => setIsModalOpen(false)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center gap-2"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 w-full sm:w-auto"
             >
-              <Megaphone className="h-4 w-4" />
+              <Megaphone className="h-4 w-4 shrink-0" />
               {isSubmitting ? 'Publishing...' : 'Publish Announcement'}
             </Button>
           </div>
@@ -520,17 +536,17 @@ export function PrincipalAnnouncements() {
         <div className="space-y-4">
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
             <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed min-w-0 [overflow-wrap:anywhere]">
               Are you sure you want to delete <strong className="font-bold">{deleteTarget?.title}</strong>? This action cannot be undone.
             </p>
           </div>
-          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
             >
               Cancel
             </Button>
@@ -538,7 +554,7 @@ export function PrincipalAnnouncements() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDelete}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
             >
               {isDeleting ? 'Deleting...' : 'Delete Announcement'}
             </Button>

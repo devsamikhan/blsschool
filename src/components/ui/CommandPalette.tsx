@@ -199,20 +199,21 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
-      className="fixed inset-0 z-[95] flex items-start justify-center pt-[max(3.5rem,env(safe-area-inset-top,0px))] sm:pt-20 px-3 sm:px-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-[95] flex items-start justify-center pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-[calc(4.25rem+env(safe-area-inset-top,0px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] px-3 sm:px-4 pl-safe pr-safe bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden text-slate-100"
+        className="w-full max-w-2xl max-h-[calc(100dvh-1.5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[min(34rem,calc(100dvh-5.5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)))] min-h-0 flex flex-col bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden text-slate-100"
       >
         {/* Search Header */}
-        <div className="p-3.5 sm:p-4 border-b border-slate-800 flex items-center gap-3 bg-slate-900/90">
+        <div className="p-3 sm:p-4 border-b border-slate-800 flex items-center gap-2.5 sm:gap-3 bg-slate-900/90 shrink-0">
           <Search className="w-5 h-5 text-emerald-400 shrink-0" />
           <input
             type="text"
+            data-compact="true"
             placeholder="Type a command or search page..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -225,6 +226,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           </span>
           <button
             type="button"
+            data-compact="true"
             onClick={onClose}
             aria-label="Close command palette"
             className="h-10 w-10 rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
@@ -238,7 +240,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           ref={listRef}
           role="listbox"
           aria-label="Matching pages"
-          className="max-h-[min(24rem,55dvh)] overflow-y-auto p-2 divide-y divide-slate-800/40 scroll-touch"
+          className="flex-1 min-h-0 overflow-y-auto p-2 divide-y divide-slate-800/40 scroll-touch"
         >
           {searchResults.length > 0 ? (
             searchResults.map((item, idx) => {
@@ -296,7 +298,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
         </div>
 
         {/* Footer info */}
-        <div className="px-4 py-2.5 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2 text-xs text-slate-400 font-mono">
+        <div className="px-4 py-2.5 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2 text-xs text-slate-400 font-mono shrink-0">
           <span className="truncate">BLS School Navigation Palette</span>
           <span className="shrink-0">
             Role: <strong className="text-emerald-400 capitalize">{userRole}</strong>

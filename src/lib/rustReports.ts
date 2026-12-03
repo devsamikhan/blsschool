@@ -1,4 +1,5 @@
 import { reactiveStore } from './reactiveStore';
+import { roundMoney, sanitizeMoney } from './financeEngine';
 import { Class, FeeRecord, Homework, User } from '@/types';
 
 export interface ClassBreakdown {
@@ -32,6 +33,7 @@ export interface FinancialAuditReport {
   total_invoiced: number;
   total_collected: number;
   total_pending: number;
+  total_overpaid?: number;
   collection_rate_pct: number;
   records_count: number;
   fee_status_breakdown: FeeStatusBreakdown[];
@@ -89,11 +91,17 @@ function computeAcademicSummaryFromStore(): AcademicSummaryReport {
 
 function computeFinancialAuditFromStore(): FinancialAuditReport {
   const fees = reactiveStore.getCollection<FeeRecord>('feeRecords').filter((f) => !f.isDeleted);
-  const total_invoiced = fees.reduce((s, f) => s + (Number(f.totalFee) || 0), 0);
-  const total_collected = fees.reduce((s, f) => s + (Number(f.paid) || 0), 0);
-  const total_pending = fees.reduce((s, f) => s + (Number(f.balance) || 0), 0);
-  const collection_rate_pct =
-    total_invoiced > 0 ? Number(((total_collected / total_invoiced) * 100).toFixed(1)) : 0;
+  const total_invoiced = roundMoney(fees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0));
+  const total_collected = roundMoney(fees.reduce((s, f) => s + sanitizeMoney(f.paid), 0));
+  const total_pending = roundMoney(fees.reduce((s, f) => s + sanitizeMoney(f.balance), 0));
+  const total_overpaid = roundMoney(
+    fees.reduce((s, f) => s + Math.max(0, sanitizeMoney(f.paid) - sanitizeMoney(f.totalFee)), 0)
+  );
+  const rawRate = total_invoiced > 0 ? (total_collected / total_invoiced) * 100 : 0;
+  const collection_rate_pct = Math.min(
+    100,
+    Number.isFinite(rawRate) ? Number(rawRate.toFixed(1)) : 0
+  );
 
   const paidRows = fees.filter((f) => f.status === 'paid');
   const partialRows = fees.filter((f) => f.status === 'partial');
@@ -109,23 +117,24 @@ function computeFinancialAuditFromStore(): FinancialAuditReport {
     total_invoiced,
     total_collected,
     total_pending,
+    total_overpaid,
     collection_rate_pct,
     records_count: fees.length,
     fee_status_breakdown: [
       {
         status: 'Fully Paid',
         count: paidRows.length,
-        total_amount: paidRows.reduce((s, f) => s + (Number(f.paid) || 0), 0),
+        total_amount: roundMoney(paidRows.reduce((s, f) => s + sanitizeMoney(f.paid), 0)),
       },
       {
         status: 'Partial Payment (Balance Due)',
         count: partialRows.length,
-        total_amount: partialRows.reduce((s, f) => s + (Number(f.balance) || 0), 0),
+        total_amount: roundMoney(partialRows.reduce((s, f) => s + sanitizeMoney(f.balance), 0)),
       },
       {
         status: 'Pending / Overdue',
         count: pendingRows.length,
-        total_amount: pendingRows.reduce((s, f) => s + (Number(f.balance) || 0), 0),
+        total_amount: roundMoney(pendingRows.reduce((s, f) => s + sanitizeMoney(f.balance), 0)),
       },
     ],
   };
@@ -157,8 +166,12 @@ export const fetchFinancialReportFromRust = async (): Promise<FinancialAuditRepo
   return computeFinancialAuditFromStore();
 };
 
-function escapeCsvCell(val: string | number): string {
-  return `"${String(val ?? '').replace(/"/g, '""')}"`;
+export function escapeCsvCell(val: string | number): string {
+  let str = String(val ?? '');
+  if (/^[=+\-@\t\r]|^\s+[=+\-@]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
 }
 
 export const exportToCSV = (filename: string, headers: string[], rows: (string | number)[][]) => {

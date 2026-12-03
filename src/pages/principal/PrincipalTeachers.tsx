@@ -155,8 +155,9 @@ export function PrincipalTeachers() {
       }
       setIsModalOpen(false);
       fetchData();
-    } catch (error: any) {
-      toast.error(`Operation Failed: ${error?.message || 'Check connection'}`);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Check connection';
+      toast.error(`Operation Failed: ${msg}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -212,13 +213,13 @@ export function PrincipalTeachers() {
       accessorKey: 'name',
       sortable: true,
       cell: (row) => (
-        <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-8 w-8 shrink-0 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800">
             {(row.name || '?').charAt(0).toUpperCase()}
           </div>
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.name}</div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{row.schoolId}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{row.name}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{row.schoolId}</div>
           </div>
         </div>
       ),
@@ -227,9 +228,9 @@ export function PrincipalTeachers() {
       header: 'Contact Info',
       accessorKey: 'email',
       cell: (row) => (
-        <div>
-          <div className="text-xs text-slate-800 dark:text-slate-200">{row.email}</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{row.phone}</div>
+        <div className="min-w-0">
+          <div className="text-xs text-slate-800 dark:text-slate-200 break-all">{row.email}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">{row.phone}</div>
         </div>
       ),
     },
@@ -237,7 +238,7 @@ export function PrincipalTeachers() {
       header: 'Teaching Subjects',
       accessorKey: 'subjects',
       cell: (row) => (
-        <div className="flex flex-wrap gap-1 max-w-xs">
+        <div className="flex flex-wrap gap-1 max-w-xs justify-end md:justify-start">
           {row.subjects.length > 0 ? (
             row.subjects.slice(0, 3).map((s, idx) => (
               <span
@@ -263,8 +264,8 @@ export function PrincipalTeachers() {
       accessorKey: 'assignedCount',
       sortable: true,
       cell: (row) => (
-        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-          <BookOpen className="h-3 w-3 mr-1 text-emerald-500" />
+        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+          <BookOpen className="h-3 w-3 mr-1 text-emerald-500 shrink-0" />
           {row.assignedCount} Class{row.assignedCount === 1 ? '' : 'es'}
         </span>
       ),
@@ -322,7 +323,7 @@ export function PrincipalTeachers() {
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {[1, 2, 3, 4, 5, 6].map((i) => (
             <Skeleton key={i} className="h-56 rounded-2xl" />
           ))}
@@ -386,30 +387,30 @@ export function PrincipalTeachers() {
 
       {/* Metrics Row */}
       <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Faculty Teachers</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Teaching personnel</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Faculty Teachers</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Teaching personnel</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Staff</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Staff</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {teachers.filter((t) => t.status === 'active').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">In service</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">In service</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Class Allocations</p>
-          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{assignments.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active subject assignments</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Class Allocations</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{assignments.length}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active subject assignments</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Classrooms</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Covered sections</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Classrooms</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Covered sections</p>
         </div>
       </div>
 
@@ -433,7 +434,7 @@ export function PrincipalTeachers() {
             />
           </div>
         ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {teachers.map((teacher) => {
             const tAssignments = assignments.filter(
               (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === teacher.id
@@ -444,10 +445,10 @@ export function PrincipalTeachers() {
                 key={teacher.id}
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm hover:border-emerald-500/40 transition-all flex flex-col justify-between min-w-0"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-4">
+                <div className="min-w-0">
+                  <div className="flex items-start justify-between gap-2 mb-4 min-w-0">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="h-12 w-12 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-lg border border-emerald-100 dark:border-emerald-800">
+                      <div className="h-10 w-10 sm:h-12 sm:w-12 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-base sm:text-lg border border-emerald-100 dark:border-emerald-800">
                         {(teacher.name || '?').charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0">
@@ -481,14 +482,14 @@ export function PrincipalTeachers() {
                   </div>
 
                   {/* Contact Info */}
-                  <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 my-3">
-                    <div className="flex items-center gap-2">
-                      <Mail className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                      <span className="truncate">{teacher.email || 'No email registered'}</span>
+                  <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 my-3 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Mail className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <span className="truncate min-w-0">{teacher.email || 'No email registered'}</span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                      <span>{teacher.phone || 'No phone registered'}</span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <span className="truncate min-w-0">{teacher.phone || 'No phone registered'}</span>
                     </div>
                   </div>
 
@@ -515,12 +516,12 @@ export function PrincipalTeachers() {
                 </div>
 
                 {/* Assigned Classes */}
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center justify-between text-xs mb-2">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <BookOpen className="h-3.5 w-3.5 text-emerald-600" /> Assigned Classes
+                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-xs mb-2 min-w-0">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 min-w-0 truncate">
+                      <BookOpen className="h-3.5 w-3.5 text-emerald-600 shrink-0" /> Assigned Classes
                     </span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 shrink-0">
                       {tAssignments.length}
                     </span>
                   </div>
@@ -531,12 +532,14 @@ export function PrincipalTeachers() {
                       return (
                         <div
                           key={a.id}
-                          className="text-[11px] flex items-center justify-between p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/40"
+                          className="text-[11px] flex items-center justify-between gap-2 p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 min-w-0"
                         >
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                             {cls?.name} ({cls?.section})
                           </span>
-                          <span className="text-slate-500 dark:text-slate-400 font-medium">{a.subject}</span>
+                          <span className="text-slate-500 dark:text-slate-400 font-medium truncate shrink-0 max-w-[45%]">
+                            {a.subject}
+                          </span>
                         </div>
                       );
                     })}
@@ -680,14 +683,14 @@ export function PrincipalTeachers() {
               type="button"
               variant="outline"
               onClick={() => setIsModalOpen(false)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center whitespace-normal text-center"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
               {isSubmitting ? 'Saving...' : editingTeacher ? 'Update Teacher' : 'Register Teacher'}
             </Button>
@@ -716,7 +719,7 @@ export function PrincipalTeachers() {
               variant="outline"
               disabled={isDeleting}
               onClick={() => setDeleteTarget(null)}
-              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center whitespace-normal text-center"
             >
               Cancel
             </Button>
@@ -724,7 +727,7 @@ export function PrincipalTeachers() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDeleteTeacher}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
               {isDeleting ? 'Deleting...' : 'Delete Teacher'}
             </Button>

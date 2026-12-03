@@ -10,61 +10,107 @@
 import { saveToCache, STORES } from '../storage/localSecureCache';
 import { webrtcManager, P2PPayload } from './webrtcManager';
 import { EVENTS } from '../events';
+import { getActiveTenantId, normalizeTenantId } from '../saas/tenantManager';
 
 class SyncEngine {
   private isRunning: boolean = false;
+  private currentUserId: string | null = null;
+  private currentTenantId: string = getActiveTenantId();
+  private payloadHandler: ((payload: P2PPayload) => void) | null = null;
+  private localBroadcastHandler: ((event: Event) => void) | null = null;
 
-  public start(userId: string) {
-    if (this.isRunning) return;
+  public start(userId: string, tenantId: string = getActiveTenantId()) {
+    const resolvedTenantId = normalizeTenantId(tenantId || getActiveTenantId());
+    if (this.isRunning && this.currentUserId === userId && this.currentTenantId === resolvedTenantId) {
+      return;
+    }
+
+    if (this.isRunning) {
+      this.stop();
+    }
+
     this.isRunning = true;
+    this.currentUserId = userId;
+    this.currentTenantId = resolvedTenantId;
 
     // 1. Initialize WebRTC Manager
-    webrtcManager.init(userId);
+    webrtcManager.init(userId, resolvedTenantId);
 
     // 2. Listen for incoming P2P WebRTC data payloads
-    webrtcManager.onPayload((payload) => {
+    this.payloadHandler = (payload) => {
       this.handleIncomingPayload(payload);
-    });
+    };
+    webrtcManager.onPayload(this.payloadHandler);
 
     // 3. Listen for cross-tab local broadcasts
-    window.addEventListener('bls_p2p_local_broadcast', (event: any) => {
-      if (event.detail) {
-        this.handleIncomingPayload(event.detail);
+    this.localBroadcastHandler = (event: Event) => {
+      const customEvent = event as CustomEvent<P2PPayload>;
+      if (customEvent.detail) {
+        this.handleIncomingPayload(customEvent.detail);
       }
-    });
+    };
+    window.addEventListener('bls_p2p_local_broadcast', this.localBroadcastHandler);
 
-    console.log(`[SyncEngine] Started P2P Sync Engine for user ${userId}`);
+    console.log(`[SyncEngine] Started P2P Sync Engine for user ${userId} (Tenant: ${resolvedTenantId})`);
+  }
+
+  public stop() {
+    if (this.payloadHandler) {
+      webrtcManager.offPayload(this.payloadHandler);
+      this.payloadHandler = null;
+    }
+    if (this.localBroadcastHandler) {
+      window.removeEventListener('bls_p2p_local_broadcast', this.localBroadcastHandler);
+      this.localBroadcastHandler = null;
+    }
+    this.isRunning = false;
+    this.currentUserId = null;
   }
 
   private async handleIncomingPayload(payload: P2PPayload) {
+    if (!payload) return;
+    if (payload.tenantId && normalizeTenantId(payload.tenantId) !== this.currentTenantId) {
+      console.warn(`[SyncEngine] Rejected cross-tenant payload (${payload.tenantId})`);
+      return;
+    }
+
     const { type, data } = payload;
+    const dataObj = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+    if (typeof dataObj?.tenantId === 'string' && normalizeTenantId(dataObj.tenantId) !== this.currentTenantId) {
+      console.warn(`[SyncEngine] Rejected cross-tenant data item (${dataObj.tenantId})`);
+      return;
+    }
+
+    const scopedData = dataObj
+      ? ({ ...dataObj, tenantId: (typeof dataObj.tenantId === 'string' && dataObj.tenantId) || this.currentTenantId } as { id: string; tenantId: string })
+      : null;
 
     switch (type) {
       case 'HOMEWORK_CREATE':
-        if (data && data.id) {
-          await saveToCache(STORES.HOMEWORK, data);
+        if (scopedData && scopedData.id) {
+          await saveToCache(STORES.HOMEWORK, scopedData);
           window.dispatchEvent(new CustomEvent(EVENTS.HOMEWORK_CHANGE));
         }
         break;
 
       case 'SUBMISSION_CREATE':
       case 'SUBMISSION_UPDATE':
-        if (data && data.id) {
-          await saveToCache(STORES.SUBMISSIONS, data);
+        if (scopedData && scopedData.id) {
+          await saveToCache(STORES.SUBMISSIONS, scopedData);
           window.dispatchEvent(new CustomEvent(EVENTS.SUBMISSION_CHANGE));
         }
         break;
 
       case 'ATTENDANCE_MARK':
-        if (data && data.id) {
-          await saveToCache(STORES.ATTENDANCE, data);
+        if (scopedData && scopedData.id) {
+          await saveToCache(STORES.ATTENDANCE, scopedData);
           window.dispatchEvent(new CustomEvent(EVENTS.ATTENDANCE_CHANGE));
         }
         break;
 
       case 'ANNOUNCEMENT_BROADCAST':
-        if (data && data.id) {
-          await saveToCache(STORES.ANNOUNCEMENTS, data);
+        if (scopedData && scopedData.id) {
+          await saveToCache(STORES.ANNOUNCEMENTS, scopedData);
           window.dispatchEvent(new CustomEvent('bls_announcement_change'));
         }
         break;
@@ -75,24 +121,34 @@ class SyncEngine {
     }
   }
 
-  public broadcastHomeworkCreated(homework: any) {
-    saveToCache(STORES.HOMEWORK, homework);
-    webrtcManager.broadcastPayload('HOMEWORK_CREATE', homework);
+  private stampTenant<T extends Record<string, unknown>>(item: T): T & { tenantId: string } {
+    return item && typeof item === 'object'
+      ? { ...item, tenantId: (typeof item.tenantId === 'string' && item.tenantId) || this.currentTenantId }
+      : item;
   }
 
-  public broadcastSubmissionCreated(submission: any) {
-    saveToCache(STORES.SUBMISSIONS, submission);
-    webrtcManager.broadcastPayload('SUBMISSION_CREATE', submission);
+  public broadcastHomeworkCreated(homework: Record<string, unknown>) {
+    const stamped = this.stampTenant(homework);
+    saveToCache(STORES.HOMEWORK, stamped as { id: string });
+    webrtcManager.broadcastPayload('HOMEWORK_CREATE', stamped);
   }
 
-  public broadcastSubmissionUpdated(submission: any) {
-    saveToCache(STORES.SUBMISSIONS, submission);
-    webrtcManager.broadcastPayload('SUBMISSION_UPDATE', submission);
+  public broadcastSubmissionCreated(submission: Record<string, unknown>) {
+    const stamped = this.stampTenant(submission);
+    saveToCache(STORES.SUBMISSIONS, stamped as { id: string });
+    webrtcManager.broadcastPayload('SUBMISSION_CREATE', stamped);
   }
 
-  public broadcastAttendanceMarked(attendance: any) {
-    saveToCache(STORES.ATTENDANCE, attendance);
-    webrtcManager.broadcastPayload('ATTENDANCE_MARK', attendance);
+  public broadcastSubmissionUpdated(submission: Record<string, unknown>) {
+    const stamped = this.stampTenant(submission);
+    saveToCache(STORES.SUBMISSIONS, stamped as { id: string });
+    webrtcManager.broadcastPayload('SUBMISSION_UPDATE', stamped);
+  }
+
+  public broadcastAttendanceMarked(attendance: Record<string, unknown>) {
+    const stamped = this.stampTenant(attendance);
+    saveToCache(STORES.ATTENDANCE, stamped as { id: string });
+    webrtcManager.broadcastPayload('ATTENDANCE_MARK', stamped);
   }
 }
 

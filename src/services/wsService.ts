@@ -5,15 +5,18 @@
  */
 
 import { localChatDb, LocalMessage } from './localChatDb';
+import { safeParseJson } from '../lib/p2p/webrtcManager';
+import { sanitizeMessageText, isValidAudioDataUri, isValidImageDataUri } from '../lib/messengerEngine';
 
 export interface SignalMessage {
-  type: 'ping' | 'pong' | 'presence_update' | 'relay' | 'ack_delivery';
+  type: 'auth' | 'ping' | 'pong' | 'presence_update' | 'relay' | 'ack_delivery';
+  token?: string;
   user_id?: string;
   status?: string;
   id?: string;
   sender_id?: string;
   recipient_id?: string;
-  payload?: any;
+  payload?: unknown;
   timestamp?: string;
   message_id?: string;
 }
@@ -21,23 +24,69 @@ export interface SignalMessage {
 type MessageCallback = (msg: SignalMessage) => void;
 type PresenceCallback = (userId: string, status: string) => void;
 
+const ALLOWED_SIGNAL_TYPES = new Set<SignalMessage['type']>([
+  'auth',
+  'ping',
+  'pong',
+  'presence_update',
+  'relay',
+  'ack_delivery',
+]);
+
+const AUTH_CLOSE_CODES = new Set([4001, 1008]);
+const HEARTBEAT_INTERVAL_MS = 15000;
+const PONG_TIMEOUT_MS = 10000;
+
 class WebSocketService {
   private ws: WebSocket | null = null;
   private token: string | null = null;
+  private currentUserId: string | null = null;
   private messageListeners: Set<MessageCallback> = new Set();
   private presenceListeners: Set<PresenceCallback> = new Set();
   private reconnectAttempts = 0;
+  private maxReconnectAttempts = 10;
   private maxReconnectDelay = 30000;
-  private pingInterval: any = null;
+  private pingInterval: ReturnType<typeof setInterval> | null = null;
+  private pongTimeout: ReturnType<typeof setTimeout> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   public isConnected = false;
 
-  public connect(token: string) {
-    this.token = token;
+  private clearReconnectTimer() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private resolveWsUrl(): string {
+    const envUrl = import.meta.env.VITE_WS_URL;
+    if (envUrl && typeof envUrl === 'string' && envUrl.trim()) {
+      return envUrl.trim();
+    }
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = window.location.hostname;
-    const port = '3001';
-    const wsUrl = `${protocol}//${host}:${port}/ws?token=${encodeURIComponent(token)}`;
+    return `${protocol}//${host}/ws`;
+  }
 
+  public connect(token: string, userId?: string) {
+    if (!token || typeof token !== 'string') return;
+    this.clearReconnectTimer();
+    this.token = token;
+    if (userId) {
+      this.currentUserId = userId;
+    }
+
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        /* ignore */
+      }
+      this.ws = null;
+    }
+
+    const wsUrl = this.resolveWsUrl();
     console.log('[WS] Connecting to signaling server:', wsUrl);
 
     try {
@@ -47,22 +96,34 @@ class WebSocketService {
         console.log('[WS] Signaling WebSocket Connected');
         this.isConnected = true;
         this.reconnectAttempts = 0;
+        if (this.token) {
+          this.send({ type: 'auth', token: this.token });
+        }
         this.startHeartbeat();
       };
 
       this.ws.onmessage = async (event) => {
+        const data = safeParseJson<SignalMessage>(event.data);
+        if (!data || typeof data !== 'object' || !ALLOWED_SIGNAL_TYPES.has(data.type)) {
+          console.warn('[WS] Rejected invalid or malformed WebSocket frame');
+          return;
+        }
         try {
-          const data: SignalMessage = JSON.parse(event.data);
           await this.handleIncomingSignal(data);
         } catch (err) {
-          console.error('[WS] Failed to parse frame:', err);
+          console.error('[WS] Failed to handle frame:', err);
         }
       };
 
-      this.ws.onclose = () => {
-        console.warn('[WS] Signaling connection closed');
+      this.ws.onclose = (event) => {
+        console.warn('[WS] Signaling connection closed', event.code);
         this.isConnected = false;
         this.stopHeartbeat();
+        if (AUTH_CLOSE_CODES.has(event.code)) {
+          console.warn('[WS] Authentication rejected by signaling server; stopping reconnects.');
+          this.token = null;
+          return;
+        }
         this.scheduleReconnect();
       };
 
@@ -76,13 +137,25 @@ class WebSocketService {
     }
   }
 
+  private clearPongTimeout() {
+    if (this.pongTimeout) {
+      clearTimeout(this.pongTimeout);
+      this.pongTimeout = null;
+    }
+  }
+
   private startHeartbeat() {
     this.stopHeartbeat();
     this.pingInterval = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.send({ type: 'ping' });
+        this.clearPongTimeout();
+        this.pongTimeout = setTimeout(() => {
+          console.warn('[WS] Pong timeout exceeded; closing stale socket.');
+          this.ws?.close();
+        }, PONG_TIMEOUT_MS);
       }
-    }, 15000);
+    }, HEARTBEAT_INTERVAL_MS);
   }
 
   private stopHeartbeat() {
@@ -90,40 +163,76 @@ class WebSocketService {
       clearInterval(this.pingInterval);
       this.pingInterval = null;
     }
+    this.clearPongTimeout();
   }
 
   private scheduleReconnect() {
     if (!this.token) return;
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      console.warn('[WS] Max reconnect attempts reached; giving up.');
+      return;
+    }
+    this.clearReconnectTimer();
     this.reconnectAttempts++;
     const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), this.maxReconnectDelay);
-    console.log(`[WS] Reconnecting in ${delay}ms (Attempt ${this.reconnectAttempts})`);
-    setTimeout(() => {
-      if (this.token) this.connect(this.token);
+    console.log(`[WS] Reconnecting in ${delay}ms (Attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.token) this.connect(this.token, this.currentUserId || undefined);
     }, delay);
   }
 
   private async handleIncomingSignal(msg: SignalMessage) {
+    if (msg.type === 'pong') {
+      this.clearPongTimeout();
+      return;
+    }
+
     if (msg.type === 'presence_update' && msg.user_id && msg.status) {
       this.presenceListeners.forEach(cb => cb(msg.user_id!, msg.status!));
     }
 
-    if (msg.type === 'relay' && msg.id && msg.sender_id && msg.recipient_id) {
+    if (msg.type === 'relay') {
+      if (!msg.id || !msg.sender_id || !msg.recipient_id || typeof msg.recipient_id !== 'string' || !msg.recipient_id.trim()) {
+        console.warn('[WS] Rejected relay frame missing sender_id or recipient_id');
+        return;
+      }
+      if (this.currentUserId && msg.recipient_id !== this.currentUserId) {
+        console.warn('[WS] Rejected relay frame addressed to another recipient_id');
+        return;
+      }
+
+      const payloadObj = typeof msg.payload === 'object' && msg.payload !== null
+        ? (msg.payload as Record<string, unknown>)
+        : null;
+      const rawText = typeof msg.payload === 'string'
+        ? msg.payload
+        : (typeof payloadObj?.text === 'string' ? payloadObj.text : '[Encrypted Packet]');
+      const safeContent = sanitizeMessageText(rawText) || '[Message]';
+
+      const rawMediaUrl = typeof payloadObj?.media_url === 'string' ? payloadObj.media_url : undefined;
+      const rawMediaType = typeof payloadObj?.media_type === 'string' ? payloadObj.media_type : undefined;
+      const isSafeMedia =
+        (rawMediaType === 'audio' && isValidAudioDataUri(rawMediaUrl)) ||
+        (rawMediaType === 'image' && isValidImageDataUri(rawMediaUrl));
+
       const localMsg: LocalMessage = {
         id: msg.id,
         conversation_id: msg.sender_id,
         sender_id: msg.sender_id,
         recipient_id: msg.recipient_id,
-        content: typeof msg.payload === 'string' ? msg.payload : (msg.payload?.text || '[Encrypted Packet]'),
+        content: safeContent,
         timestamp: msg.timestamp || new Date().toISOString(),
         status: 'delivered',
-        is_mine: false
+        is_mine: false,
+        ...(isSafeMedia ? { media_url: rawMediaUrl, media_type: rawMediaType } : {}),
       };
       await localChatDb.saveMessage(localMsg);
     }
 
     if (msg.type === 'ack_delivery' && msg.message_id && msg.status) {
       await localChatDb.updateMessageStatus(
-        msg.message_id, 
+        msg.message_id,
         msg.status === 'delivered' ? 'delivered' : 'sent'
       );
     }
@@ -140,19 +249,40 @@ class WebSocketService {
     return false;
   }
 
-  public async relayPayload(recipientId: string, payload: any, senderId: string) {
+  public async relayPayload(recipientId: string, payload: unknown, senderId: string) {
+    if (!recipientId || typeof recipientId !== 'string' || !recipientId.trim()) {
+      throw new Error('recipient_id is required for relayPayload');
+    }
+    if (!senderId || typeof senderId !== 'string' || !senderId.trim()) {
+      throw new Error('sender_id is required for relayPayload');
+    }
+
     const messageId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
     const timestamp = new Date().toISOString();
+
+    const payloadObj = typeof payload === 'object' && payload !== null
+      ? (payload as Record<string, unknown>)
+      : null;
+    const rawText = typeof payload === 'string'
+      ? payload
+      : (typeof payloadObj?.text === 'string' ? payloadObj.text : '[Encrypted Payload]');
+    const safeContent = sanitizeMessageText(rawText) || '[Encrypted Payload]';
+
+    const mediaUrl = typeof payloadObj?.media_url === 'string' ? payloadObj.media_url : undefined;
+    const mediaType = typeof payloadObj?.media_type === 'string' ? payloadObj.media_type : undefined;
 
     const localMsg: LocalMessage = {
       id: messageId,
       conversation_id: recipientId,
       sender_id: senderId,
       recipient_id: recipientId,
-      content: typeof payload === 'string' ? payload : (payload?.text || '[Encrypted Payload]'),
+      content: safeContent,
       timestamp,
       status: 'sending',
-      is_mine: true
+      is_mine: true,
+      ...(mediaUrl && ((mediaType === 'audio' && isValidAudioDataUri(mediaUrl)) || (mediaType === 'image' && isValidImageDataUri(mediaUrl)))
+        ? { media_url: mediaUrl, media_type: mediaType }
+        : {}),
     };
 
     await localChatDb.saveMessage(localMsg);
@@ -186,8 +316,11 @@ class WebSocketService {
 
   public disconnect() {
     this.token = null;
+    this.currentUserId = null;
+    this.clearReconnectTimer();
     this.stopHeartbeat();
     if (this.ws) {
+      this.ws.onclose = null;
       this.ws.close();
       this.ws = null;
     }

@@ -650,13 +650,15 @@ describe('Unified Finance Engine, SaaS Isolation & 32 Bounded AI Agents', () => 
         })
       ).rejects.toThrow(/Only one Root Admin/i);
 
-      // Student token bundle logs directly into linked Parent role
+      // Legacy token bundle login is disabled; Parent logs in directly via Child RegNo or Registered Phone + PIN
       const studentCreated = await createUserWithRelations({
         name: 'Latif Niazi',
         role: 'student',
         classId: 'cls-5',
         fatherName: 'Tariq Niazi',
         regNo: 'BLS-25-0777',
+        phone: '0300-7778899',
+        pin: '4321',
       });
       const tokenPayload = btoa(
         JSON.stringify({
@@ -671,9 +673,15 @@ describe('Unified Finance Engine, SaaS Isolation & 32 Bounded AI Agents', () => 
         signature_hex: 'bls_ed25519_verified_authority_sig',
         public_key_hex: 'bls_institutional_master_pubkey',
       });
-      const tokenLoginSession = await loginUser(bundle, '');
-      expect(tokenLoginSession.role).toBe('parent');
-      expect(tokenLoginSession.studentIds).toContain(studentCreated.id);
+      await expect(loginUser(bundle, '')).rejects.toThrow(/Token-based login has been disabled/i);
+
+      const phoneLoginSession = await loginUser('+92 300 7778899', '4321');
+      expect(phoneLoginSession.role).toBe('parent');
+      expect(phoneLoginSession.studentIds).toContain(studentCreated.id);
+
+      const regNoLoginSession = await loginUser('BLS-25-0777', '4321');
+      expect(regNoLoginSession.role).toBe('parent');
+      expect(regNoLoginSession.studentIds).toContain(studentCreated.id);
     });
 
     it('excludes advance-applied payments from cash/bank totals and computes live rustReports metrics', async () => {

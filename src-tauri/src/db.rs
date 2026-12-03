@@ -27,7 +27,10 @@ pub fn get_db_path() -> PathBuf {
 }
 
 pub fn get_or_create_device_id(conn: &Connection) -> String {
-    let mut stmt = conn.prepare("SELECT value FROM node_metadata WHERE key = 'device_id'").unwrap();
+    let mut stmt = match conn.prepare("SELECT value FROM node_metadata WHERE key = 'device_id'") {
+        Ok(s) => s,
+        Err(_) => return format!("node-{}", Uuid::new_v4()),
+    };
     let existing: Result<String> = stmt.query_row([], |row| row.get(0));
     match existing {
         Ok(id) => id,
@@ -43,7 +46,10 @@ pub fn get_or_create_device_id(conn: &Connection) -> String {
 }
 
 pub fn get_next_lamport_clock(conn: &Connection) -> i64 {
-    let mut stmt = conn.prepare("SELECT COALESCE(MAX(lamport_clock), 0) + 1 FROM sync_changelog").unwrap();
+    let mut stmt = match conn.prepare("SELECT COALESCE(MAX(lamport_clock), 0) + 1 FROM sync_changelog") {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
     stmt.query_row([], |row| row.get(0)).unwrap_or(1)
 }
 
@@ -319,6 +325,20 @@ pub fn init_db() -> Result<Connection> {
     Ok(conn)
 }
 
+pub fn sanitize_sync_payload(entity_type: &str, payload_json: &str) -> String {
+    if entity_type == "users" || entity_type == "user" {
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(payload_json) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.remove("password");
+            }
+            if let Ok(cleaned) = serde_json::to_string(&val) {
+                return cleaned;
+            }
+        }
+    }
+    payload_json.to_string()
+}
+
 pub fn record_mutation(
     conn: &Connection,
     entity_type: &str,
@@ -330,6 +350,7 @@ pub fn record_mutation(
     let device_id = get_or_create_device_id(conn);
     let lamport_clock = get_next_lamport_clock(conn);
     let timestamp = chrono::Utc::now().to_rfc3339();
+    let sanitized_payload = sanitize_sync_payload(entity_type, payload_json);
 
     conn.execute(
         "INSERT INTO sync_changelog (id, entity_type, entity_id, mutation_type, payload_json, device_id, lamport_clock, timestamp, is_synced)
@@ -339,7 +360,7 @@ pub fn record_mutation(
             entity_type,
             entity_id,
             mutation_type,
-            payload_json,
+            sanitized_payload,
             device_id,
             lamport_clock,
             timestamp,
@@ -351,7 +372,7 @@ pub fn record_mutation(
         entity_type: entity_type.to_string(),
         entity_id: entity_id.to_string(),
         mutation_type: mutation_type.to_string(),
-        payload_json: payload_json.to_string(),
+        payload_json: sanitized_payload,
         device_id,
         lamport_clock,
         timestamp,
@@ -367,12 +388,15 @@ pub fn get_pending_sync_mutations(conn: &Connection, since_clock: i64) -> Result
     )?;
 
     let mutation_iter = stmt.query_map(params![since_clock], |row| {
+        let entity_type: String = row.get(1)?;
+        let raw_payload: String = row.get(4)?;
+        let payload_json = sanitize_sync_payload(&entity_type, &raw_payload);
         Ok(SyncMutation {
             id: row.get(0)?,
-            entity_type: row.get(1)?,
+            entity_type,
             entity_id: row.get(2)?,
             mutation_type: row.get(3)?,
-            payload_json: row.get(4)?,
+            payload_json,
             device_id: row.get(5)?,
             lamport_clock: row.get(6)?,
             timestamp: row.get(7)?,
@@ -782,6 +806,7 @@ pub fn apply_remote_delta(conn: &mut Connection, mutations: Vec<SyncMutation>) -
         }
 
         // Record into local sync_changelog with monotonic Lamport logical clock advancing
+        let sanitized_remote_payload = sanitize_sync_payload(&m.entity_type, &m.payload_json);
         let _ = tx.execute(
             "INSERT INTO sync_changelog (id, entity_type, entity_id, mutation_type, payload_json, device_id, lamport_clock, timestamp, is_synced)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
@@ -790,7 +815,7 @@ pub fn apply_remote_delta(conn: &mut Connection, mutations: Vec<SyncMutation>) -
                 m.entity_type,
                 m.entity_id,
                 m.mutation_type,
-                m.payload_json,
+                sanitized_remote_payload,
                 m.device_id,
                 m.lamport_clock,
                 m.timestamp,

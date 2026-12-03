@@ -105,7 +105,9 @@ export function TeacherHomeworkList() {
 
         return {
           ...hw,
-          className: cls ? `Grade ${cls.name} (${cls.section})` : 'Unassigned',
+          className: cls
+            ? `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`
+            : 'Unassigned',
           submissionCount: hwSubs.length,
           totalStudents: enrolled,
           isOverdue,
@@ -141,7 +143,7 @@ export function TeacherHomeworkList() {
     return classes
       .filter((c) => uniqueClassIds.includes(c.id))
       .map((c) => ({
-        label: `Grade ${c.name} (${c.section})`,
+        label: `Grade ${c.name}${c.section ? ` (${c.section})` : ''}`,
         value: c.id,
       }));
   }, [classes, homeworks]);
@@ -239,9 +241,9 @@ export function TeacherHomeworkList() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
+      <div className="space-y-6 animate-pulse pb-24 lg:pb-8">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -251,7 +253,7 @@ export function TeacherHomeworkList() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-24 lg:pb-8">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="flex items-center gap-4 min-w-0">
@@ -273,7 +275,7 @@ export function TeacherHomeworkList() {
               type="button"
               onClick={() => setViewMode('grid')}
               className={cn(
-                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
+                'min-h-[44px] min-w-[44px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -286,7 +288,7 @@ export function TeacherHomeworkList() {
               type="button"
               onClick={() => setViewMode('table')}
               className={cn(
-                'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
+                'min-h-[44px] min-w-[44px] p-2 rounded-lg transition-all flex items-center justify-center',
                 viewMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                   : 'text-slate-400 hover:text-slate-600'
@@ -309,32 +311,32 @@ export function TeacherHomeworkList() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Tasks</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{homeworks.length}</h3>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Total Tasks</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{homeworks.length}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Published lessons</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Lessons</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Active Lessons</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {activeHomeworks.length}
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Currently open</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Turn-ins</p>
-          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Total Turn-ins</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">
             {totalSubmissionsCount}
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Student submissions</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Class Coverage</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Class Coverage</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
             {classOptions.length}
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Active classrooms</p>

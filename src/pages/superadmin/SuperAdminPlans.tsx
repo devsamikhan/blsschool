@@ -369,7 +369,7 @@ export function SuperAdminPlans() {
       cell: (row) => {
         const info = tenantMap.get(row.tenantId);
         return (
-          <div className="min-w-[160px] max-w-[230px]">
+          <div className="min-w-0 md:min-w-[160px] max-w-full md:max-w-[230px]">
             <p className="font-bold text-slate-900 dark:text-white truncate">
               {info?.schoolName || row.tenantId}
             </p>
@@ -420,16 +420,16 @@ export function SuperAdminPlans() {
       header: 'Reference',
       accessorKey: 'referenceNo',
       cell: (row) => (
-        <div className="min-w-[110px] max-w-[180px] text-[11px] text-slate-500 dark:text-slate-400">
-          <p className="truncate">{row.paymentMethod || '—'}</p>
-          <p className="truncate font-mono">{row.referenceNo || '—'}</p>
+        <div className="min-w-0 md:min-w-[110px] max-w-full md:max-w-[180px] text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="break-all">{row.paymentMethod || '—'}</p>
+          <p className="break-all font-mono">{row.referenceNo || '—'}</p>
         </div>
       ),
     },
     {
       header: 'Actions',
       cell: (row) => (
-        <div className="flex items-center gap-1.5 whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-1.5">
           {row.status !== 'paid' && (
             <Button
               type="button"
@@ -441,7 +441,7 @@ export function SuperAdminPlans() {
                 setPayNotes(row.notes || '');
               }}
               disabled={updatingInvoiceId === row.id}
-              className="min-h-[40px] h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
             >
               Mark Paid
             </Button>
@@ -455,7 +455,7 @@ export function SuperAdminPlans() {
                 void handleQuickInvoiceStatus(row, 'overdue');
               }}
               disabled={updatingInvoiceId === row.id}
-              className="min-h-[40px] h-10 px-2.5 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400"
+              className="min-h-[44px] h-auto py-2 px-2.5 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400"
             >
               Overdue
             </Button>
@@ -469,7 +469,7 @@ export function SuperAdminPlans() {
                 void handleQuickInvoiceStatus(row, 'waived');
               }}
               disabled={updatingInvoiceId === row.id}
-              className="min-h-[40px] h-10 px-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2 px-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
               Waive
             </Button>
@@ -478,6 +478,97 @@ export function SuperAdminPlans() {
       ),
     },
   ];
+
+  const renderInvoiceCard = (inv: SaaSInvoice) => {
+    const tInfo = tenantMap.get(inv.tenantId);
+    return (
+      <div
+        key={inv.id}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 min-w-0"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white break-words">
+              {tInfo?.schoolName || inv.tenantId}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
+              {planNameMap.get(inv.planId) || inv.planId} • Period {inv.billingPeriod || '—'}
+            </p>
+          </div>
+          <span
+            className={cn(
+              'px-2.5 py-1 rounded-lg border text-[11px] font-bold uppercase shrink-0',
+              INVOICE_BADGE_MAP[inv.status]
+            )}
+          >
+            {inv.status}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 text-xs">
+          <div>
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Amount</span>
+            <span className="text-base font-extrabold text-slate-900 dark:text-white">
+              PKR {Number(inv.amountPkr || 0).toLocaleString()}
+            </span>
+          </div>
+          <div className="text-left min-[360px]:text-right">
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Due Date</span>
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {inv.dueDate || '—'}
+            </span>
+          </div>
+        </div>
+
+        {(inv.paymentMethod || inv.referenceNo || inv.notes) && (
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5 min-w-0">
+            {inv.paymentMethod && <p className="break-all">Method: {inv.paymentMethod}</p>}
+            {inv.referenceNo && <p className="font-mono break-all">Ref: {inv.referenceNo}</p>}
+            {inv.notes && <p className="break-words">Note: {inv.notes}</p>}
+          </div>
+        )}
+
+        {inv.status !== 'paid' && (
+          <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              onClick={() => {
+                setPayingInvoice(inv);
+                setPayMethod(inv.paymentMethod || 'Bank Transfer / IBFT');
+                setPayRef(inv.referenceNo || '');
+                setPayNotes(inv.notes || '');
+              }}
+              disabled={updatingInvoiceId === inv.id}
+              className="min-h-[44px] h-auto py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-2"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 mr-1 shrink-0" />
+              Paid
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => handleQuickInvoiceStatus(inv, 'overdue')}
+              disabled={updatingInvoiceId === inv.id || inv.status === 'overdue'}
+              className="min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 px-2"
+            >
+              <AlertCircle className="h-3.5 w-3.5 mr-1 shrink-0" />
+              Overdue
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => handleQuickInvoiceStatus(inv, 'waived')}
+              disabled={updatingInvoiceId === inv.id || inv.status === 'waived'}
+              className="min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2"
+            >
+              <Ban className="h-3.5 w-3.5 mr-1 shrink-0" />
+              Waive
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   if (plansLoading || invoicesLoading) {
     return (
@@ -518,27 +609,27 @@ export function SuperAdminPlans() {
                 void queryClient.invalidateQueries({ queryKey: ['saas-plans'] });
                 void queryClient.invalidateQueries({ queryKey: ['saas-invoices'] });
               }}
-              className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
-              <RefreshCw className="h-4 w-4 mr-1.5" />
+              <RefreshCw className="h-4 w-4 mr-1.5 shrink-0" />
               Refresh
             </Button>
             {activeTab === 'plans' ? (
               <Button
                 type="button"
                 onClick={openCreatePlanModal}
-                className="flex-1 sm:flex-initial min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
               >
-                <Plus className="h-4 w-4 mr-1.5" />
+                <Plus className="h-4 w-4 mr-1.5 shrink-0" />
                 Create Plan Tier
               </Button>
             ) : (
               <Button
                 type="button"
                 onClick={openCreateInvoiceModal}
-                className="flex-1 sm:flex-initial min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
               >
-                <Plus className="h-4 w-4 mr-1.5" />
+                <Plus className="h-4 w-4 mr-1.5 shrink-0" />
                 Create Invoice
               </Button>
             )}
@@ -547,7 +638,7 @@ export function SuperAdminPlans() {
       </div>
 
       {/* Summary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
             Active Tiers
@@ -583,32 +674,32 @@ export function SuperAdminPlans() {
       </div>
 
       {/* Main Section Tabs */}
-      <div className="grid grid-cols-2 sm:inline-flex gap-2 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:inline-flex gap-2 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <button
           type="button"
           onClick={() => setActiveTab('plans')}
           className={cn(
-            'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold transition-all',
+            'inline-flex items-center justify-center gap-2 min-h-[44px] h-auto px-4 py-2 rounded-xl text-xs font-bold transition-all',
             activeTab === 'plans'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
           )}
         >
           <Layers className="h-4 w-4 shrink-0" />
-          <span className="truncate">Plans ({effectivePlans.length})</span>
+          <span>Plans ({effectivePlans.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('invoices')}
           className={cn(
-            'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold transition-all',
+            'inline-flex items-center justify-center gap-2 min-h-[44px] h-auto px-4 py-2 rounded-xl text-xs font-bold transition-all',
             activeTab === 'invoices'
               ? 'bg-indigo-600 text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
           )}
         >
           <ReceiptText className="h-4 w-4 shrink-0" />
-          <span className="truncate">Invoices ({invoices.length})</span>
+          <span>Invoices ({invoices.length})</span>
         </button>
       </div>
 
@@ -653,7 +744,7 @@ export function SuperAdminPlans() {
                   )}
 
                   {/* Pricing Box */}
-                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-baseline justify-between gap-2">
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex flex-wrap items-baseline justify-between gap-2">
                     <div>
                       <span className="text-xl font-extrabold text-slate-900 dark:text-white">
                         PKR {Number(plan.monthlyPricePkr || 0).toLocaleString()}
@@ -666,7 +757,7 @@ export function SuperAdminPlans() {
                   </div>
 
                   {/* Quotas Grid */}
-                  <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 text-xs">
                     <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800">
                       <GraduationCap className="h-4 w-4 text-indigo-500 shrink-0" />
                       <div className="min-w-0">
@@ -733,9 +824,9 @@ export function SuperAdminPlans() {
                   type="button"
                   variant="outline"
                   onClick={() => openEditPlanModal(plan)}
-                  className="w-full min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                  className="w-full min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
                 >
-                  <Edit3 className="h-3.5 w-3.5 mr-1.5" />
+                  <Edit3 className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                   Edit Tier &amp; Quotas
                 </Button>
               </div>
@@ -780,13 +871,13 @@ export function SuperAdminPlans() {
               })}
             </div>
 
-            <div className="flex items-center gap-2 self-start md:self-auto">
+            <div className="flex flex-wrap items-center justify-between md:justify-end gap-2 self-start md:self-auto w-full md:w-auto">
               <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setInvoiceViewMode('cards')}
                   className={cn(
-                    'inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    'inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                     invoiceViewMode === 'cards'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400'
@@ -799,7 +890,7 @@ export function SuperAdminPlans() {
                   type="button"
                   onClick={() => setInvoiceViewMode('table')}
                   className={cn(
-                    'inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    'inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                     invoiceViewMode === 'table'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400'
@@ -812,9 +903,9 @@ export function SuperAdminPlans() {
               <Button
                 type="button"
                 onClick={openCreateInvoiceModal}
-                className="min-h-[44px] h-11 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
               >
-                <Plus className="h-4 w-4 mr-1" />
+                <Plus className="h-4 w-4 mr-1 shrink-0" />
                 New Invoice
               </Button>
             </div>
@@ -831,9 +922,9 @@ export function SuperAdminPlans() {
                     <Button
                       type="button"
                       onClick={openCreateInvoiceModal}
-                      className="min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4"
+                      className="min-h-[44px] h-auto py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4"
                     >
-                      <Plus className="h-4 w-4 mr-1.5" />
+                      <Plus className="h-4 w-4 mr-1.5 shrink-0" />
                       Create Invoice
                     </Button>
                   }
@@ -841,96 +932,7 @@ export function SuperAdminPlans() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredInvoices.map((inv) => {
-                  const tInfo = tenantMap.get(inv.tenantId);
-                  return (
-                    <div
-                      key={inv.id}
-                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 min-w-0"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                            {tInfo?.schoolName || inv.tenantId}
-                          </h3>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                            {planNameMap.get(inv.planId) || inv.planId} • Period {inv.billingPeriod || '—'}
-                          </p>
-                        </div>
-                        <span
-                          className={cn(
-                            'px-2.5 py-1 rounded-lg border text-[11px] font-bold uppercase shrink-0',
-                            INVOICE_BADGE_MAP[inv.status]
-                          )}
-                        >
-                          {inv.status}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 text-xs">
-                        <div>
-                          <span className="text-[10px] font-bold uppercase text-slate-400 block">Amount</span>
-                          <span className="text-base font-extrabold text-slate-900 dark:text-white">
-                            PKR {Number(inv.amountPkr || 0).toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="text-right">
-                          <span className="text-[10px] font-bold uppercase text-slate-400 block">Due Date</span>
-                          <span className="font-semibold text-slate-700 dark:text-slate-200">
-                            {inv.dueDate || '—'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {(inv.paymentMethod || inv.referenceNo || inv.notes) && (
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
-                          {inv.paymentMethod && <p>Method: {inv.paymentMethod}</p>}
-                          {inv.referenceNo && <p className="font-mono">Ref: {inv.referenceNo}</p>}
-                          {inv.notes && <p className="truncate">Note: {inv.notes}</p>}
-                        </div>
-                      )}
-
-                      {inv.status !== 'paid' && (
-                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                          <Button
-                            type="button"
-                            onClick={() => {
-                              setPayingInvoice(inv);
-                              setPayMethod(inv.paymentMethod || 'Bank Transfer / IBFT');
-                              setPayRef(inv.referenceNo || '');
-                              setPayNotes(inv.notes || '');
-                            }}
-                            disabled={updatingInvoiceId === inv.id}
-                            className="min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-2"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5 mr-1 shrink-0" />
-                            Paid
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => handleQuickInvoiceStatus(inv, 'overdue')}
-                            disabled={updatingInvoiceId === inv.id || inv.status === 'overdue'}
-                            className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 px-2"
-                          >
-                            <AlertCircle className="h-3.5 w-3.5 mr-1 shrink-0" />
-                            Overdue
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => handleQuickInvoiceStatus(inv, 'waived')}
-                            disabled={updatingInvoiceId === inv.id || inv.status === 'waived'}
-                            className="min-h-[44px] h-11 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2"
-                          >
-                            <Ban className="h-3.5 w-3.5 mr-1 shrink-0" />
-                            Waive
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {filteredInvoices.map((inv) => renderInvoiceCard(inv))}
               </div>
             )
           ) : (
@@ -941,6 +943,7 @@ export function SuperAdminPlans() {
               searchPlaceholder="Search invoices by school, period, or ref..."
               exportFilename="bls_saas_invoices"
               pageSize={10}
+              mobileCardRender={(row) => renderInvoiceCard(row)}
               emptyState={
                 <EmptyState
                   icon={CreditCard}
@@ -1136,14 +1139,14 @@ export function SuperAdminPlans() {
               type="button"
               variant="outline"
               onClick={() => setIsPlanModalOpen(false)}
-              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSavingPlan}
-              className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
             >
               {isSavingPlan ? 'Saving Tier...' : 'Save Subscription Tier'}
             </Button>
@@ -1308,14 +1311,14 @@ export function SuperAdminPlans() {
               type="button"
               variant="outline"
               onClick={() => setIsInvoiceModalOpen(false)}
-              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isCreatingInvoice}
-              className="min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
             >
               {isCreatingInvoice ? 'Creating...' : 'Create Invoice'}
             </Button>
@@ -1381,14 +1384,14 @@ export function SuperAdminPlans() {
                 type="button"
                 variant="outline"
                 onClick={() => setPayingInvoice(null)}
-                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
                 disabled={updatingInvoiceId === payingInvoice.id}
-                className="min-h-[44px] h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
               >
                 <Clock className={cn('h-4 w-4 mr-1.5 hidden', updatingInvoiceId === payingInvoice.id && 'inline animate-spin')} />
                 Confirm Paid

@@ -11,21 +11,81 @@ import { ChatMessage, ChatChannel } from '@/types/messenger';
 import { reactiveStore } from './reactiveStore';
 import { User, Class } from '@/types';
 import { dispatchCustomEvent } from './events';
+import { getActiveTenantId, normalizeTenantId } from './saas/tenantManager';
 
 const MESSENGER_EVENT = 'bls_messenger_update';
+const MAX_TEXT_LENGTH = 4000;
+const MAX_MEDIA_BASE64_LENGTH = 7 * 1024 * 1024; // ~5MB binary
+
+export const ALLOWED_IMAGE_DATA_URI_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+export const ALLOWED_AUDIO_DATA_URI_RE = /^data:audio\/(webm|ogg|mp4|mpeg|wav)(?:;codecs=[a-zA-Z0-9._-]+)?;base64,[A-Za-z0-9+/=]+$/i;
+
+export function sanitizeMessageText(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, MAX_TEXT_LENGTH);
+}
+
+export function isValidAudioDataUri(uri: string): boolean {
+  return (
+    typeof uri === 'string' &&
+    uri.length <= MAX_MEDIA_BASE64_LENGTH &&
+    ALLOWED_AUDIO_DATA_URI_RE.test(uri)
+  );
+}
+
+export function isValidImageDataUri(uri: string): boolean {
+  return (
+    typeof uri === 'string' &&
+    uri.length <= MAX_MEDIA_BASE64_LENGTH &&
+    ALLOWED_IMAGE_DATA_URI_RE.test(uri)
+  );
+}
+
+function resolveTenantId(tenantId?: string): string {
+  return normalizeTenantId(tenantId || getActiveTenantId());
+}
+
+function scopeChannelId(channelId: string, tenantId: string): string {
+  const resolved = resolveTenantId(tenantId);
+  const prefix = `${resolved}::`;
+  return channelId.startsWith(prefix) ? channelId : `${prefix}${channelId}`;
+}
+
+function stripChannelScope(channelId: string): string {
+  const idx = channelId.indexOf('::');
+  return idx >= 0 ? channelId.slice(idx + 2) : channelId;
+}
+
+function getAllowedRolesForChannel(channelId: string, channel?: ChatChannel): string[] {
+  if (channel?.allowedRoles?.length) {
+    return channel.allowedRoles;
+  }
+  const baseId = stripChannelScope(channelId);
+  if (baseId === 'chan-faculty-lounge') {
+    return ['admin', 'principal', 'teacher', 'accountant'];
+  }
+  return ['admin', 'principal', 'teacher', 'student', 'accountant', 'parent'];
+}
 
 class MessengerEngine {
   private mediaRecorder: MediaRecorder | null = null;
   private audioChunks: Blob[] = [];
-  private recordingTimer: any = null;
+  private recordingTimer: ReturnType<typeof setInterval> | null = null;
 
   // ─────────────────────────────────────────
   // DEFAULT CHANNELS FACTORY FOR USER
   // ─────────────────────────────────────────
   public getChannelsForUser(user: User, classes: Class[]): ChatChannel[] {
+    const tenantId = resolveTenantId(user.tenantId);
     const channels: ChatChannel[] = [
       {
-        id: 'chan-global-announcements',
+        id: scopeChannelId('chan-global-announcements', tenantId),
         name: '📢 School-Wide Announcements',
         description: 'Official announcements and notices from Administration.',
         type: 'announcement',
@@ -37,7 +97,7 @@ class MessengerEngine {
     // Faculty Staff Lounge (Only for staff)
     if (['admin', 'principal', 'teacher', 'accountant'].includes(user.role)) {
       channels.push({
-        id: 'chan-faculty-lounge',
+        id: scopeChannelId('chan-faculty-lounge', tenantId),
         name: '☕ Faculty & Staff Lounge',
         description: 'Private faculty coordination and teacher discussions.',
         type: 'faculty',
@@ -46,15 +106,18 @@ class MessengerEngine {
       });
     }
 
-    // Classroom Channels
+    // Classroom Channels (tenant-scoped)
     classes.forEach((cls) => {
+      if (cls.tenantId && normalizeTenantId(cls.tenantId) !== tenantId) {
+        return;
+      }
       // Include if user is admin/principal OR student in that class OR teacher assigned
       const isEnrolledStudent = user.role === 'student' && user.classId === cls.id;
       const isTeacherOrAdmin = ['admin', 'principal', 'teacher'].includes(user.role);
 
       if (isEnrolledStudent || isTeacherOrAdmin) {
         channels.push({
-          id: `chan-class-${cls.id}`,
+          id: scopeChannelId(`chan-class-${cls.id}`, tenantId),
           name: `📚 ${cls.name} (${cls.section}) Academic Desk`,
           description: `Classroom discussions, homework queries, and lecture notes.`,
           type: 'classroom',
@@ -71,20 +134,28 @@ class MessengerEngine {
   // ─────────────────────────────────────────
   // MESSAGE RETRIEVAL & FILTERING
   // ─────────────────────────────────────────
-  public getMessagesForChannel(channelId: string): ChatMessage[] {
-    const all = reactiveStore.getCollection<ChatMessage>('messages');
+  public getMessagesForChannel(channelId: string, tenantId?: string): ChatMessage[] {
+    const resolvedTenantId = resolveTenantId(tenantId);
+    const scopedId = scopeChannelId(channelId, resolvedTenantId);
+    const baseId = stripChannelScope(channelId);
+    const all = reactiveStore.getCollection<ChatMessage & { tenantId?: string }>('messages', resolvedTenantId);
     return all
-      .filter((m) => m.channelId === channelId)
+      .filter((m) => {
+        if (m.tenantId && normalizeTenantId(m.tenantId) !== resolvedTenantId) return false;
+        return m.channelId === scopedId || m.channelId === baseId;
+      })
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
   }
 
-  public getDirectMessagesBetween(userAId: string, userBId: string): ChatMessage[] {
-    const all = reactiveStore.getCollection<ChatMessage>('messages');
+  public getDirectMessagesBetween(userAId: string, userBId: string, tenantId?: string): ChatMessage[] {
+    const resolvedTenantId = resolveTenantId(tenantId);
+    const all = reactiveStore.getCollection<ChatMessage & { tenantId?: string }>('messages', resolvedTenantId);
     return all
       .filter(
         (m) =>
-          (m.senderId === userAId && m.recipientId === userBId) ||
-          (m.senderId === userBId && m.recipientId === userAId)
+          (!m.tenantId || normalizeTenantId(m.tenantId) === resolvedTenantId) &&
+          ((m.senderId === userAId && m.recipientId === userBId) ||
+            (m.senderId === userBId && m.recipientId === userAId))
       )
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
   }
@@ -97,21 +168,37 @@ class MessengerEngine {
     sender: User;
     content: string;
     recipientId?: string;
+    channel?: ChatChannel;
+    tenantId?: string;
   }): ChatMessage {
-    const newMsg: ChatMessage = {
+    const allowedRoles = getAllowedRolesForChannel(params.channelId, params.channel);
+    if (!allowedRoles.includes(params.sender.role)) {
+      throw new Error(`Unauthorized: role "${params.sender.role}" cannot send to this channel.`);
+    }
+
+    const sanitizedContent = sanitizeMessageText(params.content);
+    if (!sanitizedContent) {
+      throw new Error('Message content cannot be empty.');
+    }
+
+    const resolvedTenantId = resolveTenantId(params.tenantId || params.sender.tenantId);
+    const scopedChannelId = scopeChannelId(params.channelId, resolvedTenantId);
+
+    const newMsg: ChatMessage & { tenantId?: string } = {
       id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      channelId: params.channelId,
+      channelId: scopedChannelId,
       senderId: params.sender.id,
-      senderName: params.sender.name,
+      senderName: sanitizeMessageText(params.sender.name) || params.sender.name,
       senderRole: params.sender.role,
-      content: params.content.trim(),
+      content: sanitizedContent,
       type: 'text',
       status: 'delivered',
       timestamp: new Date().toISOString(),
       recipientId: params.recipientId,
+      tenantId: resolvedTenantId,
     };
 
-    const saved = reactiveStore.mutate('messages', 'INSERT', newMsg);
+    const saved = reactiveStore.mutate('messages', 'INSERT', newMsg, resolvedTenantId);
     dispatchCustomEvent(MESSENGER_EVENT);
     return saved;
   }
@@ -122,12 +209,26 @@ class MessengerEngine {
     audioBase64: string;
     durationSeconds: number;
     recipientId?: string;
+    channel?: ChatChannel;
+    tenantId?: string;
   }): ChatMessage {
-    const newMsg: ChatMessage = {
+    const allowedRoles = getAllowedRolesForChannel(params.channelId, params.channel);
+    if (!allowedRoles.includes(params.sender.role)) {
+      throw new Error(`Unauthorized: role "${params.sender.role}" cannot send to this channel.`);
+    }
+
+    if (!isValidAudioDataUri(params.audioBase64)) {
+      throw new Error('Invalid or oversized voice note audio payload.');
+    }
+
+    const resolvedTenantId = resolveTenantId(params.tenantId || params.sender.tenantId);
+    const scopedChannelId = scopeChannelId(params.channelId, resolvedTenantId);
+
+    const newMsg: ChatMessage & { tenantId?: string } = {
       id: `voice-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      channelId: params.channelId,
+      channelId: scopedChannelId,
       senderId: params.sender.id,
-      senderName: params.sender.name,
+      senderName: sanitizeMessageText(params.sender.name) || params.sender.name,
       senderRole: params.sender.role,
       content: '🎙️ Voice Note',
       type: 'voice',
@@ -136,9 +237,10 @@ class MessengerEngine {
       status: 'delivered',
       timestamp: new Date().toISOString(),
       recipientId: params.recipientId,
+      tenantId: resolvedTenantId,
     };
 
-    const saved = reactiveStore.mutate('messages', 'INSERT', newMsg);
+    const saved = reactiveStore.mutate('messages', 'INSERT', newMsg, resolvedTenantId);
     dispatchCustomEvent(MESSENGER_EVENT);
     return saved;
   }

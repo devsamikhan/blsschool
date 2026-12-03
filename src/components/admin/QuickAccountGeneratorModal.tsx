@@ -312,14 +312,14 @@ export function QuickAccountGeneratorModal({
                   setFormError('');
                 }}
                 placeholder="e.g. Mr. Usama Khan"
-                className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                className="w-full min-h-[44px] h-11 sm:h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
               />
             </div>
           </div>
 
           {/* Email Address with Live Duplicate Check */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                 Email Address <span className="text-rose-500">*</span>
               </label>
@@ -336,11 +336,11 @@ export function QuickAccountGeneratorModal({
                 >
                   {isDuplicateEmail ? (
                     <>
-                      <AlertCircle className="h-3.5 w-3.5" /> Email already registered
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Email already registered
                     </>
                   ) : isEmailFormatValid ? (
                     <>
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Available
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> Available
                     </>
                   ) : (
                     'Enter a valid email'
@@ -360,7 +360,7 @@ export function QuickAccountGeneratorModal({
                 }}
                 placeholder="e.g. usama@blsschool.edu"
                 className={cn(
-                  'w-full h-10 pl-9 pr-3 rounded-xl border bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2',
+                  'w-full min-h-[44px] h-11 sm:h-10 pl-9 pr-3 rounded-xl border bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2',
                   isDuplicateEmail
                     ? 'border-rose-400 focus:ring-rose-500/30 focus:border-rose-500'
                     : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500/40 focus:border-indigo-500'
@@ -424,17 +424,17 @@ export function QuickAccountGeneratorModal({
                     value={pin}
                     onChange={(e) => handlePinChange(e.target.value)}
                     placeholder="1000–9999"
-                    className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono font-extrabold tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                    className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono font-extrabold tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                   />
                 </div>
                 <Button
                   type="button"
                   variant="outline"
                   onClick={handleRegeneratePin}
-                  className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-bold shrink-0"
+                  className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-bold shrink-0 w-full min-[360px]:w-auto whitespace-normal text-center"
                   title="Regenerate 4-digit PIN"
                 >
-                  <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                  <RefreshCw className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                   Regenerate PIN
                 </Button>
               </div>
@@ -451,7 +451,7 @@ export function QuickAccountGeneratorModal({
                   value={customPassword}
                   onChange={(e) => setCustomPassword(e.target.value)}
                   placeholder="Default: welcome123"
-                  className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                  className="w-full min-h-[44px] h-11 sm:h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                 />
               </div>
             </div>
@@ -467,7 +467,7 @@ export function QuickAccountGeneratorModal({
               <select
                 value={classId}
                 onChange={(e) => setClassId(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                className="w-full min-h-[44px] h-11 sm:h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
               >
                 <option value="">No class assigned yet</option>
                 {availableClasses.map((cls) => (
@@ -482,21 +482,26 @@ export function QuickAccountGeneratorModal({
           {formError && (
             <div className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{formError}</span>
+              <span className="min-w-0 break-words">{formError}</span>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={onClose} className="min-h-[44px] h-11 rounded-xl text-xs font-bold">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onClose}
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold whitespace-normal text-center leading-tight"
+            >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting || !name.trim() || !isEmailFormatValid || isDuplicateEmail || !isPinValid}
-              className="min-h-[44px] h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 flex items-center gap-1.5"
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
             >
               <UserPlus className="h-4 w-4 shrink-0" />
-              {isSubmitting ? 'Creating Account...' : 'Create Account & Generate PIN'}
+              <span>{isSubmitting ? 'Creating Account...' : 'Create Account & Generate PIN'}</span>
             </Button>
           </div>
         </form>
@@ -524,19 +529,19 @@ export function QuickAccountGeneratorModal({
 
           {/* Highlighted Credential Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
               <span className="text-[10px] font-bold uppercase text-slate-400 block">School ID</span>
-              <span className="text-xs font-mono font-bold text-slate-900 dark:text-white select-all mt-0.5 block">
+              <span className="text-xs font-mono font-bold text-slate-900 dark:text-white select-all break-all mt-0.5 block">
                 {createdUser.schoolId}
               </span>
             </div>
-            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
               <span className="text-[10px] font-bold uppercase text-slate-400 block">Registered Email</span>
-              <span className="text-xs font-semibold text-slate-900 dark:text-white select-all truncate mt-0.5 block">
+              <span className="text-xs font-semibold text-slate-900 dark:text-white select-all break-all sm:truncate mt-0.5 block">
                 {createdUser.email || 'N/A'}
               </span>
             </div>
-            <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800">
+            <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 min-w-0">
               <span className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 block">
                 4-Digit Secret PIN
               </span>
@@ -551,7 +556,7 @@ export function QuickAccountGeneratorModal({
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Formatted Access Instructions
             </label>
-            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap select-all max-h-56 overflow-y-auto">
+            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words select-all max-h-56 overflow-y-auto">
               {shareMessage}
             </pre>
           </div>
@@ -561,37 +566,41 @@ export function QuickAccountGeneratorModal({
             <Button
               type="button"
               onClick={handleShareWhatsApp}
-              className="min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
             >
-              <Share2 className="h-4 w-4" />
+              <Share2 className="h-4 w-4 shrink-0" />
               Send via WhatsApp
             </Button>
             <Button
               type="button"
               variant="outline"
               onClick={handleCopyCredentials}
-              className="min-h-[44px] h-11 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
             >
-              {copied ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4 text-indigo-500" />}
+              {copied ? <Check className="h-4 w-4 text-emerald-500 shrink-0" /> : <Copy className="h-4 w-4 text-indigo-500 shrink-0" />}
               {copied ? 'Copied Credentials!' : '1-Click Copy'}
             </Button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             {!initialUserToShare ? (
               <Button
                 type="button"
                 variant="ghost"
                 onClick={handleResetToCreateAnother}
-                className="min-h-[44px] h-11 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400"
+                className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400 whitespace-normal text-center leading-tight"
               >
-                <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                 Create Another Account
               </Button>
             ) : (
-              <span />
+              <span className="hidden sm:inline" />
             )}
-            <Button type="button" onClick={onClose} className="min-h-[44px] h-11 rounded-xl text-xs font-bold px-5 ml-auto">
+            <Button
+              type="button"
+              onClick={onClose}
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-bold px-5 sm:ml-auto whitespace-normal text-center leading-tight"
+            >
               Done
             </Button>
           </div>

@@ -1211,21 +1211,21 @@ export function AccountantFees() {
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
           <Button
             onClick={() => setIsBulkOpen(true)}
-            className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+            className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <Layers className="h-4 w-4 shrink-0" /> <span>Bulk Challans</span>
           </Button>
           <Button
             onClick={() => setIsFamilyOpen(true)}
             variant="outline"
-            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center justify-center gap-1.5"
+            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <Users className="h-4 w-4 shrink-0" /> <span>Family Collection</span>
           </Button>
           <Button
             onClick={() => setIsExitOpen(true)}
             variant="outline"
-            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-rose-200 text-rose-700 dark:border-rose-800 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center gap-1.5"
+            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-rose-200 text-rose-700 dark:border-rose-800 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <UserMinus className="h-4 w-4 shrink-0" /> <span>Exit Settlement</span>
           </Button>
@@ -1233,7 +1233,7 @@ export function AccountantFees() {
             onClick={() => setShowTrash((v) => !v)}
             variant={showTrash ? 'default' : 'outline'}
             className={cn(
-              'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5',
+              'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0',
               !showTrash && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
             )}
           >
@@ -1242,7 +1242,7 @@ export function AccountantFees() {
           <Button
             onClick={handleRunDefaulterAgent}
             variant="outline"
-            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>FIN-02 Audit</span>
           </Button>
@@ -1282,28 +1282,28 @@ export function AccountantFees() {
       )}
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Invoiced</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">Rs {totalInvoiced.toLocaleString()}</h3>
+          <h3 className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">Rs {totalInvoiced.toLocaleString()}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active fee assessment</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Collected Revenue</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">Rs {totalCollected.toLocaleString()}</h3>
+          <h3 className="text-xl xl:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">Rs {totalCollected.toLocaleString()}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Realized payments</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Arrears</p>
-          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">Rs {totalPending.toLocaleString()}</h3>
+          <h3 className="text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">Rs {totalPending.toLocaleString()}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Uncollected balances</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Recovery Rate</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{recoveryRate}%</h3>
+          <h3 className="text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">{recoveryRate}%</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Overall collection efficiency</p>
         </div>
       </div>
@@ -1344,7 +1344,7 @@ export function AccountantFees() {
                 setMobilePage(1);
               }}
               placeholder={showTrash ? 'Search trash records...' : 'Search student, class, month, voucher...'}
-              className="w-full min-h-[44px] pl-9 pr-9 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[44px] pl-9 pr-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
             {mobileSearch && (
               <button
@@ -1355,9 +1355,9 @@ export function AccountantFees() {
                   setMobilePage(1);
                 }}
                 aria-label="Clear fee search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4" />
               </button>
             )}
           </div>
@@ -1393,11 +1393,11 @@ export function AccountantFees() {
                   className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
                         {row.studentName.charAt(0)}
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="font-bold text-slate-900 dark:text-white text-sm truncate">
                           {row.studentName}
                         </p>
@@ -1419,22 +1419,47 @@ export function AccountantFees() {
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2.5 border border-slate-100 dark:border-slate-800">
-                    <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200 capitalize block">
+                  <div className="bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-100 dark:border-slate-800 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 capitalize min-w-0 truncate">
                         {row.feeType} Fee {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
                       </span>
-                      <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                      <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
                         {row.month} {row.year}
                       </span>
                     </div>
-                    <div className="text-right">
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                        Total Rs {Number(row.totalFee || 0).toLocaleString()} &bull; Paid Rs {Number(row.paid || 0).toLocaleString()}
-                      </span>
-                      <span className="text-xs font-extrabold text-rose-600 dark:text-rose-400">
-                        Balance: Rs {Number(row.balance || 0).toLocaleString()}
-                      </span>
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                      <div className="min-w-0">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                          Total
+                        </span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums whitespace-nowrap block">
+                          Rs {Number(row.totalFee || 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="min-w-0 text-center">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                          Paid
+                        </span>
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap block">
+                          Rs {Number(row.paid || 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="min-w-0 text-right">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                          Balance
+                        </span>
+                        <span
+                          className={cn(
+                            'font-extrabold tabular-nums whitespace-nowrap block',
+                            Number(row.balance || 0) > 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          )}
+                        >
+                          Rs {Number(row.balance || 0).toLocaleString()}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -1442,9 +1467,9 @@ export function AccountantFees() {
                     <Button
                       size="sm"
                       onClick={() => handleRestoreRecord(row)}
-                      className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
+                      className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
                     >
-                      <RotateCcw className="h-4 w-4" /> Restore Challan
+                      <RotateCcw className="h-4 w-4 shrink-0" /> Restore Challan
                     </Button>
                   ) : (
                     <div className="grid grid-cols-2 gap-2 pt-0.5">
@@ -1452,24 +1477,15 @@ export function AccountantFees() {
                         <Button
                           size="sm"
                           onClick={() => openPaymentModal(row)}
-                          className="col-span-2 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5"
+                          className={cn(
+                            'min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5',
+                            !canWhatsApp && 'col-span-2'
+                          )}
                         >
-                          <Receipt className="h-4 w-4" /> Collect
+                          <Receipt className="h-4 w-4 shrink-0" /> Collect
                         </Button>
                       )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setVoucherFee(row);
-                          setVoucherStudent(stu);
-                          setIsVoucherOpen(true);
-                        }}
-                        className="min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
-                      >
-                        <Printer className="h-4 w-4" /> Slip
-                      </Button>
-                      {canWhatsApp ? (
+                      {canWhatsApp && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1487,28 +1503,29 @@ export function AccountantFees() {
                           }
                           className="min-h-[44px] px-3 rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                         >
-                          <MessageCircle className="h-4 w-4" /> WhatsApp
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setTrashTargetFee(row)}
-                          className="min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5"
-                        >
-                          <Trash2 className="h-4 w-4" /> Delete
+                          <MessageCircle className="h-4 w-4 shrink-0" /> WhatsApp
                         </Button>
                       )}
-                      {canWhatsApp && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setTrashTargetFee(row)}
-                          className="col-span-2 min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5"
-                        >
-                          <Trash2 className="h-4 w-4" /> Delete
-                        </Button>
-                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setVoucherFee(row);
+                          setVoucherStudent(stu);
+                          setIsVoucherOpen(true);
+                        }}
+                        className="min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <Printer className="h-4 w-4 shrink-0" /> Slip
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setTrashTargetFee(row)}
+                        className="min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <Trash2 className="h-4 w-4 shrink-0" /> Delete
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -1585,37 +1602,37 @@ export function AccountantFees() {
               return (
                 <>
                   <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
-                    <div className="flex justify-between text-slate-700 dark:text-slate-200">
+                    <div className="flex flex-wrap justify-between gap-2 text-slate-700 dark:text-slate-200">
                       <span className="text-slate-500 dark:text-slate-400">Gross Fee:</span>
-                      <span className="font-semibold">Rs {liveCollectBreakdown.baseFee.toLocaleString()}</span>
+                      <span className="font-semibold tabular-nums whitespace-nowrap">Rs {liveCollectBreakdown.baseFee.toLocaleString()}</span>
                     </div>
                     {liveCollectBreakdown.concessionAmount > 0 && (
-                      <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+                      <div className="flex flex-wrap justify-between gap-2 text-emerald-600 dark:text-emerald-400">
                         <span>Discount ({selectedDiscountPolicy}):</span>
-                        <span>- Rs {liveCollectBreakdown.concessionAmount.toLocaleString()}</span>
+                        <span className="tabular-nums whitespace-nowrap">- Rs {liveCollectBreakdown.concessionAmount.toLocaleString()}</span>
                       </div>
                     )}
                     {lateFineInput > 0 && (
-                      <div className="flex justify-between text-rose-600 dark:text-rose-400">
+                      <div className="flex flex-wrap justify-between gap-2 text-rose-600 dark:text-rose-400">
                         <span>Late Fine:</span>
-                        <span>+ Rs {lateFineInput.toLocaleString()}</span>
+                        <span className="tabular-nums whitespace-nowrap">+ Rs {lateFineInput.toLocaleString()}</span>
                       </div>
                     )}
                     {(selectedFee.paid || 0) > 0 && (
-                      <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+                      <div className="flex flex-wrap justify-between gap-2 text-emerald-600 dark:text-emerald-400">
                         <span>Paid Till Date:</span>
-                        <span>- Rs {(selectedFee.paid || 0).toLocaleString()}</span>
+                        <span className="tabular-nums whitespace-nowrap">- Rs {(selectedFee.paid || 0).toLocaleString()}</span>
                       </div>
                     )}
                     {advanceApplied > 0 && (
-                      <div className="flex justify-between text-indigo-600 dark:text-indigo-400">
+                      <div className="flex flex-wrap justify-between gap-2 text-indigo-600 dark:text-indigo-400">
                         <span>Advance Credit Applied:</span>
-                        <span>- Rs {advanceApplied.toLocaleString()}</span>
+                        <span className="tabular-nums whitespace-nowrap">- Rs {advanceApplied.toLocaleString()}</span>
                       </div>
                     )}
-                    <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-1.5 font-bold text-slate-900 dark:text-white">
+                    <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 dark:border-slate-700 pt-1.5 font-bold text-slate-900 dark:text-white">
                       <span>{advanceApplied > 0 ? 'Net Due After Credit:' : 'Live Net Payable Balance:'}</span>
-                      <span className="text-rose-600 dark:text-rose-400">
+                      <span className="text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
                         Rs {(advanceApplied > 0 ? netDueAfterCredit : liveCollectBreakdown.balance).toLocaleString()}
                       </span>
                     </div>
@@ -1633,14 +1650,14 @@ export function AccountantFees() {
 
                   {studentAdvanceBalance > 0 && (
                     <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-indigo-800 dark:text-indigo-200">
-                      <div className="flex items-start gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
                         <Wallet className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                        <div>
+                        <div className="min-w-0">
                           <span>
-                            Advance Wallet Credit: <strong>Rs {studentAdvanceBalance.toLocaleString()}</strong>
+                            Advance Wallet Credit: <strong className="tabular-nums whitespace-nowrap">Rs {studentAdvanceBalance.toLocaleString()}</strong>
                           </span>
                           <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
-                            Remaining Advance After Payment: <strong>Rs {remainingAdvance.toLocaleString()}</strong>
+                            Remaining Advance After Payment: <strong className="tabular-nums whitespace-nowrap">Rs {remainingAdvance.toLocaleString()}</strong>
                           </p>
                         </div>
                       </div>
@@ -1649,7 +1666,7 @@ export function AccountantFees() {
                         size="sm"
                         variant={useAdvanceCredit ? 'default' : 'outline'}
                         onClick={() => setUseAdvanceCredit((prev) => !prev)}
-                        className="h-10 px-3.5 text-xs font-semibold rounded-xl shrink-0"
+                        className="min-h-[44px] w-full sm:w-auto px-3.5 text-xs font-semibold rounded-xl shrink-0"
                       >
                         {useAdvanceCredit ? 'Credit Applied' : 'Apply Credit'}
                       </Button>
@@ -1658,7 +1675,7 @@ export function AccountantFees() {
 
                   {arrearsSummary.unpaidMonths.length > 0 && (
                     <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                      <p className="font-bold">
+                      <p className="font-bold tabular-nums">
                         Past Arrears: Rs {arrearsSummary.arrearsAmount.toLocaleString()} ({arrearsSummary.unpaidMonths.length} unpaid months)
                       </p>
                     </div>
@@ -1673,7 +1690,7 @@ export function AccountantFees() {
                         disabled={selectedFee.feeType !== 'monthly'}
                         value={selectedDiscountPolicy}
                         onChange={(e) => setSelectedDiscountPolicy(e.target.value)}
-                        className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
+                        className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
                       >
                         {DISCOUNT_POLICIES.map((p) => (
                           <option key={p} value={p}>
@@ -1695,13 +1712,13 @@ export function AccountantFees() {
                             setIsFineWaived(false);
                             setLateFineInput(Number(e.target.value) || 0);
                           }}
-                          className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white"
+                          className="w-full min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
                         />
                         <Button
                           type="button"
                           variant="outline"
                           onClick={handleToggleWaiveFine}
-                          className="h-10 px-3 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0"
+                          className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0"
                         >
                           {isFineWaived ? 'Re-Apply' : 'Waive'}
                         </Button>
@@ -1722,11 +1739,11 @@ export function AccountantFees() {
                       min={advanceApplied > 0 ? 0 : 1}
                       value={paymentAmount}
                       onChange={(e) => setPaymentAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
-                      className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                      className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                     />
                     {excessToAdvance > 0 && (
-                      <p className="mt-1.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
-                        <Wallet className="h-3.5 w-3.5" />
+                      <p className="mt-1.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5 tabular-nums">
+                        <Wallet className="h-3.5 w-3.5 shrink-0" />
                         Excess &rarr; Advance Wallet: +Rs {excessToAdvance.toLocaleString()}
                       </p>
                     )}
@@ -1739,7 +1756,7 @@ export function AccountantFees() {
                     <select
                       value={paymentMethod}
                       onChange={(e) => setPaymentMethod(e.target.value as 'cash' | 'bank' | 'online' | 'cheque')}
-                      className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                      className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                     >
                       <option value="cash">Cash in Hand (Cash Box Wallet)</option>
                       <option value="bank">Bank Deposit / Transfer (Bank Wallet)</option>
@@ -1783,13 +1800,13 @@ export function AccountantFees() {
       >
         {receiptSuccess && (
           <div className="space-y-4">
-            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-center gap-3">
-              <CheckCircle2 className="h-8 w-8 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <div>
-                <p className="text-sm font-extrabold text-emerald-900 dark:text-emerald-200">
+            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-start sm:items-center gap-3">
+              <CheckCircle2 className="h-7 w-7 sm:h-8 sm:w-8 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold text-emerald-900 dark:text-emerald-200 tabular-nums">
                   Rs {receiptSuccess.amountCollected.toLocaleString()} Collected ({receiptSuccess.method.toUpperCase()})
                 </p>
-                <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
+                <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
                   Student: {receiptSuccess.fee.studentName} &bull; Remaining Due: Rs {receiptSuccess.fee.balance.toLocaleString()}
                   {receiptSuccess.advanceCreated > 0
                     ? ` • Advance Credit: Rs ${receiptSuccess.advanceCreated.toLocaleString()}`
@@ -1798,7 +1815,7 @@ export function AccountantFees() {
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2 justify-end">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 justify-end">
               <Button
                 type="button"
                 variant="outline"
@@ -1808,9 +1825,9 @@ export function AccountantFees() {
                   setReceiptSuccess(null);
                   setIsVoucherOpen(true);
                 }}
-                className="h-10 px-4 rounded-xl text-xs font-bold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 gap-1.5"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-bold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal text-center"
               >
-                <Printer className="h-4 w-4" /> Print 3-Part / 80mm Slip
+                <Printer className="h-4 w-4 shrink-0" /> Print 3-Part / 80mm Slip
               </Button>
               {(receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone) && (
                 <Button
@@ -1821,12 +1838,16 @@ export function AccountantFees() {
                     const intl = rawPhone.startsWith('03') ? `92${rawPhone.slice(1)}` : rawPhone;
                     window.open(`https://wa.me/${intl}?text=${encodeURIComponent(msg)}`, '_blank');
                   }}
-                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
+                  className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center"
                 >
-                  <MessageCircle className="h-4 w-4" /> Send WhatsApp Receipt
+                  <MessageCircle className="h-4 w-4 shrink-0" /> Send WhatsApp Receipt
                 </Button>
               )}
-              <Button type="button" onClick={() => setReceiptSuccess(null)} className="h-10 px-4 rounded-xl text-xs font-semibold">
+              <Button
+                type="button"
+                onClick={() => setReceiptSuccess(null)}
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold flex items-center justify-center"
+              >
                 Done
               </Button>
             </div>
@@ -1850,7 +1871,7 @@ export function AccountantFees() {
             <select
               value={bulkClassId}
               onChange={(e) => setBulkClassId(e.target.value)}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
             >
               <option value="__ALL__">All Active Classes ({classes.length} Classes)</option>
               {classes.map((c) => (
@@ -1867,7 +1888,7 @@ export function AccountantFees() {
               <select
                 value={bulkMonth}
                 onChange={(e) => setBulkMonth(e.target.value)}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
               >
                 {MONTH_OPTIONS.map((m) => (
                   <option key={m} value={m}>
@@ -1881,7 +1902,7 @@ export function AccountantFees() {
               <select
                 value={bulkYear}
                 onChange={(e) => setBulkYear(e.target.value)}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
               >
                 {yearOptions.map((yr) => (
                   <option key={yr} value={yr}>
@@ -1898,12 +1919,12 @@ export function AccountantFees() {
                 min={0}
                 value={bulkDefaultFee}
                 onChange={(e) => setBulkDefaultFee(e.target.value)}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
               />
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
             <span className="text-slate-600 dark:text-slate-300">
               Need Generation:{' '}
               <strong className={cn(bulkScopeStats.needGenerationCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400')}>
@@ -1917,28 +1938,28 @@ export function AccountantFees() {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={handleBatchPrintClassChallans}
-              className="h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 gap-1.5"
+              className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
             >
-              <Printer className="h-4 w-4" /> Batch Print Unpaid ({bulkScopeStats.readyToPrintCount})
+              <Printer className="h-4 w-4 shrink-0" /> Batch Print Unpaid ({bulkScopeStats.readyToPrintCount})
             </Button>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setIsBulkOpen(false)}
-                className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
               >
                 Close
               </Button>
               <Button
                 type="submit"
                 disabled={isSubmitting}
-                className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold"
               >
                 {isSubmitting ? 'Generating...' : 'Generate Challans'}
               </Button>
@@ -1946,9 +1967,9 @@ export function AccountantFees() {
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => runBulkGeneration(true)}
-                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >
-                <Printer className="h-4 w-4" />
+                <Printer className="h-4 w-4 shrink-0" />
                 {isSubmitting ? 'Working...' : 'Generate & Print'}
               </Button>
             </div>
@@ -1970,7 +1991,7 @@ export function AccountantFees() {
         {activeFamilyBundle ? (
           <form onSubmit={handleConfirmFamilyBundlePayment} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs">
-              <div>
+              <div className="min-w-0">
                 <p className="font-bold text-indigo-900 dark:text-indigo-200">
                   Guardian: {activeFamilyBundle.guardianName}
                 </p>
@@ -1983,7 +2004,7 @@ export function AccountantFees() {
                 size="sm"
                 variant="outline"
                 onClick={() => setActiveFamilyBundle(null)}
-                className="h-10 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200"
+                className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200"
               >
                 &larr; Back to Families
               </Button>
@@ -1992,13 +2013,13 @@ export function AccountantFees() {
             {/* Step 2 Wallet Selector */}
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">Collection Wallet Mode:</span>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2 w-full sm:w-auto">
                 <Button
                   type="button"
                   size="sm"
                   variant={familyPaymentMethod === 'cash' ? 'default' : 'outline'}
                   onClick={() => setFamilyPaymentMethod('cash')}
-                  className="h-10 px-3.5 text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] flex-1 sm:flex-initial px-3.5 text-xs font-semibold rounded-xl"
                 >
                   Cash Box
                 </Button>
@@ -2007,14 +2028,14 @@ export function AccountantFees() {
                   size="sm"
                   variant={familyPaymentMethod === 'bank' ? 'default' : 'outline'}
                   onClick={() => setFamilyPaymentMethod('bank')}
-                  className="h-10 px-3.5 text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] flex-1 sm:flex-initial px-3.5 text-xs font-semibold rounded-xl"
                 >
                   Bank Account
                 </Button>
               </div>
             </div>
 
-            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+            <div className="space-y-2.5 max-h-[45dvh] sm:max-h-72 overflow-y-auto pr-1">
               {activeFamilyBundle.rows.map((r, idx) => {
                 const totalRowDue = r.fee.balance + (Number(r.lateFine) || 0);
                 return (
@@ -2022,19 +2043,19 @@ export function AccountantFees() {
                     key={r.fee.id}
                     className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs"
                   >
-                    <div className="sm:col-span-5">
-                      <p className="font-bold text-slate-900 dark:text-white">{r.fee.studentName}</p>
+                    <div className="sm:col-span-5 min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">{r.fee.studentName}</p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {r.fee.month} {r.fee.year}
                       </p>
-                      <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mt-1">
+                      <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mt-1 tabular-nums">
                         Base Due: Rs {r.fee.balance.toLocaleString()} + Fine: Rs {(Number(r.lateFine) || 0).toLocaleString()} ={' '}
-                        <span className="text-rose-600 dark:text-rose-400 font-bold">
+                        <span className="text-rose-600 dark:text-rose-400 font-bold whitespace-nowrap">
                           Total Due: Rs {totalRowDue.toLocaleString()}
                         </span>
                       </p>
                     </div>
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-4 min-w-0">
                       <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
                         Pay (Rs)
                       </label>
@@ -2054,7 +2075,7 @@ export function AccountantFees() {
                                 : null
                             );
                           }}
-                          className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-bold text-slate-900 dark:text-white"
+                          className="w-full min-w-0 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
                         />
                         <Button
                           type="button"
@@ -2070,13 +2091,13 @@ export function AccountantFees() {
                                 : null
                             );
                           }}
-                          className="h-10 px-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shrink-0"
+                          className="min-h-[44px] px-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shrink-0"
                         >
                           {r.payAmount === 0 ? 'Full' : 'Skip'}
                         </Button>
                       </div>
                     </div>
-                    <div className="sm:col-span-3">
+                    <div className="sm:col-span-3 min-w-0">
                       <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
                         Late Fine (Rs)
                       </label>
@@ -2099,7 +2120,7 @@ export function AccountantFees() {
                               : null
                           );
                         }}
-                        className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-bold text-slate-900 dark:text-white"
+                        className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
                       />
                     </div>
                   </div>
@@ -2107,15 +2128,15 @@ export function AccountantFees() {
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
                 Bundle Total: Rs{' '}
                 {activeFamilyBundle.rows.reduce((s, r) => s + (Number(r.payAmount) || 0), 0).toLocaleString()}
               </div>
               <Button
                 type="submit"
                 disabled={isSubmitting}
-                className="h-10 px-5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold"
+                className="min-h-[44px] w-full sm:w-auto px-5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center"
               >
                 {isSubmitting ? 'Processing...' : 'Confirm Family Voucher'}
               </Button>
@@ -2125,13 +2146,13 @@ export function AccountantFees() {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">Collection Wallet Mode:</span>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2 w-full sm:w-auto">
                 <Button
                   type="button"
                   size="sm"
                   variant={familyPaymentMethod === 'cash' ? 'default' : 'outline'}
                   onClick={() => setFamilyPaymentMethod('cash')}
-                  className="h-10 px-3.5 text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] flex-1 sm:flex-initial px-3.5 text-xs font-semibold rounded-xl"
                 >
                   Cash Box
                 </Button>
@@ -2140,7 +2161,7 @@ export function AccountantFees() {
                   size="sm"
                   variant={familyPaymentMethod === 'bank' ? 'default' : 'outline'}
                   onClick={() => setFamilyPaymentMethod('bank')}
-                  className="h-10 px-3.5 text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] flex-1 sm:flex-initial px-3.5 text-xs font-semibold rounded-xl"
                 >
                   Bank Account
                 </Button>
@@ -2149,24 +2170,25 @@ export function AccountantFees() {
 
             {/* Step 1 Search & Pending Only Filter */}
             <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <div className="relative flex-1 min-w-0">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                 <input
                   type="text"
                   value={familySearch}
                   onChange={(e) => setFamilySearch(e.target.value)}
                   placeholder="Search guardian, student name, phone, or CNIC..."
-                  className="w-full h-10 pl-9 pr-9 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+                  className="w-full min-h-[44px] pl-9 pr-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
                 />
                 {familySearch && (
                   <button
                     type="button"
                     data-compact="true"
                     onClick={() => setFamilySearch('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                     title="Clear search"
+                    aria-label="Clear family search"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-4 w-4" />
                   </button>
                 )}
               </div>
@@ -2175,7 +2197,7 @@ export function AccountantFees() {
                 variant={familyPendingOnly ? 'default' : 'outline'}
                 onClick={() => setFamilyPendingOnly((v) => !v)}
                 className={cn(
-                  'h-10 px-4 rounded-xl text-xs font-semibold shrink-0',
+                  'min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold shrink-0',
                   !familyPendingOnly && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                 )}
               >
@@ -2208,7 +2230,7 @@ export function AccountantFees() {
                 });
 
               return (
-                <div className="max-h-96 overflow-y-auto space-y-2.5 pr-1">
+                <div className="max-h-[45dvh] sm:max-h-96 overflow-y-auto space-y-2.5 pr-1">
                   {familyRows.length === 0 ? (
                     <div className="py-10 flex flex-col items-center justify-center text-center gap-2 text-slate-500 dark:text-slate-400">
                       <Users className="h-8 w-8 text-slate-300 dark:text-slate-600" />
@@ -2225,7 +2247,7 @@ export function AccountantFees() {
                             setFamilySearch('');
                             setFamilyPendingOnly(false);
                           }}
-                          className="h-10 px-4 rounded-xl text-xs font-semibold mt-1"
+                          className="min-h-[44px] px-4 rounded-xl text-xs font-semibold mt-1"
                         >
                           Reset Filters
                         </Button>
@@ -2245,10 +2267,10 @@ export function AccountantFees() {
                             {fam.members.map((m) => m.name).join(', ')} {fam.phone ? `• ${fam.phone}` : ''}
                           </p>
                         </div>
-                        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">
                           <span
                             className={cn(
-                              'text-xs font-bold',
+                              'text-xs font-bold tabular-nums whitespace-nowrap',
                               pendingSum > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
                             )}
                           >
@@ -2258,7 +2280,7 @@ export function AccountantFees() {
                             <Button
                               size="sm"
                               onClick={() => openFamilyBundleDialog(fam.members, fam.guardianName)}
-                              className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                              className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                             >
                               Review &amp; Collect
                             </Button>
@@ -2291,7 +2313,7 @@ export function AccountantFees() {
               required
               value={exitStudentId}
               onChange={(e) => setExitStudentId(e.target.value)}
-              className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
             >
               <option value="">— Choose Student —</option>
               {students
@@ -2305,9 +2327,9 @@ export function AccountantFees() {
           </div>
 
           {exitStudentId && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex justify-between text-slate-700 dark:text-slate-200">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex flex-wrap justify-between gap-2 text-slate-700 dark:text-slate-200">
               <span>Unpaid Existing Dues:</span>
-              <span className="font-bold text-rose-600 dark:text-rose-400">
+              <span className="font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
                 Rs{' '}
                 {fees
                   .filter((f) => f.studentId === exitStudentId && f.balance > 0)
@@ -2327,7 +2349,7 @@ export function AccountantFees() {
                 min={0}
                 value={exitSlcFee}
                 onChange={(e) => setExitSlcFee(e.target.value)}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
               />
             </div>
             <div>
@@ -2337,7 +2359,7 @@ export function AccountantFees() {
               <select
                 value={exitPayMode}
                 onChange={(e) => setExitPayMode(e.target.value as 'cash' | 'bank')}
-                className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
               >
                 <option value="cash">Cash Box</option>
                 <option value="bank">Bank Account</option>
@@ -2345,19 +2367,19 @@ export function AccountantFees() {
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsExitOpen(false)}
-              className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={isSubmitting || !exitStudentId}
-              className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center"
             >
               {isSubmitting ? 'Settling...' : 'Settle All & Mark Left'}
             </Button>
@@ -2376,30 +2398,30 @@ export function AccountantFees() {
         {trashTargetFee && (
           <div className="space-y-4">
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
+              <div className="flex flex-wrap justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">Student:</span>
-                <span className="font-bold text-slate-900 dark:text-white">{trashTargetFee.studentName}</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right">{trashTargetFee.studentName}</span>
               </div>
-              <div className="flex justify-between gap-2">
+              <div className="flex flex-wrap justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">Period / Voucher:</span>
-                <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 text-right">
                   {trashTargetFee.month} {trashTargetFee.year} ({trashTargetFee.voucherNo || trashTargetFee.id.slice(0, 8)})
                 </span>
               </div>
-              <div className="flex justify-between gap-2">
+              <div className="flex flex-wrap justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">Total Fee / Balance:</span>
-                <span className="font-extrabold text-rose-600 dark:text-rose-400">
+                <span className="font-extrabold text-rose-600 dark:text-rose-400 text-right tabular-nums">
                   Rs {Number(trashTargetFee.totalFee || 0).toLocaleString()} (Due: Rs {Number(trashTargetFee.balance || 0).toLocaleString()})
                 </span>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setTrashTargetFee(null)}
-                className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
               >
                 Cancel
               </Button>
@@ -2407,9 +2429,9 @@ export function AccountantFees() {
                 type="button"
                 disabled={isDeletingFee}
                 onClick={handleConfirmSoftDelete}
-                className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >
-                <Trash2 className="h-4 w-4" />
+                <Trash2 className="h-4 w-4 shrink-0" />
                 {isDeletingFee ? 'Moving...' : 'Move to Trash'}
               </Button>
             </div>

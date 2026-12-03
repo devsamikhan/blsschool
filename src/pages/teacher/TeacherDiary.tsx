@@ -156,7 +156,9 @@ export function TeacherDiary() {
       const cls = classes.find((c) => c.id === d.classId);
       return {
         ...d,
-        className: cls ? `Grade ${cls.name} (${cls.section})` : d.className || 'Class Section',
+        className: cls
+          ? `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`
+          : d.className || 'Class Section',
         date: d.diaryDate || d.createdAt?.split('T')[0] || '',
       };
     });
@@ -164,7 +166,7 @@ export function TeacherDiary() {
 
   const classOptions = useMemo(() => {
     return classes.map((c) => ({
-      label: `Grade ${c.name} (${c.section})`,
+      label: `Grade ${c.name}${c.section ? ` (${c.section})` : ''}`,
       value: c.id,
     }));
   }, [classes]);
@@ -225,9 +227,9 @@ export function TeacherDiary() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
+      <div className="space-y-6 animate-pulse pb-24 lg:pb-8">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -237,7 +239,7 @@ export function TeacherDiary() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-6 pb-24 lg:pb-8">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="min-w-0">
@@ -255,7 +257,7 @@ export function TeacherDiary() {
             type="button"
             onClick={() => setViewMode('grid')}
             className={cn(
-              'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
+              'min-h-[44px] min-w-[44px] p-2 rounded-lg transition-all flex items-center justify-center',
               viewMode === 'grid'
                 ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                 : 'text-slate-400 hover:text-slate-600'
@@ -268,7 +270,7 @@ export function TeacherDiary() {
             type="button"
             onClick={() => setViewMode('table')}
             className={cn(
-              'min-h-[38px] min-w-[38px] p-2 rounded-lg transition-all flex items-center justify-center',
+              'min-h-[44px] min-w-[44px] p-2 rounded-lg transition-all flex items-center justify-center',
               viewMode === 'table'
                 ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
                 : 'text-slate-400 hover:text-slate-600'
@@ -281,28 +283,28 @@ export function TeacherDiary() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Diary Logs</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{diaries.length}</h3>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Total Diary Logs</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{diaries.length}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Recorded lesson posts</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Today's Posts</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{todayEntries}</h3>
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Today&apos;s Posts</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{todayEntries}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Published today</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Subjects Covered</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{uniqueSubjects}</h3>
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Subjects Covered</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{uniqueSubjects}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Active curriculum</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Target Classes</p>
-          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{classes.length}</h3>
+        <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">Target Classes</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{classes.length}</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Assigned classrooms</p>
         </div>
       </div>
@@ -328,12 +330,12 @@ export function TeacherDiary() {
                   required
                   value={selectedClass}
                   onChange={(e) => setSelectedClass(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 >
                   <option value="">Select Target Class</option>
                   {classes.map((c) => (
                     <option key={c.id} value={c.id}>
-                      Grade {c.name} ({c.section})
+                      Grade {c.name}{c.section ? ` (${c.section})` : ''}
                     </option>
                   ))}
                 </select>
@@ -349,7 +351,7 @@ export function TeacherDiary() {
                   placeholder="e.g. Mathematics, General Science"
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -362,7 +364,7 @@ export function TeacherDiary() {
                   placeholder="e.g. Chapter 4 Multiplication Introduction"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -376,7 +378,7 @@ export function TeacherDiary() {
                   placeholder="Describe what was taught today and what is assigned for home..."
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 resize-none leading-relaxed"
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 resize-none leading-relaxed"
                 />
               </div>
 
@@ -406,7 +408,7 @@ export function TeacherDiary() {
                   <BookOpen className="h-10 w-10 text-slate-300 mx-auto mb-3" />
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">No Diaries Logged Yet</h3>
                   <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1">
-                    Use the form on the left to broadcast your first daily class diary post.
+                    Use the Post Daily Lesson Diary form to broadcast your first daily class diary post.
                   </p>
                 </div>
               ) : (
@@ -455,8 +457,10 @@ export function TeacherDiary() {
                       </div>
 
                       <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 font-mono">
-                        <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">
-                          {cls ? `Grade ${cls.name} (${cls.section})` : entry.className || 'Class Section'}
+                        <span className="font-semibold text-slate-700 dark:text-slate-300 truncate min-w-0">
+                          {cls
+                            ? `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`
+                            : entry.className || 'Class Section'}
                         </span>
                         <span className="flex items-center gap-1 shrink-0">
                           <Calendar className="h-3 w-3" /> {entryDate}

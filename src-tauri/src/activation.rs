@@ -63,8 +63,16 @@ pub fn generate_activation_token(
     permissions: Vec<String>,
     validity_days: i64,
 ) -> Result<String, String> {
+    if validity_days <= 0 {
+        return Err("Invalid validity_days: must be greater than 0".to_string());
+    }
     let now = chrono::Utc::now().timestamp();
-    let expires = now + (validity_days * 86400);
+    let duration_secs = validity_days
+        .checked_mul(86400)
+        .ok_or_else(|| "Invalid validity_days: integer overflow".to_string())?;
+    let expires = now
+        .checked_add(duration_secs)
+        .ok_or_else(|| "Invalid validity_days: timestamp overflow".to_string())?;
     let token_id = format!("tok-{}", Uuid::new_v4());
 
     let payload = ActivationPayload {
@@ -139,13 +147,23 @@ pub fn verify_and_activate(conn: &Connection, bundle_str: &str) -> Result<Active
     let payload: ActivationPayload = serde_json::from_slice(&payload_bytes)
         .map_err(|e| format!("Payload schema deserialization error: {}", e))?;
 
-    // 3. Expiration Check
+    // 3. Expiration & Timestamp Integrity Check
+    if payload.expires_at < payload.issued_at {
+        return Err("Invalid activation token: expiration timestamp precedes issuance timestamp.".to_string());
+    }
     let now = chrono::Utc::now().timestamp();
     if now > payload.expires_at {
         return Err("Activation Token has expired. Please request a new token from School Admin.".to_string());
     }
 
+    // 4. Device Binding Check
     let device_id = crate::db::get_or_create_device_id(conn);
+    if payload.device_id != "ANY_AUTHORIZED_NODE" && payload.device_id != device_id {
+        return Err(format!(
+            "Zero-Trust Device Binding Violation: Token is bound to '{}', but this node is '{}'",
+            payload.device_id, device_id
+        ));
+    }
     let activated_at = chrono::Utc::now().to_rfc3339();
 
     // 4. Persist Verified Activation Session
@@ -204,6 +222,9 @@ pub fn check_activation_status(conn: &Connection) -> Result<Option<ActiveSession
 pub fn validate_admin_privilege(conn: &Connection) -> Result<ActiveSession, String> {
     match check_activation_status(conn)? {
         Some(session) => {
+            if !session.is_activated {
+                return Err("Zero-Privilege Security Violation: Device session is not activated".to_string());
+            }
             if session.role == "admin" || session.role == "principal" || session.school_id == "ADM001" {
                 Ok(session)
             } else {
@@ -213,32 +234,7 @@ pub fn validate_admin_privilege(conn: &Connection) -> Result<ActiveSession, Stri
                 ))
             }
         }
-        None => {
-            // Check if Root Admin account is present in database
-            let admin_exists: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM users WHERE school_id = 'ADM001' OR role = 'admin')",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap_or(false);
-
-            if admin_exists {
-                Ok(ActiveSession {
-                    is_activated: true,
-                    device_id: crate::db::get_or_create_device_id(conn),
-                    school_id: "ADM001".to_string(),
-                    user_id: "user-root-admin".to_string(),
-                    name: "Institutional Root Admin".to_string(),
-                    role: "admin".to_string(),
-                    permissions: vec!["all".to_string()],
-                    activated_at: chrono::Utc::now().to_rfc3339(),
-                    token_id: "root-admin-session".to_string(),
-                })
-            } else {
-                Err("Zero-Privilege Security Violation: Device not activated with administrative privileges".to_string())
-            }
-        }
+        None => Err("Zero-Privilege Security Violation: Device not activated with administrative privileges".to_string()),
     }
 }
 

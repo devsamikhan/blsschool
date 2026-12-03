@@ -10,7 +10,38 @@ export interface ActiveSession {
   role: string;
   permissions: string[];
   activated_at: string;
+  expires_at?: number;
+  signature_hex?: string;
+  public_key_hex?: string;
 }
+
+const isNonEmptyString = (val: unknown): val is string =>
+  typeof val === 'string' && val.trim().length > 0;
+
+const isTokenExpired = (expiresAt: unknown): boolean => {
+  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= 0) {
+    return true;
+  }
+  const nowComparison = expiresAt < 1e12 ? Math.floor(Date.now() / 1000) : Date.now();
+  return expiresAt <= nowComparison;
+};
+
+const isValidWebActiveSession = (session: unknown): session is ActiveSession => {
+  if (!session || typeof session !== 'object') return false;
+  const s = session as Partial<ActiveSession>;
+  return (
+    s.is_activated === true &&
+    isNonEmptyString(s.device_id) &&
+    isNonEmptyString(s.school_id) &&
+    isNonEmptyString(s.user_id) &&
+    isNonEmptyString(s.name) &&
+    isNonEmptyString(s.role) &&
+    Array.isArray(s.permissions) &&
+    isNonEmptyString(s.signature_hex) &&
+    isNonEmptyString(s.public_key_hex) &&
+    !isTokenExpired(s.expires_at)
+  );
+};
 
 interface ActivationContextType {
   isActivated: boolean;
@@ -54,9 +85,15 @@ export function ActivationProvider({ children }: { children: ReactNode }) {
         // Web / PWA fallback storage
         const stored = localStorage.getItem('bls_device_activation');
         if (stored) {
-          const session: ActiveSession = JSON.parse(stored);
-          setIsActivated(true);
-          setActiveSession(session);
+          const session: unknown = JSON.parse(stored);
+          if (isValidWebActiveSession(session)) {
+            setIsActivated(true);
+            setActiveSession(session);
+          } else {
+            localStorage.removeItem('bls_device_activation');
+            setIsActivated(false);
+            setActiveSession(null);
+          }
         } else {
           setIsActivated(false);
           setActiveSession(null);
@@ -65,6 +102,7 @@ export function ActivationProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       console.warn('[ActivationContext] Status check error:', e);
       setIsActivated(false);
+      setActiveSession(null);
     } finally {
       setIsLoading(false);
     }
@@ -87,28 +125,70 @@ export function ActivationProvider({ children }: { children: ReactNode }) {
         return true;
       } else {
         // Web / PWA client validation
-        let parsed: any;
+        let envelope: Record<string, unknown>;
         try {
-          parsed = JSON.parse(tokenBundle);
-          if (parsed.payload_b64) {
-            const rawPayload = JSON.parse(atob(parsed.payload_b64));
-            parsed = rawPayload;
+          const raw = JSON.parse(tokenBundle);
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Invalid token bundle format');
           }
+          envelope = raw as Record<string, unknown>;
         } catch {
-          // Direct JSON
-          parsed = JSON.parse(atob(tokenBundle));
+          const decoded = JSON.parse(decodeURIComponent(escape(atob(tokenBundle))));
+          if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+            throw new Error('Invalid token bundle format');
+          }
+          envelope = decoded as Record<string, unknown>;
+        }
+
+        if (!isNonEmptyString(envelope.signature_hex) || !isNonEmptyString(envelope.public_key_hex)) {
+          throw new Error('Missing cryptographic signature or authority public key');
+        }
+
+        let payload: Record<string, unknown> = envelope;
+        if (isNonEmptyString(envelope.payload_b64)) {
+          const decodedPayload = JSON.parse(
+            decodeURIComponent(escape(atob(envelope.payload_b64)))
+          );
+          if (!decodedPayload || typeof decodedPayload !== 'object' || Array.isArray(decodedPayload)) {
+            throw new Error('Invalid token payload');
+          }
+          payload = decodedPayload as Record<string, unknown>;
+        } else {
+          throw new Error('Missing signed token payload');
+        }
+
+        if (
+          !isNonEmptyString(payload.school_id) ||
+          !isNonEmptyString(payload.user_id) ||
+          !isNonEmptyString(payload.name) ||
+          !isNonEmptyString(payload.role)
+        ) {
+          throw new Error('Token payload missing required identity fields');
+        }
+
+        if (isTokenExpired(payload.expires_at)) {
+          throw new Error('Activation token has expired or lacks expiry');
         }
 
         const session: ActiveSession = {
           is_activated: true,
           device_id: 'web-node-' + Math.random().toString(36).substring(2, 9),
-          school_id: parsed.school_id || 'SCH001',
-          user_id: parsed.user_id || 'USR-01',
-          name: parsed.name || 'Provisioned User',
-          role: parsed.role || 'teacher',
-          permissions: parsed.permissions || ['all'],
+          school_id: payload.school_id,
+          user_id: payload.user_id,
+          name: payload.name,
+          role: payload.role,
+          permissions: Array.isArray(payload.permissions)
+            ? payload.permissions.filter((p): p is string => typeof p === 'string')
+            : ['all'],
           activated_at: new Date().toISOString(),
+          expires_at: payload.expires_at as number,
+          signature_hex: envelope.signature_hex,
+          public_key_hex: envelope.public_key_hex,
         };
+
+        if (!isValidWebActiveSession(session)) {
+          throw new Error('Invalid activation session');
+        }
 
         localStorage.setItem('bls_device_activation', JSON.stringify(session));
         setIsActivated(true);
@@ -118,9 +198,17 @@ export function ActivationProvider({ children }: { children: ReactNode }) {
         });
         return true;
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      setIsActivated(false);
+      setActiveSession(null);
+      const message =
+        typeof err === 'string'
+          ? err
+          : err instanceof Error
+            ? err.message
+            : 'Invalid or expired token';
       toast.error('Activation Failed', {
-        description: typeof err === 'string' ? err : err?.message || 'Invalid or expired token',
+        description: message,
       });
       return false;
     }
