@@ -1,0 +1,210 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import {
+  type ErpAccountingBundle,
+  fetchAccountingBundle,
+  fetchFinancialStatements,
+  subscribeToAccountingRealtime,
+} from '@/lib/accounting/erpService';
+import type { FinancialStatementsResponse } from '@/lib/accounting/erpTypes';
+import { buildDefaultCoa } from '@/lib/accounting/ledgerEngine';
+import { getSupabaseClient } from '@/lib/supabase/client';
+import type { User } from '@/types';
+
+const DEFAULT_TENANT_ID = 'bls-esakhel-main';
+
+function createEmptyBundle(tenantId: string): ErpAccountingBundle {
+  return {
+    settings: null,
+    fiscalYears: [],
+    periods: [],
+    accounts: buildDefaultCoa(tenantId),
+    journalEntries: [],
+    journalLines: [],
+    feeStructures: [],
+    feeInvoices: [],
+    feeInvoiceItems: [],
+    payments: [],
+    paymentAllocations: [],
+    refunds: [],
+    vendors: [],
+    vendorBills: [],
+    vendorPayments: [],
+    incomeEntries: [],
+    expenseEntries: [],
+    bankAccounts: [],
+    bankTransactions: [],
+    bankReconciliations: [],
+    payrollRuns: [],
+    payrollItems: [],
+    assets: [],
+    depreciationEntries: [],
+    budgets: [],
+    budgetLines: [],
+    auditLogs: [],
+  };
+}
+
+function createEmptyStatements(fromDate: string, toDate: string): FinancialStatementsResponse {
+  return {
+    ok: true,
+    from_date: fromDate,
+    to_date: toDate,
+    accounts: [],
+    trial_balance: { total_debit: 0, total_credit: 0, is_balanced: true },
+    income_statement: { total_income: 0, total_expense: 0, net_surplus: 0 },
+    balance_sheet: {
+      total_assets: 0,
+      total_liabilities: 0,
+      total_equity_and_surplus: 0,
+      is_balanced: true,
+    },
+  };
+}
+
+function formatLocalYmd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getDefaultDateRange(): { fromDate: string; toDate: string } {
+  const now = new Date();
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  return {
+    fromDate: formatLocalYmd(startOfMonth),
+    toDate: formatLocalYmd(now),
+  };
+}
+
+export interface UseAccountingErpResult {
+  tenantId: string;
+  user: User | null;
+  bundle: ErpAccountingBundle;
+  statements: FinancialStatementsResponse;
+  isLoading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+  fromDate: string;
+  toDate: string;
+  setDateRange: (fromDate: string, toDate: string) => void;
+}
+
+/**
+ * React hook for loading, refreshing, and subscribing to real-time updates
+ * for the school Accounting ERP bundle and derived financial statements.
+ */
+export function useAccountingErp(): UseAccountingErpResult {
+  const { user, activeTenantId } = useAuth();
+  const tenantId = activeTenantId?.trim() || DEFAULT_TENANT_ID;
+
+  const initialRange = getDefaultDateRange();
+  const [fromDate, setFromDate] = useState<string>(initialRange.fromDate);
+  const [toDate, setToDate] = useState<string>(initialRange.toDate);
+  const [bundle, setBundle] = useState<ErpAccountingBundle>(() => createEmptyBundle(tenantId));
+  const [statements, setStatements] = useState<FinancialStatementsResponse>(() =>
+    createEmptyStatements(initialRange.fromDate, initialRange.toDate)
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const requestSeqRef = useRef<number>(0);
+
+  const setDateRange = useCallback((nextFrom: string, nextTo: string) => {
+    setFromDate(nextFrom);
+    setToDate(nextTo);
+  }, []);
+
+  const runRefresh = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const seq = ++requestSeqRef.current;
+      if (!options?.silent) {
+        setIsLoading(true);
+      }
+      setError(null);
+
+      try {
+        const [nextBundle, nextStatements] = await Promise.all([
+          fetchAccountingBundle(tenantId),
+          fetchFinancialStatements(tenantId, fromDate, toDate),
+        ]);
+
+        if (seq !== requestSeqRef.current) return;
+        setBundle(nextBundle);
+        setStatements(nextStatements);
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        const message = err instanceof Error ? err.message : 'Failed to load accounting data.';
+        setError(message);
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [tenantId, fromDate, toDate]
+  );
+
+  const refresh = useCallback(() => runRefresh({ silent: false }), [runRefresh]);
+
+  const silentRefreshRef = useRef<() => Promise<void>>(() => runRefresh({ silent: true }));
+  silentRefreshRef.current = () => runRefresh({ silent: true });
+
+  useEffect(() => {
+    void runRefresh({ silent: false });
+  }, [runRefresh]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToAccountingRealtime(tenantId, () => {
+      void silentRefreshRef.current();
+    });
+
+    const cacheKey = `bls_erp_cache_${tenantId}`;
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === cacheKey) {
+        void silentRefreshRef.current();
+      }
+    };
+
+    const handleVisibilityFallback = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        !getSupabaseClient()
+      ) {
+        void silentRefreshRef.current();
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', handleStorage);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityFallback);
+    }
+
+    return () => {
+      unsubscribe();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', handleStorage);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityFallback);
+      }
+    };
+  }, [tenantId]);
+
+  return {
+    tenantId,
+    user,
+    bundle,
+    statements,
+    isLoading,
+    error,
+    refresh,
+    fromDate,
+    toDate,
+    setDateRange,
+  };
+}

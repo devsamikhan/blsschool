@@ -13,8 +13,8 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
-export const CURRENT_APP_VERSION = '2.1.2';
-export const CURRENT_BUILD_NUMBER = 20102;
+export const CURRENT_APP_VERSION = '2.1.3';
+export const CURRENT_BUILD_NUMBER = 20103;
 
 export type AppPlatform = 'windows' | 'android' | 'pwa';
 export type ReleasePlatform = AppPlatform | 'all';

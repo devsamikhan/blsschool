@@ -1,0 +1,350 @@
+import React, { useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  AlertTriangle,
+  BookOpen,
+  Building2,
+  CheckCircle2,
+  CreditCard,
+  DollarSign,
+  Landmark,
+  Package,
+  PieChart,
+  RefreshCw,
+  TrendingDown,
+  TrendingUp,
+  Users,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { useAccountingErp } from '@/components/accounting/useAccountingErp';
+import { FinancialStatementsPanel } from '@/components/accounting/FinancialStatementsPanel';
+import { StudentFeeHistoryPanel } from '@/components/accounting/StudentFeeHistoryPanel';
+import { GeneralLedgerPanel } from '@/components/accounting/GeneralLedgerPanel';
+import { CashBankVendorsPanel } from '@/components/accounting/CashBankVendorsPanel';
+import { PayrollAssetsPeriodsPanel } from '@/components/accounting/PayrollAssetsPeriodsPanel';
+import { InventoryDashboard } from '@/pages/admin/InventoryDashboard';
+
+type HubTabKey =
+  | 'overview'
+  | 'student_fees'
+  | 'ledger_coa'
+  | 'cash_bank_ap'
+  | 'payroll_assets_periods'
+  | 'inventory';
+
+const VALID_TABS: ReadonlySet<HubTabKey> = new Set<HubTabKey>([
+  'overview',
+  'student_fees',
+  'ledger_coa',
+  'cash_bank_ap',
+  'payroll_assets_periods',
+  'inventory',
+]);
+
+function isHubTabKey(value: string | null): value is HubTabKey {
+  return value !== null && VALID_TABS.has(value as HubTabKey);
+}
+
+function formatMoney(value: number, currency: string): string {
+  const safe = roundMoney(sanitizeMoney(value));
+  return `${currency} ${safe.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function AccountantErpHub() {
+  const erp = useAccountingErp();
+  const { bundle, statements, isLoading, refresh, fromDate, toDate } = erp;
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const rawTab = searchParams.get('tab');
+  const activeTab: HubTabKey = isHubTabKey(rawTab) ? rawTab : 'overview';
+
+  const handleTabChange = (tab: HubTabKey) => {
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'overview') {
+      next.delete('tab');
+    } else {
+      next.set('tab', tab);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const currency = bundle?.settings?.base_currency || 'PKR';
+  const currentUserId = erp.user?.schoolId || erp.user?.id || 'ADM001';
+
+  // Derive all KPI metrics strictly from `statements`
+  const kpis = useMemo(() => {
+    const totalIncome = roundMoney(sanitizeMoney(statements.income_statement.total_income));
+    const totalExpenses = roundMoney(sanitizeMoney(statements.income_statement.total_expense));
+    const netSurplus = roundMoney(statements.income_statement.net_surplus);
+
+    const cashAndBank = roundMoney(
+      statements.accounts
+        .filter(
+          (acc) =>
+            acc.code === '1110' ||
+            acc.code === '1120' ||
+            (acc.account_type === 'asset' && /\b(cash|bank)\b/i.test(acc.name))
+        )
+        .reduce((sum, acc) => sum + acc.net_balance, 0)
+    );
+
+    const studentReceivables = roundMoney(
+      statements.accounts
+        .filter((acc) => acc.code === '1130')
+        .reduce((sum, acc) => sum + acc.net_balance, 0)
+    );
+
+    return {
+      totalIncome,
+      totalExpenses,
+      netSurplus,
+      cashAndBank,
+      studentReceivables,
+      isBalanced: statements.trial_balance.is_balanced,
+      tbDebit: statements.trial_balance.total_debit,
+      tbCredit: statements.trial_balance.total_credit,
+    };
+  }, [statements]);
+
+  const tabs: Array<{
+    key: HubTabKey;
+    label: string;
+    subtitle: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    {
+      key: 'overview',
+      label: 'Summary',
+      subtitle: 'Profit, Loss & Balance Sheet',
+      icon: PieChart,
+    },
+    {
+      key: 'student_fees',
+      label: 'Student Fees',
+      subtitle: 'Invoices, payments & balance',
+      icon: Users,
+    },
+    {
+      key: 'ledger_coa',
+      label: 'Accounts & Ledger',
+      subtitle: 'Accounts & manual entries',
+      icon: BookOpen,
+    },
+    {
+      key: 'cash_bank_ap',
+      label: 'Cash, Bank & Bills',
+      subtitle: 'Income, expenses, cash & banks',
+      icon: CreditCard,
+    },
+    {
+      key: 'payroll_assets_periods',
+      label: 'Payroll & Assets',
+      subtitle: 'Salaries, assets & closing',
+      icon: Building2,
+    },
+    {
+      key: 'inventory',
+      label: 'Inventory',
+      subtitle: 'Supplies, books & equipment',
+      icon: Package,
+    },
+  ];
+
+  return (
+    <div className="space-y-5 pb-10">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 print:hidden">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              Accounting &amp; Inventory
+            </h1>
+            <Badge
+              variant="outline"
+              className={cn(
+                'text-[11px] font-medium',
+                kpis.isBalanced
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              )}
+            >
+              {kpis.isBalanced ? (
+                <>
+                  <CheckCircle2 className="h-3 w-3 mr-1" />
+                  Balanced
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-3 w-3 mr-1" />
+                  Out of Balance
+                </>
+              )}
+            </Badge>
+          </div>
+          <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="capitalize">{bundle?.settings?.accounting_basis || 'accrual'} basis</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono">
+              {fromDate} – {toDate}
+            </span>
+          </p>
+        </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => refresh()}
+          disabled={isLoading}
+          className="self-start sm:self-auto min-h-[38px]"
+        >
+          <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', isLoading && 'animate-spin')} />
+          Refresh
+        </Button>
+      </div>
+
+      {/* Top KPI Bar (Strictly derived from `statements`) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 print:hidden">
+        <Card className="border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Total Income</span>
+              <TrendingUp className="h-4 w-4 text-emerald-600 shrink-0" />
+            </div>
+            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+              {formatMoney(kpis.totalIncome, currency)}
+            </p>
+            <p className="text-[11px] text-muted-foreground mt-0.5">Fees &amp; revenue</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Total Expenses</span>
+              <TrendingDown className="h-4 w-4 text-rose-600 shrink-0" />
+            </div>
+            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+              {formatMoney(kpis.totalExpenses, currency)}
+            </p>
+            <p className="text-[11px] text-muted-foreground mt-0.5">Bills &amp; payroll</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                {kpis.netSurplus >= 0 ? 'Net Surplus' : 'Net Deficit'}
+              </span>
+              <DollarSign
+                className={cn('h-4 w-4 shrink-0', kpis.netSurplus >= 0 ? 'text-emerald-600' : 'text-rose-600')}
+              />
+            </div>
+            <p
+              className={cn(
+                'text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 truncate',
+                kpis.netSurplus >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              )}
+            >
+              {kpis.netSurplus < 0 ? '-' : ''}
+              {formatMoney(Math.abs(kpis.netSurplus), currency)}
+            </p>
+            <p className="text-[11px] text-muted-foreground mt-0.5">Net result</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Cash &amp; Bank</span>
+              <Landmark className="h-4 w-4 text-sky-600 shrink-0" />
+            </div>
+            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+              {formatMoney(kpis.cashAndBank, currency)}
+            </p>
+            <p className="text-[11px] text-muted-foreground mt-0.5">Available funds</p>
+          </CardContent>
+        </Card>
+
+        <Card className="col-span-2 sm:col-span-1 border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Unpaid Fees</span>
+              <Users className="h-4 w-4 text-amber-600 shrink-0" />
+            </div>
+            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+              {formatMoney(kpis.studentReceivables, currency)}
+            </p>
+            <p className="text-[11px] text-muted-foreground mt-0.5">Fee receivables</p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Responsive Touch-Friendly Tab Strip */}
+      <nav
+        aria-label="Accounting sections"
+        className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-slate-200 dark:border-slate-800 print:hidden snap-x"
+      >
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              title={tab.subtitle}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => handleTabChange(tab.key)}
+              className={cn(
+                'snap-start inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors touch-manipulation',
+                active
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
+              )}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Active Tab Panel */}
+      <div>
+        {activeTab === 'overview' && <FinancialStatementsPanel erp={erp} />}
+        {activeTab === 'student_fees' && (
+          <StudentFeeHistoryPanel
+            erp={erp}
+            tenantId={erp.tenantId}
+            currentUserId={currentUserId}
+            currentUserRole={erp.user?.role}
+            bundle={erp.bundle}
+            onRefresh={erp.refresh}
+            currency={currency}
+          />
+        )}
+        {activeTab === 'ledger_coa' && <GeneralLedgerPanel erp={erp} />}
+        {activeTab === 'cash_bank_ap' && (
+          <CashBankVendorsPanel
+            erp={erp}
+            tenantId={erp.tenantId}
+            currentUserId={currentUserId}
+            currentUserRole={erp.user?.role}
+            bundle={erp.bundle}
+            onRefresh={erp.refresh}
+            currency={currency}
+          />
+        )}
+        {activeTab === 'payroll_assets_periods' && <PayrollAssetsPeriodsPanel erp={erp} />}
+        {activeTab === 'inventory' && <InventoryDashboard />}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,3138 @@
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { getSupabaseClient } from '@/lib/supabase/client';
+import type {
+  AccountingAuditLog,
+  AccountingPeriod,
+  AccountingSettings,
+  BankAccount,
+  BankReconciliation,
+  BankTransaction,
+  Budget,
+  BudgetLine,
+  ChartOfAccount,
+  DepreciationEntry,
+  ExpenseEntry,
+  ExpensePaymentMethod,
+  FeeInvoice,
+  FeeInvoiceItem,
+  FeeStructure,
+  FinancialStatementsResponse,
+  FiscalYear,
+  FixedAsset,
+  IncomeEntry,
+  JournalEntry,
+  JournalLine,
+  Payment,
+  PaymentAllocation,
+  PaymentMethod,
+  PayrollItem,
+  PayrollRun,
+  PeriodStatus,
+  Refund,
+  StudentFeeHistoryPayment,
+  StudentFeeHistoryResponse,
+  Vendor,
+  VendorBill,
+  VendorPayment,
+} from './erpTypes';
+import {
+  buildDefaultCoa,
+  computeFinancialStatementsFromLedger,
+  type JournalLineInput,
+  validateJournalLines,
+} from './ledgerEngine';
+
+// ============================================================================
+// 1. Bundle & Cache Types
+// ============================================================================
+
+export interface ErpAccountingBundle {
+  settings: AccountingSettings | null;
+  fiscalYears: FiscalYear[];
+  periods: AccountingPeriod[];
+  accounts: ChartOfAccount[];
+  journalEntries: JournalEntry[];
+  journalLines: JournalLine[];
+  feeStructures: FeeStructure[];
+  feeInvoices: FeeInvoice[];
+  feeInvoiceItems?: FeeInvoiceItem[];
+  payments: Payment[];
+  paymentAllocations?: PaymentAllocation[];
+  refunds: Refund[];
+  vendors: Vendor[];
+  vendorBills: VendorBill[];
+  vendorPayments: VendorPayment[];
+  incomeEntries: IncomeEntry[];
+  expenseEntries: ExpenseEntry[];
+  bankAccounts: BankAccount[];
+  bankTransactions: BankTransaction[];
+  bankReconciliations: BankReconciliation[];
+  payrollRuns: PayrollRun[];
+  payrollItems: PayrollItem[];
+  assets: FixedAsset[];
+  depreciationEntries: DepreciationEntry[];
+  budgets: Budget[];
+  budgetLines: BudgetLine[];
+  auditLogs: AccountingAuditLog[];
+}
+
+const CACHE_KEY_PREFIX = 'bls_erp_cache_';
+
+function getCacheKey(tenantId: string): string {
+  return `${CACHE_KEY_PREFIX}${tenantId}`;
+}
+
+function createId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID().replace(/-/g, '')}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function buildDefaultSettings(tenantId: string): AccountingSettings {
+  const now = nowIso();
+  return {
+    id: `set-${tenantId}`,
+    tenant_id: tenantId,
+    base_currency: 'PKR',
+    accounting_basis: 'accrual',
+    fiscal_year_start_month: 7,
+    invoice_prefix: 'INV',
+    receipt_prefix: 'RCP',
+    journal_prefix: 'JE',
+    expense_approval_threshold: 25000,
+    require_journal_approval: false,
+    created_at: now,
+    updated_at: now,
+  };
+}
+
+function buildDefaultFiscalAndPeriods(tenantId: string): {
+  fiscalYears: FiscalYear[];
+  periods: AccountingPeriod[];
+} {
+  const now = nowIso();
+  const year = new Date().getFullYear();
+  const fyId = `fy-${tenantId}-${year}`;
+  const fiscalYears: FiscalYear[] = [
+    {
+      id: fyId,
+      tenant_id: tenantId,
+      name: `FY ${year}`,
+      start_date: `${year}-01-01`,
+      end_date: `${year}-12-31`,
+      status: 'open',
+      closed_by: null,
+      closed_at: null,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const periods: AccountingPeriod[] = monthNames.map((m, idx) => {
+    const monthNum = idx + 1;
+    const mm = String(monthNum).padStart(2, '0');
+    const lastDay = new Date(year, monthNum, 0).getDate();
+    return {
+      id: `per-${tenantId}-${year}-${mm}`,
+      tenant_id: tenantId,
+      fiscal_year_id: fyId,
+      name: `${m} ${year}`,
+      period_number: monthNum,
+      start_date: `${year}-${mm}-01`,
+      end_date: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
+      status: 'open',
+      closed_by: null,
+      closed_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+  });
+
+  return { fiscalYears, periods };
+}
+
+function createEmptyBundle(tenantId: string): ErpAccountingBundle {
+  const { fiscalYears, periods } = buildDefaultFiscalAndPeriods(tenantId);
+  return {
+    settings: buildDefaultSettings(tenantId),
+    fiscalYears,
+    periods,
+    accounts: buildDefaultCoa(tenantId),
+    journalEntries: [],
+    journalLines: [],
+    feeStructures: [],
+    feeInvoices: [],
+    feeInvoiceItems: [],
+    payments: [],
+    paymentAllocations: [],
+    refunds: [],
+    vendors: [],
+    vendorBills: [],
+    vendorPayments: [],
+    incomeEntries: [],
+    expenseEntries: [],
+    bankAccounts: [],
+    bankTransactions: [],
+    bankReconciliations: [],
+    payrollRuns: [],
+    payrollItems: [],
+    assets: [],
+    depreciationEntries: [],
+    budgets: [],
+    budgetLines: [],
+    auditLogs: [],
+  };
+}
+
+function readCachedBundle(tenantId: string): ErpAccountingBundle | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(getCacheKey(tenantId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ErpAccountingBundle>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const base = createEmptyBundle(tenantId);
+    return {
+      ...base,
+      ...parsed,
+      accounts: Array.isArray(parsed.accounts) && parsed.accounts.length > 0 ? parsed.accounts : base.accounts,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedBundle(tenantId: string, bundle: ErpAccountingBundle): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(getCacheKey(tenantId), JSON.stringify(bundle));
+  } catch {
+    // Ignore quota exceeded errors in browser storage
+  }
+}
+
+function getOrInitLocalBundle(tenantId: string): ErpAccountingBundle {
+  const existing = readCachedBundle(tenantId);
+  if (existing) return existing;
+  const fresh = createEmptyBundle(tenantId);
+  writeCachedBundle(tenantId, fresh);
+  return fresh;
+}
+
+function updateLocalBundle(
+  tenantId: string,
+  updater: (bundle: ErpAccountingBundle) => ErpAccountingBundle
+): ErpAccountingBundle {
+  const current = getOrInitLocalBundle(tenantId);
+  const next = updater(current);
+  writeCachedBundle(tenantId, next);
+  return next;
+}
+
+async function resolveCoaAccountId(
+  tenantId: string,
+  code: string,
+  fallbackId?: string | null
+): Promise<string> {
+  if (fallbackId) return fallbackId;
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data } = await supabase
+      .from('chart_of_accounts')
+      .select('id')
+      .eq('tenant_id', tenantId)
+      .eq('code', code)
+      .limit(1)
+      .maybeSingle();
+    if (data?.id) return String(data.id);
+  }
+  const bundle = getOrInitLocalBundle(tenantId);
+  const found = bundle.accounts.find((a) => a.code === code);
+  if (found) return found.id;
+  throw new Error(`Chart of Accounts head ${code} not found for tenant ${tenantId}.`);
+}
+
+async function resolveCashOrBankCoaId(
+  tenantId: string,
+  paymentMethod: 'cash' | 'bank' | 'online' | 'cheque' | 'payable',
+  bankAccountId?: string | null
+): Promise<string> {
+  if (paymentMethod === 'payable') {
+    return resolveCoaAccountId(tenantId, '2130');
+  }
+  if (paymentMethod === 'cash') {
+    return resolveCoaAccountId(tenantId, '1110');
+  }
+  if (bankAccountId) {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data } = await supabase
+        .from('bank_accounts')
+        .select('coa_account_id')
+        .eq('tenant_id', tenantId)
+        .eq('id', bankAccountId)
+        .maybeSingle();
+      if (data?.coa_account_id) return String(data.coa_account_id);
+    } else {
+      const bundle = getOrInitLocalBundle(tenantId);
+      const bank = bundle.bankAccounts.find((b) => b.id === bankAccountId);
+      if (bank?.coa_account_id) return bank.coa_account_id;
+    }
+  }
+  return resolveCoaAccountId(tenantId, '1120');
+}
+
+function nextSequenceNo(prefix: string, existingCount: number): string {
+  const seq = String(existingCount + 1).padStart(5, '0');
+  return `${prefix}-${seq}`;
+}
+
+// ============================================================================
+// 2. Parallel Bundle Loader + Realtime Sync
+// ============================================================================
+
+/**
+ * Loads the complete ERP accounting bundle for a tenant in parallel,
+ * seeding default Chart of Accounts & fiscal periods when empty, caching in
+ * localStorage, and falling back to local cache when offline or in tests.
+ */
+export async function fetchAccountingBundle(tenantId: string): Promise<ErpAccountingBundle> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return getOrInitLocalBundle(tenantId);
+  }
+
+  try {
+    const { data: coaProbe, error: probeError } = await supabase
+      .from('chart_of_accounts')
+      .select('id')
+      .eq('tenant_id', tenantId)
+      .limit(1);
+
+    if (probeError) {
+      throw probeError;
+    }
+
+    if (!coaProbe || coaProbe.length === 0) {
+      const { error: seedError } = await supabase.rpc('seed_tenant_accounting_defaults', {
+        p_tenant_id: tenantId,
+      });
+      if (seedError) {
+        throw seedError;
+      }
+    }
+
+    const [
+      settingsRes,
+      fiscalYearsRes,
+      periodsRes,
+      accountsRes,
+      journalEntriesRes,
+      journalLinesRes,
+      feeStructuresRes,
+      feeInvoicesRes,
+      feeInvoiceItemsRes,
+      paymentsRes,
+      paymentAllocationsRes,
+      refundsRes,
+      vendorsRes,
+      vendorBillsRes,
+      vendorPaymentsRes,
+      incomeEntriesRes,
+      expenseEntriesRes,
+      bankAccountsRes,
+      bankTransactionsRes,
+      bankReconciliationsRes,
+      payrollRunsRes,
+      payrollItemsRes,
+      assetsRes,
+      depreciationEntriesRes,
+      budgetsRes,
+      budgetLinesRes,
+      auditLogsRes,
+    ] = await Promise.all([
+      supabase.from('accounting_settings').select('*').eq('tenant_id', tenantId).maybeSingle(),
+      supabase.from('fiscal_years').select('*').eq('tenant_id', tenantId).order('start_date', { ascending: false }),
+      supabase.from('accounting_periods').select('*').eq('tenant_id', tenantId).order('period_number', { ascending: true }),
+      supabase.from('chart_of_accounts').select('*').eq('tenant_id', tenantId).order('code', { ascending: true }),
+      supabase.from('journal_entries').select('*').eq('tenant_id', tenantId).order('entry_date', { ascending: false }),
+      supabase.from('journal_lines').select('*').eq('tenant_id', tenantId),
+      supabase.from('fee_structures').select('*').eq('tenant_id', tenantId).order('name', { ascending: true }),
+      supabase.from('fee_invoices').select('*').eq('tenant_id', tenantId).order('issue_date', { ascending: false }),
+      supabase.from('fee_invoice_items').select('*').eq('tenant_id', tenantId),
+      supabase.from('payments').select('*').eq('tenant_id', tenantId).order('payment_date', { ascending: false }),
+      supabase.from('payment_allocations').select('*').eq('tenant_id', tenantId),
+      supabase.from('refunds').select('*').eq('tenant_id', tenantId).order('refund_date', { ascending: false }),
+      supabase.from('vendors').select('*').eq('tenant_id', tenantId).order('name', { ascending: true }),
+      supabase.from('vendor_bills').select('*').eq('tenant_id', tenantId).order('bill_date', { ascending: false }),
+      supabase.from('vendor_payments').select('*').eq('tenant_id', tenantId).order('payment_date', { ascending: false }),
+      supabase.from('income_entries').select('*').eq('tenant_id', tenantId).order('income_date', { ascending: false }),
+      supabase.from('expense_entries').select('*').eq('tenant_id', tenantId).order('expense_date', { ascending: false }),
+      supabase.from('bank_accounts').select('*').eq('tenant_id', tenantId).order('account_name', { ascending: true }),
+      supabase.from('bank_transactions').select('*').eq('tenant_id', tenantId).order('tx_date', { ascending: false }),
+      supabase.from('bank_reconciliations').select('*').eq('tenant_id', tenantId).order('statement_date', { ascending: false }),
+      supabase.from('payroll_runs').select('*').eq('tenant_id', tenantId).order('run_date', { ascending: false }),
+      supabase.from('payroll_items').select('*').eq('tenant_id', tenantId),
+      supabase.from('assets').select('*').eq('tenant_id', tenantId).order('purchase_date', { ascending: false }),
+      supabase.from('depreciation_entries').select('*').eq('tenant_id', tenantId).order('period_month', { ascending: false }),
+      supabase.from('budgets').select('*').eq('tenant_id', tenantId).order('created_at', { ascending: false }),
+      supabase.from('budget_lines').select('*').eq('tenant_id', tenantId),
+      supabase.from('accounting_audit_logs').select('*').eq('tenant_id', tenantId).order('created_at', { ascending: false }).limit(200),
+    ]);
+
+    const accounts = (accountsRes.data as ChartOfAccount[] | null) ?? [];
+    const bundle: ErpAccountingBundle = {
+      settings: (settingsRes.data as AccountingSettings | null) ?? buildDefaultSettings(tenantId),
+      fiscalYears: (fiscalYearsRes.data as FiscalYear[] | null) ?? [],
+      periods: (periodsRes.data as AccountingPeriod[] | null) ?? [],
+      accounts: accounts.length > 0 ? accounts : buildDefaultCoa(tenantId),
+      journalEntries: (journalEntriesRes.data as JournalEntry[] | null) ?? [],
+      journalLines: (journalLinesRes.data as JournalLine[] | null) ?? [],
+      feeStructures: (feeStructuresRes.data as FeeStructure[] | null) ?? [],
+      feeInvoices: (feeInvoicesRes.data as FeeInvoice[] | null) ?? [],
+      feeInvoiceItems: (feeInvoiceItemsRes.data as FeeInvoiceItem[] | null) ?? [],
+      payments: (paymentsRes.data as Payment[] | null) ?? [],
+      paymentAllocations: (paymentAllocationsRes.data as PaymentAllocation[] | null) ?? [],
+      refunds: (refundsRes.data as Refund[] | null) ?? [],
+      vendors: (vendorsRes.data as Vendor[] | null) ?? [],
+      vendorBills: (vendorBillsRes.data as VendorBill[] | null) ?? [],
+      vendorPayments: (vendorPaymentsRes.data as VendorPayment[] | null) ?? [],
+      incomeEntries: (incomeEntriesRes.data as IncomeEntry[] | null) ?? [],
+      expenseEntries: (expenseEntriesRes.data as ExpenseEntry[] | null) ?? [],
+      bankAccounts: (bankAccountsRes.data as BankAccount[] | null) ?? [],
+      bankTransactions: (bankTransactionsRes.data as BankTransaction[] | null) ?? [],
+      bankReconciliations: (bankReconciliationsRes.data as BankReconciliation[] | null) ?? [],
+      payrollRuns: (payrollRunsRes.data as PayrollRun[] | null) ?? [],
+      payrollItems: (payrollItemsRes.data as PayrollItem[] | null) ?? [],
+      assets: (assetsRes.data as FixedAsset[] | null) ?? [],
+      depreciationEntries: (depreciationEntriesRes.data as DepreciationEntry[] | null) ?? [],
+      budgets: (budgetsRes.data as Budget[] | null) ?? [],
+      budgetLines: (budgetLinesRes.data as BudgetLine[] | null) ?? [],
+      auditLogs: (auditLogsRes.data as AccountingAuditLog[] | null) ?? [],
+    };
+
+    writeCachedBundle(tenantId, bundle);
+    return bundle;
+  } catch {
+    return getOrInitLocalBundle(tenantId);
+  }
+}
+
+const REALTIME_TABLES = [
+  'chart_of_accounts',
+  'journal_entries',
+  'journal_lines',
+  'fee_invoices',
+  'payments',
+  'expense_entries',
+  'bank_accounts',
+  'vendor_bills',
+  'payroll_runs',
+  'accounting_periods',
+] as const;
+
+/**
+ * Subscribes to real-time Postgres changes across core ERP accounting tables
+ * for a tenant with exponential-backoff reconnect and tab visibility refresh,
+ * and returns an unsubscribe cleanup callback.
+ */
+let realtimeChannelSeq = 0;
+const ERP_RECONNECT_BACKOFF_MS = [2_000, 5_000, 15_000, 30_000] as const;
+
+export function subscribeToAccountingRealtime(tenantId: string, onUpdate: () => void): () => void {
+  const supabase = getSupabaseClient();
+  if (!supabase) return () => {};
+
+  let isDisposed = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempt = 0;
+  let hasSubscribedOnce = false;
+  let isChannelConnected = false;
+  let activeChannel: RealtimeChannel | null = null;
+  const filter = `tenant_id=eq.${tenantId}`;
+
+  const scheduleUpdate = () => {
+    if (isDisposed) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      if (!isDisposed) onUpdate();
+    }, 200);
+  };
+
+  const scheduleReconnect = () => {
+    if (isDisposed || reconnectTimer) return;
+    const delay =
+      ERP_RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, ERP_RECONNECT_BACKOFF_MS.length - 1)];
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!isDisposed) {
+        connectChannel(true);
+      }
+    }, delay);
+  };
+
+  const connectChannel = (isReconnect: boolean) => {
+    if (isDisposed) return;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
+    const previousChannel = activeChannel;
+    activeChannel = null;
+    isChannelConnected = false;
+    if (previousChannel) {
+      void supabase.removeChannel(previousChannel).catch(() => {});
+    }
+
+    const channelName = `bls-erp-sync-${tenantId}-${++realtimeChannelSeq}`;
+    const channel = supabase.channel(channelName);
+    activeChannel = channel;
+
+    try {
+      for (const table of REALTIME_TABLES) {
+        channel.on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table, filter },
+          scheduleUpdate
+        );
+      }
+
+      channel.subscribe((status) => {
+        if (isDisposed || channel !== activeChannel) return;
+        if (status === 'SUBSCRIBED') {
+          const recovered = isReconnect || hasSubscribedOnce;
+          hasSubscribedOnce = true;
+          isChannelConnected = true;
+          reconnectAttempt = 0;
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+          if (recovered) {
+            scheduleUpdate();
+          }
+        } else if (
+          status === 'CHANNEL_ERROR' ||
+          status === 'TIMED_OUT' ||
+          status === 'CLOSED'
+        ) {
+          isChannelConnected = false;
+          console.warn(`[ERP Realtime] Channel ${channelName} status: ${status}`);
+          scheduleReconnect();
+        } else {
+          isChannelConnected = false;
+        }
+      });
+    } catch (err) {
+      isChannelConnected = false;
+      console.warn('[ERP Realtime] Subscription fallback to manual refresh:', err);
+      scheduleReconnect();
+    }
+  };
+
+  const handleVisibilityChange = () => {
+    if (isDisposed || typeof document === 'undefined') return;
+    if (document.visibilityState === 'visible') {
+      scheduleUpdate();
+      if (!isChannelConnected || reconnectTimer) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        reconnectAttempt = 0;
+        connectChannel(true);
+      }
+    }
+  };
+
+  const handleOnline = () => {
+    if (isDisposed) return;
+    scheduleUpdate();
+    if (!isChannelConnected || reconnectTimer) {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      reconnectAttempt = 0;
+      connectChannel(true);
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnline);
+  }
+
+  connectChannel(false);
+
+  return () => {
+    isDisposed = true;
+    isChannelConnected = false;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleOnline);
+    }
+    const channelToRemove = activeChannel;
+    activeChannel = null;
+    if (channelToRemove) {
+      void supabase.removeChannel(channelToRemove).catch(() => {});
+    }
+  };
+}
+
+// ============================================================================
+// 3. Double-Entry Journal Posting & Reversal
+// ============================================================================
+
+export interface PostJournalEntryParams {
+  entryDate: string;
+  sourceType: string;
+  sourceId?: string | null;
+  description: string;
+  reference?: string;
+  createdBy: string;
+  lines: JournalLineInput[];
+  idempotencyKey?: string | null;
+}
+
+export interface PostJournalEntryResult {
+  ok: boolean;
+  id: string;
+  entry_no: string;
+  deduplicated?: boolean;
+}
+
+/**
+ * Posts a balanced double-entry journal atomically via Supabase RPC (or local ledger fallback).
+ */
+export async function postJournalEntry(
+  tenantId: string,
+  params: PostJournalEntryParams
+): Promise<PostJournalEntryResult> {
+  const validation = validateJournalLines(params.lines);
+  if (!validation.valid) {
+    throw new Error(validation.errors[0] || 'Invalid journal entry lines.');
+  }
+
+  const normalizedLines = params.lines.map((line) => ({
+    account_id: line.account_id,
+    debit: roundMoney(sanitizeMoney(line.debit ?? 0)),
+    credit: roundMoney(sanitizeMoney(line.credit ?? 0)),
+    description: line.description ?? '',
+    student_id: line.student_id ?? null,
+    vendor_id: line.vendor_id ?? null,
+    employee_id: line.employee_id ?? null,
+  }));
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase.rpc('post_journal_entry_atomic', {
+      p_tenant_id: tenantId,
+      p_entry_date: params.entryDate,
+      p_source_type: params.sourceType,
+      p_source_id: params.sourceId ?? null,
+      p_description: params.description,
+      p_reference: params.reference ?? '',
+      p_created_by: params.createdBy,
+      p_lines: normalizedLines,
+      p_idempotency_key: params.idempotencyKey ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return data as PostJournalEntryResult;
+  }
+
+  let result: PostJournalEntryResult | null = null;
+  updateLocalBundle(tenantId, (bundle) => {
+    if (params.idempotencyKey) {
+      const existing = bundle.journalEntries.find((je) => je.idempotency_key === params.idempotencyKey);
+      if (existing) {
+        result = { ok: true, id: existing.id, entry_no: existing.entry_no, deduplicated: true };
+        return bundle;
+      }
+    }
+
+    const matchingPeriod = bundle.periods.find(
+      (p) => params.entryDate >= p.start_date && params.entryDate <= p.end_date
+    );
+    if (matchingPeriod?.status === 'closed') {
+      throw new Error(`Accounting period "${matchingPeriod.name}" is closed.`);
+    }
+
+    const now = nowIso();
+    const entryId = createId('je');
+    const prefix = bundle.settings?.journal_prefix || 'JE';
+    const entryNo = nextSequenceNo(prefix, bundle.journalEntries.length);
+
+    const newEntry: JournalEntry = {
+      id: entryId,
+      tenant_id: tenantId,
+      entry_no: entryNo,
+      entry_date: params.entryDate,
+      period_id: matchingPeriod?.id ?? null,
+      source_type: params.sourceType,
+      source_id: params.sourceId ?? null,
+      description: params.description,
+      reference: params.reference ?? '',
+      status: 'posted',
+      reversal_of_id: null,
+      reversed_by: null,
+      reversed_at: null,
+      idempotency_key: params.idempotencyKey ?? null,
+      created_by: params.createdBy,
+      posted_by: params.createdBy,
+      posted_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+
+    const newLines: JournalLine[] = normalizedLines.map((l) => ({
+      id: createId('jl'),
+      tenant_id: tenantId,
+      journal_entry_id: entryId,
+      account_id: l.account_id,
+      debit: l.debit,
+      credit: l.credit,
+      description: l.description,
+      student_id: l.student_id,
+      vendor_id: l.vendor_id,
+      employee_id: l.employee_id,
+      created_at: now,
+    }));
+
+    result = { ok: true, id: entryId, entry_no: entryNo };
+    return {
+      ...bundle,
+      journalEntries: [newEntry, ...bundle.journalEntries],
+      journalLines: [...bundle.journalLines, ...newLines],
+    };
+  });
+
+  if (!result) {
+    throw new Error('Failed to post journal entry.');
+  }
+  return result;
+}
+
+/**
+ * Reverses a posted journal entry by generating a mirror contra-journal.
+ */
+export async function reverseJournalEntry(
+  tenantId: string,
+  journalId: string,
+  reversedBy: string,
+  reason: string = 'Correction reversal'
+): Promise<PostJournalEntryResult> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase.rpc('reverse_journal_entry_atomic', {
+      p_tenant_id: tenantId,
+      p_journal_id: journalId,
+      p_reversed_by: reversedBy,
+      p_reason: reason,
+    });
+    if (error) throw new Error(error.message);
+    return data as PostJournalEntryResult;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const original = bundle.journalEntries.find((je) => je.id === journalId);
+  if (!original) {
+    throw new Error('Journal entry not found for tenant.');
+  }
+  if (original.status !== 'posted') {
+    throw new Error(`Only posted journal entries can be reversed (current status: ${original.status}).`);
+  }
+
+  const origLines = bundle.journalLines.filter((l) => l.journal_entry_id === journalId);
+  const revLines: JournalLineInput[] = origLines.map((l) => ({
+    account_id: l.account_id,
+    debit: l.credit,
+    credit: l.debit,
+    description: `Reversal: ${l.description || original.description}`,
+    student_id: l.student_id,
+    vendor_id: l.vendor_id,
+    employee_id: l.employee_id,
+  }));
+
+  const revResult = await postJournalEntry(tenantId, {
+    entryDate: todayIso(),
+    sourceType: 'reversal',
+    sourceId: journalId,
+    description: `Reversal of ${original.entry_no}: ${reason}`,
+    reference: original.entry_no,
+    createdBy: reversedBy,
+    lines: revLines,
+  });
+
+  const now = nowIso();
+  updateLocalBundle(tenantId, (current) => ({
+    ...current,
+    journalEntries: current.journalEntries.map((je) => {
+      if (je.id === journalId) {
+        return { ...je, status: 'reversed', reversed_by: reversedBy, reversed_at: now, updated_at: now };
+      }
+      if (je.id === revResult.id) {
+        return { ...je, reversal_of_id: journalId, updated_at: now };
+      }
+      return je;
+    }),
+  }));
+
+  return revResult;
+}
+
+// ============================================================================
+// 4. Student Fee Invoicing, Collection, History & Refunds
+// ============================================================================
+
+export interface FeeInvoiceItemInput {
+  description: string;
+  amount: number;
+  accountId?: string;
+}
+
+export interface IssueFeeInvoiceParams {
+  studentId: string;
+  studentName: string;
+  classId: string;
+  billingMonth: string;
+  issueDate: string;
+  dueDate: string;
+  discountAmount?: number;
+  lateFine?: number;
+  notes?: string;
+  createdBy: string;
+  items: FeeInvoiceItemInput[];
+}
+
+/**
+ * Issues a student fee invoice with line items and posts a balanced accrual journal:
+ * Debit 1130 Student Accounts Receivable, Credit 4100/4200/4300 Income heads.
+ */
+export async function issueFeeInvoice(
+  tenantId: string,
+  params: IssueFeeInvoiceParams
+): Promise<FeeInvoice> {
+  if (!params.items || params.items.length === 0) {
+    throw new Error('At least one fee invoice item is required.');
+  }
+
+  const subtotal = roundMoney(
+    params.items.reduce((sum, item) => sum + roundMoney(sanitizeMoney(item.amount)), 0)
+  );
+  const discount = roundMoney(sanitizeMoney(params.discountAmount ?? 0));
+  const lateFine = roundMoney(sanitizeMoney(params.lateFine ?? 0));
+  const totalAmount = roundMoney(Math.max(0, subtotal - discount + lateFine));
+
+  if (totalAmount <= 0) {
+    throw new Error('Invoice total amount must be greater than zero.');
+  }
+
+  const arAccountId = await resolveCoaAccountId(tenantId, '1130');
+  const defaultTuitionId = await resolveCoaAccountId(tenantId, '4100');
+  const fineIncomeId = lateFine > 0 ? await resolveCoaAccountId(tenantId, '4300') : defaultTuitionId;
+
+  const resolvedItems = params.items.map((item) => ({
+    description: item.description,
+    amount: roundMoney(sanitizeMoney(item.amount)),
+    account_id: item.accountId || defaultTuitionId,
+  }));
+
+  const incomeByAccount = new Map<string, number>();
+  let remainingDiscount = discount;
+  for (const item of resolvedItems) {
+    let netItem = item.amount;
+    if (remainingDiscount > 0) {
+      const applied = Math.min(netItem, remainingDiscount);
+      netItem = roundMoney(netItem - applied);
+      remainingDiscount = roundMoney(remainingDiscount - applied);
+    }
+    if (netItem > 0) {
+      incomeByAccount.set(item.account_id, roundMoney((incomeByAccount.get(item.account_id) ?? 0) + netItem));
+    }
+  }
+  if (lateFine > 0) {
+    incomeByAccount.set(fineIncomeId, roundMoney((incomeByAccount.get(fineIncomeId) ?? 0) + lateFine));
+  }
+
+  const journalLines: JournalLineInput[] = [
+    {
+      account_id: arAccountId,
+      debit: totalAmount,
+      credit: 0,
+      description: `Fee invoice for ${params.studentName} (${params.billingMonth})`,
+      student_id: params.studentId,
+    },
+    ...Array.from(incomeByAccount.entries()).map(([accountId, amt]) => ({
+      account_id: accountId,
+      debit: 0,
+      credit: amt,
+      description: `Fee revenue - ${params.studentName} (${params.billingMonth})`,
+      student_id: params.studentId,
+    })),
+  ];
+
+  const supabase = getSupabaseClient();
+  const invoiceId = createId('inv');
+  const now = nowIso();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('fee_invoices')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const invoiceNo = nextSequenceNo('INV', count ?? 0);
+
+    const { data: inserted, error: invErr } = await supabase
+      .from('fee_invoices')
+      .insert({
+        id: invoiceId,
+        tenant_id: tenantId,
+        student_id: params.studentId,
+        student_name: params.studentName,
+        class_id: params.classId,
+        invoice_no: invoiceNo,
+        billing_month: params.billingMonth,
+        issue_date: params.issueDate,
+        due_date: params.dueDate,
+        subtotal,
+        discount_amount: discount,
+        late_fine: lateFine,
+        total_amount: totalAmount,
+        paid_amount: 0,
+        balance_amount: totalAmount,
+        status: 'issued',
+        notes: params.notes ?? '',
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (invErr || !inserted) {
+      throw new Error(invErr?.message || 'Failed to create fee invoice.');
+    }
+
+    const itemRows = resolvedItems.map((it) => ({
+      id: createId('invi'),
+      tenant_id: tenantId,
+      invoice_id: invoiceId,
+      description: it.description,
+      amount: it.amount,
+      account_id: it.account_id,
+    }));
+    await supabase.from('fee_invoice_items').insert(itemRows);
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: params.issueDate,
+      sourceType: 'fee_invoice',
+      sourceId: invoiceId,
+      description: `Fee Invoice ${invoiceNo} - ${params.studentName}`,
+      reference: invoiceNo,
+      createdBy: params.createdBy,
+      lines: journalLines,
+    });
+
+    const { data: updated } = await supabase
+      .from('fee_invoices')
+      .update({ journal_entry_id: je.id })
+      .eq('id', invoiceId)
+      .select('*')
+      .single();
+
+    return (updated as FeeInvoice) ?? { ...(inserted as FeeInvoice), journal_entry_id: je.id };
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const prefix = bundle.settings?.invoice_prefix || 'INV';
+  const invoiceNo = nextSequenceNo(prefix, bundle.feeInvoices.length);
+
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.issueDate,
+    sourceType: 'fee_invoice',
+    sourceId: invoiceId,
+    description: `Fee Invoice ${invoiceNo} - ${params.studentName}`,
+    reference: invoiceNo,
+    createdBy: params.createdBy,
+    lines: journalLines,
+  });
+
+  const newInvoice: FeeInvoice = {
+    id: invoiceId,
+    tenant_id: tenantId,
+    student_id: params.studentId,
+    student_name: params.studentName,
+    class_id: params.classId,
+    invoice_no: invoiceNo,
+    billing_month: params.billingMonth,
+    issue_date: params.issueDate,
+    due_date: params.dueDate,
+    subtotal,
+    discount_amount: discount,
+    late_fine: lateFine,
+    total_amount: totalAmount,
+    paid_amount: 0,
+    balance_amount: totalAmount,
+    status: 'issued',
+    journal_entry_id: je.id,
+    notes: params.notes ?? '',
+    created_by: params.createdBy,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const newItems: FeeInvoiceItem[] = resolvedItems.map((it) => ({
+    id: createId('invi'),
+    tenant_id: tenantId,
+    invoice_id: invoiceId,
+    description: it.description,
+    amount: it.amount,
+    account_id: it.account_id,
+    created_at: now,
+  }));
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    feeInvoices: [newInvoice, ...cur.feeInvoices],
+    feeInvoiceItems: [...(cur.feeInvoiceItems ?? []), ...newItems],
+  }));
+
+  return newInvoice;
+}
+
+export interface CollectFeePaymentParams {
+  studentId: string;
+  studentName: string;
+  paymentDate: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  bankAccountId?: string | null;
+  allocations: Array<{ invoice_id: string; amount: number }>;
+  reference?: string;
+  receivedBy: string;
+  idempotencyKey?: string | null;
+}
+
+export interface CollectFeePaymentResult {
+  ok: boolean;
+  payment_id: string;
+  receipt_no: string;
+  journal_entry_id: string;
+  allocated_amount: number;
+  unallocated_amount: number;
+  deduplicated?: boolean;
+}
+
+/**
+ * Collects a student fee payment atomically via RPC (or local fallback),
+ * updating invoice balances and posting Cash/Bank vs Receivable/Advance lines.
+ */
+export async function collectFeePayment(
+  tenantId: string,
+  params: CollectFeePaymentParams
+): Promise<CollectFeePaymentResult> {
+  const amount = roundMoney(sanitizeMoney(params.amount));
+  if (amount <= 0) {
+    throw new Error('Payment amount must be greater than zero.');
+  }
+
+  const normalizedAllocs = (params.allocations ?? []).map((a) => ({
+    invoice_id: a.invoice_id,
+    amount: roundMoney(sanitizeMoney(a.amount)),
+  }));
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase.rpc('collect_fee_payment_atomic', {
+      p_tenant_id: tenantId,
+      p_student_id: params.studentId,
+      p_student_name: params.studentName,
+      p_payment_date: params.paymentDate,
+      p_amount: amount,
+      p_payment_method: params.paymentMethod,
+      p_bank_account_id: params.bankAccountId ?? null,
+      p_allocations: normalizedAllocs,
+      p_reference: params.reference ?? '',
+      p_received_by: params.receivedBy,
+      p_idempotency_key: params.idempotencyKey ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return data as CollectFeePaymentResult;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  if (params.idempotencyKey) {
+    const existing = bundle.payments.find((p) => p.idempotency_key === params.idempotencyKey);
+    if (existing) {
+      return {
+        ok: true,
+        payment_id: existing.id,
+        receipt_no: existing.receipt_no,
+        journal_entry_id: existing.journal_entry_id ?? '',
+        allocated_amount: existing.allocated_amount,
+        unallocated_amount: existing.unallocated_amount,
+        deduplicated: true,
+      };
+    }
+  }
+
+  let allocatedTotal = 0;
+  for (const alloc of normalizedAllocs) {
+    if (alloc.amount <= 0) continue;
+    const inv = bundle.feeInvoices.find((i) => i.id === alloc.invoice_id && i.student_id === params.studentId);
+    if (!inv) throw new Error(`Invoice ${alloc.invoice_id} not found for student.`);
+    if (alloc.amount > inv.balance_amount) {
+      throw new Error(`Allocation (${alloc.amount}) exceeds invoice ${inv.invoice_no} balance (${inv.balance_amount}).`);
+    }
+    allocatedTotal = roundMoney(allocatedTotal + alloc.amount);
+  }
+
+  if (allocatedTotal > amount) {
+    throw new Error('Total allocated amount cannot exceed payment amount.');
+  }
+
+  const unallocated = roundMoney(amount - allocatedTotal);
+  const debitCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
+  const arCoaId = await resolveCoaAccountId(tenantId, '1130');
+  const advCoaId = await resolveCoaAccountId(tenantId, '2120');
+
+  const lines: JournalLineInput[] = [
+    {
+      account_id: debitCoaId,
+      debit: amount,
+      credit: 0,
+      description: `Fee receipt - ${params.studentName}`,
+      student_id: params.studentId,
+    },
+  ];
+  if (allocatedTotal > 0) {
+    lines.push({
+      account_id: arCoaId,
+      debit: 0,
+      credit: allocatedTotal,
+      description: `Fee receivable settled - ${params.studentName}`,
+      student_id: params.studentId,
+    });
+  }
+  if (unallocated > 0) {
+    lines.push({
+      account_id: advCoaId,
+      debit: 0,
+      credit: unallocated,
+      description: `Student advance credit - ${params.studentName}`,
+      student_id: params.studentId,
+    });
+  }
+
+  const payId = createId('pay');
+  const prefix = bundle.settings?.receipt_prefix || 'RCP';
+  const receiptNo = nextSequenceNo(prefix, bundle.payments.length);
+
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.paymentDate,
+    sourceType: 'fee_payment',
+    sourceId: payId,
+    description: `Fee Payment ${receiptNo} - ${params.studentName}`,
+    reference: params.reference || receiptNo,
+    createdBy: params.receivedBy,
+    lines,
+  });
+
+  const now = nowIso();
+  const newPayment: Payment = {
+    id: payId,
+    tenant_id: tenantId,
+    student_id: params.studentId,
+    student_name: params.studentName,
+    receipt_no: receiptNo,
+    payment_date: params.paymentDate,
+    amount,
+    allocated_amount: allocatedTotal,
+    unallocated_amount: unallocated,
+    payment_method: params.paymentMethod,
+    bank_account_id: params.bankAccountId ?? null,
+    reference: params.reference ?? '',
+    notes: '',
+    status: 'posted',
+    journal_entry_id: je.id,
+    idempotency_key: params.idempotencyKey ?? null,
+    received_by: params.receivedBy,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const newAllocs: PaymentAllocation[] = normalizedAllocs
+    .filter((a) => a.amount > 0)
+    .map((a) => ({
+      id: createId('pa'),
+      tenant_id: tenantId,
+      payment_id: payId,
+      invoice_id: a.invoice_id,
+      allocated_amount: a.amount,
+      created_at: now,
+    }));
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    payments: [newPayment, ...cur.payments],
+    paymentAllocations: [...(cur.paymentAllocations ?? []), ...newAllocs],
+    feeInvoices: cur.feeInvoices.map((inv) => {
+      const alloc = normalizedAllocs.find((a) => a.invoice_id === inv.id);
+      if (!alloc || alloc.amount <= 0) return inv;
+      const nextPaid = roundMoney(inv.paid_amount + alloc.amount);
+      const nextBalance = roundMoney(Math.max(0, inv.balance_amount - alloc.amount));
+      return {
+        ...inv,
+        paid_amount: nextPaid,
+        balance_amount: nextBalance,
+        status: nextBalance <= 0 ? 'paid' : 'partial',
+        updated_at: now,
+      };
+    }),
+  }));
+
+  return {
+    ok: true,
+    payment_id: payId,
+    receipt_no: receiptNo,
+    journal_entry_id: je.id,
+    allocated_amount: allocatedTotal,
+    unallocated_amount: unallocated,
+  };
+}
+
+/**
+ * Fetches full fee history for a student (invoices, payments, allocations, and summary)
+ * via RPC with local fallback filtering.
+ */
+export async function getStudentFeeHistory(
+  tenantId: string,
+  studentId: string,
+  fromDate?: string,
+  toDate?: string
+): Promise<StudentFeeHistoryResponse> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase.rpc('get_student_fee_history', {
+      p_tenant_id: tenantId,
+      p_student_id: studentId,
+      p_from_date: fromDate ?? null,
+      p_to_date: toDate ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return data as StudentFeeHistoryResponse;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const allInvoices = bundle.feeInvoices.filter((i) => i.student_id === studentId);
+  const allPayments = bundle.payments.filter((p) => p.student_id === studentId);
+
+  const invoices = allInvoices.filter((i) => {
+    if (fromDate && i.issue_date < fromDate) return false;
+    if (toDate && i.issue_date > toDate) return false;
+    return true;
+  });
+
+  const allocs = bundle.paymentAllocations ?? [];
+  const payments: StudentFeeHistoryPayment[] = allPayments
+    .filter((p) => {
+      if (fromDate && p.payment_date < fromDate) return false;
+      if (toDate && p.payment_date > toDate) return false;
+      return true;
+    })
+    .map((p) => ({
+      ...p,
+      allocations: allocs
+        .filter((a) => a.payment_id === p.id)
+        .map((a) => ({ invoice_id: a.invoice_id, allocated_amount: a.allocated_amount })),
+    }));
+
+  const totalInvoiced = roundMoney(
+    allInvoices.filter((i) => i.status !== 'cancelled').reduce((s, i) => s + i.total_amount, 0)
+  );
+  const totalPaid = roundMoney(
+    allPayments.filter((p) => p.status === 'posted').reduce((s, p) => s + p.amount, 0)
+  );
+  const outstandingBalance = roundMoney(
+    allInvoices
+      .filter((i) => i.status === 'issued' || i.status === 'partial')
+      .reduce((s, i) => s + i.balance_amount, 0)
+  );
+  const advanceCredit = roundMoney(
+    allPayments.filter((p) => p.status === 'posted').reduce((s, p) => s + p.unallocated_amount, 0)
+  );
+
+  return {
+    ok: true,
+    student_id: studentId,
+    summary: {
+      total_invoiced: totalInvoiced,
+      total_paid: totalPaid,
+      outstanding_balance: outstandingBalance,
+      advance_credit: advanceCredit,
+    },
+    invoices,
+    payments,
+  };
+}
+
+export interface IssueFeeRefundParams {
+  studentId: string;
+  paymentId?: string | null;
+  refundDate: string;
+  amount: number;
+  paymentMethod: 'cash' | 'bank';
+  bankAccountId?: string | null;
+  refundFromAdvance?: boolean;
+  reason: string;
+  approvedBy?: string | null;
+  createdBy: string;
+}
+
+/**
+ * Issues a student fee refund and posts a balanced journal:
+ * Debit 2120 Student Advances (or 4100 Tuition Fee Income), Credit 1110/1120 Cash/Bank.
+ */
+export async function issueFeeRefund(
+  tenantId: string,
+  params: IssueFeeRefundParams
+): Promise<Refund> {
+  const amount = roundMoney(sanitizeMoney(params.amount));
+  if (amount <= 0) {
+    throw new Error('Refund amount must be greater than zero.');
+  }
+
+  const debitCoaId = params.refundFromAdvance
+    ? await resolveCoaAccountId(tenantId, '2120')
+    : await resolveCoaAccountId(tenantId, '4100');
+  const creditCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
+
+  const refundId = createId('ref');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('refunds')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const refundNo = nextSequenceNo('RFD', count ?? 0);
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: params.refundDate,
+      sourceType: 'fee_refund',
+      sourceId: refundId,
+      description: `Fee Refund ${refundNo}: ${params.reason}`,
+      reference: refundNo,
+      createdBy: params.createdBy,
+      lines: [
+        { account_id: debitCoaId, debit: amount, credit: 0, description: params.reason, student_id: params.studentId },
+        { account_id: creditCoaId, debit: 0, credit: amount, description: params.reason, student_id: params.studentId },
+      ],
+    });
+
+    const { data, error } = await supabase
+      .from('refunds')
+      .insert({
+        id: refundId,
+        tenant_id: tenantId,
+        student_id: params.studentId,
+        payment_id: params.paymentId ?? null,
+        refund_no: refundNo,
+        refund_date: params.refundDate,
+        amount,
+        payment_method: params.paymentMethod,
+        reason: params.reason,
+        journal_entry_id: je.id,
+        approved_by: params.approvedBy ?? null,
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to record refund.');
+    return data as Refund;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const refundNo = nextSequenceNo('RFD', bundle.refunds.length);
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.refundDate,
+    sourceType: 'fee_refund',
+    sourceId: refundId,
+    description: `Fee Refund ${refundNo}: ${params.reason}`,
+    reference: refundNo,
+    createdBy: params.createdBy,
+    lines: [
+      { account_id: debitCoaId, debit: amount, credit: 0, description: params.reason, student_id: params.studentId },
+      { account_id: creditCoaId, debit: 0, credit: amount, description: params.reason, student_id: params.studentId },
+    ],
+  });
+
+  const newRefund: Refund = {
+    id: refundId,
+    tenant_id: tenantId,
+    student_id: params.studentId,
+    payment_id: params.paymentId ?? null,
+    refund_no: refundNo,
+    refund_date: params.refundDate,
+    amount,
+    payment_method: params.paymentMethod,
+    reason: params.reason,
+    journal_entry_id: je.id,
+    approved_by: params.approvedBy ?? null,
+    created_by: params.createdBy,
+    created_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    refunds: [newRefund, ...cur.refunds],
+  }));
+
+  return newRefund;
+}
+
+// ============================================================================
+// 5. Other Income & Expense Management (with Approval Workflow)
+// ============================================================================
+
+export interface RecordOtherIncomeParams {
+  incomeDate: string;
+  incomeAccountId: string;
+  amount: number;
+  paymentMethod: 'cash' | 'bank';
+  bankAccountId?: string | null;
+  payerName: string;
+  description: string;
+  createdBy: string;
+}
+
+/**
+ * Records non-fee income and posts Debit Cash/Bank, Credit selected Income head.
+ */
+export async function recordOtherIncome(
+  tenantId: string,
+  params: RecordOtherIncomeParams
+): Promise<IncomeEntry> {
+  const amount = roundMoney(sanitizeMoney(params.amount));
+  if (amount <= 0) {
+    throw new Error('Income amount must be greater than zero.');
+  }
+
+  const debitCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
+  const incomeId = createId('inc');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('income_entries')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const incomeNo = nextSequenceNo('INC', count ?? 0);
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: params.incomeDate,
+      sourceType: 'other_income',
+      sourceId: incomeId,
+      description: `Other Income ${incomeNo} - ${params.payerName}`,
+      reference: incomeNo,
+      createdBy: params.createdBy,
+      lines: [
+        { account_id: debitCoaId, debit: amount, credit: 0, description: params.description },
+        { account_id: params.incomeAccountId, debit: 0, credit: amount, description: params.description },
+      ],
+    });
+
+    const { data, error } = await supabase
+      .from('income_entries')
+      .insert({
+        id: incomeId,
+        tenant_id: tenantId,
+        income_no: incomeNo,
+        income_date: params.incomeDate,
+        income_account_id: params.incomeAccountId,
+        amount,
+        payment_method: params.paymentMethod,
+        bank_account_id: params.bankAccountId ?? null,
+        payer_name: params.payerName,
+        description: params.description,
+        journal_entry_id: je.id,
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to record income entry.');
+    return data as IncomeEntry;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const incomeNo = nextSequenceNo('INC', bundle.incomeEntries.length);
+
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.incomeDate,
+    sourceType: 'other_income',
+    sourceId: incomeId,
+    description: `Other Income ${incomeNo} - ${params.payerName}`,
+    reference: incomeNo,
+    createdBy: params.createdBy,
+    lines: [
+      { account_id: debitCoaId, debit: amount, credit: 0, description: params.description },
+      { account_id: params.incomeAccountId, debit: 0, credit: amount, description: params.description },
+    ],
+  });
+
+  const entry: IncomeEntry = {
+    id: incomeId,
+    tenant_id: tenantId,
+    income_no: incomeNo,
+    income_date: params.incomeDate,
+    income_account_id: params.incomeAccountId,
+    amount,
+    payment_method: params.paymentMethod,
+    bank_account_id: params.bankAccountId ?? null,
+    payer_name: params.payerName,
+    description: params.description,
+    journal_entry_id: je.id,
+    created_by: params.createdBy,
+    created_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    incomeEntries: [entry, ...cur.incomeEntries],
+  }));
+
+  return entry;
+}
+
+export interface RecordExpenseParams {
+  expenseDate: string;
+  expenseAccountId: string;
+  vendorId?: string | null;
+  amount: number;
+  paymentMethod: ExpensePaymentMethod;
+  bankAccountId?: string | null;
+  title: string;
+  description?: string;
+  attachmentUrl?: string;
+  createdBy: string;
+  isAdmin?: boolean;
+}
+
+/**
+ * Records an expense entry. If amount exceeds tenant approval threshold and caller
+ * is not an admin, marks it `'pending'` without posting to the general ledger until approved.
+ */
+export async function recordExpenseWithJournal(
+  tenantId: string,
+  params: RecordExpenseParams
+): Promise<ExpenseEntry> {
+  const amount = roundMoney(sanitizeMoney(params.amount));
+  if (amount <= 0) {
+    throw new Error('Expense amount must be greater than zero.');
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  let threshold = bundle.settings?.expense_approval_threshold ?? 25000;
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data: settingsRow } = await supabase
+      .from('accounting_settings')
+      .select('expense_approval_threshold')
+      .eq('tenant_id', tenantId)
+      .maybeSingle();
+    if (settingsRow?.expense_approval_threshold != null) {
+      threshold = Number(settingsRow.expense_approval_threshold);
+    }
+  }
+
+  const requiresApproval = amount > threshold && !params.isAdmin;
+  const approvalStatus = requiresApproval ? 'pending' : 'approved';
+  const expenseId = createId('exp');
+  const now = nowIso();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('expense_entries')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const expenseNo = nextSequenceNo('EXP', count ?? 0);
+
+    let journalEntryId: string | null = null;
+    if (approvalStatus === 'approved') {
+      const creditCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
+      const je = await postJournalEntry(tenantId, {
+        entryDate: params.expenseDate,
+        sourceType: 'expense',
+        sourceId: expenseId,
+        description: `Expense ${expenseNo}: ${params.title}`,
+        reference: expenseNo,
+        createdBy: params.createdBy,
+        lines: [
+          {
+            account_id: params.expenseAccountId,
+            debit: amount,
+            credit: 0,
+            description: params.title,
+            vendor_id: params.vendorId ?? null,
+          },
+          {
+            account_id: creditCoaId,
+            debit: 0,
+            credit: amount,
+            description: params.title,
+            vendor_id: params.vendorId ?? null,
+          },
+        ],
+      });
+      journalEntryId = je.id;
+    }
+
+    const { data, error } = await supabase
+      .from('expense_entries')
+      .insert({
+        id: expenseId,
+        tenant_id: tenantId,
+        expense_no: expenseNo,
+        expense_date: params.expenseDate,
+        expense_account_id: params.expenseAccountId,
+        vendor_id: params.vendorId ?? null,
+        amount,
+        payment_method: params.paymentMethod,
+        bank_account_id: params.bankAccountId ?? null,
+        title: params.title,
+        description: params.description ?? '',
+        attachment_url: params.attachmentUrl ?? '',
+        approval_status: approvalStatus,
+        approved_by: approvalStatus === 'approved' ? params.createdBy : null,
+        approved_at: approvalStatus === 'approved' ? now : null,
+        journal_entry_id: journalEntryId,
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to record expense.');
+    return data as ExpenseEntry;
+  }
+
+  const expenseNo = nextSequenceNo('EXP', bundle.expenseEntries.length);
+  let journalEntryId: string | null = null;
+
+  if (approvalStatus === 'approved') {
+    const creditCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
+    const je = await postJournalEntry(tenantId, {
+      entryDate: params.expenseDate,
+      sourceType: 'expense',
+      sourceId: expenseId,
+      description: `Expense ${expenseNo}: ${params.title}`,
+      reference: expenseNo,
+      createdBy: params.createdBy,
+      lines: [
+        {
+          account_id: params.expenseAccountId,
+          debit: amount,
+          credit: 0,
+          description: params.title,
+          vendor_id: params.vendorId ?? null,
+        },
+        {
+          account_id: creditCoaId,
+          debit: 0,
+          credit: amount,
+          description: params.title,
+          vendor_id: params.vendorId ?? null,
+        },
+      ],
+    });
+    journalEntryId = je.id;
+  }
+
+  const newExpense: ExpenseEntry = {
+    id: expenseId,
+    tenant_id: tenantId,
+    expense_no: expenseNo,
+    expense_date: params.expenseDate,
+    expense_account_id: params.expenseAccountId,
+    vendor_id: params.vendorId ?? null,
+    amount,
+    payment_method: params.paymentMethod,
+    bank_account_id: params.bankAccountId ?? null,
+    title: params.title,
+    description: params.description ?? '',
+    attachment_url: params.attachmentUrl ?? '',
+    approval_status: approvalStatus,
+    approved_by: approvalStatus === 'approved' ? params.createdBy : null,
+    approved_at: approvalStatus === 'approved' ? now : null,
+    journal_entry_id: journalEntryId,
+    created_by: params.createdBy,
+    created_at: now,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    expenseEntries: [newExpense, ...cur.expenseEntries],
+  }));
+
+  return newExpense;
+}
+
+/**
+ * Approves a pending expense entry and posts its balanced double-entry journal.
+ */
+export async function approveExpenseEntry(
+  tenantId: string,
+  expenseId: string,
+  approverId: string
+): Promise<ExpenseEntry> {
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data: existing, error: fetchErr } = await supabase
+      .from('expense_entries')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('id', expenseId)
+      .single();
+
+    if (fetchErr || !existing) throw new Error(fetchErr?.message || 'Expense entry not found.');
+    const exp = existing as ExpenseEntry;
+    if (exp.approval_status === 'approved' && exp.journal_entry_id) {
+      return exp;
+    }
+
+    const creditCoaId = await resolveCashOrBankCoaId(tenantId, exp.payment_method, exp.bank_account_id);
+    const je = await postJournalEntry(tenantId, {
+      entryDate: exp.expense_date,
+      sourceType: 'expense',
+      sourceId: exp.id,
+      description: `Approved Expense ${exp.expense_no}: ${exp.title}`,
+      reference: exp.expense_no,
+      createdBy: approverId,
+      lines: [
+        {
+          account_id: exp.expense_account_id,
+          debit: exp.amount,
+          credit: 0,
+          description: exp.title,
+          vendor_id: exp.vendor_id,
+        },
+        {
+          account_id: creditCoaId,
+          debit: 0,
+          credit: exp.amount,
+          description: exp.title,
+          vendor_id: exp.vendor_id,
+        },
+      ],
+    });
+
+    const { data: updated, error: updErr } = await supabase
+      .from('expense_entries')
+      .update({
+        approval_status: 'approved',
+        approved_by: approverId,
+        approved_at: now,
+        journal_entry_id: je.id,
+      })
+      .eq('id', expenseId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
+
+    if (updErr || !updated) throw new Error(updErr?.message || 'Failed to approve expense.');
+    return updated as ExpenseEntry;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const exp = bundle.expenseEntries.find((e) => e.id === expenseId);
+  if (!exp) throw new Error('Expense entry not found.');
+  if (exp.approval_status === 'approved' && exp.journal_entry_id) return exp;
+
+  const creditCoaId = await resolveCashOrBankCoaId(tenantId, exp.payment_method, exp.bank_account_id);
+  const je = await postJournalEntry(tenantId, {
+    entryDate: exp.expense_date,
+    sourceType: 'expense',
+    sourceId: exp.id,
+    description: `Approved Expense ${exp.expense_no}: ${exp.title}`,
+    reference: exp.expense_no,
+    createdBy: approverId,
+    lines: [
+      {
+        account_id: exp.expense_account_id,
+        debit: exp.amount,
+        credit: 0,
+        description: exp.title,
+        vendor_id: exp.vendor_id,
+      },
+      {
+        account_id: creditCoaId,
+        debit: 0,
+        credit: exp.amount,
+        description: exp.title,
+        vendor_id: exp.vendor_id,
+      },
+    ],
+  });
+
+  const updatedExp: ExpenseEntry = {
+    ...exp,
+    approval_status: 'approved',
+    approved_by: approverId,
+    approved_at: now,
+    journal_entry_id: je.id,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    expenseEntries: cur.expenseEntries.map((e) => (e.id === expenseId ? updatedExp : e)),
+  }));
+
+  return updatedExp;
+}
+
+// ============================================================================
+// 6. Vendors, Vendor Bills & Vendor Payments (Accounts Payable)
+// ============================================================================
+
+export interface CreateVendorParams {
+  vendorCode?: string;
+  name: string;
+  category?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  ntnCnic?: string;
+  openingBalance?: number;
+}
+
+export async function createVendor(tenantId: string, params: CreateVendorParams): Promise<Vendor> {
+  const vendorId = createId('vnd');
+  const now = nowIso();
+  const openingBalance = roundMoney(sanitizeMoney(params.openingBalance ?? 0));
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('vendors')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const vendorCode = params.vendorCode || nextSequenceNo('VND', count ?? 0);
+
+    const { data, error } = await supabase
+      .from('vendors')
+      .insert({
+        id: vendorId,
+        tenant_id: tenantId,
+        vendor_code: vendorCode,
+        name: params.name,
+        category: params.category ?? 'General',
+        phone: params.phone ?? '',
+        email: params.email ?? '',
+        address: params.address ?? '',
+        ntn_cnic: params.ntnCnic ?? '',
+        opening_balance: openingBalance,
+        is_active: true,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to create vendor.');
+    return data as Vendor;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const vendorCode = params.vendorCode || nextSequenceNo('VND', bundle.vendors.length);
+  const newVendor: Vendor = {
+    id: vendorId,
+    tenant_id: tenantId,
+    vendor_code: vendorCode,
+    name: params.name,
+    category: params.category ?? 'General',
+    phone: params.phone ?? '',
+    email: params.email ?? '',
+    address: params.address ?? '',
+    ntn_cnic: params.ntnCnic ?? '',
+    opening_balance: openingBalance,
+    is_active: true,
+    created_at: now,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    vendors: [...cur.vendors, newVendor],
+  }));
+  return newVendor;
+}
+
+export interface CreateVendorBillParams {
+  vendorId: string;
+  billDate: string;
+  dueDate: string;
+  expenseAccountId: string;
+  description: string;
+  totalAmount: number;
+  createdBy: string;
+}
+
+/**
+ * Creates a vendor bill and posts Debit Expense head, Credit 2130 Accounts Payable.
+ */
+export async function createVendorBill(
+  tenantId: string,
+  params: CreateVendorBillParams
+): Promise<VendorBill> {
+  const totalAmount = roundMoney(sanitizeMoney(params.totalAmount));
+  if (totalAmount <= 0) {
+    throw new Error('Vendor bill amount must be greater than zero.');
+  }
+
+  const apCoaId = await resolveCoaAccountId(tenantId, '2130');
+  const billId = createId('bill');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('vendor_bills')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const billNo = nextSequenceNo('BILL', count ?? 0);
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: params.billDate,
+      sourceType: 'vendor_bill',
+      sourceId: billId,
+      description: `Vendor Bill ${billNo}: ${params.description}`,
+      reference: billNo,
+      createdBy: params.createdBy,
+      lines: [
+        { account_id: params.expenseAccountId, debit: totalAmount, credit: 0, description: params.description, vendor_id: params.vendorId },
+        { account_id: apCoaId, debit: 0, credit: totalAmount, description: params.description, vendor_id: params.vendorId },
+      ],
+    });
+
+    const { data, error } = await supabase
+      .from('vendor_bills')
+      .insert({
+        id: billId,
+        tenant_id: tenantId,
+        vendor_id: params.vendorId,
+        bill_no: billNo,
+        bill_date: params.billDate,
+        due_date: params.dueDate,
+        expense_account_id: params.expenseAccountId,
+        description: params.description,
+        total_amount: totalAmount,
+        paid_amount: 0,
+        balance_amount: totalAmount,
+        status: 'unpaid',
+        journal_entry_id: je.id,
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to create vendor bill.');
+    return data as VendorBill;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const billNo = nextSequenceNo('BILL', bundle.vendorBills.length);
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.billDate,
+    sourceType: 'vendor_bill',
+    sourceId: billId,
+    description: `Vendor Bill ${billNo}: ${params.description}`,
+    reference: billNo,
+    createdBy: params.createdBy,
+    lines: [
+      { account_id: params.expenseAccountId, debit: totalAmount, credit: 0, description: params.description, vendor_id: params.vendorId },
+      { account_id: apCoaId, debit: 0, credit: totalAmount, description: params.description, vendor_id: params.vendorId },
+    ],
+  });
+
+  const bill: VendorBill = {
+    id: billId,
+    tenant_id: tenantId,
+    vendor_id: params.vendorId,
+    bill_no: billNo,
+    bill_date: params.billDate,
+    due_date: params.dueDate,
+    expense_account_id: params.expenseAccountId,
+    description: params.description,
+    total_amount: totalAmount,
+    paid_amount: 0,
+    balance_amount: totalAmount,
+    status: 'unpaid',
+    journal_entry_id: je.id,
+    created_by: params.createdBy,
+    created_at: now,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    vendorBills: [bill, ...cur.vendorBills],
+  }));
+
+  return bill;
+}
+
+export interface PayVendorBillParams {
+  vendorId: string;
+  billId: string;
+  paymentDate: string;
+  amount: number;
+  paymentMethod: 'cash' | 'bank';
+  bankAccountId?: string | null;
+  reference?: string;
+  createdBy: string;
+}
+
+/**
+ * Pays a vendor bill, posts Debit 2130 Accounts Payable, Credit Cash/Bank,
+ * and updates the bill's paid_amount, balance_amount, and status.
+ */
+export async function payVendorBill(
+  tenantId: string,
+  params: PayVendorBillParams
+): Promise<VendorPayment> {
+  const amount = roundMoney(sanitizeMoney(params.amount));
+  if (amount <= 0) {
+    throw new Error('Vendor payment amount must be greater than zero.');
+  }
+
+  const apCoaId = await resolveCoaAccountId(tenantId, '2130');
+  const creditCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
+  const payId = createId('vpay');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data: billRow, error: billErr } = await supabase
+      .from('vendor_bills')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('id', params.billId)
+      .single();
+
+    if (billErr || !billRow) throw new Error(billErr?.message || 'Vendor bill not found.');
+    const bill = billRow as VendorBill;
+    if (amount > bill.balance_amount) {
+      throw new Error(`Payment (${amount}) exceeds bill balance (${bill.balance_amount}).`);
+    }
+
+    const { count } = await supabase
+      .from('vendor_payments')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const paymentNo = nextSequenceNo('VPAY', count ?? 0);
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: params.paymentDate,
+      sourceType: 'vendor_payment',
+      sourceId: payId,
+      description: `Vendor Payment ${paymentNo} for ${bill.bill_no}`,
+      reference: params.reference || paymentNo,
+      createdBy: params.createdBy,
+      lines: [
+        { account_id: apCoaId, debit: amount, credit: 0, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
+        { account_id: creditCoaId, debit: 0, credit: amount, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
+      ],
+    });
+
+    const { data: insertedPay, error: payErr } = await supabase
+      .from('vendor_payments')
+      .insert({
+        id: payId,
+        tenant_id: tenantId,
+        vendor_id: params.vendorId,
+        bill_id: params.billId,
+        payment_no: paymentNo,
+        payment_date: params.paymentDate,
+        amount,
+        payment_method: params.paymentMethod,
+        bank_account_id: params.bankAccountId ?? null,
+        reference: params.reference ?? '',
+        journal_entry_id: je.id,
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (payErr || !insertedPay) throw new Error(payErr?.message || 'Failed to record vendor payment.');
+
+    const nextPaid = roundMoney(bill.paid_amount + amount);
+    const nextBalance = roundMoney(Math.max(0, bill.balance_amount - amount));
+    await supabase
+      .from('vendor_bills')
+      .update({
+        paid_amount: nextPaid,
+        balance_amount: nextBalance,
+        status: nextBalance <= 0 ? 'paid' : 'partial',
+      })
+      .eq('id', params.billId)
+      .eq('tenant_id', tenantId);
+
+    return insertedPay as VendorPayment;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const bill = bundle.vendorBills.find((b) => b.id === params.billId);
+  if (!bill) throw new Error('Vendor bill not found.');
+  if (amount > bill.balance_amount) {
+    throw new Error(`Payment (${amount}) exceeds bill balance (${bill.balance_amount}).`);
+  }
+
+  const paymentNo = nextSequenceNo('VPAY', bundle.vendorPayments.length);
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.paymentDate,
+    sourceType: 'vendor_payment',
+    sourceId: payId,
+    description: `Vendor Payment ${paymentNo} for ${bill.bill_no}`,
+    reference: params.reference || paymentNo,
+    createdBy: params.createdBy,
+    lines: [
+      { account_id: apCoaId, debit: amount, credit: 0, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
+      { account_id: creditCoaId, debit: 0, credit: amount, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
+    ],
+  });
+
+  const payment: VendorPayment = {
+    id: payId,
+    tenant_id: tenantId,
+    vendor_id: params.vendorId,
+    bill_id: params.billId,
+    payment_no: paymentNo,
+    payment_date: params.paymentDate,
+    amount,
+    payment_method: params.paymentMethod,
+    bank_account_id: params.bankAccountId ?? null,
+    reference: params.reference ?? '',
+    journal_entry_id: je.id,
+    created_by: params.createdBy,
+    created_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    vendorPayments: [payment, ...cur.vendorPayments],
+    vendorBills: cur.vendorBills.map((b) => {
+      if (b.id !== params.billId) return b;
+      const nextPaid = roundMoney(b.paid_amount + amount);
+      const nextBalance = roundMoney(Math.max(0, b.balance_amount - amount));
+      return {
+        ...b,
+        paid_amount: nextPaid,
+        balance_amount: nextBalance,
+        status: nextBalance <= 0 ? 'paid' : 'partial',
+        updated_at: now,
+      };
+    }),
+  }));
+
+  return payment;
+}
+
+// ============================================================================
+// 7. Banking, Contra Transfers & Bank Reconciliation
+// ============================================================================
+
+export interface CreateBankAccountParams {
+  accountName: string;
+  bankName: string;
+  accountNumber: string;
+  iban?: string;
+  coaAccountId?: string;
+  openingBalance?: number;
+  isDefault?: boolean;
+}
+
+export async function createBankAccount(
+  tenantId: string,
+  params: CreateBankAccountParams
+): Promise<BankAccount> {
+  const coaAccountId = await resolveCoaAccountId(tenantId, '1120', params.coaAccountId);
+  const openingBalance = roundMoney(sanitizeMoney(params.openingBalance ?? 0));
+  const bankId = createId('bnk');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('bank_accounts')
+      .insert({
+        id: bankId,
+        tenant_id: tenantId,
+        account_name: params.accountName,
+        bank_name: params.bankName,
+        account_number: params.accountNumber,
+        iban: params.iban ?? '',
+        coa_account_id: coaAccountId,
+        opening_balance: openingBalance,
+        is_default: Boolean(params.isDefault),
+        is_active: true,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to create bank account.');
+    return data as BankAccount;
+  }
+
+  const bank: BankAccount = {
+    id: bankId,
+    tenant_id: tenantId,
+    account_name: params.accountName,
+    bank_name: params.bankName,
+    account_number: params.accountNumber,
+    iban: params.iban ?? '',
+    coa_account_id: coaAccountId,
+    opening_balance: openingBalance,
+    is_default: Boolean(params.isDefault),
+    is_active: true,
+    created_at: now,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    bankAccounts: [...cur.bankAccounts, bank],
+  }));
+
+  return bank;
+}
+
+export interface RecordBankContraTransferParams {
+  bankAccountId: string;
+  txDate: string;
+  direction: 'cash_to_bank' | 'bank_to_cash';
+  amount: number;
+  reference?: string;
+  description?: string;
+  createdBy: string;
+}
+
+/**
+ * Records a Cash <-> Bank contra transfer, posting a balanced journal and creating
+ * the corresponding bank_transactions row.
+ */
+export async function recordBankContraTransfer(
+  tenantId: string,
+  params: RecordBankContraTransferParams
+): Promise<BankTransaction> {
+  const amount = roundMoney(sanitizeMoney(params.amount));
+  if (amount <= 0) {
+    throw new Error('Transfer amount must be greater than zero.');
+  }
+
+  const cashCoaId = await resolveCoaAccountId(tenantId, '1110');
+  const bankCoaId = await resolveCashOrBankCoaId(tenantId, 'bank', params.bankAccountId);
+  const isDeposit = params.direction === 'cash_to_bank';
+
+  const debitCoaId = isDeposit ? bankCoaId : cashCoaId;
+  const creditCoaId = isDeposit ? cashCoaId : bankCoaId;
+  const desc = params.description || (isDeposit ? 'Cash deposited to Bank' : 'Cash withdrawn from Bank');
+
+  const txId = createId('btx');
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.txDate,
+    sourceType: 'contra_transfer',
+    sourceId: txId,
+    description: desc,
+    reference: params.reference ?? '',
+    createdBy: params.createdBy,
+    lines: [
+      { account_id: debitCoaId, debit: amount, credit: 0, description: desc },
+      { account_id: creditCoaId, debit: 0, credit: amount, description: desc },
+    ],
+  });
+
+  const txType = isDeposit ? 'deposit' : 'withdrawal';
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('bank_transactions')
+      .insert({
+        id: txId,
+        tenant_id: tenantId,
+        bank_account_id: params.bankAccountId,
+        tx_date: params.txDate,
+        tx_type: txType,
+        amount,
+        reference: params.reference ?? '',
+        description: desc,
+        is_reconciled: false,
+        reconciliation_id: null,
+        journal_entry_id: je.id,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to record bank transaction.');
+    return data as BankTransaction;
+  }
+
+  const tx: BankTransaction = {
+    id: txId,
+    tenant_id: tenantId,
+    bank_account_id: params.bankAccountId,
+    tx_date: params.txDate,
+    tx_type: txType,
+    amount,
+    reference: params.reference ?? '',
+    description: desc,
+    is_reconciled: false,
+    reconciliation_id: null,
+    journal_entry_id: je.id,
+    created_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    bankTransactions: [tx, ...cur.bankTransactions],
+  }));
+
+  return tx;
+}
+
+export interface CompleteBankReconciliationParams {
+  bankAccountId: string;
+  statementDate: string;
+  statementEndingBalance: number;
+  bookBalance: number;
+  reconciledTransactionIds: string[];
+  reconciledBy: string;
+}
+
+export async function completeBankReconciliation(
+  tenantId: string,
+  params: CompleteBankReconciliationParams
+): Promise<BankReconciliation> {
+  const recId = createId('brec');
+  const stmtBal = roundMoney(sanitizeMoney(params.statementEndingBalance));
+  const bookBal = roundMoney(sanitizeMoney(params.bookBalance));
+  const diff = roundMoney(stmtBal - bookBal);
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('bank_reconciliations')
+      .insert({
+        id: recId,
+        tenant_id: tenantId,
+        bank_account_id: params.bankAccountId,
+        statement_date: params.statementDate,
+        statement_ending_balance: stmtBal,
+        book_balance: bookBal,
+        difference: diff,
+        status: 'completed',
+        reconciled_by: params.reconciledBy,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to save bank reconciliation.');
+
+    if (params.reconciledTransactionIds.length > 0) {
+      await supabase
+        .from('bank_transactions')
+        .update({ is_reconciled: true, reconciliation_id: recId })
+        .eq('tenant_id', tenantId)
+        .in('id', params.reconciledTransactionIds);
+    }
+
+    return data as BankReconciliation;
+  }
+
+  const rec: BankReconciliation = {
+    id: recId,
+    tenant_id: tenantId,
+    bank_account_id: params.bankAccountId,
+    statement_date: params.statementDate,
+    statement_ending_balance: stmtBal,
+    book_balance: bookBal,
+    difference: diff,
+    status: 'completed',
+    reconciled_by: params.reconciledBy,
+    created_at: now,
+  };
+
+  const txSet = new Set(params.reconciledTransactionIds);
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    bankReconciliations: [rec, ...cur.bankReconciliations],
+    bankTransactions: cur.bankTransactions.map((tx) =>
+      txSet.has(tx.id) ? { ...tx, is_reconciled: true, reconciliation_id: recId } : tx
+    ),
+  }));
+
+  return rec;
+}
+
+// ============================================================================
+// 8. Payroll Processing & Disbursement
+// ============================================================================
+
+export interface PayrollItemInput {
+  employeeId: string;
+  employeeName: string;
+  employeeRole: string;
+  basicSalary: number;
+  allowances?: number;
+  deductions?: number;
+  advanceRecovery?: number;
+}
+
+export interface RunMonthlyPayrollParams {
+  payrollMonth: string;
+  runDate: string;
+  items: PayrollItemInput[];
+  createdBy: string;
+}
+
+/**
+ * Generates a monthly payroll run + items and posts accrual journal:
+ * Debit 5100 Staff & Teachers Salary Expense, Credit 2110 Salaries Payable.
+ */
+export async function runMonthlyPayroll(
+  tenantId: string,
+  params: RunMonthlyPayrollParams
+): Promise<PayrollRun> {
+  if (!params.items || params.items.length === 0) {
+    throw new Error('At least one employee payroll item is required.');
+  }
+
+  const computedItems = params.items.map((item) => {
+    const basic = roundMoney(sanitizeMoney(item.basicSalary));
+    const allowances = roundMoney(sanitizeMoney(item.allowances ?? 0));
+    const deductions = roundMoney(sanitizeMoney(item.deductions ?? 0));
+    const advanceRecovery = roundMoney(sanitizeMoney(item.advanceRecovery ?? 0));
+    const gross = roundMoney(basic + allowances);
+    const totalDed = roundMoney(deductions + advanceRecovery);
+    const net = roundMoney(Math.max(0, gross - totalDed));
+    return {
+      employee_id: item.employeeId,
+      employee_name: item.employeeName,
+      employee_role: item.employeeRole,
+      basic_salary: basic,
+      allowances,
+      deductions,
+      advance_recovery: advanceRecovery,
+      net_salary: net,
+      gross,
+      totalDed,
+    };
+  });
+
+  const totalGross = roundMoney(computedItems.reduce((s, i) => s + i.gross, 0));
+  const totalDeductions = roundMoney(computedItems.reduce((s, i) => s + i.totalDed, 0));
+  const totalNet = roundMoney(computedItems.reduce((s, i) => s + i.net_salary, 0));
+
+  if (totalNet <= 0) {
+    throw new Error('Total net payroll must be greater than zero.');
+  }
+
+  const salaryExpCoaId = await resolveCoaAccountId(tenantId, '5100');
+  const salaryPayableCoaId = await resolveCoaAccountId(tenantId, '2110');
+  const runId = createId('pr');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('payroll_runs')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const runNo = nextSequenceNo('PAY', count ?? 0);
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: params.runDate,
+      sourceType: 'payroll_accrual',
+      sourceId: runId,
+      description: `Payroll Accrual ${runNo} (${params.payrollMonth})`,
+      reference: runNo,
+      createdBy: params.createdBy,
+      lines: [
+        { account_id: salaryExpCoaId, debit: totalNet, credit: 0, description: `Salaries for ${params.payrollMonth}` },
+        { account_id: salaryPayableCoaId, debit: 0, credit: totalNet, description: `Salaries payable for ${params.payrollMonth}` },
+      ],
+    });
+
+    const { data: runRow, error: runErr } = await supabase
+      .from('payroll_runs')
+      .insert({
+        id: runId,
+        tenant_id: tenantId,
+        run_no: runNo,
+        payroll_month: params.payrollMonth,
+        run_date: params.runDate,
+        total_gross: totalGross,
+        total_deductions: totalDeductions,
+        total_net: totalNet,
+        status: 'posted',
+        payment_method: null,
+        journal_entry_id: je.id,
+        payment_journal_entry_id: null,
+        approved_by: params.createdBy,
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (runErr || !runRow) throw new Error(runErr?.message || 'Failed to create payroll run.');
+
+    const itemRows = computedItems.map((it) => ({
+      id: createId('pri'),
+      tenant_id: tenantId,
+      payroll_run_id: runId,
+      employee_id: it.employee_id,
+      employee_name: it.employee_name,
+      employee_role: it.employee_role,
+      basic_salary: it.basic_salary,
+      allowances: it.allowances,
+      deductions: it.deductions,
+      advance_recovery: it.advance_recovery,
+      net_salary: it.net_salary,
+    }));
+    await supabase.from('payroll_items').insert(itemRows);
+
+    return runRow as PayrollRun;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const runNo = nextSequenceNo('PAY', bundle.payrollRuns.length);
+
+  const je = await postJournalEntry(tenantId, {
+    entryDate: params.runDate,
+    sourceType: 'payroll_accrual',
+    sourceId: runId,
+    description: `Payroll Accrual ${runNo} (${params.payrollMonth})`,
+    reference: runNo,
+    createdBy: params.createdBy,
+    lines: [
+      { account_id: salaryExpCoaId, debit: totalNet, credit: 0, description: `Salaries for ${params.payrollMonth}` },
+      { account_id: salaryPayableCoaId, debit: 0, credit: totalNet, description: `Salaries payable for ${params.payrollMonth}` },
+    ],
+  });
+
+  const run: PayrollRun = {
+    id: runId,
+    tenant_id: tenantId,
+    run_no: runNo,
+    payroll_month: params.payrollMonth,
+    run_date: params.runDate,
+    total_gross: totalGross,
+    total_deductions: totalDeductions,
+    total_net: totalNet,
+    status: 'posted',
+    payment_method: null,
+    journal_entry_id: je.id,
+    payment_journal_entry_id: null,
+    approved_by: params.createdBy,
+    created_by: params.createdBy,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const items: PayrollItem[] = computedItems.map((it) => ({
+    id: createId('pri'),
+    tenant_id: tenantId,
+    payroll_run_id: runId,
+    employee_id: it.employee_id,
+    employee_name: it.employee_name,
+    employee_role: it.employee_role,
+    basic_salary: it.basic_salary,
+    allowances: it.allowances,
+    deductions: it.deductions,
+    advance_recovery: it.advance_recovery,
+    net_salary: it.net_salary,
+    created_at: now,
+  }));
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    payrollRuns: [run, ...cur.payrollRuns],
+    payrollItems: [...cur.payrollItems, ...items],
+  }));
+
+  return run;
+}
+
+/**
+ * Disburses a posted payroll run: Debit 2110 Salaries Payable, Credit Cash/Bank.
+ */
+export async function payPayrollRun(
+  tenantId: string,
+  runId: string,
+  paymentMethod: 'cash' | 'bank',
+  bankAccountId: string | null,
+  paidBy: string
+): Promise<PayrollRun> {
+  const salaryPayableCoaId = await resolveCoaAccountId(tenantId, '2110');
+  const creditCoaId = await resolveCashOrBankCoaId(tenantId, paymentMethod, bankAccountId);
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data: runRow, error: fetchErr } = await supabase
+      .from('payroll_runs')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('id', runId)
+      .single();
+
+    if (fetchErr || !runRow) throw new Error(fetchErr?.message || 'Payroll run not found.');
+    const run = runRow as PayrollRun;
+    if (run.status === 'paid') return run;
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: todayIso(),
+      sourceType: 'payroll_payment',
+      sourceId: run.id,
+      description: `Payroll Disbursement ${run.run_no} (${run.payroll_month})`,
+      reference: run.run_no,
+      createdBy: paidBy,
+      lines: [
+        { account_id: salaryPayableCoaId, debit: run.total_net, credit: 0, description: `Disbursement ${run.run_no}` },
+        { account_id: creditCoaId, debit: 0, credit: run.total_net, description: `Disbursement ${run.run_no}` },
+      ],
+    });
+
+    const { data: updated, error: updErr } = await supabase
+      .from('payroll_runs')
+      .update({
+        status: 'paid',
+        payment_method: paymentMethod,
+        payment_journal_entry_id: je.id,
+      })
+      .eq('id', runId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
+
+    if (updErr || !updated) throw new Error(updErr?.message || 'Failed to update payroll run.');
+    return updated as PayrollRun;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const run = bundle.payrollRuns.find((r) => r.id === runId);
+  if (!run) throw new Error('Payroll run not found.');
+  if (run.status === 'paid') return run;
+
+  const je = await postJournalEntry(tenantId, {
+    entryDate: todayIso(),
+    sourceType: 'payroll_payment',
+    sourceId: run.id,
+    description: `Payroll Disbursement ${run.run_no} (${run.payroll_month})`,
+    reference: run.run_no,
+    createdBy: paidBy,
+    lines: [
+      { account_id: salaryPayableCoaId, debit: run.total_net, credit: 0, description: `Disbursement ${run.run_no}` },
+      { account_id: creditCoaId, debit: 0, credit: run.total_net, description: `Disbursement ${run.run_no}` },
+    ],
+  });
+
+  const updatedRun: PayrollRun = {
+    ...run,
+    status: 'paid',
+    payment_method: paymentMethod,
+    payment_journal_entry_id: je.id,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    payrollRuns: cur.payrollRuns.map((r) => (r.id === runId ? updatedRun : r)),
+  }));
+
+  return updatedRun;
+}
+
+// ============================================================================
+// 9. Fixed Assets & Depreciation
+// ============================================================================
+
+export interface RegisterFixedAssetParams {
+  assetCode?: string;
+  name: string;
+  category: string;
+  purchaseDate: string;
+  purchaseCost: number;
+  salvageValue?: number;
+  usefulLifeMonths: number;
+  assetAccountId?: string;
+}
+
+export async function registerFixedAsset(
+  tenantId: string,
+  params: RegisterFixedAssetParams
+): Promise<FixedAsset> {
+  const assetAccountId = await resolveCoaAccountId(tenantId, '1210', params.assetAccountId);
+  const purchaseCost = roundMoney(sanitizeMoney(params.purchaseCost));
+  const salvageValue = roundMoney(sanitizeMoney(params.salvageValue ?? 0));
+  const usefulLifeMonths = Math.max(1, Math.round(params.usefulLifeMonths));
+  const assetId = createId('ast');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { count } = await supabase
+      .from('assets')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId);
+    const assetCode = params.assetCode || nextSequenceNo('AST', count ?? 0);
+
+    const { data, error } = await supabase
+      .from('assets')
+      .insert({
+        id: assetId,
+        tenant_id: tenantId,
+        asset_code: assetCode,
+        name: params.name,
+        category: params.category,
+        purchase_date: params.purchaseDate,
+        purchase_cost: purchaseCost,
+        salvage_value: salvageValue,
+        useful_life_months: usefulLifeMonths,
+        depreciation_method: 'straight_line',
+        accumulated_depreciation: 0,
+        asset_account_id: assetAccountId,
+        status: 'active',
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to register fixed asset.');
+    return data as FixedAsset;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const assetCode = params.assetCode || nextSequenceNo('AST', bundle.assets.length);
+  const asset: FixedAsset = {
+    id: assetId,
+    tenant_id: tenantId,
+    asset_code: assetCode,
+    name: params.name,
+    category: params.category,
+    purchase_date: params.purchaseDate,
+    purchase_cost: purchaseCost,
+    salvage_value: salvageValue,
+    useful_life_months: usefulLifeMonths,
+    depreciation_method: 'straight_line',
+    accumulated_depreciation: 0,
+    asset_account_id: assetAccountId,
+    status: 'active',
+    created_at: now,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    assets: [asset, ...cur.assets],
+  }));
+
+  return asset;
+}
+
+/**
+ * Posts straight-line monthly depreciation for a fixed asset:
+ * Debit 5800 Depreciation Expense, Credit 1219 Accumulated Depreciation.
+ */
+export async function postAssetDepreciation(
+  tenantId: string,
+  assetId: string,
+  periodMonth: string,
+  postedBy: string
+): Promise<DepreciationEntry> {
+  const depExpCoaId = await resolveCoaAccountId(tenantId, '5800');
+  const accumDepCoaId = await resolveCoaAccountId(tenantId, '1219');
+  const depId = createId('dep');
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  const computeMonthlyAmount = (asset: FixedAsset): number => {
+    const depreciable = roundMoney(Math.max(0, asset.purchase_cost - asset.salvage_value));
+    const remaining = roundMoney(Math.max(0, depreciable - asset.accumulated_depreciation));
+    if (remaining <= 0) {
+      throw new Error(`Asset ${asset.name} is already fully depreciated.`);
+    }
+    const monthly = roundMoney(depreciable / Math.max(1, asset.useful_life_months));
+    return Math.min(monthly, remaining);
+  };
+
+  if (supabase) {
+    const { data: assetRow, error: fetchErr } = await supabase
+      .from('assets')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('id', assetId)
+      .single();
+
+    if (fetchErr || !assetRow) throw new Error(fetchErr?.message || 'Fixed asset not found.');
+    const asset = assetRow as FixedAsset;
+    const depAmount = computeMonthlyAmount(asset);
+
+    const je = await postJournalEntry(tenantId, {
+      entryDate: `${periodMonth}-28`,
+      sourceType: 'depreciation',
+      sourceId: depId,
+      description: `Depreciation (${periodMonth}) - ${asset.name}`,
+      reference: asset.asset_code,
+      createdBy: postedBy,
+      lines: [
+        { account_id: depExpCoaId, debit: depAmount, credit: 0, description: `Depreciation ${asset.name}` },
+        { account_id: accumDepCoaId, debit: 0, credit: depAmount, description: `Accumulated dep ${asset.name}` },
+      ],
+    });
+
+    const { data: depRow, error: depErr } = await supabase
+      .from('depreciation_entries')
+      .insert({
+        id: depId,
+        tenant_id: tenantId,
+        asset_id: assetId,
+        period_month: periodMonth,
+        amount: depAmount,
+        journal_entry_id: je.id,
+      })
+      .select('*')
+      .single();
+
+    if (depErr || !depRow) throw new Error(depErr?.message || 'Failed to record depreciation entry.');
+
+    await supabase
+      .from('assets')
+      .update({
+        accumulated_depreciation: roundMoney(asset.accumulated_depreciation + depAmount),
+      })
+      .eq('id', assetId)
+      .eq('tenant_id', tenantId);
+
+    return depRow as DepreciationEntry;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const asset = bundle.assets.find((a) => a.id === assetId);
+  if (!asset) throw new Error('Fixed asset not found.');
+  const depAmount = computeMonthlyAmount(asset);
+
+  const je = await postJournalEntry(tenantId, {
+    entryDate: `${periodMonth}-28`,
+    sourceType: 'depreciation',
+    sourceId: depId,
+    description: `Depreciation (${periodMonth}) - ${asset.name}`,
+    reference: asset.asset_code,
+    createdBy: postedBy,
+    lines: [
+      { account_id: depExpCoaId, debit: depAmount, credit: 0, description: `Depreciation ${asset.name}` },
+      { account_id: accumDepCoaId, debit: 0, credit: depAmount, description: `Accumulated dep ${asset.name}` },
+    ],
+  });
+
+  const depEntry: DepreciationEntry = {
+    id: depId,
+    tenant_id: tenantId,
+    asset_id: assetId,
+    period_month: periodMonth,
+    amount: depAmount,
+    journal_entry_id: je.id,
+    created_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    depreciationEntries: [depEntry, ...cur.depreciationEntries],
+    assets: cur.assets.map((a) =>
+      a.id === assetId
+        ? { ...a, accumulated_depreciation: roundMoney(a.accumulated_depreciation + depAmount), updated_at: now }
+        : a
+    ),
+  }));
+
+  return depEntry;
+}
+
+// ============================================================================
+// 10. Budgets, Accounting Periods, COA, Settings & Financial Statements
+// ============================================================================
+
+export interface SaveBudgetParams {
+  id?: string;
+  fiscalYearId: string;
+  name: string;
+  status?: 'draft' | 'active' | 'closed';
+  createdBy: string;
+  lines: Array<{ accountId: string; plannedAmount: number; notes?: string }>;
+}
+
+export async function saveBudget(tenantId: string, params: SaveBudgetParams): Promise<Budget> {
+  const budgetId = params.id || createId('bdg');
+  const now = nowIso();
+  const status = params.status ?? 'active';
+  const supabase = getSupabaseClient();
+
+  const normalizedLines: BudgetLine[] = params.lines.map((l) => ({
+    id: createId('bdgl'),
+    tenant_id: tenantId,
+    budget_id: budgetId,
+    account_id: l.accountId,
+    planned_amount: roundMoney(sanitizeMoney(l.plannedAmount)),
+    notes: l.notes ?? '',
+  }));
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('budgets')
+      .upsert({
+        id: budgetId,
+        tenant_id: tenantId,
+        fiscal_year_id: params.fiscalYearId,
+        name: params.name,
+        status,
+        created_by: params.createdBy,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to save budget.');
+
+    await supabase.from('budget_lines').delete().eq('tenant_id', tenantId).eq('budget_id', budgetId);
+    if (normalizedLines.length > 0) {
+      await supabase.from('budget_lines').insert(normalizedLines);
+    }
+
+    return data as Budget;
+  }
+
+  const budget: Budget = {
+    id: budgetId,
+    tenant_id: tenantId,
+    fiscal_year_id: params.fiscalYearId,
+    name: params.name,
+    status,
+    created_by: params.createdBy,
+    created_at: now,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    budgets: [budget, ...cur.budgets.filter((b) => b.id !== budgetId)],
+    budgetLines: [...cur.budgetLines.filter((bl) => bl.budget_id !== budgetId), ...normalizedLines],
+  }));
+
+  return budget;
+}
+
+export async function toggleAccountingPeriodStatus(
+  tenantId: string,
+  periodId: string,
+  status: PeriodStatus,
+  userId: string
+): Promise<AccountingPeriod> {
+  const now = nowIso();
+  const closedBy = status === 'closed' ? userId : null;
+  const closedAt = status === 'closed' ? now : null;
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('accounting_periods')
+      .update({
+        status,
+        closed_by: closedBy,
+        closed_at: closedAt,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('id', periodId)
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to update accounting period status.');
+    return data as AccountingPeriod;
+  }
+
+  let updatedPeriod: AccountingPeriod | null = null;
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    periods: cur.periods.map((p) => {
+      if (p.id !== periodId) return p;
+      updatedPeriod = { ...p, status, closed_by: closedBy, closed_at: closedAt, updated_at: now };
+      return updatedPeriod;
+    }),
+  }));
+
+  if (!updatedPeriod) throw new Error('Accounting period not found.');
+  return updatedPeriod;
+}
+
+export interface UpsertChartOfAccountInput {
+  id?: string;
+  code: string;
+  name: string;
+  account_type: ChartOfAccount['account_type'];
+  normal_balance: ChartOfAccount['normal_balance'];
+  parent_id?: string | null;
+  description?: string;
+  is_system?: boolean;
+  is_active?: boolean;
+}
+
+export async function upsertChartOfAccount(
+  tenantId: string,
+  account: UpsertChartOfAccountInput
+): Promise<ChartOfAccount> {
+  const id = account.id || `coa-${tenantId}-${account.code}`;
+  const now = nowIso();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('chart_of_accounts')
+      .upsert({
+        id,
+        tenant_id: tenantId,
+        code: account.code,
+        name: account.name,
+        account_type: account.account_type,
+        normal_balance: account.normal_balance,
+        parent_id: account.parent_id ?? null,
+        description: account.description ?? '',
+        is_system: account.is_system ?? false,
+        is_active: account.is_active ?? true,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to save Chart of Account.');
+    return data as ChartOfAccount;
+  }
+
+  const saved: ChartOfAccount = {
+    id,
+    tenant_id: tenantId,
+    code: account.code,
+    name: account.name,
+    account_type: account.account_type,
+    normal_balance: account.normal_balance,
+    parent_id: account.parent_id ?? null,
+    description: account.description ?? '',
+    is_system: account.is_system ?? false,
+    is_active: account.is_active ?? true,
+    created_at: now,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    accounts: [...cur.accounts.filter((a) => a.id !== id), saved].sort((a, b) => a.code.localeCompare(b.code)),
+  }));
+
+  return saved;
+}
+
+export async function updateAccountingSettings(
+  tenantId: string,
+  settings: Partial<Omit<AccountingSettings, 'id' | 'tenant_id' | 'created_at' | 'updated_at'>>
+): Promise<AccountingSettings> {
+  const now = nowIso();
+  const currentLocal = getOrInitLocalBundle(tenantId).settings ?? buildDefaultSettings(tenantId);
+  const merged: AccountingSettings = {
+    ...currentLocal,
+    ...settings,
+    tenant_id: tenantId,
+    updated_at: now,
+  };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('accounting_settings')
+      .upsert({
+        id: merged.id,
+        tenant_id: tenantId,
+        base_currency: merged.base_currency,
+        accounting_basis: merged.accounting_basis,
+        fiscal_year_start_month: merged.fiscal_year_start_month,
+        invoice_prefix: merged.invoice_prefix,
+        receipt_prefix: merged.receipt_prefix,
+        journal_prefix: merged.journal_prefix,
+        expense_approval_threshold: merged.expense_approval_threshold,
+        require_journal_approval: merged.require_journal_approval,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Failed to update accounting settings.');
+    return data as AccountingSettings;
+  }
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    settings: merged,
+  }));
+
+  return merged;
+}
+
+/**
+ * Fetches Trial Balance, Income Statement, and Balance Sheet from Supabase RPC
+ * or computes them directly from the local general ledger cache.
+ */
+export async function fetchFinancialStatements(
+  tenantId: string,
+  fromDate: string,
+  toDate: string
+): Promise<FinancialStatementsResponse> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase.rpc('get_financial_statements', {
+      p_tenant_id: tenantId,
+      p_from_date: fromDate,
+      p_to_date: toDate,
+    });
+    if (error) throw new Error(error.message);
+    return data as FinancialStatementsResponse;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  return computeFinancialStatementsFromLedger(
+    bundle.accounts,
+    bundle.journalEntries,
+    bundle.journalLines,
+    fromDate,
+    toDate
+  );
+}

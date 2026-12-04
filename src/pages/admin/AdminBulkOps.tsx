@@ -23,6 +23,7 @@ import {
   openBulk3PartChallanPrintWindow,
 } from '@/lib/pdf/bulkChallanPrinter';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { WhatsAppBulkBroadcast } from '@/components/admin/WhatsAppBulkBroadcast';
 
 const BILLING_MONTHS = [
   'January',
@@ -42,6 +43,7 @@ const BILLING_MONTHS = [
 export function AdminBulkOps() {
   const [classes, setClasses] = useState<Class[]>([]);
   const [students, setStudents] = useState<User[]>([]);
+  const [allUsers, setAllUsers] = useState<User[]>([]);
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -74,6 +76,7 @@ export function AdminBulkOps() {
         getAllFeeRecords(),
       ]);
       setClasses(allClasses);
+      setAllUsers(allUsers);
       setStudents(
         allUsers.filter((u) => u.role === 'student' && u.status === 'active')
       );
@@ -396,6 +399,15 @@ export function AdminBulkOps() {
             })}
           </div>
         </div>
+      )}
+
+      {/* Parent WhatsApp Event & Custom Notice Broadcast */}
+      {!isLoading && (
+        <WhatsAppBulkBroadcast
+          students={students}
+          allUsers={allUsers}
+          classes={classes}
+        />
       )}
     </div>
   );

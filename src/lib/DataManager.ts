@@ -22,6 +22,7 @@ import {
 } from '@/types';
 import { calculateDiscountedFee, generateAtomicVoucherNo } from '@/lib/financeEngine';
 import { syncEngine } from '@/lib/p2p/syncEngine';
+import { reactiveStore } from '@/lib/reactiveStore';
 import {
   assertTenantIsolation,
   checkTenantQuota,
@@ -34,31 +35,67 @@ import {
 // ─────────────────────────────────────────
 export const generateId = () => Date.now().toString();
 
-export const generateSchoolId = (role: UserRole): string => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = (now.getMonth() + 1).toString().padStart(2, '0');
-  
-  const prefixes: Record<UserRole, string> = {
-    superadmin: 'SUP',
-    admin: 'ADM',
-    accountant: 'ACC',
-    principal: 'PRN',
-    teacher: 'TCH',
-    student: 'STU',
-    parent: 'PAR'
-  };
+export const ROLE_ID_PREFIXES: Record<UserRole, string> = {
+  admin: 'ADM',
+  principal: 'PRN',
+  teacher: 'TCH',
+  accountant: 'ACC',
+  parent: 'PAR',
+  student: 'STU',
+  superadmin: 'SUP',
+};
 
-  const rolePrefix = prefixes[role] || 'USR';
-  
-  // Unique Session Marker
-  const session = role === 'student' ? 'ACAD' : 'FAC';
-  
-  // 4-digit professional random hex
-  const hex = Math.floor(Math.random() * 65535).toString(16).toUpperCase().padStart(4, '0');
-  
-  // Result: STU-202603-ACAD-F3B1
-  return `${rolePrefix}-${year}${month}-${session}-${hex}`;
+/**
+ * Generates a guaranteed-unique sequential School ID per role within a tenant
+ * (e.g. PRN001, TCH001, TCH002, ACC001, PAR001, STU001), checking both
+ * `schoolId` and `regNo` across all tenant users (case-insensitive).
+ */
+export const generateUniqueSchoolId = (
+  role: UserRole,
+  existingUsers: User[],
+  tenantId?: string
+): string => {
+  const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
+  const rolePrefix = ROLE_ID_PREFIXES[role] || 'USR';
+  const tenantUsers = existingUsers.filter(
+    (u) =>
+      (role === 'superadmin' && u.role === 'superadmin') ||
+      assertTenantIsolation(u.tenantId, targetTenantId)
+  );
+
+  const usedIds = new Set<string>();
+  const prefixPattern = new RegExp(`^${rolePrefix}-?(\\d+)$`, 'i');
+  let maxSeq = 0;
+
+  for (const u of tenantUsers) {
+    for (const rawVal of [u.schoolId, u.regNo]) {
+      const cleaned = rawVal?.trim();
+      if (!cleaned) continue;
+      usedIds.add(cleaned.toUpperCase());
+      const match = cleaned.match(prefixPattern);
+      if (match) {
+        const seq = parseInt(match[1], 10);
+        if (!Number.isNaN(seq) && seq > maxSeq) {
+          maxSeq = seq;
+        }
+      }
+    }
+  }
+
+  let nextSeq = maxSeq + 1;
+  let candidate = `${rolePrefix}${String(nextSeq).padStart(3, '0')}`;
+  while (usedIds.has(candidate.toUpperCase())) {
+    nextSeq += 1;
+    candidate = `${rolePrefix}${String(nextSeq).padStart(3, '0')}`;
+  }
+
+  return candidate;
+};
+
+export const generateSchoolId = (role: UserRole, tenantId?: string): string => {
+  const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
+  const existingUsers = reactiveStore.getCollection<User>('users', targetTenantId);
+  return generateUniqueSchoolId(role, existingUsers, targetTenantId);
 };
 
 /**
@@ -132,7 +169,8 @@ export const generateParentAccessPassword = (): string => {
 
 /**
  * Generates sequential Registration No in BLS-<Session><Class>-0001 format.
- * Sequence number increments per active tenant across registered students.
+ * Checks across ALL users in the active tenant (`regNo` and `schoolId`, case-insensitive)
+ * so `regNo` can never collide with any existing user's `regNo` or `schoolId`.
  */
 export const generateNextRegNo = (
   existingUsers: User[],
@@ -145,14 +183,21 @@ export const generateNextRegNo = (
   const classToken = formatClassCode(classLabel);
   const prefix = `BLS-${sessionNum}${classToken}-`;
 
-  const students = existingUsers.filter(
-    (u) => u.role === 'student' && assertTenantIsolation(u.tenantId, targetTenantId)
+  const tenantUsers = existingUsers.filter(
+    (u) => assertTenantIsolation(u.tenantId, targetTenantId)
   );
+  const students = tenantUsers.filter((u) => u.role === 'student');
   let maxSeq = students.length;
 
-  for (const s of students) {
-    if (s.regNo) {
-      const match = s.regNo.trim().match(/-(\d+)$/);
+  const usedIds = new Set<string>();
+  for (const u of tenantUsers) {
+    if (u.schoolId?.trim()) {
+      usedIds.add(u.schoolId.trim().toUpperCase());
+    }
+    if (u.regNo?.trim()) {
+      const cleanedReg = u.regNo.trim();
+      usedIds.add(cleanedReg.toUpperCase());
+      const match = cleanedReg.match(/-(\d+)$/);
       if (match) {
         const suffix = parseInt(match[1], 10);
         if (!Number.isNaN(suffix) && suffix > maxSeq) {
@@ -162,7 +207,14 @@ export const generateNextRegNo = (
     }
   }
 
-  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+  let nextSeq = maxSeq + 1;
+  let candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  while (usedIds.has(candidate.toUpperCase())) {
+    nextSeq += 1;
+    candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  }
+
+  return candidate;
 };
 
 // ─────────────────────────────────────────
@@ -209,11 +261,23 @@ export const createUserWithRelations = async (data: {
   if (data.role === 'superadmin') {
     throw new Error('SuperAdmin accounts cannot be created via campus user management.');
   }
+
+  const [fetchedUsers] = await Promise.all([getAllUsers()]);
+  const storeUsers = reactiveStore.getCollection<User>('users', targetTenantId);
+  const dedupedUsersMap = new Map<string, User>();
+  const extraUsers: User[] = [];
+  for (const u of [...storeUsers, ...fetchedUsers]) {
+    if (!assertTenantIsolation(u.tenantId, targetTenantId)) continue;
+    if (u.id) {
+      dedupedUsersMap.set(u.id, u);
+    } else {
+      extraUsers.push(u);
+    }
+  }
+  const existingUsers = [...dedupedUsersMap.values(), ...extraUsers];
+
   if (data.role === 'admin') {
-    const existingUsers = await getAllUsers();
-    const hasAdmin = existingUsers.some(
-      (u) => assertTenantIsolation(u.tenantId, targetTenantId) && u.role === 'admin'
-    );
+    const hasAdmin = existingUsers.some((u) => u.role === 'admin');
     if (hasAdmin) {
       throw new Error(
         'Only one Root Admin (admin@blsschool.edu.pk / ADM001) is allowed per campus. Additional Admin accounts cannot be created.'
@@ -241,7 +305,13 @@ export const createUserWithRelations = async (data: {
       );
     }
   }
-  const schoolId = generateSchoolId(data.role);
+
+  const resolvedRegNo =
+    data.role === 'student'
+      ? data.regNo?.trim() || generateNextRegNo(existingUsers, undefined, new Date(), targetTenantId)
+      : undefined;
+
+  const schoolId = generateUniqueSchoolId(data.role, existingUsers, targetTenantId);
 
   const newUserBase: Partial<User> = {
     name: data.name,
@@ -258,7 +328,7 @@ export const createUserWithRelations = async (data: {
     profilePic: data.profilePic || '',
     subjects: data.subjects || [],
     studentIds: data.studentIds || [],
-    regNo: data.regNo,
+    regNo: data.role === 'student' ? resolvedRegNo : undefined,
     parentAccessPassword: data.parentAccessPassword,
     fatherName: data.fatherName,
     bFormNumber: data.bFormNumber,
@@ -932,6 +1002,7 @@ export const registerStudentAndParent = admitStudentWithInitialFees;
 export const DataManager = {
   generateId,
   generateSchoolId,
+  generateUniqueSchoolId,
   getCurrentSessionNumber,
   formatClassCode,
   generateNextRegNo,

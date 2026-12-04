@@ -1,0 +1,1419 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  FileText,
+  Plus,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  User as UserIcon,
+  Wallet,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { fetchAPI } from '@/lib/api';
+import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import {
+  collectFeePayment,
+  type ErpAccountingBundle,
+  type FeeInvoiceItemInput,
+  getStudentFeeHistory,
+  issueFeeInvoice,
+  issueFeeRefund,
+} from '@/lib/accounting/erpService';
+import type {
+  FeeInvoiceStatus,
+  PaymentMethod,
+  StudentFeeHistoryPayment,
+  StudentFeeHistoryResponse,
+} from '@/lib/accounting/erpTypes';
+import type { User, UserRole } from '@/types';
+import type { UseAccountingErpResult } from './useAccountingErp';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+
+export interface StudentFeeHistoryPanelProps {
+  erp?: UseAccountingErpResult;
+  tenantId?: string;
+  currentUserId?: string;
+  currentUserRole?: UserRole | string;
+  bundle?: ErpAccountingBundle;
+  onRefresh?: () => void | Promise<void>;
+  currency?: string;
+}
+
+type HistoryRangePreset = '1m' | '6m' | '1y' | '2y' | 'all' | 'custom';
+
+interface InvoiceLineDraft {
+  id: string;
+  description: string;
+  amount: string;
+  accountId: string;
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function currentMonthIso(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+function subtractMonthsIso(months: number): string {
+  const d = new Date();
+  d.setMonth(d.getMonth() - months);
+  return d.toISOString().slice(0, 10);
+}
+
+function formatCurrency(amount: number, currency: string): string {
+  return `${currency} ${roundMoney(sanitizeMoney(amount)).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function invoiceStatusBadge(status: FeeInvoiceStatus): React.ReactNode {
+  switch (status) {
+    case 'paid':
+      return <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">Paid</Badge>;
+    case 'partial':
+      return <Badge className="bg-amber-500 text-white hover:bg-amber-500">Partial</Badge>;
+    case 'issued':
+      return <Badge variant="secondary">Issued</Badge>;
+    case 'draft':
+      return <Badge variant="outline">Draft</Badge>;
+    case 'cancelled':
+      return <Badge variant="destructive">Cancelled</Badge>;
+    default:
+      return <Badge variant="outline">{status}</Badge>;
+  }
+}
+
+export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
+  erp,
+  tenantId,
+  currentUserId,
+  bundle,
+  onRefresh,
+  currency,
+}) => {
+  const resolvedBundle = bundle ?? erp?.bundle;
+  const resolvedTenantId = tenantId || erp?.tenantId || 'bls-esakhel-main';
+  const resolvedCurrentUserId = currentUserId || erp?.user?.schoolId || erp?.user?.id || 'ADM001';
+  const resolvedOnRefresh = onRefresh ?? erp?.refresh ?? (async () => {});
+  const activeCurrency = currency || resolvedBundle?.settings?.base_currency || 'PKR';
+
+  // Students directory state
+  const [students, setStudents] = useState<User[]>([]);
+  const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
+  const [studentSearch, setStudentSearch] = useState<string>('');
+  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+
+  // Date range state
+  const [rangePreset, setRangePreset] = useState<HistoryRangePreset>('1y');
+  const [customFromDate, setCustomFromDate] = useState<string>(subtractMonthsIso(12));
+  const [customToDate, setCustomToDate] = useState<string>(todayIso());
+
+  // Fee history state
+  const [history, setHistory] = useState<StudentFeeHistoryResponse | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  // Issue New Invoice Modal state
+  const [invoiceModalOpen, setInvoiceModalOpen] = useState<boolean>(false);
+  const [invBillingMonth, setInvBillingMonth] = useState<string>(currentMonthIso());
+  const [invIssueDate, setInvIssueDate] = useState<string>(todayIso());
+  const [invDueDate, setInvDueDate] = useState<string>(addDaysIso(10));
+  const [invDiscount, setInvDiscount] = useState<string>('0');
+  const [invLateFine, setInvLateFine] = useState<string>('0');
+  const [invNotes, setInvNotes] = useState<string>('');
+  const [invItems, setInvItems] = useState<InvoiceLineDraft[]>([]);
+  const [submittingInvoice, setSubmittingInvoice] = useState<boolean>(false);
+
+  // Collect Fee Payment Modal state
+  const [paymentModalOpen, setPaymentModalOpen] = useState<boolean>(false);
+  const [payDate, setPayDate] = useState<string>(todayIso());
+  const [payAmount, setPayAmount] = useState<string>('');
+  const [payMethod, setPayMethod] = useState<PaymentMethod>('cash');
+  const [payBankAccountId, setPayBankAccountId] = useState<string>('');
+  const [payReference, setPayReference] = useState<string>('');
+  const [payAllocations, setPayAllocations] = useState<Record<string, string>>({});
+  const [submittingPayment, setSubmittingPayment] = useState<boolean>(false);
+
+  // Issue Refund Modal state
+  const [refundModalOpen, setRefundModalOpen] = useState<boolean>(false);
+  const [refPaymentId, setRefPaymentId] = useState<string | null>(null);
+  const [refDate, setRefDate] = useState<string>(todayIso());
+  const [refAmount, setRefAmount] = useState<string>('');
+  const [refMethod, setRefMethod] = useState<'cash' | 'bank'>('cash');
+  const [refBankAccountId, setRefBankAccountId] = useState<string>('');
+  const [refFromAdvance, setRefFromAdvance] = useState<boolean>(true);
+  const [refReason, setRefReason] = useState<string>('');
+  const [submittingRefund, setSubmittingRefund] = useState<boolean>(false);
+
+  const incomeAccounts = useMemo(
+    () => (resolvedBundle?.accounts ?? []).filter((a) => Boolean(a?.id) && a.account_type === 'income' && a.is_active),
+    [resolvedBundle?.accounts]
+  );
+
+  const defaultTuitionAccountId = useMemo(
+    () => incomeAccounts.find((a) => a.code === '4100')?.id || incomeAccounts[0]?.id || '',
+    [incomeAccounts]
+  );
+
+  const activeBankAccounts = useMemo(
+    () => (resolvedBundle?.bankAccounts ?? []).filter((b) => Boolean(b?.id) && b.is_active),
+    [resolvedBundle?.bankAccounts]
+  );
+
+  // Load students list
+  const loadStudents = useCallback(async () => {
+    setLoadingStudents(true);
+    try {
+      const users = await fetchAPI<User[]>('/users');
+      const filtered = (users ?? []).filter(
+        (u) => Boolean(u?.id) && u.role === 'student' && (!u.tenantId || u.tenantId === resolvedTenantId)
+      );
+      setStudents(filtered);
+      if (filtered.length > 0 && !selectedStudentId) {
+        setSelectedStudentId(filtered[0].id);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load students.');
+    } finally {
+      setLoadingStudents(false);
+    }
+  }, [resolvedTenantId, selectedStudentId]);
+
+  useEffect(() => {
+    void loadStudents();
+  }, [loadStudents]);
+
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        (s.name ?? '').toLowerCase().includes(q) ||
+        (s.regNo ?? '').toLowerCase().includes(q) ||
+        (s.schoolId ?? '').toLowerCase().includes(q) ||
+        (s.fatherName ?? '').toLowerCase().includes(q) ||
+        (s.classId ?? '').toLowerCase().includes(q)
+    );
+  }, [students, studentSearch]);
+
+  const selectedStudent = useMemo(
+    () => students.find((s) => s.id === selectedStudentId) ?? null,
+    [students, selectedStudentId]
+  );
+
+  const effectiveDates = useMemo<{ fromDate?: string; toDate?: string }>(() => {
+    const toDate = todayIso();
+    switch (rangePreset) {
+      case '1m':
+        return { fromDate: subtractMonthsIso(1), toDate };
+      case '6m':
+        return { fromDate: subtractMonthsIso(6), toDate };
+      case '1y':
+        return { fromDate: subtractMonthsIso(12), toDate };
+      case '2y':
+        return { fromDate: subtractMonthsIso(24), toDate };
+      case 'all':
+        return {};
+      case 'custom':
+        return {
+          fromDate: customFromDate || undefined,
+          toDate: customToDate || undefined,
+        };
+    }
+  }, [rangePreset, customFromDate, customToDate]);
+
+  const loadHistory = useCallback(async () => {
+    if (!selectedStudentId) {
+      setHistory(null);
+      return;
+    }
+    setLoadingHistory(true);
+    setHistoryError(null);
+    try {
+      const res = await getStudentFeeHistory(
+        resolvedTenantId,
+        selectedStudentId,
+        effectiveDates.fromDate,
+        effectiveDates.toDate
+      );
+      setHistory(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load student fee history.';
+      setHistoryError(msg);
+      toast.error(msg);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [resolvedTenantId, selectedStudentId, effectiveDates.fromDate, effectiveDates.toDate]);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
+  // Chronological sorting
+  const sortedInvoices = useMemo(() => {
+    const list = history?.invoices ?? [];
+    return [...list].sort((a, b) => (a.issue_date ?? '').localeCompare(b.issue_date ?? ''));
+  }, [history]);
+
+  const sortedPayments = useMemo(() => {
+    const list = history?.payments ?? [];
+    return [...list].sort((a, b) => (a.payment_date ?? '').localeCompare(b.payment_date ?? ''));
+  }, [history]);
+
+  const invoiceNoById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const inv of resolvedBundle?.feeInvoices ?? []) {
+      map.set(inv.id, inv.invoice_no);
+    }
+    for (const inv of history?.invoices ?? []) {
+      map.set(inv.id, inv.invoice_no);
+    }
+    return map;
+  }, [resolvedBundle?.feeInvoices, history]);
+
+  const openInvoicesForSelected = useMemo(() => {
+    const source =
+      history?.invoices ?? (resolvedBundle?.feeInvoices ?? []).filter((i) => i.student_id === selectedStudentId);
+    return source.filter(
+      (i) => (i.status === 'issued' || i.status === 'partial') && (i.balance_amount ?? 0) > 0
+    );
+  }, [history, resolvedBundle?.feeInvoices, selectedStudentId]);
+
+  // Open Issue Invoice Modal
+  const openIssueInvoiceModal = () => {
+    if (!selectedStudent) {
+      toast.error('Please select a student first.');
+      return;
+    }
+    const defaultFee = selectedStudent.monthlyFee && selectedStudent.monthlyFee > 0
+      ? String(selectedStudent.monthlyFee)
+      : '5000';
+    setInvBillingMonth(currentMonthIso());
+    setInvIssueDate(todayIso());
+    setInvDueDate(addDaysIso(10));
+    setInvDiscount('0');
+    setInvLateFine('0');
+    setInvNotes('');
+    setInvItems([
+      {
+        id: `line-${Date.now()}`,
+        description: 'Monthly Tuition Fee',
+        amount: defaultFee,
+        accountId: defaultTuitionAccountId,
+      },
+    ]);
+    setInvoiceModalOpen(true);
+  };
+
+  const invoiceTotals = useMemo(() => {
+    const subtotal = roundMoney(
+      invItems.reduce((sum, item) => sum + roundMoney(sanitizeMoney(item.amount)), 0)
+    );
+    const discount = roundMoney(sanitizeMoney(invDiscount));
+    const fine = roundMoney(sanitizeMoney(invLateFine));
+    const netTotal = roundMoney(Math.max(0, subtotal - discount + fine));
+    return { subtotal, discount, fine, netTotal };
+  }, [invItems, invDiscount, invLateFine]);
+
+  const handleIssueInvoiceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudent) return;
+
+    const validItems: FeeInvoiceItemInput[] = invItems
+      .map((item) => ({
+        description: item.description.trim(),
+        amount: roundMoney(sanitizeMoney(item.amount)),
+        accountId: item.accountId || defaultTuitionAccountId,
+      }))
+      .filter((item) => item.description.length > 0 && item.amount > 0);
+
+    if (validItems.length === 0) {
+      toast.error('Add at least one fee item with a description and positive amount.');
+      return;
+    }
+    if (invoiceTotals.netTotal <= 0) {
+      toast.error('Invoice total must be greater than zero.');
+      return;
+    }
+
+    setSubmittingInvoice(true);
+    try {
+      const created = await issueFeeInvoice(resolvedTenantId, {
+        studentId: selectedStudent.id,
+        studentName: selectedStudent.name,
+        classId: selectedStudent.classId || 'Unassigned',
+        billingMonth: invBillingMonth,
+        issueDate: invIssueDate,
+        dueDate: invDueDate,
+        discountAmount: invoiceTotals.discount,
+        lateFine: invoiceTotals.fine,
+        notes: invNotes.trim(),
+        createdBy: resolvedCurrentUserId,
+        items: validItems,
+      });
+      toast.success(`Invoice ${created.invoice_no} issued.`);
+      setInvoiceModalOpen(false);
+      await Promise.all([loadHistory(), Promise.resolve(resolvedOnRefresh())]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to issue fee invoice.');
+    } finally {
+      setSubmittingInvoice(false);
+    }
+  };
+
+  // Open Collect Payment Modal
+  const openCollectPaymentModal = () => {
+    if (!selectedStudent) {
+      toast.error('Please select a student first.');
+      return;
+    }
+    const defaultTotal = roundMoney(
+      openInvoicesForSelected.reduce((sum, inv) => sum + inv.balance_amount, 0)
+    );
+    const initialAllocs: Record<string, string> = {};
+    for (const inv of openInvoicesForSelected) {
+      initialAllocs[inv.id] = String(inv.balance_amount);
+    }
+    setPayDate(todayIso());
+    setPayAmount(defaultTotal > 0 ? String(defaultTotal) : '');
+    setPayMethod('cash');
+    setPayBankAccountId(activeBankAccounts.find((b) => b.is_default)?.id || activeBankAccounts[0]?.id || '');
+    setPayReference('');
+    setPayAllocations(initialAllocs);
+    setPaymentModalOpen(true);
+  };
+
+  const handleAutoAllocateFifo = (totalOverride?: string) => {
+    let remaining = roundMoney(sanitizeMoney(totalOverride ?? payAmount));
+    const next: Record<string, string> = {};
+    for (const inv of openInvoicesForSelected) {
+      if (remaining <= 0) {
+        next[inv.id] = '0';
+        continue;
+      }
+      const alloc = roundMoney(Math.min(remaining, inv.balance_amount));
+      next[inv.id] = String(alloc);
+      remaining = roundMoney(remaining - alloc);
+    }
+    setPayAllocations(next);
+  };
+
+  const paymentAllocationSummary = useMemo(() => {
+    const totalPay = roundMoney(sanitizeMoney(payAmount));
+    let totalAllocated = 0;
+    for (const inv of openInvoicesForSelected) {
+      const val = roundMoney(sanitizeMoney(payAllocations[inv.id] ?? 0));
+      totalAllocated = roundMoney(totalAllocated + Math.min(val, inv.balance_amount));
+    }
+    const advanceAmount = roundMoney(Math.max(0, totalPay - totalAllocated));
+    return { totalPay, totalAllocated, advanceAmount };
+  }, [payAmount, payAllocations, openInvoicesForSelected]);
+
+  const handleCollectPaymentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudent) return;
+
+    const amount = roundMoney(sanitizeMoney(payAmount));
+    if (amount <= 0) {
+      toast.error('Payment amount must be greater than zero.');
+      return;
+    }
+
+    const allocations = openInvoicesForSelected
+      .map((inv) => ({
+        invoice_id: inv.id,
+        amount: roundMoney(Math.min(sanitizeMoney(payAllocations[inv.id] ?? 0), inv.balance_amount)),
+      }))
+      .filter((a) => a.amount > 0);
+
+    const sumAlloc = roundMoney(allocations.reduce((s, a) => s + a.amount, 0));
+    if (sumAlloc > amount) {
+      toast.error('Total allocated amount cannot exceed the payment amount.');
+      return;
+    }
+
+    setSubmittingPayment(true);
+    try {
+      const idempotencyKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      const res = await collectFeePayment(resolvedTenantId, {
+        studentId: selectedStudent.id,
+        studentName: selectedStudent.name,
+        paymentDate: payDate,
+        amount,
+        paymentMethod: payMethod,
+        bankAccountId: payMethod === 'cash' ? null : payBankAccountId || null,
+        allocations,
+        reference: payReference.trim(),
+        receivedBy: resolvedCurrentUserId,
+        idempotencyKey,
+      });
+      toast.success(
+        `Receipt ${res.receipt_no} saved. Allocated: ${formatCurrency(res.allocated_amount, activeCurrency)}` +
+          (res.unallocated_amount > 0
+            ? `, Advance: ${formatCurrency(res.unallocated_amount, activeCurrency)}`
+            : '')
+      );
+      setPaymentModalOpen(false);
+      await Promise.all([loadHistory(), Promise.resolve(resolvedOnRefresh())]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to collect fee payment.');
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
+
+  // Open Issue Refund Modal
+  const openRefundModal = (payment?: StudentFeeHistoryPayment) => {
+    if (!selectedStudent) {
+      toast.error('Please select a student first.');
+      return;
+    }
+    const defaultAdvance = history?.summary?.advance_credit ?? 0;
+    setRefPaymentId(payment?.id ?? null);
+    setRefDate(todayIso());
+    setRefAmount(
+      payment
+        ? String(payment.unallocated_amount > 0 ? payment.unallocated_amount : payment.amount)
+        : defaultAdvance > 0
+          ? String(defaultAdvance)
+          : ''
+    );
+    setRefMethod(payment?.payment_method === 'bank' ? 'bank' : 'cash');
+    setRefBankAccountId(activeBankAccounts.find((b) => b.is_default)?.id || activeBankAccounts[0]?.id || '');
+    setRefFromAdvance(payment ? payment.unallocated_amount > 0 : defaultAdvance > 0);
+    setRefReason('');
+    setRefundModalOpen(true);
+  };
+
+  const handleIssueRefundSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudent) return;
+    const amount = roundMoney(sanitizeMoney(refAmount));
+    if (amount <= 0) {
+      toast.error('Refund amount must be greater than zero.');
+      return;
+    }
+    if (!refReason.trim()) {
+      toast.error('Please enter a refund reason.');
+      return;
+    }
+
+    setSubmittingRefund(true);
+    try {
+      const rfd = await issueFeeRefund(resolvedTenantId, {
+        studentId: selectedStudent.id,
+        paymentId: refPaymentId,
+        refundDate: refDate,
+        amount,
+        paymentMethod: refMethod,
+        bankAccountId: refMethod === 'bank' ? refBankAccountId || null : null,
+        refundFromAdvance: refFromAdvance,
+        reason: refReason.trim(),
+        approvedBy: resolvedCurrentUserId,
+        createdBy: resolvedCurrentUserId,
+      });
+      toast.success(`Refund ${rfd.refund_no} issued.`);
+      setRefundModalOpen(false);
+      await Promise.all([loadHistory(), Promise.resolve(resolvedOnRefresh())]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to issue refund.');
+    } finally {
+      setSubmittingRefund(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Print-only Statement Header */}
+      {selectedStudent && (
+        <div className="hidden print:block border-b pb-4 mb-4">
+          <h1 className="text-2xl font-bold">Student Financial Statement</h1>
+          <p className="text-sm text-muted-foreground">
+            Student: <strong>{selectedStudent.name}</strong> ({selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) | Class:{' '}
+            {selectedStudent.classId || 'N/A'} | Father: {selectedStudent.fatherName || 'N/A'}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Period: {effectiveDates.fromDate || 'Beginning'} to {effectiveDates.toDate || 'Present'} | Printed: {todayIso()}
+          </p>
+        </div>
+      )}
+
+      {/* Top Bar: Student Search/Select & Actions */}
+      <Card className="print:hidden">
+        <CardHeader className="pb-4">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-lg">
+                <UserIcon className="h-5 w-5 text-primary" />
+                Student Fees
+              </CardTitle>
+              <CardDescription>
+                Invoices, payments &amp; balance
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => void loadHistory()} disabled={!selectedStudentId || loadingHistory}>
+                <RefreshCw className={`mr-1.5 h-4 w-4 ${loadingHistory ? 'animate-spin' : ''}`} />
+                Refresh
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => window.print()} disabled={!selectedStudent}>
+                <Printer className="mr-1.5 h-4 w-4" />
+                Print
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => openRefundModal()} disabled={!selectedStudent}>
+                <RotateCcw className="mr-1.5 h-4 w-4" />
+                Refund
+              </Button>
+              <Button size="sm" variant="outline" onClick={openIssueInvoiceModal} disabled={!selectedStudent}>
+                <Plus className="mr-1.5 h-4 w-4" />
+                New Invoice
+              </Button>
+              <Button size="sm" onClick={openCollectPaymentModal} disabled={!selectedStudent}>
+                <CreditCard className="mr-1.5 h-4 w-4" />
+                Collect Payment
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+            {/* Search Box */}
+            <div className="md:col-span-5 space-y-1.5">
+              <Label htmlFor="student-search">Search Student</Label>
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  id="student-search"
+                  placeholder="Name, Reg No, Father Name, Class..."
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  className="pl-8"
+                />
+              </div>
+            </div>
+
+            {/* Student Dropdown */}
+            <div className="md:col-span-7 space-y-1.5">
+              <Label htmlFor="student-select">
+                Select Student ({filteredStudents.length} {loadingStudents ? 'loading...' : 'found'})
+              </Label>
+              <Select
+                value={selectedStudentId || undefined}
+                onValueChange={(val) => setSelectedStudentId(val === '__none__' ? '' : val)}
+              >
+                <SelectTrigger id="student-select">
+                  <SelectValue placeholder={loadingStudents ? 'Loading students...' : 'Choose a student'} />
+                </SelectTrigger>
+                <SelectContent>
+                  {filteredStudents.length === 0 ? (
+                    <SelectItem value="__none__" disabled>
+                      No matching students
+                    </SelectItem>
+                  ) : (
+                    filteredStudents
+                      .filter((st) => Boolean(st?.id))
+                      .map((st) => (
+                        <SelectItem key={st.id} value={st.id}>
+                          {st.name} {st.regNo ? `(${st.regNo})` : st.schoolId ? `(${st.schoolId})` : ''} — Class {st.classId || 'N/A'}
+                          {st.fatherName ? ` • S/D of ${st.fatherName}` : ''}
+                        </SelectItem>
+                      ))
+                  )}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {/* Date Range Presets */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground mr-1">
+              <Calendar className="h-3.5 w-3.5" />
+              History Range:
+            </span>
+            {(
+              [
+                { key: '1m', label: '1 Month' },
+                { key: '6m', label: '6 Months' },
+                { key: '1y', label: '1 Year' },
+                { key: '2y', label: '2 Years' },
+                { key: 'all', label: 'All History' },
+                { key: 'custom', label: 'Custom Dates' },
+              ] as const
+            ).map((preset) => (
+              <Button
+                key={preset.key}
+                type="button"
+                size="sm"
+                variant={rangePreset === preset.key ? 'default' : 'outline'}
+                className="h-7 text-xs"
+                onClick={() => setRangePreset(preset.key)}
+              >
+                {preset.label}
+              </Button>
+            ))}
+
+            {rangePreset === 'custom' && (
+              <div className="flex flex-wrap items-center gap-2 ml-2">
+                <Input
+                  type="date"
+                  value={customFromDate}
+                  onChange={(e) => setCustomFromDate(e.target.value)}
+                  className="h-7 w-36 text-xs"
+                />
+                <span className="text-xs text-muted-foreground">to</span>
+                <Input
+                  type="date"
+                  value={customToDate}
+                  onChange={(e) => setCustomToDate(e.target.value)}
+                  className="h-7 w-36 text-xs"
+                />
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {historyError && (
+        <div className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{historyError}</span>
+        </div>
+      )}
+
+      {!selectedStudent && !loadingStudents && (
+        <div className="rounded-md border border-dashed bg-muted/20 p-6 text-center text-sm text-muted-foreground">
+          Select a student to view fee invoices and payments.
+        </div>
+      )}
+
+      {/* 4 KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center justify-between">
+              <span>Total Invoiced</span>
+              <FileText className="h-4 w-4 text-muted-foreground" />
+            </CardDescription>
+            <CardTitle className="text-xl sm:text-2xl tabular-nums">
+              {formatCurrency(history?.summary?.total_invoiced ?? 0, activeCurrency)}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            All billed fees
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center justify-between">
+              <span>Total Paid</span>
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            </CardDescription>
+            <CardTitle className="text-xl sm:text-2xl text-emerald-600 tabular-nums">
+              {formatCurrency(history?.summary?.total_paid ?? 0, activeCurrency)}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Received payments
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center justify-between">
+              <span>Balance Due</span>
+              <AlertCircle className="h-4 w-4 text-amber-600" />
+            </CardDescription>
+            <CardTitle className="text-xl sm:text-2xl text-amber-600 tabular-nums">
+              {formatCurrency(history?.summary?.outstanding_balance ?? 0, activeCurrency)}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Unpaid invoices
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center justify-between">
+              <span>Advance Credit</span>
+              <Wallet className="h-4 w-4 text-blue-600" />
+            </CardDescription>
+            <CardTitle className="text-xl sm:text-2xl text-blue-600 tabular-nums">
+              {formatCurrency(history?.summary?.advance_credit ?? 0, activeCurrency)}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Overpaid balance
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Chronological Fee Invoices Table */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="text-base">Fee Invoices</CardTitle>
+            <CardDescription>
+              Bills for {selectedStudent?.name || 'selected student'}
+            </CardDescription>
+          </div>
+          <Badge variant="outline" className="w-fit">{sortedInvoices.length} invoices</Badge>
+        </CardHeader>
+        <CardContent>
+          <div className="rounded-md border overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Invoice No</TableHead>
+                  <TableHead>Billing Month</TableHead>
+                  <TableHead>Issue Date</TableHead>
+                  <TableHead>Due Date</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                  <TableHead className="text-right">Paid</TableHead>
+                  <TableHead className="text-right">Balance</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedInvoices.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
+                      {!selectedStudent
+                        ? 'Select a student above to view fee invoices.'
+                        : loadingHistory
+                          ? 'Loading invoices...'
+                          : 'No fee invoices found for this period.'}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  sortedInvoices.map((inv) => (
+                    <TableRow key={inv.id}>
+                      <TableCell className="font-mono text-xs font-medium">{inv.invoice_no}</TableCell>
+                      <TableCell>{inv.billing_month}</TableCell>
+                      <TableCell>{inv.issue_date}</TableCell>
+                      <TableCell>{inv.due_date}</TableCell>
+                      <TableCell className="text-right font-medium">
+                        {formatCurrency(inv.total_amount, activeCurrency)}
+                      </TableCell>
+                      <TableCell className="text-right text-emerald-600">
+                        {formatCurrency(inv.paid_amount, activeCurrency)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold">
+                        {formatCurrency(inv.balance_amount, activeCurrency)}
+                      </TableCell>
+                      <TableCell>{invoiceStatusBadge(inv.status)}</TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Chronological Payment & Receipt History Table */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="text-base">Payment History</CardTitle>
+            <CardDescription>
+              Receipts, allocations &amp; advance credits
+            </CardDescription>
+          </div>
+          <Badge variant="outline" className="w-fit">{sortedPayments.length} receipts</Badge>
+        </CardHeader>
+        <CardContent>
+          <div className="rounded-md border overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Receipt No</TableHead>
+                  <TableHead>Date</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead>Method</TableHead>
+                  <TableHead>Allocated vs Advance</TableHead>
+                  <TableHead>Linked Invoices</TableHead>
+                  <TableHead className="text-right print:hidden">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedPayments.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                      {!selectedStudent
+                        ? 'Select a student above to view payment receipts.'
+                        : loadingHistory
+                          ? 'Loading payments...'
+                          : 'No payments recorded for this period.'}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  sortedPayments.map((pmt) => (
+                    <TableRow key={pmt.id}>
+                      <TableCell className="font-mono text-xs font-medium">{pmt.receipt_no}</TableCell>
+                      <TableCell>{pmt.payment_date}</TableCell>
+                      <TableCell className="text-right font-semibold">
+                        {formatCurrency(pmt.amount, activeCurrency)}
+                      </TableCell>
+                      <TableCell className="capitalize">{pmt.payment_method}</TableCell>
+                      <TableCell className="text-xs">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-emerald-700">
+                            Allocated: {formatCurrency(pmt.allocated_amount, activeCurrency)}
+                          </span>
+                          {pmt.unallocated_amount > 0 && (
+                            <span className="text-blue-600 font-medium">
+                              Advance: {formatCurrency(pmt.unallocated_amount, activeCurrency)}
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {(pmt.allocations ?? []).length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {(pmt.allocations ?? []).map((al) => (
+                              <Badge key={`${pmt.id}-${al.invoice_id}`} variant="secondary" className="font-mono text-[11px]">
+                                {al.invoice_id
+                                  ? invoiceNoById.get(al.invoice_id) || al.invoice_id.slice(0, 8)
+                                  : 'N/A'}
+                                : {formatCurrency(al.allocated_amount, activeCurrency)}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">Unallocated / Advance</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right print:hidden">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 text-xs"
+                          onClick={() => openRefundModal(pmt)}
+                        >
+                          <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                          Refund
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Modal 1: Issue New Fee Invoice */}
+      <Dialog open={invoiceModalOpen} onOpenChange={setInvoiceModalOpen}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>New Fee Invoice</DialogTitle>
+            <DialogDescription>
+              Create a fee bill for {selectedStudent?.name || 'student'}.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleIssueInvoiceSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="inv-month">Billing Month</Label>
+                <Input
+                  id="inv-month"
+                  type="month"
+                  value={invBillingMonth}
+                  onChange={(e) => setInvBillingMonth(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="inv-issue-date">Issue Date</Label>
+                <Input
+                  id="inv-issue-date"
+                  type="date"
+                  value={invIssueDate}
+                  onChange={(e) => setInvIssueDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="inv-due-date">Due Date</Label>
+                <Input
+                  id="inv-due-date"
+                  type="date"
+                  value={invDueDate}
+                  onChange={(e) => setInvDueDate(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label>Fee Line Items</Label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setInvItems((prev) => [
+                      ...prev,
+                      {
+                        id: `line-${Date.now()}-${prev.length}`,
+                        description: '',
+                        amount: '0',
+                        accountId: defaultTuitionAccountId,
+                      },
+                    ])
+                  }
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  Add Line
+                </Button>
+              </div>
+              <div className="space-y-2 rounded-md border p-3">
+                {invItems.map((item, idx) => (
+                  <div key={item.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                    <div className="sm:col-span-5">
+                      <Input
+                        placeholder="Fee description"
+                        value={item.description}
+                        onChange={(e) =>
+                          setInvItems((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row))
+                          )
+                        }
+                        required
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <Select
+                        value={item.accountId || undefined}
+                        onValueChange={(val) => {
+                          if (val === '__none__') return;
+                          setInvItems((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, accountId: val } : row))
+                          );
+                        }}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Income Head" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {incomeAccounts.length === 0 ? (
+                            <SelectItem value="__none__" disabled>
+                              No active income accounts
+                            </SelectItem>
+                          ) : (
+                            incomeAccounts.map((acc) => (
+                              <SelectItem key={acc.id} value={acc.id}>
+                                {acc.code} — {acc.name}
+                              </SelectItem>
+                            ))
+                          )}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={item.amount}
+                        onChange={(e) =>
+                          setInvItems((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, amount: e.target.value } : row))
+                          )
+                        }
+                        required
+                      />
+                    </div>
+                    <div className="sm:col-span-1 flex justify-end">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={invItems.length <= 1}
+                        onClick={() => setInvItems((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="inv-discount">Discount</Label>
+                <Input
+                  id="inv-discount"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={invDiscount}
+                  onChange={(e) => setInvDiscount(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="inv-fine">Late Fine (4300)</Label>
+                <Input
+                  id="inv-fine"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={invLateFine}
+                  onChange={(e) => setInvLateFine(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="inv-notes">Notes</Label>
+                <Input
+                  id="inv-notes"
+                  placeholder="Optional remarks"
+                  value={invNotes}
+                  onChange={(e) => setInvNotes(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-md bg-muted p-3 text-sm flex flex-wrap items-center justify-between gap-2">
+              <span>Subtotal: {formatCurrency(invoiceTotals.subtotal, activeCurrency)}</span>
+              <span>Discount: -{formatCurrency(invoiceTotals.discount, activeCurrency)}</span>
+              <span>Fine: +{formatCurrency(invoiceTotals.fine, activeCurrency)}</span>
+              <span className="font-bold text-base">
+                Net Total: {formatCurrency(invoiceTotals.netTotal, activeCurrency)}
+              </span>
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setInvoiceModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingInvoice}>
+                {submittingInvoice ? 'Posting...' : 'Issue Invoice & Post GL'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal 2: Collect Fee Payment */}
+      <Dialog open={paymentModalOpen} onOpenChange={setPaymentModalOpen}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Collect Payment — {selectedStudent?.name}</DialogTitle>
+            <DialogDescription>
+              Apply payment to open invoices. Extra amount saves as advance credit.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCollectPaymentSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="pay-date">Payment Date</Label>
+                <Input
+                  id="pay-date"
+                  type="date"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pay-amount">Amount Received ({activeCurrency})</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="pay-amount"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    required
+                  />
+                  <Button type="button" variant="outline" size="sm" onClick={() => handleAutoAllocateFifo()}>
+                    Auto-Allocate
+                  </Button>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pay-method">Payment Method</Label>
+                <Select value={payMethod} onValueChange={(v) => setPayMethod(v as PaymentMethod)}>
+                  <SelectTrigger id="pay-method">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cash">Cash</SelectItem>
+                    <SelectItem value="bank">Bank Transfer</SelectItem>
+                    <SelectItem value="online">Online Payment</SelectItem>
+                    <SelectItem value="cheque">Cheque</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {payMethod !== 'cash' && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-bank">Bank Account</Label>
+                  <Select
+                    value={payBankAccountId || undefined}
+                    onValueChange={(val) => setPayBankAccountId(val === '__none__' ? '' : val)}
+                  >
+                    <SelectTrigger id="pay-bank">
+                      <SelectValue placeholder="Select bank account" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {activeBankAccounts.length === 0 ? (
+                        <SelectItem value="__none__" disabled>
+                          No active bank accounts
+                        </SelectItem>
+                      ) : (
+                        activeBankAccounts.map((bk) => (
+                          <SelectItem key={bk.id} value={bk.id}>
+                            {bk.bank_name} — {bk.account_name}
+                          </SelectItem>
+                        ))
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="pay-ref">Reference / Slip No</Label>
+                <Input
+                  id="pay-ref"
+                  placeholder="Optional bank/cheque/receipt reference"
+                  value={payReference}
+                  onChange={(e) => setPayReference(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Multi-Invoice Allocation ({openInvoicesForSelected.length} open invoices)</Label>
+              <div className="rounded-md border max-h-56 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Invoice</TableHead>
+                      <TableHead>Month</TableHead>
+                      <TableHead className="text-right">Balance Due</TableHead>
+                      <TableHead className="text-right w-36">Allocate</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {openInvoicesForSelected.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="text-center text-xs text-muted-foreground py-4">
+                          No open invoices. Payment will save as advance credit.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      openInvoicesForSelected.map((inv) => (
+                        <TableRow key={inv.id}>
+                          <TableCell className="font-mono text-xs">{inv.invoice_no}</TableCell>
+                          <TableCell className="text-xs">{inv.billing_month}</TableCell>
+                          <TableCell className="text-right text-xs font-medium">
+                            {formatCurrency(inv.balance_amount, activeCurrency)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Input
+                              type="number"
+                              min="0"
+                              max={inv.balance_amount}
+                              step="0.01"
+                              className="h-7 text-right text-xs"
+                              value={payAllocations[inv.id] ?? '0'}
+                              onChange={(e) =>
+                                setPayAllocations((prev) => ({ ...prev, [inv.id]: e.target.value }))
+                              }
+                            />
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+
+            <div className="rounded-md bg-muted p-3 text-sm flex flex-wrap items-center justify-between gap-2">
+              <span>Total Paid: {formatCurrency(paymentAllocationSummary.totalPay, activeCurrency)}</span>
+              <span className="text-emerald-700">
+                Allocated: {formatCurrency(paymentAllocationSummary.totalAllocated, activeCurrency)}
+              </span>
+              <span className="text-blue-600 font-semibold">
+                Advance: {formatCurrency(paymentAllocationSummary.advanceAmount, activeCurrency)}
+              </span>
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setPaymentModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingPayment}>
+                {submittingPayment ? 'Collecting...' : 'Post Payment & Receipt'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal 3: Issue Fee Refund */}
+      <Dialog open={refundModalOpen} onOpenChange={setRefundModalOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Issue Refund — {selectedStudent?.name}</DialogTitle>
+            <DialogDescription>
+              Refund advance credit or fee payment via cash or bank.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleIssueRefundSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="ref-date">Refund Date</Label>
+                <Input
+                  id="ref-date"
+                  type="date"
+                  value={refDate}
+                  onChange={(e) => setRefDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ref-amount">Refund Amount ({activeCurrency})</Label>
+                <Input
+                  id="ref-amount"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={refAmount}
+                  onChange={(e) => setRefAmount(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ref-method">Refund Method</Label>
+                <Select value={refMethod} onValueChange={(v) => setRefMethod(v as 'cash' | 'bank')}>
+                  <SelectTrigger id="ref-method">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cash">Cash</SelectItem>
+                    <SelectItem value="bank">Bank Account</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {refMethod === 'bank' && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="ref-bank">Bank Account</Label>
+                  <Select
+                    value={refBankAccountId || undefined}
+                    onValueChange={(val) => setRefBankAccountId(val === '__none__' ? '' : val)}
+                  >
+                    <SelectTrigger id="ref-bank">
+                      <SelectValue placeholder="Select bank account" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {activeBankAccounts.length === 0 ? (
+                        <SelectItem value="__none__" disabled>
+                          No active bank accounts
+                        </SelectItem>
+                      ) : (
+                        activeBankAccounts.map((bk) => (
+                          <SelectItem key={bk.id} value={bk.id}>
+                            {bk.bank_name} — {bk.account_name}
+                          </SelectItem>
+                        ))
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center space-x-2">
+              <Checkbox
+                id="ref-from-adv"
+                checked={refFromAdvance}
+                onCheckedChange={(checked) => setRefFromAdvance(Boolean(checked))}
+              />
+              <Label htmlFor="ref-from-adv" className="text-sm font-normal cursor-pointer">
+                Refund from student advance credit
+              </Label>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="ref-reason">Reason for Refund</Label>
+              <Input
+                id="ref-reason"
+                placeholder="e.g., Duplicate payment, Withdrawal advance settlement"
+                value={refReason}
+                onChange={(e) => setRefReason(e.target.value)}
+                required
+              />
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRefundModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingRefund}>
+                {submittingRefund ? 'Posting Refund...' : 'Issue Refund'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+};
+
+export default StudentFeeHistoryPanel;

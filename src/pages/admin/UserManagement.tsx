@@ -80,7 +80,7 @@ export function UserManagement() {
   // Form State
   const [formData, setFormData] = useState<Partial<User>>({
     name: '',
-    role: 'student',
+    role: 'teacher',
     email: '',
     phone: '',
     whatsappPhone: '',
@@ -163,7 +163,7 @@ export function UserManagement() {
     setIsAdmissionWizardOpen(true);
   };
 
-  const handleOpenModal = (user?: User, defaultRole: UserRole = 'student', defaultClassId: string = '') => {
+  const handleOpenModal = (user?: User, defaultRole: UserRole = 'teacher', defaultClassId: string = '') => {
     if (!user && (defaultRole === 'student' || defaultRole === 'teacher')) {
       const kind = defaultRole === 'student' ? 'students' : 'teachers';
       const quota = checkTenantQuota(kind);
@@ -228,8 +228,11 @@ export function UserManagement() {
           phone: formData.phone?.trim(),
           whatsappPhone: resolvedWhatsapp,
           status: formData.status,
-          regNo: formData.regNo?.trim(),
-          parentAccessPassword: formData.parentAccessPassword,
+          regNo: editingUser.role === 'student' ? formData.regNo?.trim() : undefined,
+          parentAccessPassword:
+            editingUser.role === 'student' || editingUser.role === 'parent'
+              ? formData.parentAccessPassword
+              : undefined,
           password:
             editingUser.role === 'parent' && formData.parentAccessPassword?.trim()
               ? formData.parentAccessPassword.trim()
@@ -264,17 +267,16 @@ export function UserManagement() {
         }
         const customPass = formData.password?.trim() || 'welcome123';
         const resolvedParentPass =
-          formData.parentAccessPassword?.trim() ||
-          (formData.role === 'student' || formData.role === 'parent'
-            ? generateParentAccessPassword()
-            : undefined);
+          targetRole === 'student' || targetRole === 'parent'
+            ? formData.parentAccessPassword?.trim() || generateParentAccessPassword()
+            : undefined;
         const selectedClsName = formData.classId
           ? classes.find((c) => c.id === formData.classId)?.name
           : undefined;
         const resolvedRegNo =
-          formData.role === 'student'
+          targetRole === 'student'
             ? formData.regNo?.trim() || generateNextRegNo(users, selectedClsName)
-            : formData.regNo?.trim() || undefined;
+            : undefined;
 
         const saved = await createUserWithRelations({
           name: formData.name?.trim() || '',
@@ -493,7 +495,7 @@ export function UserManagement() {
           <div className="min-w-0">
             <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{user.name}</div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono mt-0.5">
-              {user.regNo && (
+              {user.role === 'student' && user.regNo && (
                 <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
                   {user.regNo}
                 </span>
@@ -864,7 +866,7 @@ export function UserManagement() {
                         variant="outline"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleOpenModal(undefined, 'student', cls.id);
+                          handleOpenAdmissionWizard();
                         }}
                         className="min-h-[44px] h-auto py-2 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700 whitespace-normal text-center leading-tight"
                       >
@@ -1035,19 +1037,25 @@ export function UserManagement() {
               <select
                 disabled={!!editingUser}
                 value={formData.role}
-                onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    role: e.target.value as UserRole,
+                onChange={(e) => {
+                  const nextRole = e.target.value as UserRole;
+                  setFormData((prev) => ({
+                    ...prev,
+                    role: nextRole,
                     classId: '',
                     subjects: [],
-                  })
-                }
+                    regNo: nextRole === 'student' ? prev.regNo : '',
+                    parentAccessPassword:
+                      nextRole === 'student' || nextRole === 'parent'
+                        ? prev.parentAccessPassword
+                        : '',
+                  }));
+                }}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 {(editingUser
                   ? ROLES
-                  : ROLES.filter((r) => r !== 'admin' && r !== 'parent')
+                  : ROLES.filter((r) => r !== 'admin' && r !== 'parent' && r !== 'student')
                 ).map((r) => (
                   <option key={r} value={r} className="capitalize">
                     {r.charAt(0).toUpperCase() + r.slice(1)}

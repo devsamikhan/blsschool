@@ -45,8 +45,36 @@ const RESERVED_SUPER_ADMIN_EMAILS = new Set([
   'admin@blsschool.edu.pk',
 ]);
 
-const generateRandomPin = (): string => {
-  return String(Math.floor(1000 + Math.random() * 9000));
+const getSecureRandomInt = (maxExclusive: number): number => {
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.getRandomValues === 'function'
+  ) {
+    const arr = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(arr);
+    return arr[0] % maxExclusive;
+  }
+  return Math.floor(Math.random() * maxExclusive);
+};
+
+const generateRandomPin = (existingUsers: User[] = []): string => {
+  const usedPins = new Set<string>(['0001']);
+  for (const u of existingUsers) {
+    if (u.pin !== undefined && u.pin !== null && String(u.pin).trim()) {
+      usedPins.add(String(u.pin).trim());
+    }
+  }
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const candidate = String(1000 + getSecureRandomInt(9000));
+    if (!usedPins.has(candidate)) {
+      return candidate;
+    }
+  }
+  for (let p = 1000; p <= 9999; p++) {
+    const candidate = String(p);
+    if (!usedPins.has(candidate)) return candidate;
+  }
+  return String(1000 + getSecureRandomInt(9000));
 };
 
 export function QuickAccountGeneratorModal({
@@ -62,7 +90,7 @@ export function QuickAccountGeneratorModal({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>('accountant');
-  const [pin, setPin] = useState<string>(generateRandomPin);
+  const [pin, setPin] = useState<string>(() => generateRandomPin(existingUsers || []));
   const [customPassword, setCustomPassword] = useState('');
   const [classId, setClassId] = useState('');
 
@@ -84,6 +112,9 @@ export function QuickAccountGeneratorModal({
     setFormError('');
     setCopied(false);
 
+    const initialUsers = existingUsers && existingUsers.length > 0 ? existingUsers : loadedUsers;
+    const generatedInitialPin = generateRandomPin(initialUsers);
+
     if (initialUserToShare) {
       setCreatedUser(initialUserToShare);
       setCreatedPassword('');
@@ -92,7 +123,7 @@ export function QuickAccountGeneratorModal({
       setName('');
       setEmail('');
       setRole('accountant');
-      setPin(generateRandomPin());
+      setPin(generatedInitialPin);
       setCustomPassword('');
       setClassId('');
       setCreatedPassword('welcome123');
@@ -108,6 +139,14 @@ export function QuickAccountGeneratorModal({
         if (!cancelled) {
           setLoadedUsers(usersRes);
           setLoadedClasses(classesRes);
+          if (!initialUserToShare) {
+            const collidesWithLoaded =
+              generatedInitialPin === '0001' ||
+              usersRes.some((u) => String(u.pin || '').trim() === generatedInitialPin);
+            if (collidesWithLoaded) {
+              setPin(generateRandomPin(usersRes));
+            }
+          }
         }
       } catch {
         // Non-fatal; live checks fall back to provided props
@@ -135,7 +174,7 @@ export function QuickAccountGeneratorModal({
   const supportsClassAssignment = role === 'teacher' || role === 'student';
 
   const handleRegeneratePin = () => {
-    setPin(generateRandomPin());
+    setPin(generateRandomPin(knownUsers));
     setFormError('');
   };
 
@@ -275,7 +314,7 @@ export function QuickAccountGeneratorModal({
     setCreatedUser(null);
     setName('');
     setEmail('');
-    setPin(generateRandomPin());
+    setPin(generateRandomPin(knownUsers));
     setCustomPassword('');
     setClassId('');
     setFormError('');

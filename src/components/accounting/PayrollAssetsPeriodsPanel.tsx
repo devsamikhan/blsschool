@@ -1,0 +1,1680 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Building2,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  DollarSign,
+  FileText,
+  Lock,
+  Plus,
+  Printer,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  TrendingUp,
+  Unlock,
+  Users,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import { getAllUsers } from '@/lib/api';
+import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import {
+  computeBudgetVariance,
+  computeMonthlyDepreciation,
+} from '@/lib/accounting/ledgerEngine';
+import {
+  payPayrollRun,
+  postAssetDepreciation,
+  registerFixedAsset,
+  runMonthlyPayroll,
+  saveBudget,
+  toggleAccountingPeriodStatus,
+  updateAccountingSettings,
+} from '@/lib/accounting/erpService';
+import type {
+  AccountingBasis,
+  BudgetLine,
+  PayrollRun,
+} from '@/lib/accounting/erpTypes';
+import type { User } from '@/types';
+import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import type { useAccountingErp } from '@/components/accounting/useAccountingErp';
+
+type SubTabKey = 'payroll' | 'assets' | 'budgets' | 'periods';
+
+interface PayrollDraftRow {
+  employeeId: string;
+  employeeName: string;
+  employeeRole: string;
+  selected: boolean;
+  basicSalary: number;
+  allowances: number;
+  deductions: number;
+  advanceRecovery: number;
+}
+
+interface BudgetDraftLine {
+  key: string;
+  accountId: string;
+  plannedAmount: string;
+  notes: string;
+}
+
+const STAFF_ROLES = new Set(['teacher', 'principal', 'accountant', 'admin']);
+
+function formatAmount(amount: number, currency: string): string {
+  const safe = roundMoney(sanitizeMoney(amount));
+  return `${currency} ${safe.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export interface PayrollAssetsPeriodsPanelProps {
+  erp: ReturnType<typeof useAccountingErp>;
+}
+
+export function PayrollAssetsPeriodsPanel({ erp }: PayrollAssetsPeriodsPanelProps) {
+  const { user, activeTenant } = useAuth();
+  const { bundle, refresh } = erp;
+
+  const tenantId = erp.tenantId || activeTenant?.id || user?.tenantId || 'bls-esakhel-main';
+  const currency = bundle?.settings?.base_currency || 'PKR';
+  const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+
+  const safeAccounts = useMemo(() => (bundle?.accounts ?? []).filter((a) => Boolean(a?.id)), [bundle?.accounts]);
+  const safeBankAccounts = useMemo(
+    () => (bundle?.bankAccounts ?? []).filter((b) => Boolean(b?.id)),
+    [bundle?.bankAccounts]
+  );
+  const safePayrollRuns = useMemo(() => bundle?.payrollRuns ?? [], [bundle?.payrollRuns]);
+  const safePayrollItems = useMemo(() => bundle?.payrollItems ?? [], [bundle?.payrollItems]);
+  const safeAssets = useMemo(() => bundle?.assets ?? [], [bundle?.assets]);
+  const safeDepreciationEntries = useMemo(
+    () => bundle?.depreciationEntries ?? [],
+    [bundle?.depreciationEntries]
+  );
+  const safeFiscalYears = useMemo(
+    () => (bundle?.fiscalYears ?? []).filter((fy) => Boolean(fy?.id)),
+    [bundle?.fiscalYears]
+  );
+  const safeBudgets = useMemo(
+    () => (bundle?.budgets ?? []).filter((b) => Boolean(b?.id)),
+    [bundle?.budgets]
+  );
+  const safeBudgetLines = useMemo(() => bundle?.budgetLines ?? [], [bundle?.budgetLines]);
+  const safePeriods = useMemo(() => bundle?.periods ?? [], [bundle?.periods]);
+  const safeAuditLogs = useMemo(() => bundle?.auditLogs ?? [], [bundle?.auditLogs]);
+  const safeJournalEntries = useMemo(() => bundle?.journalEntries ?? [], [bundle?.journalEntries]);
+  const safeJournalLines = useMemo(() => bundle?.journalLines ?? [], [bundle?.journalLines]);
+
+  const [subTab, setSubTab] = useState<SubTabKey>('payroll');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // -------------------------------------------------------------------------
+  // 1. Payroll Accounting State
+  // -------------------------------------------------------------------------
+  const [staffRows, setStaffRows] = useState<PayrollDraftRow[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
+  const [payrollMonth, setPayrollMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [payrollRunDate, setPayrollRunDate] = useState(() => new Date().toISOString().slice(0, 10));
+
+  const [payDialogRun, setPayDialogRun] = useState<PayrollRun | null>(null);
+  const [payMethod, setPayMethod] = useState<'cash' | 'bank'>('bank');
+  const [payBankId, setPayBankId] = useState<string>('');
+  const [slipRun, setSlipRun] = useState<PayrollRun | null>(null);
+
+  const loadStaff = useCallback(async () => {
+    try {
+      setLoadingStaff(true);
+      const allUsers = (await getAllUsers()) ?? [];
+      const filtered = allUsers.filter(
+        (u: User) =>
+          STAFF_ROLES.has((u.role || '').toLowerCase()) &&
+          u.status !== 'inactive' &&
+          (!u.tenantId || u.tenantId === tenantId)
+      );
+      setStaffRows(
+        filtered.map((u) => ({
+          employeeId: u.id,
+          employeeName: u.name,
+          employeeRole: u.designation || u.role,
+          selected: true,
+          basicSalary: roundMoney(sanitizeMoney(u.monthlySalary ?? 0)),
+          allowances: 0,
+          deductions: 0,
+          advanceRecovery: 0,
+        }))
+      );
+    } catch {
+      toast.error('Failed to load staff directory for payroll.');
+    } finally {
+      setLoadingStaff(false);
+    }
+  }, [tenantId]);
+
+  useEffect(() => {
+    loadStaff();
+  }, [loadStaff]);
+
+  useEffect(() => {
+    if (!payBankId && safeBankAccounts.length > 0) {
+      const def = safeBankAccounts.find((b) => b.is_default) ?? safeBankAccounts[0];
+      if (def) setPayBankId(def.id);
+    }
+  }, [safeBankAccounts, payBankId]);
+
+  const updateStaffRow = (
+    employeeId: string,
+    patch: Partial<PayrollDraftRow>
+  ) => {
+    setStaffRows((prev) =>
+      prev.map((row) => (row.employeeId === employeeId ? { ...row, ...patch } : row))
+    );
+  };
+
+  const payrollTotals = useMemo(() => {
+    let gross = 0;
+    let deductions = 0;
+    let net = 0;
+    let count = 0;
+    for (const r of staffRows) {
+      if (!r.selected) continue;
+      const g = roundMoney(sanitizeMoney(r.basicSalary) + sanitizeMoney(r.allowances));
+      const d = roundMoney(sanitizeMoney(r.deductions) + sanitizeMoney(r.advanceRecovery));
+      const n = roundMoney(Math.max(0, g - d));
+      if (n <= 0) continue;
+      count += 1;
+      gross = roundMoney(gross + g);
+      deductions = roundMoney(deductions + d);
+      net = roundMoney(net + n);
+    }
+    return { count, gross, deductions, net };
+  }, [staffRows]);
+
+  const handleRunPayroll = async () => {
+    const items = staffRows
+      .filter((r) => r.selected)
+      .map((r) => ({
+        employeeId: r.employeeId,
+        employeeName: r.employeeName,
+        employeeRole: r.employeeRole,
+        basicSalary: sanitizeMoney(r.basicSalary),
+        allowances: sanitizeMoney(r.allowances),
+        deductions: sanitizeMoney(r.deductions),
+        advanceRecovery: sanitizeMoney(r.advanceRecovery),
+      }))
+      .filter((it) => it.basicSalary + it.allowances - it.deductions - it.advanceRecovery > 0);
+
+    if (items.length === 0) {
+      toast.error('Select at least one staff member with positive net salary.');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      const run = await runMonthlyPayroll(tenantId, {
+        payrollMonth,
+        runDate: payrollRunDate,
+        items,
+        createdBy: user?.id || 'system',
+      });
+      await refresh();
+      toast.success(`Payroll ${run.run_no} posted (Dr 5100 / Cr 2110).`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to run monthly payroll.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleConfirmPayRun = async () => {
+    if (!payDialogRun) return;
+    try {
+      setIsSubmitting(true);
+      const updated = await payPayrollRun(
+        tenantId,
+        payDialogRun.id,
+        payMethod,
+        payMethod === 'bank' ? payBankId || null : null,
+        user?.id || 'system'
+      );
+      await refresh();
+      toast.success(`Payroll ${updated.run_no} disbursed via ${payMethod.toUpperCase()}.`);
+      setPayDialogRun(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to disburse payroll.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const slipItems = useMemo(() => {
+    if (!slipRun) return [];
+    return safePayrollItems.filter((item) => item.payroll_run_id === slipRun.id);
+  }, [safePayrollItems, slipRun]);
+
+  // -------------------------------------------------------------------------
+  // 2. Fixed Assets & Depreciation State
+  // -------------------------------------------------------------------------
+  const [assetCode, setAssetCode] = useState('');
+  const [assetName, setAssetName] = useState('');
+  const [assetCategory, setAssetCategory] = useState('IT & Computers');
+  const [assetPurchaseDate, setAssetPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [assetCost, setAssetCost] = useState('');
+  const [assetSalvage, setAssetSalvage] = useState('0');
+  const [assetLifeMonths, setAssetLifeMonths] = useState('36');
+  const [depPeriodMonth, setDepPeriodMonth] = useState(() => new Date().toISOString().slice(0, 7));
+
+  const handleRegisterAsset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const costNum = sanitizeMoney(Number(assetCost));
+    const salvageNum = sanitizeMoney(Number(assetSalvage || 0));
+    const lifeNum = Math.max(1, Math.round(Number(assetLifeMonths || 12)));
+
+    if (!assetName.trim() || costNum <= 0) {
+      toast.error('Asset name and positive purchase cost are required.');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      const created = await registerFixedAsset(tenantId, {
+        assetCode: assetCode.trim() || undefined,
+        name: assetName.trim(),
+        category: assetCategory,
+        purchaseDate: assetPurchaseDate,
+        purchaseCost: costNum,
+        salvageValue: salvageNum,
+        usefulLifeMonths: lifeNum,
+      });
+      await refresh();
+      setAssetCode('');
+      setAssetName('');
+      setAssetCost('');
+      setAssetSalvage('0');
+      toast.success(`Registered fixed asset ${created.asset_code} — ${created.name}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to register fixed asset.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handlePostDepreciation = async (assetId: string) => {
+    try {
+      setIsSubmitting(true);
+      await postAssetDepreciation(tenantId, assetId, depPeriodMonth, user?.id || 'system');
+      await refresh();
+      toast.success(`Posted depreciation for ${depPeriodMonth} (Dr 5800 / Cr 1219).`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to post depreciation.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 3. Budgets & Variance State
+  // -------------------------------------------------------------------------
+  const incomeExpenseAccounts = useMemo(
+    () =>
+      safeAccounts
+        .filter((a) => a.is_active && (a.account_type === 'income' || a.account_type === 'expense'))
+        .sort((a, b) => (a.code ?? '').localeCompare(b.code ?? '')),
+    [safeAccounts]
+  );
+
+  const [selectedBudgetId, setSelectedBudgetId] = useState<string>('new');
+  const [budgetName, setBudgetName] = useState('');
+  const [budgetFiscalYearId, setBudgetFiscalYearId] = useState('');
+  const [budgetStatus, setBudgetStatus] = useState<'draft' | 'active' | 'closed'>('active');
+  const [budgetDraftLines, setBudgetDraftLines] = useState<BudgetDraftLine[]>([]);
+  const [varianceFromDate, setVarianceFromDate] = useState(() => `${new Date().getFullYear()}-01-01`);
+  const [varianceToDate, setVarianceToDate] = useState(() => new Date().toISOString().slice(0, 10));
+
+  useEffect(() => {
+    if (!budgetFiscalYearId && safeFiscalYears.length > 0) {
+      setBudgetFiscalYearId(safeFiscalYears[0].id);
+    }
+  }, [safeFiscalYears, budgetFiscalYearId]);
+
+  useEffect(() => {
+    if (selectedBudgetId === 'new') {
+      setBudgetName(`Annual Budget ${new Date().getFullYear()}`);
+      setBudgetStatus('active');
+      if (incomeExpenseAccounts.length > 0) {
+        setBudgetDraftLines((prev) =>
+          prev.length === 0
+            ? [
+                {
+                  key: 'bl-init-1',
+                  accountId: incomeExpenseAccounts[0].id,
+                  plannedAmount: '0',
+                  notes: '',
+                },
+              ]
+            : prev
+        );
+      }
+      return;
+    }
+
+    const existing = safeBudgets.find((b) => b.id === selectedBudgetId);
+    if (!existing) return;
+    setBudgetName(existing.name);
+    setBudgetFiscalYearId(existing.fiscal_year_id);
+    setBudgetStatus(existing.status);
+    const lines = safeBudgetLines
+      .filter((bl) => bl.budget_id === existing.id)
+      .map((bl) => ({
+        key: bl.id,
+        accountId: bl.account_id,
+        plannedAmount: String(bl.planned_amount),
+        notes: bl.notes || '',
+      }));
+    setBudgetDraftLines(lines);
+  }, [selectedBudgetId, safeBudgets, safeBudgetLines, incomeExpenseAccounts]);
+
+  const addBudgetDraftLine = () => {
+    const defaultAcc = incomeExpenseAccounts[0]?.id || '';
+    setBudgetDraftLines((prev) => [
+      ...prev,
+      {
+        key: `bl-${Date.now()}-${prev.length}`,
+        accountId: defaultAcc,
+        plannedAmount: '0',
+        notes: '',
+      },
+    ]);
+  };
+
+  const handleSaveBudget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!budgetFiscalYearId || !budgetName.trim()) {
+      toast.error('Fiscal year and budget name are required.');
+      return;
+    }
+
+    const validLines = budgetDraftLines
+      .filter((l) => l.accountId && sanitizeMoney(Number(l.plannedAmount)) > 0)
+      .map((l) => ({
+        accountId: l.accountId,
+        plannedAmount: sanitizeMoney(Number(l.plannedAmount)),
+        notes: l.notes.trim(),
+      }));
+
+    if (validLines.length === 0) {
+      toast.error('Add at least one budget line with a positive planned amount.');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      const saved = await saveBudget(tenantId, {
+        id: selectedBudgetId !== 'new' ? selectedBudgetId : undefined,
+        fiscalYearId: budgetFiscalYearId,
+        name: budgetName.trim(),
+        status: budgetStatus,
+        createdBy: user?.id || 'system',
+        lines: validLines,
+      });
+      await refresh();
+      setSelectedBudgetId(saved.id);
+      toast.success(`Budget "${saved.name}" saved.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save budget.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const activeBudgetLinesForVariance: BudgetLine[] = useMemo(() => {
+    if (selectedBudgetId !== 'new') {
+      return safeBudgetLines.filter((bl) => bl.budget_id === selectedBudgetId);
+    }
+    return budgetDraftLines
+      .filter((l) => l.accountId && sanitizeMoney(Number(l.plannedAmount)) > 0)
+      .map((l) => ({
+        id: l.key,
+        tenant_id: tenantId,
+        budget_id: 'draft',
+        account_id: l.accountId,
+        planned_amount: sanitizeMoney(Number(l.plannedAmount)),
+        notes: l.notes,
+      }));
+  }, [selectedBudgetId, safeBudgetLines, budgetDraftLines, tenantId]);
+
+  const varianceRows = useMemo(
+    () =>
+      computeBudgetVariance(
+        activeBudgetLinesForVariance,
+        safeAccounts,
+        safeJournalEntries,
+        safeJournalLines,
+        varianceFromDate,
+        varianceToDate
+      ),
+    [
+      activeBudgetLinesForVariance,
+      safeAccounts,
+      safeJournalEntries,
+      safeJournalLines,
+      varianceFromDate,
+      varianceToDate,
+    ]
+  );
+
+  // -------------------------------------------------------------------------
+  // 4. Fiscal Years, Period Closing & Accounting Settings State
+  // -------------------------------------------------------------------------
+  const [settingsCurrency, setSettingsCurrency] = useState(bundle?.settings?.base_currency || 'PKR');
+  const [settingsBasis, setSettingsBasis] = useState<AccountingBasis>(
+    bundle?.settings?.accounting_basis || 'accrual'
+  );
+  const [settingsThreshold, setSettingsThreshold] = useState(
+    String(bundle?.settings?.expense_approval_threshold ?? 25000)
+  );
+
+  useEffect(() => {
+    if (bundle?.settings) {
+      setSettingsCurrency(bundle.settings.base_currency);
+      setSettingsBasis(bundle.settings.accounting_basis);
+      setSettingsThreshold(String(bundle.settings.expense_approval_threshold));
+    }
+  }, [bundle?.settings]);
+
+  const handleTogglePeriod = async (periodId: string, currentStatus: 'open' | 'closed') => {
+    if (!isAdmin) {
+      toast.error('Only Admin can open or close accounting periods.');
+      return;
+    }
+    const nextStatus = currentStatus === 'open' ? 'closed' : 'open';
+    try {
+      setIsSubmitting(true);
+      const updated = await toggleAccountingPeriodStatus(
+        tenantId,
+        periodId,
+        nextStatus,
+        user?.id || 'system'
+      );
+      await refresh();
+      toast.success(`Period ${updated.name} is now ${updated.status.toUpperCase()}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update period status.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setIsSubmitting(true);
+      await updateAccountingSettings(tenantId, {
+        base_currency: settingsCurrency.trim().toUpperCase() || 'PKR',
+        accounting_basis: settingsBasis,
+        expense_approval_threshold: sanitizeMoney(Number(settingsThreshold || 0)),
+      });
+      await refresh();
+      toast.success('Accounting settings updated.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update settings.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const subTabs: Array<{ key: SubTabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { key: 'payroll', label: 'Payroll', icon: Users },
+    { key: 'assets', label: 'Fixed Assets', icon: Building2 },
+    { key: 'budgets', label: 'Budgets', icon: TrendingUp },
+    { key: 'periods', label: 'Periods & Settings', icon: Calendar },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* Sub-tab Navigation */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 print:hidden">
+        {subTabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = subTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setSubTab(tab.key)}
+              className={cn(
+                'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all',
+                active
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+              )}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 1: PAYROLL ACCOUNTING                                         */}
+      {/* ===================================================================== */}
+      {subTab === 'payroll' && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <CardTitle className="text-base font-bold flex items-center gap-2">
+                  <Users className="h-4 w-4 text-emerald-600" />
+                  Monthly Payroll
+                </CardTitle>
+                <CardDescription>
+                  Prepare staff salaries and post monthly payroll.
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Label htmlFor="payroll-month" className="text-xs">Month</Label>
+                  <Input
+                    id="payroll-month"
+                    type="month"
+                    value={payrollMonth}
+                    onChange={(e) => setPayrollMonth(e.target.value)}
+                    className="h-9 w-36 text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Label htmlFor="payroll-date" className="text-xs">Run Date</Label>
+                  <Input
+                    id="payroll-date"
+                    type="date"
+                    value={payrollRunDate}
+                    onChange={(e) => setPayrollRunDate(e.target.value)}
+                    className="h-9 w-36 text-xs"
+                  />
+                </div>
+                <Button variant="outline" size="sm" onClick={loadStaff} disabled={loadingStaff}>
+                  <RefreshCw className={cn('h-3.5 w-3.5 mr-1', loadingStaff && 'animate-spin')} />
+                  Reload Staff
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {staffRows.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">
+                  {loadingStaff ? 'Loading staff directory...' : 'No active staff (teacher, principal, accountant, admin) found.'}
+                </p>
+              ) : (
+                <div className="overflow-x-auto border rounded-xl">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
+                      <tr className="text-left text-slate-500">
+                        <th className="p-2.5 w-10">Incl.</th>
+                        <th className="p-2.5">Staff Member</th>
+                        <th className="p-2.5">Role</th>
+                        <th className="p-2.5 text-right">Basic Salary</th>
+                        <th className="p-2.5 text-right">Allowances</th>
+                        <th className="p-2.5 text-right">Deductions</th>
+                        <th className="p-2.5 text-right">Adv. Recovery</th>
+                        <th className="p-2.5 text-right">Net Pay</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {staffRows.map((row) => {
+                        const net = roundMoney(
+                          Math.max(
+                            0,
+                            sanitizeMoney(row.basicSalary) +
+                              sanitizeMoney(row.allowances) -
+                              sanitizeMoney(row.deductions) -
+                              sanitizeMoney(row.advanceRecovery)
+                          )
+                        );
+                        return (
+                          <tr key={row.employeeId} className={cn(!row.selected && 'opacity-50')}>
+                            <td className="p-2.5">
+                              <input
+                                type="checkbox"
+                                checked={row.selected}
+                                onChange={(e) =>
+                                  updateStaffRow(row.employeeId, { selected: e.target.checked })
+                                }
+                                aria-label={`Include ${row.employeeName}`}
+                              />
+                            </td>
+                            <td className="p-2.5 font-medium">{row.employeeName}</td>
+                            <td className="p-2.5 capitalize text-muted-foreground">{row.employeeRole}</td>
+                            <td className="p-2.5">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={row.basicSalary}
+                                onChange={(e) =>
+                                  updateStaffRow(row.employeeId, {
+                                    basicSalary: sanitizeMoney(Number(e.target.value)),
+                                  })
+                                }
+                                className="h-8 w-28 ml-auto text-right text-xs"
+                              />
+                            </td>
+                            <td className="p-2.5">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={row.allowances}
+                                onChange={(e) =>
+                                  updateStaffRow(row.employeeId, {
+                                    allowances: sanitizeMoney(Number(e.target.value)),
+                                  })
+                                }
+                                className="h-8 w-24 ml-auto text-right text-xs"
+                              />
+                            </td>
+                            <td className="p-2.5">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={row.deductions}
+                                onChange={(e) =>
+                                  updateStaffRow(row.employeeId, {
+                                    deductions: sanitizeMoney(Number(e.target.value)),
+                                  })
+                                }
+                                className="h-8 w-24 ml-auto text-right text-xs"
+                              />
+                            </td>
+                            <td className="p-2.5">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={row.advanceRecovery}
+                                onChange={(e) =>
+                                  updateStaffRow(row.employeeId, {
+                                    advanceRecovery: sanitizeMoney(Number(e.target.value)),
+                                  })
+                                }
+                                className="h-8 w-24 ml-auto text-right text-xs"
+                              />
+                            </td>
+                            <td className="p-2.5 text-right font-semibold">
+                              {formatAmount(net, currency)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+                <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
+                  <span>Staff Included: <strong className="text-foreground">{payrollTotals.count}</strong></span>
+                  <span>Gross: <strong className="text-foreground">{formatAmount(payrollTotals.gross, currency)}</strong></span>
+                  <span>Deductions: <strong className="text-foreground">{formatAmount(payrollTotals.deductions, currency)}</strong></span>
+                  <span>Net Payable: <strong className="text-emerald-600">{formatAmount(payrollTotals.net, currency)}</strong></span>
+                </div>
+                <Button
+                  onClick={handleRunPayroll}
+                  disabled={isSubmitting || payrollTotals.net <= 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  <DollarSign className="h-4 w-4 mr-1.5" />
+                  Run & Post Monthly Payroll
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Payroll Runs History */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base font-bold">Payroll History</CardTitle>
+              <CardDescription>
+                Pay posted payroll runs and print salary slips.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {safePayrollRuns.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No payroll runs recorded yet.</p>
+              ) : (
+                <div className="overflow-x-auto border rounded-xl">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
+                      <tr className="text-left text-slate-500">
+                        <th className="p-2.5">Run No</th>
+                        <th className="p-2.5">Month</th>
+                        <th className="p-2.5">Run Date</th>
+                        <th className="p-2.5 text-right">Gross</th>
+                        <th className="p-2.5 text-right">Deductions</th>
+                        <th className="p-2.5 text-right">Net Payable</th>
+                        <th className="p-2.5">Status</th>
+                        <th className="p-2.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {safePayrollRuns.map((run) => (
+                        <tr key={run.id}>
+                          <td className="p-2.5 font-mono font-semibold">{run.run_no}</td>
+                          <td className="p-2.5">{run.payroll_month}</td>
+                          <td className="p-2.5">{run.run_date}</td>
+                          <td className="p-2.5 text-right">{formatAmount(run.total_gross, currency)}</td>
+                          <td className="p-2.5 text-right">{formatAmount(run.total_deductions, currency)}</td>
+                          <td className="p-2.5 text-right font-semibold">{formatAmount(run.total_net, currency)}</td>
+                          <td className="p-2.5">
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'uppercase text-[10px]',
+                                run.status === 'paid'
+                                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                              )}
+                            >
+                              {run.status}{run.payment_method ? ` (${run.payment_method})` : ''}
+                            </Badge>
+                          </td>
+                          <td className="p-2.5 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs"
+                                onClick={() => setSlipRun(run)}
+                              >
+                                <Printer className="h-3.5 w-3.5 mr-1" />
+                                Slips
+                              </Button>
+                              {run.status !== 'paid' && (
+                                <Button
+                                  size="sm"
+                                  className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                                  onClick={() => setPayDialogRun(run)}
+                                >
+                                  <CreditCard className="h-3.5 w-3.5 mr-1" />
+                                  Pay Run
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 2: FIXED ASSETS & DEPRECIATION                                */}
+      {/* ===================================================================== */}
+      {subTab === 'assets' && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <Plus className="h-4 w-4 text-emerald-600" />
+                Add Fixed Asset
+              </CardTitle>
+              <CardDescription>
+                Track equipment, furniture &amp; depreciation.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleRegisterAsset} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="ast-code" className="text-xs">Asset Code (Optional)</Label>
+                  <Input
+                    id="ast-code"
+                    placeholder="Auto e.g. AST-00001"
+                    value={assetCode}
+                    onChange={(e) => setAssetCode(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ast-name" className="text-xs">Asset Name *</Label>
+                  <Input
+                    id="ast-name"
+                    placeholder="e.g. Dell OptiPlex Lab PC"
+                    value={assetName}
+                    onChange={(e) => setAssetName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ast-cat" className="text-xs">Category</Label>
+                  <Select value={assetCategory} onValueChange={setAssetCategory}>
+                    <SelectTrigger id="ast-cat">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="IT & Computers">IT & Computers</SelectItem>
+                      <SelectItem value="Furniture & Fixtures">Furniture & Fixtures</SelectItem>
+                      <SelectItem value="Lab Equipment">Lab Equipment</SelectItem>
+                      <SelectItem value="Vehicles & Transport">Vehicles & Transport</SelectItem>
+                      <SelectItem value="Building & Civil">Building & Civil</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ast-date" className="text-xs">Purchase Date</Label>
+                  <Input
+                    id="ast-date"
+                    type="date"
+                    value={assetPurchaseDate}
+                    onChange={(e) => setAssetPurchaseDate(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ast-cost" className="text-xs">Purchase Cost ({currency}) *</Label>
+                  <Input
+                    id="ast-cost"
+                    type="number"
+                    min={1}
+                    step="0.01"
+                    value={assetCost}
+                    onChange={(e) => setAssetCost(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ast-salvage" className="text-xs">Salvage Value ({currency})</Label>
+                  <Input
+                    id="ast-salvage"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={assetSalvage}
+                    onChange={(e) => setAssetSalvage(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ast-life" className="text-xs">Useful Life (Months)</Label>
+                  <Input
+                    id="ast-life"
+                    type="number"
+                    min={1}
+                    value={assetLifeMonths}
+                    onChange={(e) => setAssetLifeMonths(e.target.value)}
+                  />
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"
+                  >
+                    <Plus className="h-4 w-4 mr-1.5" />
+                    Register Asset
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <CardTitle className="text-base font-bold">Fixed Assets &amp; Depreciation</CardTitle>
+                <CardDescription>
+                  Asset book values &amp; monthly depreciation.
+                </CardDescription>
+              </div>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="dep-month" className="text-xs whitespace-nowrap">Depreciation Month</Label>
+                <Input
+                  id="dep-month"
+                  type="month"
+                  value={depPeriodMonth}
+                  onChange={(e) => setDepPeriodMonth(e.target.value)}
+                  className="h-9 w-36 text-xs"
+                />
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {safeAssets.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No fixed assets registered yet.</p>
+              ) : (
+                <div className="overflow-x-auto border rounded-xl">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
+                      <tr className="text-left text-slate-500">
+                        <th className="p-2.5">Code</th>
+                        <th className="p-2.5">Asset</th>
+                        <th className="p-2.5">Category</th>
+                        <th className="p-2.5 text-right">Cost</th>
+                        <th className="p-2.5 text-right">Accum. Dep.</th>
+                        <th className="p-2.5 text-right">Net Book Value</th>
+                        <th className="p-2.5 text-right">Monthly Dep.</th>
+                        <th className="p-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {safeAssets.map((asset) => {
+                        const monthlyDep = computeMonthlyDepreciation(asset);
+                        const nbv = roundMoney(
+                          Math.max(0, asset.purchase_cost - asset.accumulated_depreciation)
+                        );
+                        const alreadyPosted = safeDepreciationEntries.some(
+                          (d) => d.asset_id === asset.id && d.period_month === depPeriodMonth
+                        );
+                        return (
+                          <tr key={asset.id}>
+                            <td className="p-2.5 font-mono font-semibold">{asset.asset_code}</td>
+                            <td className="p-2.5 font-medium">{asset.name}</td>
+                            <td className="p-2.5 text-muted-foreground">{asset.category}</td>
+                            <td className="p-2.5 text-right">{formatAmount(asset.purchase_cost, currency)}</td>
+                            <td className="p-2.5 text-right">{formatAmount(asset.accumulated_depreciation, currency)}</td>
+                            <td className="p-2.5 text-right font-semibold">{formatAmount(nbv, currency)}</td>
+                            <td className="p-2.5 text-right text-emerald-600 font-semibold">
+                              {formatAmount(monthlyDep, currency)}
+                            </td>
+                            <td className="p-2.5 text-right">
+                              <Button
+                                size="sm"
+                                variant={alreadyPosted ? 'outline' : 'default'}
+                                className={cn(
+                                  'h-7 text-xs',
+                                  !alreadyPosted && 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                )}
+                                disabled={isSubmitting || monthlyDep <= 0 || alreadyPosted}
+                                onClick={() => handlePostDepreciation(asset.id)}
+                              >
+                                {alreadyPosted
+                                  ? 'Posted'
+                                  : monthlyDep <= 0
+                                    ? 'Fully Depreciated'
+                                    : 'Post Dep.'}
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {safeDepreciationEntries.length > 0 && (
+                <div className="pt-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-2">
+                    Recent Depreciation Journal Entries
+                  </h4>
+                  <div className="overflow-x-auto border rounded-xl">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
+                        <tr className="text-left text-slate-500">
+                          <th className="p-2">Period</th>
+                          <th className="p-2">Asset</th>
+                          <th className="p-2 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {safeDepreciationEntries.slice(0, 10).map((dep) => {
+                          const asset = safeAssets.find((a) => a.id === dep.asset_id);
+                          return (
+                            <tr key={dep.id}>
+                              <td className="p-2 font-mono">{dep.period_month}</td>
+                              <td className="p-2">{asset ? `${asset.asset_code} — ${asset.name}` : dep.asset_id}</td>
+                              <td className="p-2 text-right font-semibold">{formatAmount(dep.amount, currency)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 3: BUDGETS & VARIANCE                                         */}
+      {/* ===================================================================== */}
+      {subTab === 'budgets' && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <CardTitle className="text-base font-bold flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-emerald-600" />
+                  Budget Planner
+                </CardTitle>
+                <CardDescription>
+                  Set income &amp; expense targets.
+                </CardDescription>
+              </div>
+              <div className="w-full sm:w-64">
+                <Select value={selectedBudgetId} onValueChange={setSelectedBudgetId}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select budget" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="new">+ Create New Budget</SelectItem>
+                    {safeBudgets.map((b) => (
+                      <SelectItem key={b.id} value={b.id}>
+                        {b.name} ({b.status})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSaveBudget} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="bdg-name" className="text-xs">Budget Name *</Label>
+                    <Input
+                      id="bdg-name"
+                      value={budgetName}
+                      onChange={(e) => setBudgetName(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="bdg-fy" className="text-xs">Fiscal Year *</Label>
+                    <Select value={budgetFiscalYearId || undefined} onValueChange={setBudgetFiscalYearId}>
+                      <SelectTrigger id="bdg-fy">
+                        <SelectValue placeholder="Select fiscal year" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {safeFiscalYears.map((fy) => (
+                          <SelectItem key={fy.id} value={fy.id}>
+                            {fy.name} ({fy.start_date} – {fy.end_date})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="bdg-status" className="text-xs">Status</Label>
+                    <Select
+                      value={budgetStatus}
+                      onValueChange={(v) => setBudgetStatus(v as 'draft' | 'active' | 'closed')}
+                    >
+                      <SelectTrigger id="bdg-status">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="draft">Draft</SelectItem>
+                        <SelectItem value="active">Active</SelectItem>
+                        <SelectItem value="closed">Closed</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs font-semibold">Budget Lines</Label>
+                    <Button type="button" size="sm" variant="outline" onClick={addBudgetDraftLine}>
+                      <Plus className="h-3.5 w-3.5 mr-1" />
+                      Add Line
+                    </Button>
+                  </div>
+                  <div className="space-y-2">
+                    {budgetDraftLines.map((line, idx) => (
+                      <div key={line.key} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <div className="sm:col-span-5">
+                          <Select
+                            value={line.accountId || undefined}
+                            onValueChange={(val) =>
+                              setBudgetDraftLines((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, accountId: val } : item))
+                              )
+                            }
+                          >
+                            <SelectTrigger className="h-9 text-xs">
+                              <SelectValue placeholder="Select account" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {incomeExpenseAccounts.map((acc) => (
+                                <SelectItem key={acc.id} value={acc.id}>
+                                  {acc.code} — {acc.name} ({acc.account_type})
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <Input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            placeholder="Planned amount"
+                            value={line.plannedAmount}
+                            onChange={(e) =>
+                              setBudgetDraftLines((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, plannedAmount: e.target.value } : item
+                                )
+                              )
+                            }
+                            className="h-9 text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <Input
+                            placeholder="Notes (optional)"
+                            value={line.notes}
+                            onChange={(e) =>
+                              setBudgetDraftLines((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, notes: e.target.value } : item
+                                )
+                              )
+                            }
+                            className="h-9 text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-1 flex justify-end">
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-8 w-8 text-rose-500"
+                            onClick={() =>
+                              setBudgetDraftLines((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <Button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                  >
+                    Save Budget
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <CardTitle className="text-base font-bold">Budget vs Actual</CardTitle>
+                <CardDescription>
+                  Compare planned targets with actual totals.
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="date"
+                  value={varianceFromDate}
+                  onChange={(e) => setVarianceFromDate(e.target.value)}
+                  className="h-8 w-36 text-xs"
+                />
+                <span className="text-xs text-muted-foreground">to</span>
+                <Input
+                  type="date"
+                  value={varianceToDate}
+                  onChange={(e) => setVarianceToDate(e.target.value)}
+                  className="h-8 w-36 text-xs"
+                />
+              </div>
+            </CardHeader>
+            <CardContent>
+              {varianceRows.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">
+                  Add or select a budget with planned lines to view variance analysis.
+                </p>
+              ) : (
+                <div className="overflow-x-auto border rounded-xl">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
+                      <tr className="text-left text-slate-500">
+                        <th className="p-2.5">Account</th>
+                        <th className="p-2.5">Type</th>
+                        <th className="p-2.5 text-right">Planned</th>
+                        <th className="p-2.5 text-right">Actual</th>
+                        <th className="p-2.5 text-right">Variance</th>
+                        <th className="p-2.5 text-right">Var %</th>
+                        <th className="p-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {varianceRows.map((row) => (
+                        <tr key={row.account_id}>
+                          <td className="p-2.5 font-medium">
+                            <span className="font-mono text-muted-foreground mr-1.5">{row.account_code}</span>
+                            {row.account_name}
+                          </td>
+                          <td className="p-2.5 capitalize text-muted-foreground">{row.account_type}</td>
+                          <td className="p-2.5 text-right">{formatAmount(row.planned_amount, currency)}</td>
+                          <td className="p-2.5 text-right">{formatAmount(row.actual_amount, currency)}</td>
+                          <td className="p-2.5 text-right font-semibold">{formatAmount(row.variance, currency)}</td>
+                          <td className="p-2.5 text-right">{row.variance_pct.toFixed(1)}%</td>
+                          <td className="p-2.5">
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'uppercase text-[10px]',
+                                row.status === 'favorable'
+                                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  : row.status === 'unfavorable'
+                                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                    : 'border-slate-400/40 bg-slate-500/10 text-slate-700 dark:text-slate-300'
+                              )}
+                            >
+                              {(row.status ?? '').replace(/_/g, ' ')}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 4: FISCAL YEARS, PERIOD CLOSING, SETTINGS & AUDIT LOGS        */}
+      {/* ===================================================================== */}
+      {subTab === 'periods' && (
+        <div className="space-y-6">
+          {/* Accounting Settings */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <Settings className="h-4 w-4 text-emerald-600" />
+                Settings
+              </CardTitle>
+              <CardDescription>
+                Currency, accounting basis &amp; approval limit.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSaveSettings} className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
+                <div className="space-y-1.5">
+                  <Label htmlFor="set-currency" className="text-xs">Base Currency</Label>
+                  <Select value={settingsCurrency} onValueChange={setSettingsCurrency}>
+                    <SelectTrigger id="set-currency">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="PKR">PKR — Pakistani Rupee</SelectItem>
+                      <SelectItem value="USD">USD — US Dollar</SelectItem>
+                      <SelectItem value="AED">AED — UAE Dirham</SelectItem>
+                      <SelectItem value="SAR">SAR — Saudi Riyal</SelectItem>
+                      <SelectItem value="GBP">GBP — British Pound</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="set-basis" className="text-xs">Accounting Basis</Label>
+                  <Select
+                    value={settingsBasis}
+                    onValueChange={(v) => setSettingsBasis(v as AccountingBasis)}
+                  >
+                    <SelectTrigger id="set-basis">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="accrual">Accrual Basis</SelectItem>
+                      <SelectItem value="cash">Cash Basis</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="set-threshold" className="text-xs">Expense Approval Threshold</Label>
+                  <Input
+                    id="set-threshold"
+                    type="number"
+                    min={0}
+                    step="100"
+                    value={settingsThreshold}
+                    onChange={(e) => setSettingsThreshold(e.target.value)}
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  Save Settings
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          {/* Fiscal Years & 12 Accounting Periods */}
+          <Card>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <CardTitle className="text-base font-bold flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-emerald-600" />
+                  Fiscal Years &amp; Periods
+                </CardTitle>
+                <CardDescription>
+                  Lock closed months to prevent backdated entries.
+                </CardDescription>
+              </div>
+              {!isAdmin && (
+                <Badge variant="outline" className="text-[11px] border-amber-500/40 text-amber-700 dark:text-amber-300">
+                  <ShieldCheck className="h-3.5 w-3.5 mr-1" />
+                  Admin Only Controls
+                </Badge>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {safeFiscalYears.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">
+                  No fiscal years configured yet.
+                </p>
+              ) : (
+                safeFiscalYears.map((fy) => {
+                const fyPeriods = safePeriods
+                  .filter((p) => p.fiscal_year_id === fy.id)
+                  .sort((a, b) => a.period_number - b.period_number);
+                return (
+                  <div key={fy.id} className="space-y-2">
+                    <div className="flex items-center justify-between bg-slate-50 dark:bg-slate-900/60 px-3 py-2 rounded-lg border">
+                      <div className="text-xs font-bold">
+                        {fy.name}{' '}
+                        <span className="font-normal text-muted-foreground">
+                          ({fy.start_date} to {fy.end_date})
+                        </span>
+                      </div>
+                      <Badge variant="outline" className="uppercase text-[10px]">
+                        {fy.status}
+                      </Badge>
+                    </div>
+                    <div className="overflow-x-auto border rounded-xl">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 dark:bg-slate-900/40 border-b">
+                          <tr className="text-left text-slate-500">
+                            <th className="p-2.5">#</th>
+                            <th className="p-2.5">Period</th>
+                            <th className="p-2.5">Start Date</th>
+                            <th className="p-2.5">End Date</th>
+                            <th className="p-2.5">Status</th>
+                            <th className="p-2.5 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {fyPeriods.map((period) => (
+                            <tr key={period.id}>
+                              <td className="p-2.5 font-mono text-muted-foreground">{period.period_number}</td>
+                              <td className="p-2.5 font-medium">{period.name}</td>
+                              <td className="p-2.5">{period.start_date}</td>
+                              <td className="p-2.5">{period.end_date}</td>
+                              <td className="p-2.5">
+                                <Badge
+                                  variant="outline"
+                                  className={cn(
+                                    'uppercase text-[10px]',
+                                    period.status === 'open'
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                  )}
+                                >
+                                  {period.status}
+                                </Badge>
+                              </td>
+                              <td className="p-2.5 text-right">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs"
+                                  disabled={!isAdmin || isSubmitting}
+                                  onClick={() => handleTogglePeriod(period.id, period.status)}
+                                >
+                                  {period.status === 'open' ? (
+                                    <>
+                                      <Lock className="h-3 w-3 mr-1" />
+                                      Close Period
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Unlock className="h-3 w-3 mr-1" />
+                                      Reopen Period
+                                    </>
+                                  )}
+                                </Button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Immutable Audit Logs */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <FileText className="h-4 w-4 text-emerald-600" />
+                Audit Log
+              </CardTitle>
+              <CardDescription>
+                History of entries, approvals &amp; period locks.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {safeAuditLogs.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No audit log entries recorded yet.</p>
+              ) : (
+                <div className="overflow-x-auto border rounded-xl max-h-96 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b sticky top-0">
+                      <tr className="text-left text-slate-500">
+                        <th className="p-2.5">Timestamp</th>
+                        <th className="p-2.5">Actor</th>
+                        <th className="p-2.5">Action</th>
+                        <th className="p-2.5">Entity</th>
+                        <th className="p-2.5">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {safeAuditLogs.map((log) => (
+                        <tr key={log.id}>
+                          <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">
+                            {(log.created_at ?? '').slice(0, 19).replace('T', ' ')}
+                          </td>
+                          <td className="p-2.5 font-medium">{log.user_name || log.user_id}</td>
+                          <td className="p-2.5">
+                            <Badge variant="outline" className="text-[10px] uppercase">
+                              {log.action}
+                            </Badge>
+                          </td>
+                          <td className="p-2.5 font-mono text-[11px]">
+                            {log.entity_type} ({(log.entity_id ?? '').slice(0, 12)})
+                          </td>
+                          <td className="p-2.5 text-muted-foreground max-w-xs truncate">
+                            {log.new_values ? JSON.stringify(log.new_values) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* PAY PAYROLL RUN DIALOG                                                */}
+      {/* ===================================================================== */}
+      <Dialog open={Boolean(payDialogRun)} onOpenChange={(open) => !open && setPayDialogRun(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Pay Payroll {payDialogRun?.run_no}</DialogTitle>
+            <DialogDescription>
+              Pay {payDialogRun ? formatAmount(payDialogRun.total_net, currency) : ''} via cash or bank.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Payment Method</Label>
+              <Select value={payMethod} onValueChange={(v) => setPayMethod(v as 'cash' | 'bank')}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="bank">Bank Transfer / Cheque</SelectItem>
+                  <SelectItem value="cash">Cash</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {payMethod === 'bank' && (
+              <div className="space-y-1.5">
+                <Label className="text-xs">Bank Account</Label>
+                <Select value={payBankId || undefined} onValueChange={setPayBankId} disabled={safeBankAccounts.length === 0}>
+                  <SelectTrigger>
+                    <SelectValue placeholder={safeBankAccounts.length === 0 ? 'No bank accounts configured' : 'Select bank account'} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {safeBankAccounts.map((bank) => (
+                      <SelectItem key={bank.id} value={bank.id}>
+                        {bank.account_name} — {bank.bank_name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPayDialogRun(null)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleConfirmPayRun}
+              disabled={isSubmitting}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              <CheckCircle2 className="h-4 w-4 mr-1.5" />
+              Confirm Disbursement
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ===================================================================== */}
+      {/* PRINTABLE SALARY SLIPS DIALOG                                         */}
+      {/* ===================================================================== */}
+      <Dialog open={Boolean(slipRun)} onOpenChange={(open) => !open && setSlipRun(null)}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader className="print:hidden">
+            <DialogTitle>Salary Slips — {slipRun?.run_no} ({slipRun?.payroll_month})</DialogTitle>
+            <DialogDescription>
+              Printable employee salary slips for {activeTenant?.schoolName || 'BLS School'}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            {slipItems.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-6">
+                No individual employee items found for this payroll run.
+              </p>
+            ) : (
+              slipItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="border rounded-xl p-4 space-y-2 bg-white dark:bg-slate-950 break-inside-avoid"
+                >
+                  <div className="flex items-center justify-between border-b pb-2">
+                    <div>
+                      <p className="font-bold text-sm">{activeTenant?.schoolName || 'BLS School LMS'}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Salary Slip • {slipRun?.payroll_month} ({slipRun?.run_no})
+                      </p>
+                    </div>
+                    <Badge variant="outline" className="uppercase text-[10px]">
+                      {slipRun?.status}
+                    </Badge>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs pt-1">
+                    <div>
+                      <span className="text-muted-foreground block">Employee</span>
+                      <strong>{item.employee_name}</strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">Role</span>
+                      <strong className="capitalize">{item.employee_role}</strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">Basic + Allowances</span>
+                      <strong>{formatAmount(item.basic_salary + item.allowances, currency)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">Deductions + Adv.</span>
+                      <strong>{formatAmount(item.deductions + item.advance_recovery, currency)}</strong>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between border-t pt-2 text-xs">
+                    <span className="text-muted-foreground">Run Date: {slipRun?.run_date}</span>
+                    <span className="text-sm font-bold text-emerald-600">
+                      Net Salary: {formatAmount(item.net_salary, currency)}
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <DialogFooter className="print:hidden">
+            <Button variant="outline" onClick={() => setSlipRun(null)}>
+              Close
+            </Button>
+            <Button
+              onClick={() => window.print()}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              <Printer className="h-4 w-4 mr-1.5" />
+              Print Slips
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

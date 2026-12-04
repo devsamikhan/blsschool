@@ -14,6 +14,7 @@ import {
   ALL_SYNCED_RESOURCES,
   DEFAULT_TENANT_ID,
   SUPERADMIN_TENANT_ID,
+  flushSupabaseOutbox,
   normalizeTenantId,
   pushMutationToSupabase,
   resolveActiveTenantIdFromStorage,
@@ -99,6 +100,8 @@ class ReactiveStore {
   private deviceId: string = 'node-' + Math.random().toString(36).substring(2, 9);
   private syncChannel: BroadcastChannel | null = null;
   private supabaseBootPromise: Promise<void> | null = null;
+  private supabaseBootTenantId: string | null = null;
+  private supabaseBootEpoch: number = 0;
 
   constructor() {
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
@@ -331,7 +334,15 @@ class ReactiveStore {
     } catch { /* ignore */ }
 
     // 6. Push mutation to Supabase PostgreSQL Cloud Database (with offline outbox fallback)
-    pushMutationToSupabase(resource, mutationType, committedItem).catch(() => { /* queued in outbox */ });
+    if (ALL_SYNCED_RESOURCES.includes(resource)) {
+      void pushMutationToSupabase(resource, mutationType, committedItem)
+        .then((pushed) => {
+          if (pushed) {
+            void flushSupabaseOutbox(targetTenantId).catch(() => {});
+          }
+        })
+        .catch(() => { /* queued in outbox */ });
+    }
 
     return committedItem as T;
   }
@@ -342,7 +353,9 @@ class ReactiveStore {
   public resetTenantRuntime(tenantId?: string): void {
     const nextTenantId = this.resolveBucketTenantId(tenantId);
     this.memoryCache.clear();
+    this.supabaseBootEpoch += 1;
     this.supabaseBootPromise = null;
+    this.supabaseBootTenantId = null;
     stopSupabaseRealtimeEngine().catch(() => {});
 
     if (typeof window !== 'undefined') {
@@ -359,36 +372,58 @@ class ReactiveStore {
    * Hydrate all LMS collections from Supabase Cloud Database and subscribe to Postgres Realtime for active tenant.
    */
   public initSupabaseCloudSync(): Promise<void> {
-    if (this.supabaseBootPromise) return this.supabaseBootPromise;
     const activeTenantId = this.getActiveTenantId();
-    this.supabaseBootPromise = startSupabaseRealtimeEngine({
-      tenantId: activeTenantId,
-      getCollection: (res) => this.getCollection(res, activeTenantId),
-      setCollection: (res, items) => {
-        this.setCollection(res, items, activeTenantId);
-        if (activeTenantId === this.getActiveTenantId()) {
-          this.dispatchResourceEvent(res);
-        }
-      },
-      onRemoteDelta: (resource, mutationType, item) => {
-        this.applyIncomingDelta(
-          {
-            id: `sb-rt-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            resource,
-            mutationType,
-            item,
-            tenantId: item?.tenantId || activeTenantId,
-            lamportClock: this.lamportClock + 1,
-            deviceId: 'supabase-realtime',
-            timestamp: new Date().toISOString(),
-          },
-          true
-        );
-      },
-    }).catch((err) => {
+    if (this.supabaseBootPromise && this.supabaseBootTenantId === activeTenantId) {
+      return this.supabaseBootPromise;
+    }
+
+    const epoch = ++this.supabaseBootEpoch;
+    const previousTenantId = this.supabaseBootTenantId;
+    this.supabaseBootTenantId = activeTenantId;
+
+    const bootPromise = (async () => {
+      if (previousTenantId && previousTenantId !== activeTenantId) {
+        await stopSupabaseRealtimeEngine().catch(() => {});
+      }
+      if (epoch !== this.supabaseBootEpoch || this.getActiveTenantId() !== activeTenantId) {
+        return;
+      }
+
+      await startSupabaseRealtimeEngine({
+        tenantId: activeTenantId,
+        getCollection: (res) => this.getCollection(res, activeTenantId),
+        setCollection: (res, items) => {
+          this.setCollection(res, items, activeTenantId);
+          if (activeTenantId === this.getActiveTenantId()) {
+            this.dispatchResourceEvent(res);
+          }
+        },
+        onRemoteDelta: (resource, mutationType, item) => {
+          this.applyIncomingDelta(
+            {
+              id: `sb-rt-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              resource,
+              mutationType,
+              item,
+              tenantId: item?.tenantId || activeTenantId,
+              lamportClock: this.lamportClock + 1,
+              deviceId: 'supabase-realtime',
+              timestamp: new Date().toISOString(),
+            },
+            true
+          );
+        },
+      });
+    })().catch((err) => {
       console.warn('[ReactiveStore] Supabase bootstrap warning:', err);
+      if (epoch === this.supabaseBootEpoch) {
+        this.supabaseBootPromise = null;
+        this.supabaseBootTenantId = null;
+      }
     });
-    return this.supabaseBootPromise;
+
+    this.supabaseBootPromise = bootPromise;
+    return bootPromise;
   }
 
   /**
@@ -506,6 +541,7 @@ class ReactiveStore {
   }
 
   private dispatchResourceEvent(rawResource: string) {
+    if (typeof window === 'undefined') return;
     const resource = normalizeResource(rawResource);
     const eventMap: Record<string, string> = {
       users: EVENTS.USER_CHANGE,
@@ -529,7 +565,11 @@ class ReactiveStore {
 
     const eventToFire = eventMap[resource];
     if (eventToFire) {
-      dispatchCustomEvent(eventToFire);
+      try {
+        dispatchCustomEvent(eventToFire);
+      } catch {
+        window.dispatchEvent(new Event(eventToFire));
+      }
     }
   }
 }

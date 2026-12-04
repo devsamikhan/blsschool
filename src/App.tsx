@@ -38,7 +38,6 @@ const ClassManagement = lazy(() => import('./pages/admin/ClassManagement').then(
 const TeacherAssignment = lazy(() => import('./pages/admin/TeacherAssignment').then(m => ({ default: m.TeacherAssignment })));
 const AdminSettings = lazy(() => import('./pages/admin/AdminSettings').then(m => ({ default: m.AdminSettings })));
 const AdminBulkOps = lazy(() => import('./pages/admin/AdminBulkOps').then(m => ({ default: m.AdminBulkOps })));
-const InventoryDashboard = lazy(() => import('./pages/admin/InventoryDashboard').then(m => ({ default: m.InventoryDashboard })));
 
 // Teacher Modules (Streamlined: Attendance & Class Diary)
 const TeacherDashboard = lazy(() => import('./pages/teacher/TeacherDashboard').then(m => ({ default: m.TeacherDashboard })));
@@ -63,6 +62,7 @@ const AccountantDashboard = lazy(() => import('./pages/accountant/AccountantDash
 const AccountantFees = lazy(() => import('./pages/accountant/AccountantFees').then(m => ({ default: m.AccountantFees })));
 const AccountantExpenses = lazy(() => import('./pages/accountant/AccountantExpenses').then(m => ({ default: m.AccountantExpenses })));
 const AccountantReports = lazy(() => import('./pages/accountant/AccountantReports').then(m => ({ default: m.AccountantReports })));
+const AccountantErpHub = lazy(() => import('./pages/accountant/AccountantErpHub').then(m => ({ default: m.AccountantErpHub })));
 
 // Parent Modules
 const ParentDashboard = lazy(() => import('./pages/parent/ParentDashboard').then(m => ({ default: m.ParentDashboard })));
@@ -191,7 +191,8 @@ function AppContent() {
           <Route path="settings" element={<AdminSettings />} />
           <Route path="logs" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="bulk" element={<AdminBulkOps />} />
-          <Route path="inventory" element={<RequireModule module="inventory"><InventoryDashboard /></RequireModule>} />
+          <Route path="inventory" element={<Navigate to="/admin/accounting-erp?tab=inventory" replace />} />
+          <Route path="accounting-erp" element={<RequireModule module="fees"><AccountantErpHub /></RequireModule>} />
         </Route>
 
         {/* Teacher Routes (Attendance & Class Diary only) */}
@@ -227,6 +228,8 @@ function AppContent() {
           <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
           <Route path="expenses" element={<RequireModule module="fees"><AccountantExpenses /></RequireModule>} />
           <Route path="reports" element={<RequireModule module="fees"><AccountantReports /></RequireModule>} />
+          <Route path="inventory" element={<Navigate to="/accountant/erp?tab=inventory" replace />} />
+          <Route path="erp" element={<RequireModule module="fees"><AccountantErpHub /></RequireModule>} />
         </Route>
 
         {/* Parent Routes */}

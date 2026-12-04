@@ -34,6 +34,8 @@ export function UserWelcomeSlipModal({
   const roleTitle = user.role.charAt(0).toUpperCase() + user.role.slice(1);
   const displayPassword = password || 'welcome123';
   const contactPhone = user.whatsappPhone || user.phone || '';
+  const displayLoginId =
+    user.role === 'student' ? (user.regNo || user.schoolId) : user.schoolId;
 
   const displayPin = user.pin || displayPassword;
 
@@ -41,7 +43,7 @@ export function UserWelcomeSlipModal({
   const shareMessage = `🏫 *BLS School — Official Login Credentials*
 👤 Name: ${user.name}
 🏷️ Role: ${roleTitle}
-🆔 Login ID: ${user.regNo || user.schoolId}
+🆔 Login ID: ${displayLoginId}
 ${contactPhone ? `📱 Phone: ${contactPhone}\n` : ''}🔑 Password / PIN: ${displayPin}
 ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
 📲 *How to Login:* Open BLS School App, pick ${roleTitle === 'Student' || roleTitle === 'Parent' ? 'Parent Portal' : 'Staff & Admin'}, and enter your Login ID / Phone with Password or PIN.`;
@@ -59,7 +61,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
 
   const handleCopyToken = async () => {
     try {
-      const quickCred = `${user.regNo || user.schoolId} | ${displayPin}`;
+      const quickCred = `${displayLoginId} | ${displayPin}`;
       await navigator.clipboard.writeText(quickCred);
       setCopiedToken(true);
       toast.success('ID & PIN copied!');
@@ -91,7 +93,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
     }
 
     const safeName = (user.name || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const safeId = (user.schoolId || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeId = (displayLoginId || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
     win.document.write(`
       <!DOCTYPE html>
@@ -261,7 +263,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                     School ID / Username
                   </span>
                   <span className="text-xs font-mono font-bold text-slate-900 dark:text-slate-100 block mt-0.5 select-all break-all">
-                    {user.schoolId}
+                    {displayLoginId}
                   </span>
                 </div>
 
@@ -314,7 +316,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
           {/* Quick Credentials Copy Footer */}
           <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all min-w-0 flex-1">
-              Login ID: {user.regNo || user.schoolId} &bull; PIN: {user.pin || displayPassword}
+              Login ID: {displayLoginId} &bull; PIN: {user.pin || displayPassword}
             </span>
             <button
               type="button"

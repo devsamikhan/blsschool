@@ -1,0 +1,1117 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  Printer,
+  RefreshCw,
+  Scale,
+  TrendingUp,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { roundMoney } from '@/lib/financeEngine';
+import { escapeCsvCell } from '@/lib/rustReports';
+import type { AgingBucketLabel, FinancialStatementsResponse } from '@/lib/accounting/erpTypes';
+import {
+  computeCashFlowStatement,
+  computeFinancialStatementsFromLedger,
+  computePayablesAging,
+  computeReceivablesAging,
+} from '@/lib/accounting/ledgerEngine';
+import { useAccountingErp, type UseAccountingErpResult } from './useAccountingErp';
+
+type StatementTab = 'income' | 'balance' | 'trial' | 'cashflow';
+
+function formatLocalYmd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatMoney(amount: number, currency: string = 'PKR'): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return `${currency} ${safe.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>): void {
+  const csvContent = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ].join('\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const AGING_BUCKETS: readonly AgingBucketLabel[] = ['0-30', '31-60', '61-90', '90+'];
+
+export interface FinancialStatementsPanelProps {
+  erp?: UseAccountingErpResult;
+}
+
+export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> = ({
+  erp: externalErp,
+}) => {
+  const internalErp = useAccountingErp();
+  const erp = externalErp ?? internalErp;
+  const { bundle, statements, isLoading, refresh, fromDate, toDate, setDateRange } = erp;
+
+  const [activeTab, setActiveTab] = useState<StatementTab>('income');
+  const currency = bundle?.settings?.base_currency || 'PKR';
+
+  const effectiveStatements: FinancialStatementsResponse | null = useMemo(() => {
+    if (statements) return statements;
+    if (!bundle) return null;
+    return computeFinancialStatementsFromLedger(
+      bundle.accounts ?? [],
+      bundle.journalEntries ?? [],
+      bundle.journalLines ?? [],
+      fromDate,
+      toDate
+    );
+  }, [statements, bundle, fromDate, toDate]);
+
+  const incomeRows = useMemo(
+    () =>
+      (effectiveStatements?.accounts ?? [])
+        .filter((a) => a.account_type === 'income')
+        .map((a) => ({
+          ...a,
+          amount: roundMoney(a.period_credit - a.period_debit),
+        })),
+    [effectiveStatements]
+  );
+
+  const expenseRows = useMemo(
+    () =>
+      (effectiveStatements?.accounts ?? [])
+        .filter((a) => a.account_type === 'expense')
+        .map((a) => ({
+          ...a,
+          amount: roundMoney(a.period_debit - a.period_credit),
+        })),
+    [effectiveStatements]
+  );
+
+  const assetRows = useMemo(
+    () =>
+      (effectiveStatements?.accounts ?? [])
+        .filter((a) => a.account_type === 'asset')
+        .map((a) => ({
+          ...a,
+          amount: roundMoney(a.cum_debit - a.cum_credit),
+        })),
+    [effectiveStatements]
+  );
+
+  const liabilityRows = useMemo(
+    () =>
+      (effectiveStatements?.accounts ?? [])
+        .filter((a) => a.account_type === 'liability')
+        .map((a) => ({
+          ...a,
+          amount: roundMoney(a.cum_credit - a.cum_debit),
+        })),
+    [effectiveStatements]
+  );
+
+  const equityRows = useMemo(
+    () =>
+      (effectiveStatements?.accounts ?? [])
+        .filter((a) => a.account_type === 'equity')
+        .map((a) => ({
+          ...a,
+          amount: roundMoney(a.cum_credit - a.cum_debit),
+        })),
+    [effectiveStatements]
+  );
+
+  const equityBaseTotal = useMemo(
+    () => equityRows.reduce((sum, r) => roundMoney(sum + r.amount), 0),
+    [equityRows]
+  );
+
+  const accumulatedAndCurrentSurplus = useMemo(() => {
+    if (!effectiveStatements?.balance_sheet) return 0;
+    return roundMoney(
+      (effectiveStatements.balance_sheet.total_equity_and_surplus ?? 0) - equityBaseTotal
+    );
+  }, [effectiveStatements, equityBaseTotal]);
+
+  const cashFlow = useMemo(() => {
+    if (!bundle) return null;
+    return computeCashFlowStatement(
+      bundle.accounts ?? [],
+      bundle.journalEntries ?? [],
+      bundle.journalLines ?? [],
+      fromDate,
+      toDate
+    );
+  }, [bundle, fromDate, toDate]);
+
+  const receivablesAging = useMemo(() => {
+    if (!bundle) return null;
+    return computeReceivablesAging(bundle.feeInvoices ?? [], toDate);
+  }, [bundle, toDate]);
+
+  const payablesAging = useMemo(() => {
+    if (!bundle) return null;
+    const summary = computePayablesAging(bundle.vendorBills ?? [], toDate);
+    const vendorMap = new Map((bundle.vendors ?? []).map((v) => [v.id, v.name]));
+    return {
+      ...summary,
+      rows: (summary.rows ?? []).map((r) => ({
+        ...r,
+        entity_name: vendorMap.get(r.entity_id) ?? r.entity_name,
+      })),
+    };
+  }, [bundle, toDate]);
+
+  const applyPreset = (preset: 'month' | 'quarter' | 'fy2627' | 'all') => {
+    const now = new Date();
+    const today = formatLocalYmd(now);
+
+    if (preset === 'month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      setDateRange(formatLocalYmd(start), today);
+      return;
+    }
+    if (preset === 'quarter') {
+      const qStartMonth = Math.floor(now.getMonth() / 3) * 3;
+      const start = new Date(now.getFullYear(), qStartMonth, 1);
+      setDateRange(formatLocalYmd(start), today);
+      return;
+    }
+    if (preset === 'fy2627') {
+      setDateRange('2026-07-01', '2027-06-30');
+      return;
+    }
+    setDateRange('2000-01-01', today);
+  };
+
+  const handleExportCsv = () => {
+    if (!effectiveStatements) {
+      toast.error('No financial statement data available to export.');
+      return;
+    }
+
+    if (activeTab === 'income') {
+      const inc = effectiveStatements.income_statement;
+      const rows: Array<Array<string | number>> = [
+        ...incomeRows.map((r) => ['Income', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+        ['Total Income', '', '', (inc?.total_income ?? 0).toFixed(2)],
+        ...expenseRows.map((r) => ['Expense', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+        ['Total Expenses', '', '', (inc?.total_expense ?? 0).toFixed(2)],
+        ['Net Surplus / (Deficit)', '', '', (inc?.net_surplus ?? 0).toFixed(2)],
+      ];
+      downloadCsv(
+        `income-statement_${fromDate}_to_${toDate}.csv`,
+        ['Category', 'Code', 'Account Head', `Amount (${currency})`],
+        rows
+      );
+      toast.success('Income Statement exported to CSV.');
+      return;
+    }
+
+    if (activeTab === 'balance') {
+      const bs = effectiveStatements.balance_sheet;
+      const rows: Array<Array<string | number>> = [
+        ...assetRows.map((r) => ['Asset', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+        ['Total Assets', '', '', (bs?.total_assets ?? 0).toFixed(2)],
+        ...liabilityRows.map((r) => ['Liability', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+        ['Total Liabilities', '', '', (bs?.total_liabilities ?? 0).toFixed(2)],
+        ...equityRows.map((r) => ['Equity', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+        ['Equity & Surplus', '', 'Accumulated & Current Period Surplus', accumulatedAndCurrentSurplus.toFixed(2)],
+        [
+          'Total Equity & Surplus',
+          '',
+          '',
+          (bs?.total_equity_and_surplus ?? 0).toFixed(2),
+        ],
+      ];
+      downloadCsv(
+        `balance-sheet_as-of_${toDate}.csv`,
+        ['Section', 'Code', 'Account Head', `Balance (${currency})`],
+        rows
+      );
+      toast.success('Balance Sheet exported to CSV.');
+      return;
+    }
+
+    if (activeTab === 'trial') {
+      const tb = effectiveStatements.trial_balance;
+      const rows: Array<Array<string | number>> = [
+        ...(effectiveStatements.accounts ?? []).map((r) => [
+          r.code,
+          r.name,
+          r.account_type,
+          (r.period_debit ?? 0).toFixed(2),
+          (r.period_credit ?? 0).toFixed(2),
+          (r.cum_debit ?? 0).toFixed(2),
+          (r.cum_credit ?? 0).toFixed(2),
+          (r.net_balance ?? 0).toFixed(2),
+        ]),
+        [
+          'TOTAL',
+          '',
+          '',
+          '',
+          '',
+          (tb?.total_debit ?? 0).toFixed(2),
+          (tb?.total_credit ?? 0).toFixed(2),
+          '',
+        ],
+      ];
+      downloadCsv(
+        `trial-balance_${fromDate}_to_${toDate}.csv`,
+        [
+          'Code',
+          'Account Name',
+          'Type',
+          'Period Debit',
+          'Period Credit',
+          'Cumulative Debit',
+          'Cumulative Credit',
+          'Net Balance',
+        ],
+        rows
+      );
+      toast.success('Trial Balance exported to CSV.');
+      return;
+    }
+
+    if (cashFlow) {
+      const rows: Array<Array<string | number>> = [
+        ['Cash Flow', 'Operating Inflows', cashFlow.operating_inflows.toFixed(2)],
+        ['Cash Flow', 'Operating Outflows', cashFlow.operating_outflows.toFixed(2)],
+        ['Cash Flow', 'Net Operating Cash Flow', cashFlow.net_operating.toFixed(2)],
+        ['Cash Flow', 'Investing Inflows', cashFlow.investing_inflows.toFixed(2)],
+        ['Cash Flow', 'Investing Outflows', cashFlow.investing_outflows.toFixed(2)],
+        ['Cash Flow', 'Net Investing Cash Flow', cashFlow.net_investing.toFixed(2)],
+        ['Cash Flow', 'Financing Inflows', cashFlow.financing_inflows.toFixed(2)],
+        ['Cash Flow', 'Financing Outflows', cashFlow.financing_outflows.toFixed(2)],
+        ['Cash Flow', 'Net Financing Cash Flow', cashFlow.net_financing.toFixed(2)],
+        ['Cash Flow', 'Opening Cash Balance', cashFlow.opening_cash_balance.toFixed(2)],
+        ['Cash Flow', 'Net Cash Change', cashFlow.net_cash_change.toFixed(2)],
+        ['Cash Flow', 'Closing Cash Balance', cashFlow.closing_cash_balance.toFixed(2)],
+        ['Receivables Aging Total', `As of ${toDate}`, (receivablesAging?.total ?? 0).toFixed(2)],
+        ['Payables Aging Total', `As of ${toDate}`, (payablesAging?.total ?? 0).toFixed(2)],
+      ];
+      downloadCsv(
+        `cashflow-aging_${fromDate}_to_${toDate}.csv`,
+        ['Report', 'Item', `Amount (${currency})`],
+        rows
+      );
+      toast.success('Cash Flow & Aging exported to CSV.');
+    }
+  };
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg sm:text-xl font-semibold tracking-tight flex items-center gap-2">
+            <BarChart3 className="h-5 w-5 text-primary" />
+            Financial Statements
+          </h2>
+          <p className="text-xs sm:text-sm text-muted-foreground">
+            Profit, Loss &amp; Balance Sheet
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={isLoading}>
+            <RefreshCw className={`h-4 w-4 mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleExportCsv}>
+            <Download className="h-4 w-4 mr-1.5" />
+            Export CSV
+          </Button>
+          <Button variant="outline" size="sm" onClick={handlePrint}>
+            <Printer className="h-4 w-4 mr-1.5" />
+            Print
+          </Button>
+        </div>
+      </div>
+
+      {/* Date Range & Presets */}
+      <Card className="print:hidden">
+        <CardContent className="pt-4 flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-wrap items-end gap-3 w-full sm:w-auto">
+            <div className="space-y-1 flex-1 sm:flex-initial">
+              <Label htmlFor="fs-from-date" className="text-xs">
+                From Date
+              </Label>
+              <Input
+                id="fs-from-date"
+                type="date"
+                value={fromDate}
+                onChange={(e) => setDateRange(e.target.value, toDate)}
+                className="w-full sm:w-40"
+              />
+            </div>
+            <div className="space-y-1 flex-1 sm:flex-initial">
+              <Label htmlFor="fs-to-date" className="text-xs">
+                To Date
+              </Label>
+              <Input
+                id="fs-to-date"
+                type="date"
+                value={toDate}
+                onChange={(e) => setDateRange(fromDate, e.target.value)}
+                className="w-full sm:w-40"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button variant="secondary" size="sm" onClick={() => applyPreset('month')}>
+              This Month
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => applyPreset('quarter')}>
+              This Quarter
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => applyPreset('fy2627')}>
+              FY 2026-2027
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => applyPreset('all')}>
+              All Time
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Tabs
+        value={activeTab}
+        onValueChange={(val) => setActiveTab(val as StatementTab)}
+        className="w-full"
+      >
+        <TabsList className="grid w-full grid-cols-2 lg:grid-cols-4 h-auto print:hidden">
+          <TabsTrigger value="income" className="flex items-center gap-1.5 py-2">
+            <TrendingUp className="h-4 w-4" />
+            Profit &amp; Loss
+          </TabsTrigger>
+          <TabsTrigger value="balance" className="flex items-center gap-1.5 py-2">
+            <Scale className="h-4 w-4" />
+            Balance Sheet
+          </TabsTrigger>
+          <TabsTrigger value="trial" className="flex items-center gap-1.5 py-2">
+            <FileSpreadsheet className="h-4 w-4" />
+            Trial Balance
+          </TabsTrigger>
+          <TabsTrigger value="cashflow" className="flex items-center gap-1.5 py-2">
+            <BarChart3 className="h-4 w-4" />
+            Cash Flow &amp; Aging
+          </TabsTrigger>
+        </TabsList>
+
+        {/* ================================================================ */}
+        {/* 1. INCOME STATEMENT (P&L)                                        */}
+        {/* ================================================================ */}
+        <TabsContent value="income" className="space-y-4 mt-4">
+          {!effectiveStatements ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                {isLoading ? 'Loading income statement...' : 'No financial statement data available for the selected period.'}
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <Card>
+                  <CardContent className="pt-4">
+                    <div className="text-xs text-muted-foreground">Total Income</div>
+                    <div className="text-xl font-bold font-mono text-emerald-700 mt-1">
+                      {formatMoney(effectiveStatements.income_statement?.total_income ?? 0, currency)}
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardContent className="pt-4">
+                    <div className="text-xs text-muted-foreground">Total Expenses</div>
+                    <div className="text-xl font-bold font-mono text-rose-700 mt-1">
+                      {formatMoney(effectiveStatements.income_statement?.total_expense ?? 0, currency)}
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card
+                  className={
+                    (effectiveStatements.income_statement?.net_surplus ?? 0) >= 0
+                      ? 'border-emerald-200 bg-emerald-50/40'
+                      : 'border-rose-200 bg-rose-50/40'
+                  }
+                >
+                  <CardContent className="pt-4">
+                    <div className="text-xs text-muted-foreground">
+                      {(effectiveStatements.income_statement?.net_surplus ?? 0) >= 0
+                        ? 'Net Surplus'
+                        : 'Net Deficit'}
+                    </div>
+                    <div
+                      className={`text-xl font-bold font-mono mt-1 ${
+                        (effectiveStatements.income_statement?.net_surplus ?? 0) >= 0
+                          ? 'text-emerald-800'
+                          : 'text-rose-800'
+                      }`}
+                    >
+                      {formatMoney(effectiveStatements.income_statement?.net_surplus ?? 0, currency)}
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <Card>
+                  <CardHeader className="pb-2 border-b">
+                    <CardTitle className="text-base text-emerald-800">
+                      Income
+                    </CardTitle>
+                    <CardDescription>
+                      {fromDate} to {toDate}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-0 overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-20">Code</TableHead>
+                          <TableHead>Account Head</TableHead>
+                          <TableHead className="text-right">Amount</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {incomeRows.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                              No income accounts recorded in this period.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          incomeRows.map((row) => (
+                            <TableRow key={row.id}>
+                              <TableCell className="font-mono text-xs">{row.code}</TableCell>
+                              <TableCell className="text-sm">{row.name}</TableCell>
+                              <TableCell className="text-right font-mono text-sm">
+                                {formatMoney(row.amount, currency)}
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                        <TableRow className="bg-muted/40 font-semibold">
+                          <TableCell colSpan={2}>Total Income</TableCell>
+                          <TableCell className="text-right font-mono">
+                            {formatMoney(effectiveStatements.income_statement?.total_income ?? 0, currency)}
+                          </TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader className="pb-2 border-b">
+                    <CardTitle className="text-base text-rose-800">
+                      Expenses
+                    </CardTitle>
+                    <CardDescription>
+                      {fromDate} to {toDate}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-0 overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-20">Code</TableHead>
+                          <TableHead>Account Head</TableHead>
+                          <TableHead className="text-right">Amount</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {expenseRows.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                              No expense accounts recorded in this period.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          expenseRows.map((row) => (
+                            <TableRow key={row.id}>
+                              <TableCell className="font-mono text-xs">{row.code}</TableCell>
+                              <TableCell className="text-sm">{row.name}</TableCell>
+                              <TableCell className="text-right font-mono text-sm">
+                                {formatMoney(row.amount, currency)}
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                        <TableRow className="bg-muted/40 font-semibold">
+                          <TableCell colSpan={2}>Total Expenses</TableCell>
+                          <TableCell className="text-right font-mono">
+                            {formatMoney(
+                              effectiveStatements.income_statement?.total_expense ?? 0,
+                              currency
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+              </div>
+            </>
+          )}
+        </TabsContent>
+
+        {/* ================================================================ */}
+        {/* 2. BALANCE SHEET                                                 */}
+        {/* ================================================================ */}
+        <TabsContent value="balance" className="space-y-4 mt-4">
+          {!effectiveStatements ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                {isLoading ? 'Loading balance sheet...' : 'No balance sheet data available for the selected date.'}
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 bg-muted/20">
+                <div className="text-sm font-medium">
+                  As of <span className="font-mono">{toDate}</span>
+                </div>
+                {effectiveStatements.balance_sheet?.is_balanced ? (
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100">
+                    <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                    Balanced
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200">
+                    <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
+                    Out of Balance
+                  </Badge>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <Card>
+                  <CardHeader className="pb-2 border-b">
+                    <CardTitle className="text-base text-sky-800">Assets</CardTitle>
+                    <CardDescription>
+                      Cash, bank, receivables &amp; fixed assets
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-0 overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-20">Code</TableHead>
+                          <TableHead>Asset Account</TableHead>
+                          <TableHead className="text-right">Balance</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {assetRows.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                              No asset accounts found.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          assetRows.map((row) => (
+                            <TableRow key={row.id}>
+                              <TableCell className="font-mono text-xs">{row.code}</TableCell>
+                              <TableCell className="text-sm">{row.name}</TableCell>
+                              <TableCell className="text-right font-mono text-sm">
+                                {formatMoney(row.amount, currency)}
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                        <TableRow className="bg-muted/40 font-semibold">
+                          <TableCell colSpan={2}>Total Assets</TableCell>
+                          <TableCell className="text-right font-mono">
+                            {formatMoney(effectiveStatements.balance_sheet?.total_assets ?? 0, currency)}
+                          </TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+
+                <div className="space-y-4">
+                  <Card>
+                    <CardHeader className="pb-2 border-b">
+                      <CardTitle className="text-base text-amber-800">
+                        Liabilities
+                      </CardTitle>
+                      <CardDescription>
+                        Vendor payables &amp; student advances
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="p-0 overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="w-20">Code</TableHead>
+                            <TableHead>Liability Account</TableHead>
+                            <TableHead className="text-right">Balance</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {liabilityRows.length === 0 ? (
+                            <TableRow>
+                              <TableCell colSpan={3} className="py-6 text-center text-xs text-muted-foreground">
+                                No liability accounts found.
+                              </TableCell>
+                            </TableRow>
+                          ) : (
+                            liabilityRows.map((row) => (
+                              <TableRow key={row.id}>
+                                <TableCell className="font-mono text-xs">{row.code}</TableCell>
+                                <TableCell className="text-sm">{row.name}</TableCell>
+                                <TableCell className="text-right font-mono text-sm">
+                                  {formatMoney(row.amount, currency)}
+                                </TableCell>
+                              </TableRow>
+                            ))
+                          )}
+                          <TableRow className="bg-muted/40 font-semibold">
+                            <TableCell colSpan={2}>Total Liabilities</TableCell>
+                            <TableCell className="text-right font-mono">
+                              {formatMoney(
+                                effectiveStatements.balance_sheet?.total_liabilities ?? 0,
+                                currency
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
+
+                  <Card>
+                    <CardHeader className="pb-2 border-b">
+                      <CardTitle className="text-base text-purple-800">
+                        Equity &amp; Surplus
+                      </CardTitle>
+                      <CardDescription>
+                        Opening capital &amp; retained surplus
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="p-0 overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="w-20">Code</TableHead>
+                            <TableHead>Equity / Surplus</TableHead>
+                            <TableHead className="text-right">Balance</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {equityRows.map((row) => (
+                            <TableRow key={row.id}>
+                              <TableCell className="font-mono text-xs">{row.code}</TableCell>
+                              <TableCell className="text-sm">{row.name}</TableCell>
+                              <TableCell className="text-right font-mono text-sm">
+                                {formatMoney(row.amount, currency)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                          <TableRow>
+                            <TableCell className="font-mono text-xs">SURP</TableCell>
+                            <TableCell className="text-sm">
+                              Retained &amp; Current Period Surplus
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm">
+                              {formatMoney(accumulatedAndCurrentSurplus, currency)}
+                            </TableCell>
+                          </TableRow>
+                          <TableRow className="bg-muted/40 font-semibold">
+                            <TableCell colSpan={2}>Total Equity &amp; Surplus</TableCell>
+                            <TableCell className="text-right font-mono">
+                              {formatMoney(
+                                effectiveStatements.balance_sheet?.total_equity_and_surplus ?? 0,
+                                currency
+                              )}
+                            </TableCell>
+                          </TableRow>
+                          <TableRow className="bg-primary/5 font-bold">
+                            <TableCell colSpan={2}>Total Liabilities + Equity</TableCell>
+                            <TableCell className="text-right font-mono">
+                              {formatMoney(
+                                roundMoney(
+                                  (effectiveStatements.balance_sheet?.total_liabilities ?? 0) +
+                                    (effectiveStatements.balance_sheet?.total_equity_and_surplus ?? 0)
+                                ),
+                                currency
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            </>
+          )}
+        </TabsContent>
+
+        {/* ================================================================ */}
+        {/* 3. TRIAL BALANCE                                                 */}
+        {/* ================================================================ */}
+        <TabsContent value="trial" className="space-y-4 mt-4">
+          {!effectiveStatements ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                {isLoading ? 'Loading trial balance...' : 'No trial balance data available for the selected period.'}
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 bg-muted/20">
+                <div>
+                  <div className="text-sm font-medium">
+                    Trial Balance ({fromDate} to {toDate})
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    Debit &amp; credit balances across all accounts
+                  </div>
+                </div>
+                {effectiveStatements.trial_balance?.is_balanced ? (
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100">
+                    <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                    Balanced
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200">
+                    <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
+                    Unbalanced
+                  </Badge>
+                )}
+              </div>
+
+              <Card>
+                <CardContent className="p-0 overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-20">Code</TableHead>
+                        <TableHead>Account Head</TableHead>
+                        <TableHead className="w-24">Type</TableHead>
+                        <TableHead className="text-right">Period Dr</TableHead>
+                        <TableHead className="text-right">Period Cr</TableHead>
+                        <TableHead className="text-right">Total Debit</TableHead>
+                        <TableHead className="text-right">Total Credit</TableHead>
+                        <TableHead className="text-right">Net Balance</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {(effectiveStatements.accounts ?? []).length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={8} className="py-8 text-center text-xs text-muted-foreground">
+                            No ledger accounts found for this period.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        (effectiveStatements.accounts ?? []).map((row) => (
+                          <TableRow key={row.id}>
+                            <TableCell className="font-mono text-xs font-semibold">
+                              {row.code}
+                            </TableCell>
+                            <TableCell className="text-sm">{row.name}</TableCell>
+                            <TableCell className="text-xs capitalize text-muted-foreground">
+                              {row.account_type}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-xs">
+                              {formatMoney(row.period_debit, currency)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-xs">
+                              {formatMoney(row.period_credit, currency)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm">
+                              {formatMoney(row.cum_debit, currency)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm">
+                              {formatMoney(row.cum_credit, currency)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm font-semibold">
+                              {formatMoney(row.net_balance, currency)}
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                      <TableRow className="bg-muted/50 font-bold">
+                        <TableCell colSpan={5}>Grand Totals (Cumulative)</TableCell>
+                        <TableCell className="text-right font-mono">
+                          {formatMoney(effectiveStatements.trial_balance?.total_debit ?? 0, currency)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono">
+                          {formatMoney(effectiveStatements.trial_balance?.total_credit ?? 0, currency)}
+                        </TableCell>
+                        <TableCell />
+                      </TableRow>
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            </>
+          )}
+        </TabsContent>
+
+        {/* ================================================================ */}
+        {/* 4. CASH FLOW & AGING                                             */}
+        {/* ================================================================ */}
+        <TabsContent value="cashflow" className="space-y-4 mt-4">
+          {!cashFlow ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                {isLoading ? 'Loading cash flow statement...' : 'No cash flow data available for the selected period.'}
+              </CardContent>
+            </Card>
+          ) : (
+            <Card>
+              <CardHeader className="pb-2 border-b">
+                <CardTitle className="text-base">
+                  Cash Flow ({fromDate} to {toDate})
+                </CardTitle>
+                <CardDescription>
+                  Cash &amp; bank movements by activity
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-0 overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Activity / Line Item</TableHead>
+                      <TableHead className="text-right w-44">Inflows</TableHead>
+                      <TableHead className="text-right w-44">Outflows</TableHead>
+                      <TableHead className="text-right w-44">Net Cash Flow</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableRow>
+                      <TableCell className="font-medium">Operating Activities</TableCell>
+                      <TableCell className="text-right font-mono text-emerald-700">
+                        {formatMoney(cashFlow.operating_inflows, currency)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-rose-700">
+                        {formatMoney(cashFlow.operating_outflows, currency)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-semibold">
+                        {formatMoney(cashFlow.net_operating, currency)}
+                      </TableCell>
+                    </TableRow>
+                    <TableRow>
+                      <TableCell className="font-medium">
+                        Investing Activities (Fixed Assets)
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-emerald-700">
+                        {formatMoney(cashFlow.investing_inflows, currency)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-rose-700">
+                        {formatMoney(cashFlow.investing_outflows, currency)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-semibold">
+                        {formatMoney(cashFlow.net_investing, currency)}
+                      </TableCell>
+                    </TableRow>
+                    <TableRow>
+                      <TableCell className="font-medium">
+                        Financing Activities (Equity / Capital)
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-emerald-700">
+                        {formatMoney(cashFlow.financing_inflows, currency)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-rose-700">
+                        {formatMoney(cashFlow.financing_outflows, currency)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-semibold">
+                        {formatMoney(cashFlow.net_financing, currency)}
+                      </TableCell>
+                    </TableRow>
+                    <TableRow className="bg-muted/30">
+                      <TableCell colSpan={3} className="font-medium">
+                        Opening Cash &amp; Bank Balance
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-semibold">
+                        {formatMoney(cashFlow.opening_cash_balance, currency)}
+                      </TableCell>
+                    </TableRow>
+                    <TableRow className="bg-muted/30">
+                      <TableCell colSpan={3} className="font-medium">
+                        Net Change in Cash
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-semibold">
+                        {formatMoney(cashFlow.net_cash_change, currency)}
+                      </TableCell>
+                    </TableRow>
+                    <TableRow className="bg-primary/5 font-bold">
+                      <TableCell colSpan={3}>Closing Cash &amp; Bank Balance</TableCell>
+                      <TableCell className="text-right font-mono">
+                        {formatMoney(cashFlow.closing_cash_balance, currency)}
+                      </TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Receivables Aging */}
+            <Card>
+              <CardHeader className="pb-2 border-b">
+                <CardTitle className="text-base">
+                  Student Fee Receivables Aging (as of {toDate})
+                </CardTitle>
+                <CardDescription>
+                  Total Outstanding: {formatMoney(receivablesAging?.total ?? 0, currency)}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 pt-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {AGING_BUCKETS.map((bucket) => (
+                    <div key={bucket} className="rounded-md border p-2 bg-muted/20">
+                      <div className="text-[11px] text-muted-foreground">{bucket} Days</div>
+                      <div className="text-xs font-mono font-semibold mt-0.5">
+                        {formatMoney(receivablesAging?.buckets?.[bucket] ?? 0, currency)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Student</TableHead>
+                      <TableHead>Invoice #</TableHead>
+                      <TableHead>Bucket</TableHead>
+                      <TableHead className="text-right">Balance</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(receivablesAging?.rows ?? []).length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="text-center text-xs text-muted-foreground py-4">
+                          No outstanding fee receivables.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      (receivablesAging?.rows ?? []).slice(0, 15).map((row) => (
+                        <TableRow key={`${row.reference_no}-${row.entity_id}`}>
+                          <TableCell className="text-xs font-medium">{row.entity_name}</TableCell>
+                          <TableCell className="font-mono text-xs">{row.reference_no}</TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-[10px]">
+                              {row.bucket}d ({row.days_past_due}d)
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs">
+                            {formatMoney(row.balance_amount, currency)}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Payables Aging */}
+            <Card>
+              <CardHeader className="pb-2 border-b">
+                <CardTitle className="text-base">
+                  Vendor Payables Aging (as of {toDate})
+                </CardTitle>
+                <CardDescription>
+                  Total Unpaid Bills: {formatMoney(payablesAging?.total ?? 0, currency)}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 pt-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {AGING_BUCKETS.map((bucket) => (
+                    <div key={bucket} className="rounded-md border p-2 bg-muted/20">
+                      <div className="text-[11px] text-muted-foreground">{bucket} Days</div>
+                      <div className="text-xs font-mono font-semibold mt-0.5">
+                        {formatMoney(payablesAging?.buckets?.[bucket] ?? 0, currency)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Vendor</TableHead>
+                      <TableHead>Bill #</TableHead>
+                      <TableHead>Bucket</TableHead>
+                      <TableHead className="text-right">Balance</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(payablesAging?.rows ?? []).length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="text-center text-xs text-muted-foreground py-4">
+                          No unpaid vendor bills.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      (payablesAging?.rows ?? []).slice(0, 15).map((row) => (
+                        <TableRow key={`${row.reference_no}-${row.entity_id}`}>
+                          <TableCell className="text-xs font-medium">{row.entity_name}</TableCell>
+                          <TableCell className="font-mono text-xs">{row.reference_no}</TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-[10px]">
+                              {row.bucket}d ({row.days_past_due}d)
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs">
+                            {formatMoney(row.balance_amount, currency)}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+};

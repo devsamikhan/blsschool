@@ -20,7 +20,6 @@ import {
   Upload,
   FileCheck,
   Newspaper,
-  Package,
   Building2,
   Layers,
   Rocket,
@@ -74,7 +73,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Manage Classes', href: '/admin/classes', icon: BookOpen },
       { name: 'Teacher Assignment', href: '/admin/teacher-assignment', icon: UserPlus },
       { name: 'Bulk Operations', href: '/admin/bulk', icon: Upload },
-      { name: 'Inventory', href: '/admin/inventory', icon: Package, moduleKey: 'inventory' },
+      { name: 'Accounting & Inventory', href: '/admin/accounting-erp', icon: BookOpen, moduleKey: 'fees' },
       { name: 'School & DB Settings', href: '/admin/settings', icon: Settings },
     ],
     teacher: [
@@ -98,6 +97,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     ],
     accountant: [
       { name: 'Dashboard', href: '/accountant/dashboard', icon: LayoutDashboard },
+      { name: 'Accounting & Inventory', href: '/accountant/erp', icon: BookOpen, moduleKey: 'fees' },
       { name: 'Fee Collection', href: '/accountant/fees', icon: CreditCard, moduleKey: 'fees' },
       { name: 'Expense Registry', href: '/accountant/expenses', icon: DollarSign },
       { name: 'Financial Reports', href: '/accountant/reports', icon: PieChart },

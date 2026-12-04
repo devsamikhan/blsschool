@@ -352,6 +352,73 @@ const runTenantQuotaCheck = (kind: 'students' | 'teachers', tenantId: string) =>
     ) => ReturnType<typeof checkTenantQuota>
   )(kind, tenantId);
 
+const ROLE_PREFIX_MAP: Record<User['role'], string> = {
+  admin: 'ADM',
+  principal: 'PRN',
+  teacher: 'TCH',
+  accountant: 'ACC',
+  parent: 'PAR',
+  student: 'STU',
+  superadmin: 'SUP',
+};
+
+const collectUsedUserIdentifiers = (users: User[]): Set<string> => {
+  const used = new Set<string>();
+  for (const u of users) {
+    if (u.schoolId?.trim()) used.add(u.schoolId.trim().toUpperCase());
+    if (u.regNo?.trim()) used.add(u.regNo.trim().toUpperCase());
+  }
+  return used;
+};
+
+const resolveNextUniqueSchoolId = (
+  role: User['role'],
+  tenantUsers: User[],
+  reservedId?: string
+): string => {
+  const prefix = ROLE_PREFIX_MAP[role] || 'USR';
+  const used = collectUsedUserIdentifiers(tenantUsers);
+  if (reservedId?.trim()) {
+    used.add(reservedId.trim().toUpperCase());
+  }
+  const pattern = new RegExp(`^${prefix}-?(\\d+)$`, 'i');
+  let maxSeq = 0;
+  for (const u of tenantUsers) {
+    for (const val of [u.schoolId, u.regNo]) {
+      const cleaned = val?.trim();
+      if (!cleaned) continue;
+      const match = cleaned.match(pattern);
+      if (match) {
+        const seq = parseInt(match[1], 10);
+        if (!Number.isNaN(seq) && seq > maxSeq) {
+          maxSeq = seq;
+        }
+      }
+    }
+  }
+  let nextSeq = maxSeq + 1;
+  let candidate = `${prefix}${String(nextSeq).padStart(3, '0')}`;
+  while (used.has(candidate.toUpperCase())) {
+    nextSeq += 1;
+    candidate = `${prefix}${String(nextSeq).padStart(3, '0')}`;
+  }
+  return candidate;
+};
+
+let userIdSequence = 0;
+const generateUniqueUserId = (existingUsers: User[]): string => {
+  const existingIds = new Set(existingUsers.map((u) => u.id));
+  let candidate =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
+      ? `users-${globalThis.crypto.randomUUID()}`
+      : `users-${Date.now()}-${++userIdSequence}-${Math.floor(Math.random() * 100000)}`;
+  while (existingIds.has(candidate)) {
+    userIdSequence += 1;
+    candidate = `users-${Date.now()}-${userIdSequence}-${Math.floor(Math.random() * 100000)}`;
+  }
+  return candidate;
+};
+
 export const createUser = async (user: Omit<User, 'id'>) => {
   if (user.role === 'superadmin') {
     throw new Error('SuperAdmin accounts cannot be created via campus user management.');
@@ -381,10 +448,12 @@ export const createUser = async (user: Omit<User, 'id'>) => {
       );
     }
   }
+
+  const existingUsers = reactiveStore
+    .getCollection<User>('users', targetTenantId)
+    .filter((u) => assertTenantIsolation(u.tenantId, targetTenantId));
+
   if (user.role === 'admin') {
-    const existingUsers = reactiveStore
-      .getCollection<User>('users', targetTenantId)
-      .filter((u) => assertTenantIsolation(u.tenantId, targetTenantId));
     const hasTenantAdmin = existingUsers.some((u) => u.role === 'admin');
     if (hasTenantAdmin) {
       throw new Error(
@@ -392,9 +461,50 @@ export const createUser = async (user: Omit<User, 'id'>) => {
       );
     }
   }
+
+  const usedIds = collectUsedUserIdentifiers(existingUsers);
+  const payload: Omit<User, 'id'> & { id?: string } = {
+    ...user,
+    tenantId: targetTenantId,
+  };
+
+  if (payload.role !== 'student') {
+    delete payload.regNo;
+  } else {
+    const cleanedRegNo = payload.regNo?.trim();
+    if (cleanedRegNo) {
+      if (usedIds.has(cleanedRegNo.toUpperCase())) {
+        throw new Error(
+          `Registration No "${cleanedRegNo}" is already assigned to another user in this campus.`
+        );
+      }
+      payload.regNo = cleanedRegNo;
+    } else {
+      delete payload.regNo;
+    }
+  }
+
+  const requestedSchoolId = payload.schoolId?.trim();
+  const collidesWithOwnRegNo =
+    Boolean(requestedSchoolId) &&
+    Boolean(payload.regNo) &&
+    requestedSchoolId!.toUpperCase() === payload.regNo!.toUpperCase();
+
+  if (!requestedSchoolId || usedIds.has(requestedSchoolId.toUpperCase()) || collidesWithOwnRegNo) {
+    payload.schoolId = resolveNextUniqueSchoolId(payload.role, existingUsers, payload.regNo);
+  } else {
+    payload.schoolId = requestedSchoolId;
+  }
+
+  const requestedId = (user as Partial<User>).id?.trim();
+  payload.id =
+    requestedId && !existingUsers.some((u) => u.id === requestedId)
+      ? requestedId
+      : generateUniqueUserId(existingUsers);
+
   const saved = await fetchAPI<User>('/users', {
     method: 'POST',
-    body: JSON.stringify({ ...user, tenantId: targetTenantId }),
+    body: JSON.stringify(payload),
   });
   return sanitizeUser(saved);
 };
@@ -445,15 +555,65 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     }
   }
 
+  const tenantUsers = reactiveStore
+    .getCollection<User>('users', targetTenantId)
+    .filter((u) => assertTenantIsolation(u.tenantId, targetTenantId));
+
   if (data.role === 'admin') {
-    const existingUsers = allInBucket.filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
-    const currentUser = existingUsers.find((u) => u.id === id);
-    const otherAdmin = existingUsers.find((u) => u.role === 'admin' && u.id !== id);
+    const currentUser = tenantUsers.find((u) => u.id === id);
+    const otherAdmin = tenantUsers.find((u) => u.role === 'admin' && u.id !== id);
     if (id !== 'user-root-admin' && currentUser?.role !== 'admin' && otherAdmin) {
       throw new Error('Only one Root Admin (ADM001) is allowed per campus.');
     }
   }
-  const updated = await fetchAPI<User>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+
+  const otherUsers = tenantUsers.filter((u) => u.id !== id);
+  const otherUsedIds = collectUsedUserIdentifiers(otherUsers);
+  const sanitizedUpdate: Partial<User> = { ...data };
+
+  if (sanitizedUpdate.schoolId !== undefined) {
+    const cleanedSchoolId = sanitizedUpdate.schoolId.trim();
+    if (!cleanedSchoolId) {
+      throw new Error('School ID cannot be empty.');
+    }
+    if (otherUsedIds.has(cleanedSchoolId.toUpperCase())) {
+      throw new Error(
+        `School ID "${cleanedSchoolId}" is already assigned to another user in this campus.`
+      );
+    }
+    sanitizedUpdate.schoolId = cleanedSchoolId;
+  }
+
+  if (nextRole !== 'student') {
+    if (targetUser?.regNo) {
+      sanitizedUpdate.regNo = '';
+    } else {
+      delete sanitizedUpdate.regNo;
+    }
+  } else if (sanitizedUpdate.regNo !== undefined) {
+    const cleanedRegNo = sanitizedUpdate.regNo.trim();
+    if (cleanedRegNo && otherUsedIds.has(cleanedRegNo.toUpperCase())) {
+      throw new Error(
+        `Registration No "${cleanedRegNo}" is already assigned to another user in this campus.`
+      );
+    }
+    const effectiveSchoolId = (sanitizedUpdate.schoolId ?? targetUser?.schoolId)?.trim();
+    if (
+      cleanedRegNo &&
+      effectiveSchoolId &&
+      cleanedRegNo.toUpperCase() === effectiveSchoolId.toUpperCase()
+    ) {
+      throw new Error(
+        `Registration No "${cleanedRegNo}" cannot match the user's School ID.`
+      );
+    }
+    sanitizedUpdate.regNo = cleanedRegNo;
+  }
+
+  const updated = await fetchAPI<User>(`/users/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(sanitizedUpdate),
+  });
   return sanitizeUser(updated);
 };
 

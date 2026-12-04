@@ -148,11 +148,22 @@ interface RealtimeHandlers {
   ) => void;
 }
 
+const RECONNECT_BACKOFF_MS = [2_000, 5_000, 15_000, 30_000] as const;
+const OUTBOX_FLUSH_INTERVAL_MS = 10_000;
+const OUTBOX_RETRY_DEBOUNCE_MS = 2_000;
+
 let realtimeChannel: RealtimeChannel | null = null;
 let activeRealtimeTenantId: string | null = null;
 let realtimeHandlers: RealtimeHandlers | null = null;
+let lmsRealtimeSeq = 0;
+let realtimeEpoch = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
 let flushTimer: ReturnType<typeof setInterval> | null = null;
+let outboxRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let onlineListenerBound = false;
+let visibilityListenerBound = false;
+let syncAllInFlight: { tenantId: string; promise: Promise<void> } | null = null;
 const inFlightFlushes = new Map<string, Promise<number>>();
 
 const statusState: SupabaseSyncStatus = {
@@ -572,6 +583,15 @@ export async function pushMutationToSupabase<T extends object>(
 
   const rowTenantId = resolveItemTenantId(record);
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const offlineMsg = 'Offline: mutation queued in outbox';
+    statusState.connected = false;
+    statusState.lastError = offlineMsg;
+    enqueueOutbox(resource, mutationType, { ...record, tenantId: rowTenantId }, offlineMsg);
+    scheduleOutboxFlush(rowTenantId);
+    return false;
+  }
+
   try {
     if (mutationType === 'DELETE') {
       const { error } = await client
@@ -621,6 +641,7 @@ export async function pushMutationToSupabase<T extends object>(
     statusState.connected = false;
     statusState.lastError = msg;
     enqueueOutbox(resource, mutationType, { ...record, tenantId: rowTenantId }, msg);
+    scheduleOutboxFlush(rowTenantId);
     return false;
   }
 }
@@ -955,24 +976,277 @@ export async function syncSingleResource<T extends object = SyncRecord>(
   return mergedList;
 }
 
+function ensureOutboxFlushLoop(): void {
+  if (flushTimer) return;
+  flushTimer = setInterval(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const currentTenant = normalizeTenantId(
+      realtimeHandlers?.tenantId || resolveActiveTenantIdFromStorage()
+    );
+    flushSupabaseOutbox(currentTenant).catch(() => {});
+  }, OUTBOX_FLUSH_INTERVAL_MS);
+}
+
+function scheduleOutboxFlush(tenantId: string): void {
+  bindLifecycleListeners();
+  ensureOutboxFlushLoop();
+  if (outboxRetryTimer) {
+    clearTimeout(outboxRetryTimer);
+    outboxRetryTimer = null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  const normalizedTenant = normalizeTenantId(tenantId);
+  outboxRetryTimer = setTimeout(() => {
+    outboxRetryTimer = null;
+    void flushSupabaseOutbox(normalizedTenant).catch(() => 0);
+  }, OUTBOX_RETRY_DEBOUNCE_MS);
+}
+
+function triggerSyncAllResources(tenantId: string): Promise<void> {
+  const currentHandlers = realtimeHandlers;
+  if (!currentHandlers) return Promise.resolve();
+  const normalizedTenant = normalizeTenantId(tenantId);
+  if (syncAllInFlight && syncAllInFlight.tenantId === normalizedTenant) {
+    return syncAllInFlight.promise;
+  }
+
+  const promise = (async () => {
+    await flushSupabaseOutbox(normalizedTenant).catch(() => 0);
+    const latestHandlers = realtimeHandlers;
+    if (!latestHandlers) return;
+    const latestTenant = normalizeTenantId(
+      latestHandlers.tenantId || resolveActiveTenantIdFromStorage()
+    );
+    if (latestTenant !== normalizedTenant) return;
+
+    await Promise.allSettled(
+      ALL_SYNCED_RESOURCES.map((resource) =>
+        syncSingleResource(
+          resource,
+          () => latestHandlers.getCollection(resource),
+          (items) => latestHandlers.setCollection(resource, items),
+          normalizedTenant
+        )
+      )
+    );
+  })().finally(() => {
+    if (syncAllInFlight?.promise === promise) {
+      syncAllInFlight = null;
+    }
+  });
+
+  syncAllInFlight = { tenantId: normalizedTenant, promise };
+  return promise;
+}
+
+function handleConnectivityRestored(): void {
+  const currentHandlers = realtimeHandlers;
+  const currentTenant = normalizeTenantId(
+    currentHandlers?.tenantId || resolveActiveTenantIdFromStorage()
+  );
+
+  if (!currentHandlers) {
+    void flushSupabaseOutbox(currentTenant).catch(() => 0);
+    return;
+  }
+
+  void triggerSyncAllResources(currentTenant);
+
+  if (!statusState.connected && activeRealtimeTenantId === currentTenant) {
+    const latestClient = getSupabaseClient();
+    if (latestClient) {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      reconnectAttempt = 0;
+      subscribeLmsRealtimeChannel(latestClient, currentTenant, realtimeEpoch, true);
+    }
+  }
+}
+
+function bindLifecycleListeners(): void {
+  if (!onlineListenerBound && typeof window !== 'undefined') {
+    onlineListenerBound = true;
+    window.addEventListener('online', handleConnectivityRestored);
+  }
+  if (!visibilityListenerBound && typeof document !== 'undefined') {
+    visibilityListenerBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        handleConnectivityRestored();
+      }
+    });
+  }
+}
+
+function scheduleRealtimeReconnect(
+  client: NonNullable<ReturnType<typeof getSupabaseClient>>,
+  tenantId: string,
+  epoch: number
+): void {
+  if (reconnectTimer || !realtimeHandlers || epoch !== realtimeEpoch) return;
+  const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!realtimeHandlers || epoch !== realtimeEpoch || activeRealtimeTenantId !== tenantId) {
+      return;
+    }
+    const latestClient = getSupabaseClient() || client;
+    subscribeLmsRealtimeChannel(latestClient, tenantId, epoch, true);
+  }, delay);
+}
+
+function subscribeLmsRealtimeChannel(
+  client: NonNullable<ReturnType<typeof getSupabaseClient>>,
+  activeTenantId: string,
+  epoch: number,
+  isReconnect: boolean
+): void {
+  if (epoch !== realtimeEpoch || !realtimeHandlers || activeRealtimeTenantId !== activeTenantId) {
+    return;
+  }
+
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
+  const prevChannel = realtimeChannel;
+  realtimeChannel = null;
+  if (prevChannel) {
+    void client.removeChannel(prevChannel).catch(() => {});
+  }
+
+  let channel = client.channel(`bls-lms-sync-${activeTenantId}-${++lmsRealtimeSeq}`);
+
+  try {
+    for (const table of Object.values(RESOURCE_TO_TABLE)) {
+      channel = channel.on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table,
+          filter: `tenant_id=eq.${activeTenantId}`,
+        },
+        (payload: {
+          table?: string;
+          eventType?: string;
+          old?: SyncRecord | null;
+          new?: SyncRecord | null;
+        }) => {
+          const currentHandlers = realtimeHandlers;
+          if (!currentHandlers || epoch !== realtimeEpoch) return;
+          const tbl = payload.table || table;
+          const resource = TABLE_TO_RESOURCE[tbl];
+          if (!resource) return;
+
+          if (payload.eventType === 'DELETE') {
+            const oldId = payload.old?.id;
+            const rawOldTenant = typeof payload.old?.tenant_id === 'string' ? payload.old.tenant_id : '';
+            const eventTenantId = rawOldTenant
+              ? rawOldTenant === SUPERADMIN_TENANT_ID
+                ? SUPERADMIN_TENANT_ID
+                : normalizeTenantId(rawOldTenant)
+              : activeTenantId;
+            if (eventTenantId !== activeTenantId) return;
+            if (oldId) {
+              currentHandlers.onRemoteDelta(resource, 'DELETE', {
+                id: oldId,
+                tenantId: eventTenantId,
+              });
+            }
+            return;
+          }
+
+          const record = payload.new ? entityFromSupabaseRow(payload.new) : null;
+          if (record?.id) {
+            if (record.tenantId !== activeTenantId) return;
+            const type = payload.eventType === 'INSERT' ? 'INSERT' : 'UPDATE';
+            currentHandlers.onRemoteDelta(resource, type, record);
+          }
+        }
+      );
+    }
+
+    realtimeChannel = channel;
+    channel.subscribe((status, err) => {
+      if (channel !== realtimeChannel || epoch !== realtimeEpoch || !realtimeHandlers) {
+        return;
+      }
+
+      if (status === 'SUBSCRIBED') {
+        const wasDisconnected = isReconnect || reconnectAttempt > 0;
+        reconnectAttempt = 0;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        statusState.connected = true;
+        statusState.lastSyncedAt = new Date().toISOString();
+        statusState.lastError = null;
+        notifyStatusChange();
+        if (wasDisconnected) {
+          void triggerSyncAllResources(activeTenantId);
+        }
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        statusState.connected = false;
+        statusState.lastError =
+          err?.message ||
+          (status === 'TIMED_OUT'
+            ? 'Realtime subscription timed out'
+            : status === 'CLOSED'
+              ? 'Realtime channel closed'
+              : 'Realtime channel error');
+        notifyStatusChange();
+        scheduleRealtimeReconnect(client, activeTenantId, epoch);
+      } else {
+        statusState.connected = false;
+        notifyStatusChange();
+      }
+    });
+  } catch (err: unknown) {
+    statusState.connected = false;
+    statusState.lastError = getErrorDetails(err).message;
+    notifyStatusChange();
+    scheduleRealtimeReconnect(client, activeTenantId, epoch);
+  }
+}
+
 export async function stopSupabaseRealtimeEngine(): Promise<void> {
+  realtimeEpoch += 1;
+  reconnectAttempt = 0;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   if (flushTimer) {
     clearInterval(flushTimer);
     flushTimer = null;
   }
-  realtimeHandlers = null;
-  const client = getSupabaseClient();
-  if (realtimeChannel && client) {
-    try {
-      await client.removeChannel(realtimeChannel);
-    } catch {
-      /* ignore channel teardown error */
-    }
+  if (outboxRetryTimer) {
+    clearTimeout(outboxRetryTimer);
+    outboxRetryTimer = null;
   }
+  realtimeHandlers = null;
+  const channelToRemove = realtimeChannel;
   realtimeChannel = null;
   activeRealtimeTenantId = null;
   statusState.connected = false;
   notifyStatusChange();
+
+  const client = getSupabaseClient();
+  if (channelToRemove && client) {
+    try {
+      await client.removeChannel(channelToRemove);
+    } catch {
+      /* ignore channel teardown error */
+    }
+  }
 }
 
 /**
@@ -990,7 +1264,21 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
     realtimeHandlers = handlers;
   }
 
+  if (realtimeChannel && activeRealtimeTenantId === activeTenantId) {
+    await triggerSyncAllResources(activeTenantId);
+    return;
+  }
+
+  const myEpoch = ++realtimeEpoch;
+  activeRealtimeTenantId = activeTenantId;
+
+  bindLifecycleListeners();
+  ensureOutboxFlushLoop();
+
   await flushSupabaseOutbox(activeTenantId);
+  if (myEpoch !== realtimeEpoch || !realtimeHandlers || activeRealtimeTenantId !== activeTenantId) {
+    return;
+  }
 
   await Promise.allSettled(
     ALL_SYNCED_RESOURCES.map((resource) =>
@@ -1003,115 +1291,14 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
     )
   );
 
-  if (!onlineListenerBound && typeof window !== 'undefined') {
-    onlineListenerBound = true;
-    window.addEventListener('online', () => {
-      const currentHandlers = realtimeHandlers;
-      if (!currentHandlers) return;
-      const currentTenant = normalizeTenantId(
-        currentHandlers.tenantId || resolveActiveTenantIdFromStorage()
-      );
-      flushSupabaseOutbox(currentTenant)
-        .then(() => {
-          const latestHandlers = realtimeHandlers;
-          if (!latestHandlers) return;
-          return Promise.allSettled(
-            ALL_SYNCED_RESOURCES.map((resource) =>
-              syncSingleResource(
-                resource,
-                () => latestHandlers.getCollection(resource),
-                (items) => latestHandlers.setCollection(resource, items),
-                currentTenant
-              )
-            )
-          );
-        })
-        .catch(() => {});
-    });
+  if (myEpoch !== realtimeEpoch || !realtimeHandlers || activeRealtimeTenantId !== activeTenantId) {
+    return;
   }
 
-  if (!flushTimer) {
-    flushTimer = setInterval(() => {
-      const currentTenant = normalizeTenantId(
-        realtimeHandlers?.tenantId || resolveActiveTenantIdFromStorage()
-      );
-      flushSupabaseOutbox(currentTenant).catch(() => {});
-    }, 30_000);
-  }
+  if (realtimeChannel) return;
 
-  if (realtimeChannel && activeRealtimeTenantId === activeTenantId) return;
-
-  activeRealtimeTenantId = activeTenantId;
-  let channel = client.channel(`bls-lms-sync-${activeTenantId}`);
-
-  for (const table of Object.values(RESOURCE_TO_TABLE)) {
-    channel = channel.on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table,
-        filter: `tenant_id=eq.${activeTenantId}`,
-      },
-      (payload: {
-        table?: string;
-        eventType?: string;
-        old?: SyncRecord | null;
-        new?: SyncRecord | null;
-      }) => {
-        const currentHandlers = realtimeHandlers;
-        if (!currentHandlers) return;
-        const tbl = payload.table || table;
-        const resource = TABLE_TO_RESOURCE[tbl];
-        if (!resource) return;
-
-        if (payload.eventType === 'DELETE') {
-          const oldId = payload.old?.id;
-          const rawOldTenant = typeof payload.old?.tenant_id === 'string' ? payload.old.tenant_id : '';
-          const eventTenantId = rawOldTenant
-            ? rawOldTenant === SUPERADMIN_TENANT_ID
-              ? SUPERADMIN_TENANT_ID
-              : normalizeTenantId(rawOldTenant)
-            : activeTenantId;
-          if (eventTenantId !== activeTenantId) return;
-          if (oldId) {
-            currentHandlers.onRemoteDelta(resource, 'DELETE', {
-              id: oldId,
-              tenantId: eventTenantId,
-            });
-          }
-          return;
-        }
-
-        const record = payload.new ? entityFromSupabaseRow(payload.new) : null;
-        if (record?.id) {
-          if (record.tenantId !== activeTenantId) return;
-          const type = payload.eventType === 'INSERT' ? 'INSERT' : 'UPDATE';
-          currentHandlers.onRemoteDelta(resource, type, record);
-        }
-      }
-    );
-  }
-
-  realtimeChannel = channel.subscribe((status, err) => {
-    if (status === 'SUBSCRIBED') {
-      statusState.connected = true;
-      statusState.lastSyncedAt = new Date().toISOString();
-      statusState.lastError = null;
-    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-      statusState.connected = false;
-      statusState.lastError =
-        err?.message ||
-        (status === 'TIMED_OUT'
-          ? 'Realtime subscription timed out'
-          : status === 'CLOSED'
-            ? 'Realtime channel closed'
-            : 'Realtime channel error');
-    } else {
-      statusState.connected = false;
-    }
-    notifyStatusChange();
-  });
+  reconnectAttempt = 0;
+  subscribeLmsRealtimeChannel(client, activeTenantId, myEpoch, false);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

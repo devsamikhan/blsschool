@@ -1,0 +1,1298 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Edit2,
+  FileText,
+  Layers,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import {
+  postJournalEntry,
+  reverseJournalEntry,
+  upsertChartOfAccount,
+} from '@/lib/accounting/erpService';
+import type {
+  AccountType,
+  ChartOfAccount,
+  JournalEntry,
+  JournalLine,
+  NormalBalance,
+} from '@/lib/accounting/erpTypes';
+import {
+  computeAccountLedger,
+  computeFinancialStatementsFromLedger,
+  type JournalLineInput,
+  validateJournalLines,
+} from '@/lib/accounting/ledgerEngine';
+import { useAccountingErp, type UseAccountingErpResult } from './useAccountingErp';
+
+const ACCOUNT_TYPE_ORDER: readonly AccountType[] = [
+  'asset',
+  'liability',
+  'equity',
+  'income',
+  'expense',
+];
+
+const ACCOUNT_TYPE_META: Record<AccountType, { label: string; badgeClass: string }> = {
+  asset: { label: 'Assets', badgeClass: 'bg-sky-100 text-sky-800 border-sky-200' },
+  liability: { label: 'Liabilities', badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' },
+  equity: { label: 'Equity & Surplus', badgeClass: 'bg-purple-100 text-purple-800 border-purple-200' },
+  income: { label: 'Income', badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  expense: { label: 'Expenses', badgeClass: 'bg-rose-100 text-rose-800 border-rose-200' },
+};
+
+function defaultNormalBalance(type: AccountType): NormalBalance {
+  return type === 'asset' || type === 'expense' ? 'debit' : 'credit';
+}
+
+function formatMoney(amount: number, currency: string = 'PKR'): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return `${currency} ${safe.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+interface CoaFormState {
+  id?: string;
+  code: string;
+  name: string;
+  account_type: AccountType;
+  normal_balance: NormalBalance;
+  description: string;
+  is_active: boolean;
+  is_system: boolean;
+}
+
+interface ManualJournalLineDraft {
+  key: string;
+  account_id: string;
+  description: string;
+  debit: string;
+  credit: string;
+}
+
+function createEmptyLineDraft(idx: number): ManualJournalLineDraft {
+  return {
+    key: `line-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+    account_id: '',
+    description: '',
+    debit: '',
+    credit: '',
+  };
+}
+
+export interface GeneralLedgerPanelProps {
+  erp?: UseAccountingErpResult;
+}
+
+export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: externalErp }) => {
+  const internalErp = useAccountingErp();
+  const erp = externalErp ?? internalErp;
+  const { tenantId, user, bundle, statements, isLoading, refresh, fromDate, toDate } = erp;
+
+  const currency = bundle?.settings?.base_currency || 'PKR';
+  const accounts = useMemo(
+    () =>
+      (bundle?.accounts ?? [])
+        .filter((a) => Boolean(a?.id))
+        .slice()
+        .sort((a, b) => (a.code ?? '').localeCompare(b.code ?? '')),
+    [bundle?.accounts]
+  );
+
+  const accountMap = useMemo(() => {
+    const map = new Map<string, ChartOfAccount>();
+    for (const acc of accounts) {
+      map.set(acc.id, acc);
+    }
+    return map;
+  }, [accounts]);
+
+  // --------------------------------------------------------------------------
+  // Chart of Accounts State
+  // --------------------------------------------------------------------------
+  const [coaSearch, setCoaSearch] = useState('');
+  const [coaModalOpen, setCoaModalOpen] = useState(false);
+  const [isSavingCoa, setIsSavingCoa] = useState(false);
+  const [coaForm, setCoaForm] = useState<CoaFormState>({
+    code: '',
+    name: '',
+    account_type: 'expense',
+    normal_balance: 'debit',
+    description: '',
+    is_active: true,
+    is_system: false,
+  });
+
+  const balanceByAccountId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (statements?.accounts) {
+      for (const row of statements.accounts) {
+        map.set(row.id, row.net_balance);
+      }
+      return map;
+    }
+    if (bundle) {
+      const computed = computeFinancialStatementsFromLedger(
+        bundle.accounts ?? [],
+        bundle.journalEntries ?? [],
+        bundle.journalLines ?? [],
+        fromDate,
+        toDate
+      );
+      for (const row of computed.accounts) {
+        map.set(row.id, row.net_balance);
+      }
+    }
+    return map;
+  }, [statements, bundle, fromDate, toDate]);
+
+  const groupedAccounts = useMemo(() => {
+    const q = coaSearch.trim().toLowerCase();
+    const filtered = q
+      ? accounts.filter(
+          (a) =>
+            (a.code ?? '').toLowerCase().includes(q) ||
+            (a.name ?? '').toLowerCase().includes(q) ||
+            (a.description ?? '').toLowerCase().includes(q)
+        )
+      : accounts;
+
+    return ACCOUNT_TYPE_ORDER.map((type) => ({
+      type,
+      items: filtered.filter((a) => a.account_type === type),
+    }));
+  }, [accounts, coaSearch]);
+
+  const openCreateCoaModal = () => {
+    setCoaForm({
+      code: '',
+      name: '',
+      account_type: 'expense',
+      normal_balance: 'debit',
+      description: '',
+      is_active: true,
+      is_system: false,
+    });
+    setCoaModalOpen(true);
+  };
+
+  const openEditCoaModal = (acc: ChartOfAccount) => {
+    setCoaForm({
+      id: acc.id,
+      code: acc.code,
+      name: acc.name,
+      account_type: acc.account_type,
+      normal_balance: acc.normal_balance,
+      description: acc.description || '',
+      is_active: acc.is_active,
+      is_system: acc.is_system,
+    });
+    setCoaModalOpen(true);
+  };
+
+  const handleSaveCoa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!coaForm.code.trim() || !coaForm.name.trim()) {
+      toast.error('Account code and name are required.');
+      return;
+    }
+    setIsSavingCoa(true);
+    try {
+      await upsertChartOfAccount(tenantId, {
+        id: coaForm.id,
+        code: coaForm.code.trim(),
+        name: coaForm.name.trim(),
+        account_type: coaForm.account_type,
+        normal_balance: coaForm.normal_balance,
+        description: coaForm.description.trim(),
+        is_active: coaForm.is_active,
+        is_system: coaForm.is_system,
+      });
+      toast.success(coaForm.id ? 'Account head updated.' : 'New account head created.');
+      setCoaModalOpen(false);
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save account head.');
+    } finally {
+      setIsSavingCoa(false);
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // Per-Head General Ledger State
+  // --------------------------------------------------------------------------
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [ledgerFromDate, setLedgerFromDate] = useState<string>(fromDate);
+  const [ledgerToDate, setLedgerToDate] = useState<string>(toDate);
+
+  const effectiveAccountId = useMemo(() => {
+    if (selectedAccountId && accountMap.has(selectedAccountId)) return selectedAccountId;
+    const cash = accounts.find((a) => a.code === '1110');
+    return cash?.id ?? accounts[0]?.id ?? '';
+  }, [selectedAccountId, accountMap, accounts]);
+
+  const accountLedger = useMemo(() => {
+    if (!bundle || !effectiveAccountId) return null;
+    return computeAccountLedger(
+      effectiveAccountId,
+      bundle.accounts ?? [],
+      bundle.journalEntries ?? [],
+      bundle.journalLines ?? [],
+      ledgerFromDate || undefined,
+      ledgerToDate || undefined
+    );
+  }, [bundle, effectiveAccountId, ledgerFromDate, ledgerToDate]);
+
+  // --------------------------------------------------------------------------
+  // Double-Entry Journal Entries State
+  // --------------------------------------------------------------------------
+  const [journalSearch, setJournalSearch] = useState('');
+  const [expandedJournalIds, setExpandedJournalIds] = useState<Record<string, boolean>>({});
+  const [reversingId, setReversingId] = useState<string | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<JournalEntry | null>(null);
+  const [reverseReason, setReverseReason] = useState('Correction reversal');
+
+  const [newJournalOpen, setNewJournalOpen] = useState(false);
+  const [isPostingJournal, setIsPostingJournal] = useState(false);
+  const [journalDate, setJournalDate] = useState<string>(todayIso());
+  const [journalDesc, setJournalDesc] = useState('');
+  const [journalRef, setJournalRef] = useState('');
+  const [journalLinesDraft, setJournalLinesDraft] = useState<ManualJournalLineDraft[]>([
+    createEmptyLineDraft(1),
+    createEmptyLineDraft(2),
+  ]);
+
+  const linesByEntryId = useMemo(() => {
+    const map = new Map<string, JournalLine[]>();
+    for (const line of bundle?.journalLines ?? []) {
+      const existing = map.get(line.journal_entry_id);
+      if (existing) {
+        existing.push(line);
+      } else {
+        map.set(line.journal_entry_id, [line]);
+      }
+    }
+    return map;
+  }, [bundle?.journalLines]);
+
+  const sortedJournalEntries = useMemo(() => {
+    const q = journalSearch.trim().toLowerCase();
+    const list = (bundle?.journalEntries ?? []).slice().sort((a, b) => {
+      if (a.entry_date !== b.entry_date) return (a.entry_date ?? '') > (b.entry_date ?? '') ? -1 : 1;
+      return (b.created_at ?? '').localeCompare(a.created_at ?? '');
+    });
+    if (!q) return list;
+    return list.filter(
+      (je) =>
+        (je.entry_no ?? '').toLowerCase().includes(q) ||
+        (je.description ?? '').toLowerCase().includes(q) ||
+        (je.reference ?? '').toLowerCase().includes(q) ||
+        (je.source_type ?? '').toLowerCase().includes(q)
+    );
+  }, [bundle?.journalEntries, journalSearch]);
+
+  const normalizedDraftLines: JournalLineInput[] = useMemo(
+    () =>
+      journalLinesDraft.map((line) => ({
+        account_id: line.account_id,
+        description: line.description.trim(),
+        debit: roundMoney(sanitizeMoney(line.debit === '' ? 0 : Number(line.debit))),
+        credit: roundMoney(sanitizeMoney(line.credit === '' ? 0 : Number(line.credit))),
+      })),
+    [journalLinesDraft]
+  );
+
+  const journalValidation = useMemo(
+    () => validateJournalLines(normalizedDraftLines),
+    [normalizedDraftLines]
+  );
+
+  const toggleExpandJournal = (id: string) => {
+    setExpandedJournalIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleConfirmReverse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reverseTarget) return;
+    setReversingId(reverseTarget.id);
+    try {
+      const actor = user?.id || user?.name || 'system';
+      const result = await reverseJournalEntry(
+        tenantId,
+        reverseTarget.id,
+        actor,
+        reverseReason.trim() || 'Correction reversal'
+      );
+      toast.success(`Entry reversed via contra-journal ${result.entry_no}.`);
+      setReverseTarget(null);
+      setReverseReason('Correction reversal');
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reverse journal entry.');
+    } finally {
+      setReversingId(null);
+    }
+  };
+
+  const updateDraftLine = (key: string, patch: Partial<ManualJournalLineDraft>) => {
+    setJournalLinesDraft((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  };
+
+  const addDraftLine = () => {
+    setJournalLinesDraft((prev) => [...prev, createEmptyLineDraft(prev.length + 1)]);
+  };
+
+  const removeDraftLine = (key: string) => {
+    setJournalLinesDraft((prev) => (prev.length <= 2 ? prev : prev.filter((l) => l.key !== key)));
+  };
+
+  const handlePostManualJournal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!journalValidation.valid) {
+      toast.error(journalValidation.errors[0] || 'Journal entry is not balanced.');
+      return;
+    }
+    if (!journalDesc.trim()) {
+      toast.error('Journal description is required.');
+      return;
+    }
+    setIsPostingJournal(true);
+    try {
+      const actor = user?.id || user?.name || 'system';
+      const res = await postJournalEntry(tenantId, {
+        entryDate: journalDate || todayIso(),
+        sourceType: 'manual_journal',
+        description: journalDesc.trim(),
+        reference: journalRef.trim(),
+        createdBy: actor,
+        lines: normalizedDraftLines,
+      });
+      toast.success(`Posted double-entry journal ${res.entry_no}.`);
+      setNewJournalOpen(false);
+      setJournalDesc('');
+      setJournalRef('');
+      setJournalDate(todayIso());
+      setJournalLinesDraft([createEmptyLineDraft(1), createEmptyLineDraft(2)]);
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to post manual journal.');
+    } finally {
+      setIsPostingJournal(false);
+    }
+  };
+
+  const imbalanceDiff = roundMoney(
+    Math.abs(journalValidation.totalDebit - journalValidation.totalCredit)
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg sm:text-xl font-semibold tracking-tight flex items-center gap-2">
+            <BookOpen className="h-5 w-5 text-primary" />
+            Accounts &amp; Ledger
+          </h2>
+          <p className="text-xs sm:text-sm text-muted-foreground">
+            Accounts &amp; manual entries
+          </p>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={isLoading}>
+          <RefreshCw className={`h-4 w-4 mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
+          Refresh
+        </Button>
+      </div>
+
+      <Tabs defaultValue="coa" className="w-full">
+        <TabsList className="grid w-full grid-cols-1 sm:grid-cols-3 h-auto max-w-2xl">
+          <TabsTrigger value="coa" className="flex items-center gap-1.5 py-2.5">
+            <Layers className="h-4 w-4" />
+            Accounts
+          </TabsTrigger>
+          <TabsTrigger value="ledger" className="flex items-center gap-1.5 py-2.5">
+            <BookOpen className="h-4 w-4" />
+            Account Ledger
+          </TabsTrigger>
+          <TabsTrigger value="journals" className="flex items-center gap-1.5 py-2.5">
+            <FileText className="h-4 w-4" />
+            Journal Entries
+          </TabsTrigger>
+        </TabsList>
+
+        {/* ================================================================ */}
+        {/* TAB 1: CHART OF ACCOUNTS                                         */}
+        {/* ================================================================ */}
+        <TabsContent value="coa" className="space-y-4 mt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative w-full sm:w-80">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={coaSearch}
+                onChange={(e) => setCoaSearch(e.target.value)}
+                placeholder="Search code, account name..."
+                className="pl-8"
+              />
+            </div>
+            <Button onClick={openCreateCoaModal} size="sm">
+              <Plus className="h-4 w-4 mr-1.5" />
+              Add Account Head
+            </Button>
+          </div>
+
+          <div className="space-y-4">
+            {groupedAccounts.map(({ type, items }) => {
+              const meta = ACCOUNT_TYPE_META[type];
+              return (
+                <Card key={type}>
+                  <CardHeader className="py-3 px-4 border-b bg-muted/30">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <CardTitle className="text-sm font-semibold">{meta.label}</CardTitle>
+                        <Badge variant="outline" className={meta.badgeClass}>
+                          {items.length} heads
+                        </Badge>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    {items.length === 0 ? (
+                      <div className="p-4 text-sm text-muted-foreground">
+                        No accounts matching filter in this group.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="w-24">Code</TableHead>
+                            <TableHead>Account Head</TableHead>
+                            <TableHead className="w-28">Normal</TableHead>
+                            <TableHead className="w-28">Status</TableHead>
+                            <TableHead className="text-right w-44">Current Balance</TableHead>
+                            <TableHead className="text-right w-24">Actions</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {items.map((acc) => {
+                            const balance = balanceByAccountId.get(acc.id) ?? 0;
+                            return (
+                              <TableRow key={acc.id}>
+                                <TableCell className="font-mono text-xs font-semibold">
+                                  {acc.code}
+                                </TableCell>
+                                <TableCell>
+                                  <div className="font-medium text-sm">{acc.name}</div>
+                                  {acc.description && (
+                                    <div className="text-xs text-muted-foreground">
+                                      {acc.description}
+                                    </div>
+                                  )}
+                                </TableCell>
+                                <TableCell>
+                                  <Badge variant="secondary" className="capitalize text-xs">
+                                    {acc.normal_balance}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell>
+                                  <div className="flex items-center gap-1">
+                                    <Badge
+                                      variant={acc.is_active ? 'default' : 'outline'}
+                                      className="text-xs"
+                                    >
+                                      {acc.is_active ? 'Active' : 'Inactive'}
+                                    </Badge>
+                                  </div>
+                                </TableCell>
+                                <TableCell className="text-right font-mono text-sm font-medium">
+                                  {formatMoney(balance, currency)}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => openEditCoaModal(acc)}
+                                    title="Edit Account Head"
+                                  >
+                                    <Edit2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </TabsContent>
+
+        {/* ================================================================ */}
+        {/* TAB 2: PER-HEAD GENERAL LEDGER                                   */}
+        {/* ================================================================ */}
+        <TabsContent value="ledger" className="space-y-4 mt-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Filter Account Ledger</CardTitle>
+              <CardDescription>
+                View opening balance, entries &amp; running balance
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div className="md:col-span-2 space-y-1.5">
+                <Label htmlFor="ledger-account-select">Account Head</Label>
+                <Select
+                  value={effectiveAccountId || undefined}
+                  onValueChange={setSelectedAccountId}
+                  disabled={accounts.length === 0}
+                >
+                  <SelectTrigger id="ledger-account-select">
+                    <SelectValue placeholder="Select an account head..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {accounts.map((acc) => (
+                      <SelectItem key={acc.id} value={acc.id}>
+                        {acc.code} — {acc.name} ({acc.account_type})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ledger-from">From Date</Label>
+                <Input
+                  id="ledger-from"
+                  type="date"
+                  value={ledgerFromDate}
+                  onChange={(e) => setLedgerFromDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ledger-to">To Date</Label>
+                <Input
+                  id="ledger-to"
+                  type="date"
+                  value={ledgerToDate}
+                  onChange={(e) => setLedgerToDate(e.target.value)}
+                />
+              </div>
+            </CardContent>
+          </Card>
+
+          {!accountLedger?.account && (
+            <Card>
+              <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                No Chart of Accounts heads available yet. Add an account head in the Chart of Accounts tab first.
+              </CardContent>
+            </Card>
+          )}
+
+          {accountLedger?.account && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <Card>
+                  <CardContent className="pt-4">
+                    <div className="text-xs text-muted-foreground">Opening Balance</div>
+                    <div className="text-lg font-bold font-mono mt-1">
+                      {formatMoney(accountLedger.openingBalance, currency)}
+                    </div>
+                    <div className="text-xs text-muted-foreground mt-0.5 capitalize">
+                      Normal: {accountLedger.account.normal_balance}
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardContent className="pt-4">
+                    <div className="text-xs text-muted-foreground">Period Debits</div>
+                    <div className="text-lg font-bold font-mono mt-1 text-sky-700">
+                      {formatMoney(accountLedger.totalDebit, currency)}
+                    </div>
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      {accountLedger.entries.length} ledger rows
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardContent className="pt-4">
+                    <div className="text-xs text-muted-foreground">Period Credits</div>
+                    <div className="text-lg font-bold font-mono mt-1 text-emerald-700">
+                      {formatMoney(accountLedger.totalCredit, currency)}
+                    </div>
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      {accountLedger.account.code} {accountLedger.account.name}
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardContent className="pt-4">
+                    <div className="text-xs text-muted-foreground">Closing Balance</div>
+                    <div className="text-lg font-bold font-mono mt-1">
+                      {formatMoney(accountLedger.closingBalance, currency)}
+                    </div>
+                    <div className="text-xs text-muted-foreground mt-0.5 capitalize">
+                      {accountLedger.account.account_type}
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              <Card>
+                <CardContent className="p-0 overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-28">Date</TableHead>
+                        <TableHead className="w-28">Entry #</TableHead>
+                        <TableHead>Description</TableHead>
+                        <TableHead className="w-32">Source / Ref</TableHead>
+                        <TableHead className="text-right w-32">Debit</TableHead>
+                        <TableHead className="text-right w-32">Credit</TableHead>
+                        <TableHead className="text-right w-36">Running Bal.</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      <TableRow className="bg-muted/30">
+                        <TableCell colSpan={6} className="text-xs font-medium text-muted-foreground">
+                          Opening Balance brought forward ({ledgerFromDate || 'Inception'})
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-sm font-semibold">
+                          {formatMoney(accountLedger.openingBalance, currency)}
+                        </TableCell>
+                      </TableRow>
+                      {accountLedger.entries.length === 0 ? (
+                        <TableRow>
+                          <TableCell
+                            colSpan={7}
+                            className="text-center py-8 text-sm text-muted-foreground"
+                          >
+                            No posted transactions for this account in the selected date range.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        accountLedger.entries.map((row, index) => (
+                          <TableRow key={`${row.entry_id}-${index}`}>
+                            <TableCell className="text-xs font-mono">{row.entry_date}</TableCell>
+                            <TableCell className="text-xs font-mono font-medium">
+                              {row.entry_no}
+                            </TableCell>
+                            <TableCell className="text-sm">
+                              <div>{row.description}</div>
+                              {row.status === 'reversed' && (
+                                <Badge variant="outline" className="mt-1 text-[10px] text-rose-700">
+                                  Reversed
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              <div className="capitalize">{(row.source_type ?? '').replace(/_/g, ' ')}</div>
+                              {row.reference && <div>Ref: {row.reference}</div>}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm">
+                              {row.debit > 0 ? formatMoney(row.debit, currency) : '—'}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm">
+                              {row.credit > 0 ? formatMoney(row.credit, currency) : '—'}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm font-semibold">
+                              {formatMoney(row.running_balance, currency)}
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            </>
+          )}
+        </TabsContent>
+
+        {/* ================================================================ */}
+        {/* TAB 3: DOUBLE-ENTRY JOURNAL ENTRIES                              */}
+        {/* ================================================================ */}
+        <TabsContent value="journals" className="space-y-4 mt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative w-full sm:w-80">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={journalSearch}
+                onChange={(e) => setJournalSearch(e.target.value)}
+                placeholder="Search entry #, description, ref..."
+                className="pl-8"
+              />
+            </div>
+            <Button onClick={() => setNewJournalOpen(true)} size="sm">
+              <Plus className="h-4 w-4 mr-1.5" />
+              New Manual Journal
+            </Button>
+          </div>
+
+          <Card>
+            <CardContent className="p-0 overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-10" />
+                    <TableHead className="w-32">Entry #</TableHead>
+                    <TableHead className="w-28">Date</TableHead>
+                    <TableHead>Description &amp; Source</TableHead>
+                    <TableHead className="w-28">Status</TableHead>
+                    <TableHead className="text-right w-36">Total Amount</TableHead>
+                    <TableHead className="text-right w-32">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {sortedJournalEntries.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={7}
+                        className="text-center py-8 text-sm text-muted-foreground"
+                      >
+                        No journal entries recorded yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    sortedJournalEntries.map((je) => {
+                      const entryLines = linesByEntryId.get(je.id) ?? [];
+                      const totalAmount = entryLines.reduce(
+                        (sum, l) => roundMoney(sum + sanitizeMoney(l.debit)),
+                        0
+                      );
+                      const isExpanded = Boolean(expandedJournalIds[je.id]);
+
+                      return (
+                        <React.Fragment key={je.id}>
+                          <TableRow
+                            className="cursor-pointer hover:bg-muted/40"
+                            onClick={() => toggleExpandJournal(je.id)}
+                          >
+                            <TableCell>
+                              {isExpanded ? (
+                                <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                              )}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs font-semibold">
+                              {je.entry_no}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">{je.entry_date}</TableCell>
+                            <TableCell>
+                              <div className="font-medium text-sm">{je.description}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {(je.source_type ?? '').replace(/_/g, ' ')}
+                                {je.reference ? ` • Ref: ${je.reference}` : ''}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant={je.status === 'posted' ? 'default' : 'outline'}
+                                className={
+                                  je.status === 'posted'
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                    : je.status === 'reversed'
+                                      ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                      : ''
+                                }
+                              >
+                                {je.status}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-sm font-medium">
+                              {formatMoney(totalAmount, currency)}
+                            </TableCell>
+                            <TableCell
+                              className="text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {je.status === 'posted' && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={reversingId === je.id}
+                                  onClick={() => {
+                                    setReverseTarget(je);
+                                    setReverseReason('Correction reversal');
+                                  }}
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                                  Reverse
+                                </Button>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                          {isExpanded && (
+                            <TableRow className="bg-muted/20 hover:bg-muted/20">
+                              <TableCell colSpan={7} className="p-3 pl-10">
+                                <div className="rounded-md border bg-background">
+                                  <Table>
+                                    <TableHeader>
+                                      <TableRow>
+                                        <TableHead className="text-xs">Account Head</TableHead>
+                                        <TableHead className="text-xs">Line Description</TableHead>
+                                        <TableHead className="text-right text-xs w-32">
+                                          Debit
+                                        </TableHead>
+                                        <TableHead className="text-right text-xs w-32">
+                                          Credit
+                                        </TableHead>
+                                      </TableRow>
+                                    </TableHeader>
+                                    <TableBody>
+                                      {entryLines.map((line) => {
+                                        const acc = accountMap.get(line.account_id);
+                                        return (
+                                          <TableRow key={line.id}>
+                                            <TableCell className="text-xs font-medium">
+                                              {acc ? `${acc.code} — ${acc.name}` : line.account_id}
+                                            </TableCell>
+                                            <TableCell className="text-xs text-muted-foreground">
+                                              {line.description || '—'}
+                                            </TableCell>
+                                            <TableCell className="text-right font-mono text-xs">
+                                              {line.debit > 0
+                                                ? formatMoney(line.debit, currency)
+                                                : '—'}
+                                            </TableCell>
+                                            <TableCell className="text-right font-mono text-xs">
+                                              {line.credit > 0
+                                                ? formatMoney(line.credit, currency)
+                                                : '—'}
+                                            </TableCell>
+                                          </TableRow>
+                                        );
+                                      })}
+                                    </TableBody>
+                                  </Table>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      {/* ================================================================== */}
+      {/* MODAL: ADD / EDIT ACCOUNT HEAD                                     */}
+      {/* ================================================================== */}
+      <Dialog open={coaModalOpen} onOpenChange={setCoaModalOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {coaForm.id ? 'Edit Account' : 'Add Account'}
+            </DialogTitle>
+            <DialogDescription>
+              Manage account details in your chart of accounts.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveCoa} className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="coa-code">Account Code</Label>
+                <Input
+                  id="coa-code"
+                  value={coaForm.code}
+                  onChange={(e) => setCoaForm((p) => ({ ...p, code: e.target.value }))}
+                  placeholder="e.g. 5900"
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="coa-type">Account Type</Label>
+                <Select
+                  value={coaForm.account_type}
+                  onValueChange={(val) => {
+                    const nextType = val as AccountType;
+                    setCoaForm((p) => ({
+                      ...p,
+                      account_type: nextType,
+                      normal_balance: p.id ? p.normal_balance : defaultNormalBalance(nextType),
+                    }));
+                  }}
+                >
+                  <SelectTrigger id="coa-type">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="asset">Asset</SelectItem>
+                    <SelectItem value="liability">Liability</SelectItem>
+                    <SelectItem value="equity">Equity</SelectItem>
+                    <SelectItem value="income">Income</SelectItem>
+                    <SelectItem value="expense">Expense</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="coa-name">Account Name</Label>
+              <Input
+                id="coa-name"
+                value={coaForm.name}
+                onChange={(e) => setCoaForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder="e.g. Science Lab Supplies"
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="coa-normal">Normal Balance</Label>
+                <Select
+                  value={coaForm.normal_balance}
+                  onValueChange={(val) =>
+                    setCoaForm((p) => ({ ...p, normal_balance: val as NormalBalance }))
+                  }
+                >
+                  <SelectTrigger id="coa-normal">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="debit">Debit</SelectItem>
+                    <SelectItem value="credit">Credit</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="coa-status">Status</Label>
+                <Select
+                  value={coaForm.is_active ? 'active' : 'inactive'}
+                  onValueChange={(val) =>
+                    setCoaForm((p) => ({ ...p, is_active: val === 'active' }))
+                  }
+                >
+                  <SelectTrigger id="coa-status">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="active">Active</SelectItem>
+                    <SelectItem value="inactive">Inactive</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="coa-desc">Description</Label>
+              <Input
+                id="coa-desc"
+                value={coaForm.description}
+                onChange={(e) => setCoaForm((p) => ({ ...p, description: e.target.value }))}
+                placeholder="Optional description..."
+              />
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCoaModalOpen(false)}
+                disabled={isSavingCoa}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isSavingCoa}>
+                {isSavingCoa ? 'Saving...' : coaForm.id ? 'Update Account' : 'Create Account'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* ================================================================== */}
+      {/* MODAL: NEW MANUAL JOURNAL ENTRY                                    */}
+      {/* ================================================================== */}
+      <Dialog open={newJournalOpen} onOpenChange={setNewJournalOpen}>
+        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>New Journal Entry</DialogTitle>
+            <DialogDescription>
+              Add at least 2 lines where total debit equals total credit.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handlePostManualJournal} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="je-date">Entry Date</Label>
+                <Input
+                  id="je-date"
+                  type="date"
+                  value={journalDate}
+                  onChange={(e) => setJournalDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="je-ref">Reference</Label>
+                <Input
+                  id="je-ref"
+                  value={journalRef}
+                  onChange={(e) => setJournalRef(e.target.value)}
+                  placeholder="Voucher / Memo #"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="je-desc">Description</Label>
+                <Input
+                  id="je-desc"
+                  value={journalDesc}
+                  onChange={(e) => setJournalDesc(e.target.value)}
+                  placeholder="Adjustment / Opening / Transfer..."
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="rounded-md border overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Account Head</TableHead>
+                    <TableHead>Line Note</TableHead>
+                    <TableHead className="w-32 text-right">Debit</TableHead>
+                    <TableHead className="w-32 text-right">Credit</TableHead>
+                    <TableHead className="w-12" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {journalLinesDraft.map((line) => (
+                    <TableRow key={line.key}>
+                      <TableCell className="min-w-[220px]">
+                        <Select
+                          value={line.account_id || undefined}
+                          onValueChange={(val) => updateDraftLine(line.key, { account_id: val })}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select account..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {accounts
+                              .filter((a) => a.is_active)
+                              .map((acc) => (
+                                <SelectItem key={acc.id} value={acc.id}>
+                                  {acc.code} — {acc.name}
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          value={line.description}
+                          onChange={(e) =>
+                            updateDraftLine(line.key, { description: e.target.value })
+                          }
+                          placeholder="Optional note"
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          className="text-right font-mono"
+                          value={line.debit}
+                          onChange={(e) =>
+                            updateDraftLine(line.key, {
+                              debit: e.target.value,
+                              credit: Number(e.target.value) > 0 ? '' : line.credit,
+                            })
+                          }
+                          placeholder="0.00"
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          className="text-right font-mono"
+                          value={line.credit}
+                          onChange={(e) =>
+                            updateDraftLine(line.key, {
+                              credit: e.target.value,
+                              debit: Number(e.target.value) > 0 ? '' : line.debit,
+                            })
+                          }
+                          placeholder="0.00"
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={journalLinesDraft.length <= 2}
+                          onClick={() => removeDraftLine(line.key)}
+                          title="Remove line"
+                        >
+                          <Trash2 className="h-4 w-4 text-muted-foreground" />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/30 p-3">
+              <Button type="button" variant="outline" size="sm" onClick={addDraftLine}>
+                <Plus className="h-4 w-4 mr-1" />
+                Add Line
+              </Button>
+
+              <div className="flex flex-wrap items-center gap-4 text-sm">
+                <div>
+                  <span className="text-muted-foreground mr-1.5">Total Debit:</span>
+                  <span className="font-mono font-semibold">
+                    {formatMoney(journalValidation.totalDebit, currency)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground mr-1.5">Total Credit:</span>
+                  <span className="font-mono font-semibold">
+                    {formatMoney(journalValidation.totalCredit, currency)}
+                  </span>
+                </div>
+                {journalValidation.valid ? (
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100">
+                    <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
+                    Balanced
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200">
+                    <AlertTriangle className="h-3.5 w-3.5 mr-1" />
+                    {imbalanceDiff > 0
+                      ? `Out of balance by ${formatMoney(imbalanceDiff, currency)}`
+                      : 'Incomplete / Must be > 0'}
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            {!journalValidation.valid && journalValidation.errors.length > 0 && (
+              <div className="text-xs text-rose-600 space-y-0.5">
+                {journalValidation.errors.slice(0, 3).map((err, idx) => (
+                  <div key={idx}>• {err}</div>
+                ))}
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setNewJournalOpen(false)}
+                disabled={isPostingJournal}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={isPostingJournal || !journalValidation.valid || !journalDesc.trim()}
+              >
+                {isPostingJournal ? 'Posting...' : 'Post Journal Entry'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* ================================================================== */}
+      {/* MODAL: REVERSE JOURNAL ENTRY                                       */}
+      {/* ================================================================== */}
+      <Dialog open={Boolean(reverseTarget)} onOpenChange={(open) => !open && setReverseTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Reverse Journal Entry</DialogTitle>
+            <DialogDescription>
+              This will generate an equal and opposite contra-journal for{' '}
+              <span className="font-mono font-semibold">{reverseTarget?.entry_no}</span>.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmReverse} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="reverse-reason">Reversal Reason</Label>
+              <Input
+                id="reverse-reason"
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+                placeholder="Reason for reversal..."
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setReverseTarget(null)}
+                disabled={Boolean(reversingId)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="destructive" disabled={Boolean(reversingId)}>
+                {reversingId ? 'Reversing...' : 'Confirm Reversal'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+};
