@@ -12,7 +12,10 @@ import {
   recordActivityLog,
   createParentNotification,
 } from '../../lib/api';
-import { openBulk3PartChallanPrintWindow } from '../../lib/pdf/bulkChallanPrinter';
+import {
+  openBulk3PartChallanPrintWindow,
+  tryDownloadBulk3PartChallanPythonPdf,
+} from '../../lib/pdf/bulkChallanPrinter';
 import {
   calculateDiscountedFee,
   calculateMultiMonthArrears,
@@ -26,9 +29,11 @@ import {
   DISCOUNT_POLICIES,
 } from '../../lib/financeEngine';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   Printer,
+  FileDown,
   Sparkles,
   Receipt,
   Users,
@@ -280,7 +285,7 @@ export function AccountantFees() {
       const siblings = students.filter(
         (s) =>
           s.id !== studentId &&
-          ((s.phone && s.phone === currentStudent.phone) ||
+          ((s.phone && formatPkPhone(s.phone) === formatPkPhone(currentStudent.phone)) ||
             (s.fatherCnic && s.fatherCnic === currentStudent.fatherCnic))
       );
       if (siblings.length > 0 || policy !== 'None') {
@@ -540,12 +545,7 @@ export function AccountantFees() {
     }
   };
 
-  const printBatchRecords = (recordsToPrint: FeeRecord[], allStudentFees: FeeRecord[]) => {
-    if (recordsToPrint.length === 0) {
-      toast.info('No unpaid challans found for the selected class/month. Generate challans first.');
-      return;
-    }
-
+  const buildBatchPrintPayload = (recordsToPrint: FeeRecord[], allStudentFees: FeeRecord[]) => {
     const seenStudentIds = new Set<string>();
     const items = recordsToPrint
       .map((f) => {
@@ -566,14 +566,58 @@ export function AccountantFees() {
       .filter((item): item is NonNullable<typeof item> => item !== null);
 
     const selectedCls = bulkClassId !== '__ALL__' ? classes.find((c) => c.id === bulkClassId) : undefined;
-    const opened = openBulk3PartChallanPrintWindow(items, {
+    const schoolName =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('bls_school_name') || undefined
+        : undefined;
+    const options = {
       monthYear: `${bulkMonth} ${bulkYear}`,
       dueDayOfMonth: selectedCls?.dueDayOfMonth ?? 8,
       lateFine: selectedCls?.defaultLateFine ?? 300,
-    });
+      schoolName,
+      printedByName: user?.name,
+      printedByRole: user?.role,
+    };
+    return { items, options };
+  };
+
+  const printBatchRecords = (recordsToPrint: FeeRecord[], allStudentFees: FeeRecord[]) => {
+    if (recordsToPrint.length === 0) {
+      toast.info('No unpaid challans found for the selected class/month. Generate challans first.');
+      return;
+    }
+
+    const { items, options } = buildBatchPrintPayload(recordsToPrint, allStudentFees);
+    const opened = openBulk3PartChallanPrintWindow(items, options);
     if (!opened) {
       toast.error('Unable to open print preview window. Please allow popups.');
     }
+  };
+
+  const handleBatchDownloadPythonPdf = async () => {
+    const targetRecords = fees.filter(
+      (f) =>
+        (bulkClassId === '__ALL__' || f.classId === bulkClassId) &&
+        f.month.toLowerCase() === bulkMonth.toLowerCase() &&
+        String(f.year) === String(bulkYear) &&
+        f.balance > 0
+    );
+    if (targetRecords.length === 0) {
+      toast.info('No unpaid challans found for the selected class/month. Generate challans first.');
+      return;
+    }
+    const { items, options } = buildBatchPrintPayload(targetRecords, fees);
+    const generated = await tryDownloadBulk3PartChallanPythonPdf(
+      items,
+      options,
+      `BLS_Challans_${bulkMonth}_${bulkYear}.pdf`
+    );
+    if (generated) {
+      toast.success(`Downloaded A4 PDF (${items.length} challans) via Python PDF Engine.`);
+      return;
+    }
+    toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+    printBatchRecords(targetRecords, fees);
   };
 
   const runBulkGeneration = async (alsoPrint: boolean) => {
@@ -1834,8 +1878,9 @@ export function AccountantFees() {
                   type="button"
                   onClick={() => {
                     const msg = `Assalam-o-Alaikum, Fee Receipt ${receiptSuccess.receiptNo}: Received Rs ${receiptSuccess.amountCollected.toLocaleString()} for ${receiptSuccess.fee.studentName} (${receiptSuccess.fee.month} ${receiptSuccess.fee.year}). Remaining Balance: Rs ${receiptSuccess.fee.balance.toLocaleString()}. Thank you - BLS Accounts`;
-                    const rawPhone = (receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone || '').replace(/[^0-9]/g, '');
-                    const intl = rawPhone.startsWith('03') ? `92${rawPhone.slice(1)}` : rawPhone;
+                    const intl = normalizeWaDigits(
+                      receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone
+                    );
                     window.open(`https://wa.me/${intl}?text=${encodeURIComponent(msg)}`, '_blank');
                   }}
                   className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center"
@@ -1939,14 +1984,24 @@ export function AccountantFees() {
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleBatchPrintClassChallans}
-              className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
-            >
-              <Printer className="h-4 w-4 shrink-0" /> Batch Print Unpaid ({bulkScopeStats.readyToPrintCount})
-            </Button>
+            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleBatchPrintClassChallans}
+                className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+              >
+                <Printer className="h-4 w-4 shrink-0" /> Batch Print Unpaid ({bulkScopeStats.readyToPrintCount})
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleBatchDownloadPythonPdf()}
+                className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+              >
+                <FileDown className="h-4 w-4 shrink-0" /> A4 PDF
+              </Button>
+            </div>
             <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
               <Button
                 type="button"
@@ -2264,7 +2319,7 @@ export function AccountantFees() {
                             {fam.guardianName} ({fam.members.length} {fam.members.length === 1 ? 'Child' : 'Children'})
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                            {fam.members.map((m) => m.name).join(', ')} {fam.phone ? `• ${fam.phone}` : ''}
+                            {fam.members.map((m) => m.name).join(', ')} {fam.phone ? `• ${formatPkPhone(fam.phone)}` : ''}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">

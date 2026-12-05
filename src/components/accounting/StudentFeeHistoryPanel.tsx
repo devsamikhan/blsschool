@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   CreditCard,
+  FileDown,
   FileText,
   Plus,
   Printer,
@@ -16,7 +17,14 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchAPI } from '@/lib/api';
-import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { convertNumberToWords, roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import {
+  downloadA4ReportViaPythonOrPrint,
+  formatActorLabel,
+  formatRoleLabel,
+  resolveCurrentPrintActor,
+  tryDownloadPythonA4Pdf,
+} from '@/lib/pdf/pythonPrintClient';
 import {
   collectFeePayment,
   type ErpAccountingBundle,
@@ -102,6 +110,15 @@ function subtractMonthsIso(months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function formatCurrency(amount: number, currency: string): string {
   return `${currency} ${roundMoney(sanitizeMoney(amount)).toLocaleString(undefined, {
     minimumFractionDigits: 2,
@@ -130,6 +147,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   erp,
   tenantId,
   currentUserId,
+  currentUserRole,
   bundle,
   onRefresh,
   currency,
@@ -140,11 +158,47 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const resolvedOnRefresh = onRefresh ?? erp?.refresh ?? (async () => {});
   const activeCurrency = currency || resolvedBundle?.settings?.base_currency || 'PKR';
 
+  const printActor = useMemo(() => {
+    const fallback = resolveCurrentPrintActor();
+    if (erp?.user?.name) {
+      const roleLabel = formatRoleLabel(erp.user.role || currentUserRole || fallback.role);
+      return {
+        name: erp.user.name,
+        role: erp.user.role || currentUserRole || fallback.role,
+        roleLabel,
+        schoolId: erp.user.schoolId || fallback.schoolId,
+        label: formatActorLabel(erp.user.name, roleLabel, fallback),
+      };
+    }
+    if (currentUserId || currentUserRole) {
+      const roleLabel = formatRoleLabel(currentUserRole || fallback.role);
+      const name = currentUserId || fallback.name;
+      return {
+        name,
+        role: currentUserRole || fallback.role,
+        roleLabel,
+        schoolId: currentUserId || fallback.schoolId,
+        label: formatActorLabel(name, roleLabel, fallback),
+      };
+    }
+    return fallback;
+  }, [erp?.user?.name, erp?.user?.role, erp?.user?.schoolId, currentUserId, currentUserRole]);
+
+  const schoolName = useMemo(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('bls_school_name');
+      if (saved && saved.trim()) return saved.trim();
+    }
+    return 'BLS School System';
+  }, []);
+
   // Students directory state
+  const [allUsersDirectory, setAllUsersDirectory] = useState<User[]>([]);
   const [students, setStudents] = useState<User[]>([]);
   const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
   const [studentSearch, setStudentSearch] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   // Date range state
   const [rangePreset, setRangePreset] = useState<HistoryRangePreset>('1y');
@@ -208,6 +262,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     setLoadingStudents(true);
     try {
       const users = await fetchAPI<User[]>('/users');
+      setAllUsersDirectory(users ?? []);
       const filtered = (users ?? []).filter(
         (u) => Boolean(u?.id) && u.role === 'student' && (!u.tenantId || u.tenantId === resolvedTenantId)
       );
@@ -314,6 +369,237 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     }
     return map;
   }, [resolvedBundle?.feeInvoices, history]);
+
+  const resolveReceivedByLabel = useCallback(
+    (receivedByRaw?: string | null): string => {
+      const raw = (receivedByRaw ?? '').trim();
+      if (!raw) return printActor.label;
+      if (raw === printActor.schoolId || raw === printActor.name || raw === erp?.user?.id) {
+        return printActor.label;
+      }
+      const matched = allUsersDirectory.find(
+        (u) => u.id === raw || u.schoolId === raw || u.name === raw
+      );
+      if (matched) {
+        return formatActorLabel(matched.name, matched.role, printActor);
+      }
+      return formatActorLabel(raw, 'Accountant', printActor);
+    },
+    [allUsersDirectory, erp?.user?.id, printActor]
+  );
+
+  const handleDownloadStatementPythonPdf = async () => {
+    if (!selectedStudent) return;
+    setExportingPdf(true);
+    try {
+      const regOrId = selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id;
+      const printedAt = new Date().toLocaleString('en-GB');
+      const generated = await downloadA4ReportViaPythonOrPrint(
+        {
+          title: 'Student Financial Statement',
+          subtitle: `${selectedStudent.name} (${regOrId}) • Class ${selectedStudent.classId || 'N/A'}`,
+          docRef: `STU-${regOrId}`,
+          schoolName,
+          filename: `student_fee_statement_${regOrId}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt,
+          summary: [
+            { label: 'Total Invoiced', value: formatCurrency(history?.summary?.total_invoiced ?? 0, activeCurrency) },
+            { label: 'Total Paid', value: formatCurrency(history?.summary?.total_paid ?? 0, activeCurrency) },
+            { label: 'Balance Due', value: formatCurrency(history?.summary?.outstanding_balance ?? 0, activeCurrency) },
+            { label: 'Advance Credit', value: formatCurrency(history?.summary?.advance_credit ?? 0, activeCurrency) },
+          ],
+          sections: [
+            {
+              heading: 'Fee Invoices',
+              headers: ['Invoice No', 'Billing Month', 'Issue Date', 'Due Date', 'Total', 'Paid', 'Balance', 'Status'],
+              rows: sortedInvoices.map((inv) => [
+                inv.invoice_no,
+                inv.billing_month,
+                inv.issue_date,
+                inv.due_date,
+                inv.total_amount.toFixed(2),
+                inv.paid_amount.toFixed(2),
+                inv.balance_amount.toFixed(2),
+                inv.status.toUpperCase(),
+              ]),
+            },
+            {
+              heading: 'Payment Receipts',
+              headers: ['Receipt No', 'Date', 'Method', 'Amount', 'Allocated', 'Advance', 'Received By'],
+              rows: sortedPayments.map((pmt) => [
+                pmt.receipt_no,
+                pmt.payment_date,
+                pmt.payment_method.toUpperCase(),
+                pmt.amount.toFixed(2),
+                pmt.allocated_amount.toFixed(2),
+                pmt.unallocated_amount.toFixed(2),
+                resolveReceivedByLabel(pmt.received_by),
+              ]),
+            },
+          ],
+        },
+        () => {
+          toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+          window.print();
+        }
+      );
+      if (generated) {
+        toast.success('Student Financial Statement A4 PDF downloaded via Python PDF Engine.');
+      }
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const openSinglePaymentReceiptPrint = async (pmt: StudentFeeHistoryPayment) => {
+    if (!selectedStudent) return;
+    const regOrId = selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id;
+    const receivedByLabel = resolveReceivedByLabel(pmt.received_by);
+    const printedAt = new Date().toLocaleString('en-GB');
+    const amountWords = convertNumberToWords(pmt.amount);
+
+    const downloaded = await tryDownloadPythonA4Pdf(
+      'receipt',
+      {
+        schoolName,
+        mode: 'a4receipt',
+        orientation: 'portrait',
+        voucherNo: pmt.receipt_no,
+        receiptNo: pmt.receipt_no,
+        paymentDate: pmt.payment_date,
+        paymentMethod: pmt.payment_method,
+        reference: pmt.reference || '',
+        studentId: selectedStudent.id,
+        studentName: selectedStudent.name,
+        fatherName: selectedStudent.fatherName || 'Guardian',
+        regNo: regOrId,
+        className: selectedStudent.classId || 'N/A',
+        amount: pmt.amount,
+        allocatedAmount: pmt.allocated_amount,
+        unallocatedAmount: pmt.unallocated_amount,
+        amountInWords: amountWords,
+        receivedBy: receivedByLabel,
+        printedBy: printActor.label,
+        printedByName: printActor.name,
+        printedByRole: printActor.roleLabel,
+        printedAt,
+      },
+      `Receipt_${pmt.receipt_no}_${regOrId}.pdf`
+    );
+
+    if (downloaded) {
+      toast.success(`Receipt ${pmt.receipt_no} A4 PDF downloaded via Python PDF Engine.`);
+      return;
+    }
+
+    let win: Window | null = null;
+    try {
+      win = window.open('', '_blank');
+    } catch {
+      win = null;
+    }
+    if (!win || !win.document) {
+      toast.error('Print popup blocked. Please allow popups to print the A4 receipt.');
+      return;
+    }
+
+    const linkedRows = (pmt.allocations ?? [])
+      .map(
+        (al) => `
+        <tr>
+          <td>${escapeHtml(al.invoice_id ? invoiceNoById.get(al.invoice_id) || al.invoice_id.slice(0, 8) : 'Advance')}</td>
+          <td class="right">${escapeHtml(formatCurrency(al.allocated_amount, activeCurrency))}</td>
+        </tr>`
+      )
+      .join('');
+
+    win.document.open();
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>Payment Receipt - ${escapeHtml(pmt.receipt_no)}</title>
+          <style>
+            @page { size: A4 portrait; margin: 12mm; }
+            * { box-sizing: border-box; }
+            body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #0f172a; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .receipt-box { border: 2px dashed #64748b; border-radius: 10px; padding: 20px; max-width: 186mm; margin: 0 auto; }
+            .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 14px; }
+            .title { font-size: 18px; font-weight: 800; text-transform: uppercase; }
+            .sub { font-size: 11px; color: #475569; margin-top: 2px; }
+            .mono { font-family: monospace; }
+            .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 12px; margin-bottom: 14px; background: #f8fafc; padding: 10px 12px; border-radius: 6px; border: 1px solid #e2e8f0; }
+            table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 14px; }
+            th, td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+            th { background: #e2e8f0; text-transform: uppercase; font-size: 10px; }
+            .right { text-align: right; }
+            .total { font-size: 15px; font-weight: 800; background: #f1f5f9; }
+            .words { font-size: 11px; font-style: italic; color: #475569; margin-bottom: 18px; }
+            .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 24px; }
+            .sig { border-top: 1px solid #64748b; padding-top: 4px; text-align: center; font-size: 10px; text-transform: uppercase; color: #475569; }
+            .footer { margin-top: 14px; padding-top: 8px; border-top: 1px dashed #cbd5e1; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 10px; color: #475569; }
+          </style>
+        </head>
+        <body>
+          <div class="receipt-box">
+            <div class="header">
+              <div>
+                <div class="title">${escapeHtml(schoolName)}</div>
+                <div class="sub">Official Student Fee Payment Receipt (A4)</div>
+              </div>
+              <div style="text-align:right;font-size:12px;">
+                <div><strong>Receipt #:</strong> <span class="mono">${escapeHtml(pmt.receipt_no)}</span></div>
+                <div><strong>Date:</strong> ${escapeHtml(pmt.payment_date)}</div>
+                <div><strong>Method:</strong> ${escapeHtml(pmt.payment_method.toUpperCase())}</div>
+              </div>
+            </div>
+            <div class="meta">
+              <div>
+                <div><strong>Student:</strong> ${escapeHtml(selectedStudent.name)}</div>
+                <div><strong>Father:</strong> ${escapeHtml(selectedStudent.fatherName || 'Guardian')}</div>
+              </div>
+              <div>
+                <div><strong>Reg / School ID:</strong> <span class="mono">${escapeHtml(regOrId)}</span></div>
+                <div><strong>Class:</strong> ${escapeHtml(selectedStudent.classId || 'N/A')}</div>
+              </div>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Particulars / Linked Invoice</th>
+                  <th class="right">Amount (${escapeHtml(activeCurrency)})</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${linkedRows || `<tr><td>Fee Payment / Advance Credit</td><td class="right">${escapeHtml(formatCurrency(pmt.amount, activeCurrency))}</td></tr>`}
+                ${pmt.unallocated_amount > 0 ? `<tr><td>Unallocated Advance Credit</td><td class="right">${escapeHtml(formatCurrency(pmt.unallocated_amount, activeCurrency))}</td></tr>` : ''}
+                <tr class="total">
+                  <td>Total Amount Received</td>
+                  <td class="right">${escapeHtml(formatCurrency(pmt.amount, activeCurrency))}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="words">In Words: ${escapeHtml(amountWords)}</div>
+            <div class="sigs">
+              <div class="sig">Depositor Signature</div>
+              <div class="sig">Accounts / Cashier Stamp</div>
+            </div>
+            <div class="footer">
+              <span><strong>Received By:</strong> ${escapeHtml(receivedByLabel)}</span>
+              <span><strong>Printed By:</strong> ${escapeHtml(printActor.label)}</span>
+              <span class="mono">Printed: ${escapeHtml(printedAt)}</span>
+            </div>
+          </div>
+          <script>setTimeout(function () { window.print(); window.close(); }, 350);</script>
+        </body>
+      </html>
+    `);
+    win.document.close();
+  };
 
   const openInvoicesForSelected = useMemo(() => {
     const source =
@@ -570,19 +856,59 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     }
   };
 
+  const printedTimestamp = new Date().toLocaleString('en-GB');
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 sfh-a4-printable">
+      <style>
+        {`
+          @media print {
+            @page {
+              size: A4 portrait;
+              margin: 12mm;
+            }
+            .sfh-a4-printable {
+              width: 100% !important;
+              max-width: 186mm !important;
+              margin: 0 auto !important;
+              color: #0f172a !important;
+              background: #ffffff !important;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
+            .sfh-a4-printable table {
+              font-size: 11px !important;
+            }
+            .sfh-a4-printable tr {
+              page-break-inside: avoid;
+              break-inside: avoid;
+            }
+          }
+        `}
+      </style>
+
       {/* Print-only Statement Header */}
       {selectedStudent && (
-        <div className="hidden print:block border-b pb-4 mb-4">
-          <h1 className="text-2xl font-bold">Student Financial Statement</h1>
-          <p className="text-sm text-muted-foreground">
-            Student: <strong>{selectedStudent.name}</strong> ({selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) | Class:{' '}
-            {selectedStudent.classId || 'N/A'} | Father: {selectedStudent.fatherName || 'N/A'}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Period: {effectiveDates.fromDate || 'Beginning'} to {effectiveDates.toDate || 'Present'} | Printed: {todayIso()}
-          </p>
+        <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-widest text-slate-600">{schoolName}</p>
+              <h1 className="text-xl font-bold uppercase mt-0.5">Student Financial Statement</h1>
+              <p className="text-xs text-slate-700 mt-1">
+                Student: <strong>{selectedStudent.name}</strong> ({selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) | Class:{' '}
+                {selectedStudent.classId || 'N/A'} | Father: {selectedStudent.fatherName || 'N/A'}
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                Period: {effectiveDates.fromDate || 'Beginning'} to {effectiveDates.toDate || 'Present'}
+              </p>
+            </div>
+            <div className="text-right text-[11px] font-mono text-slate-700">
+              <div>
+                <strong>Printed By:</strong> {printActor.label}
+              </div>
+              <div>Printed: {printedTimestamp}</div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -604,9 +930,18 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 <RefreshCw className={`mr-1.5 h-4 w-4 ${loadingHistory ? 'animate-spin' : ''}`} />
                 Refresh
               </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleDownloadStatementPythonPdf()}
+                disabled={!selectedStudent || exportingPdf}
+              >
+                <FileDown className="mr-1.5 h-4 w-4" />
+                {exportingPdf ? 'Generating...' : 'A4 PDF'}
+              </Button>
               <Button variant="outline" size="sm" onClick={() => window.print()} disabled={!selectedStudent}>
                 <Printer className="mr-1.5 h-4 w-4" />
-                Print
+                Print A4
               </Button>
               <Button size="sm" variant="secondary" onClick={() => openRefundModal()} disabled={!selectedStudent}>
                 <RotateCcw className="mr-1.5 h-4 w-4" />
@@ -882,13 +1217,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   <TableHead>Method</TableHead>
                   <TableHead>Allocated vs Advance</TableHead>
                   <TableHead>Linked Invoices</TableHead>
+                  <TableHead>Received By</TableHead>
                   <TableHead className="text-right print:hidden">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {sortedPayments.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                    <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
                       {!selectedStudent
                         ? 'Select a student above to view payment receipts.'
                         : loadingHistory
@@ -933,16 +1269,30 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                           <span className="text-muted-foreground">Unallocated / Advance</span>
                         )}
                       </TableCell>
+                      <TableCell className="text-xs font-medium">
+                        {resolveReceivedByLabel(pmt.received_by)}
+                      </TableCell>
                       <TableCell className="text-right print:hidden">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 text-xs"
-                          onClick={() => openRefundModal(pmt)}
-                        >
-                          <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                          Refund
-                        </Button>
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs"
+                            onClick={() => void openSinglePaymentReceiptPrint(pmt)}
+                          >
+                            <Printer className="mr-1 h-3.5 w-3.5" />
+                            Receipt
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs"
+                            onClick={() => openRefundModal(pmt)}
+                          >
+                            <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                            Refund
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))
@@ -952,6 +1302,17 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           </div>
         </CardContent>
       </Card>
+
+      {/* Print-only Statement Footer */}
+      {selectedStudent && (
+        <div className="hidden print:flex items-center justify-between gap-4 border-t border-slate-300 pt-3 mt-4 text-[10px] text-slate-600">
+          <span>
+            <strong>Printed By:</strong> {printActor.label}
+          </span>
+          <span className="font-mono">Printed: {printedTimestamp}</span>
+          <span>{schoolName} &bull; Official Fee Statement</span>
+        </div>
+      )}
 
       {/* Modal 1: Issue New Fee Invoice */}
       <Dialog open={invoiceModalOpen} onOpenChange={setInvoiceModalOpen}>

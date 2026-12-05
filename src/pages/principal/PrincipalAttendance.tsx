@@ -23,6 +23,7 @@ import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { AppModal } from '../../components/common/AppModal';
 import { cn } from '../../lib/utils';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import { toast } from 'sonner';
 import {
   Calendar as CalendarIcon,
@@ -48,19 +49,7 @@ const DEFAULT_ABSENTEE_TEMPLATE =
   'Assalam-o-Alaikum, [Student Name] (Reg: [RegNo], Class: [ClassName]) is absent today ([Date]). Please inform the school office of the reason. — Principal, Brainiacs Learning School';
 
 function formatWhatsAppDigits(raw?: string): string {
-  if (!raw) return '';
-  let digits = raw.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('0092')) {
-    digits = `92${digits.slice(4)}`;
-  } else if (digits.startsWith('03') && digits.length === 11) {
-    digits = `92${digits.slice(1)}`;
-  } else if (digits.startsWith('3') && digits.length === 10) {
-    digits = `92${digits}`;
-  } else if (digits.startsWith('0') && digits.length >= 10) {
-    digits = `92${digits.slice(1)}`;
-  }
-  return digits;
+  return normalizeWaDigits(raw);
 }
 
 function formatMessageTemplate(
@@ -275,13 +264,14 @@ export function PrincipalAttendance() {
       const parentUser = users.find(
         (u) => u.role === 'parent' && u.studentIds?.includes(r.studentId)
       );
-      const callPhone = r.phone || studentUser?.phone || parentUser?.phone || '';
-      const waPhone =
+      const callPhone = formatPkPhone(r.phone || studentUser?.phone || parentUser?.phone || '');
+      const waPhone = formatPkPhone(
         r.whatsappPhone ||
         studentUser?.whatsappPhone ||
         parentUser?.whatsappPhone ||
         parentUser?.phone ||
-        callPhone;
+        callPhone
+      );
       const regDisplay = r.regNo || studentUser?.regNo || studentUser?.schoolId || 'N/A';
       const classLabel = `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
       return {

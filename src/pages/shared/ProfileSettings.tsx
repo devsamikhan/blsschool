@@ -24,6 +24,7 @@ import {
 import { toast } from 'sonner';
 import { useTheme } from 'next-themes';
 import { cn } from '../../lib/utils';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 import {
   CURRENT_APP_VERSION,
   CURRENT_BUILD_NUMBER,
@@ -55,7 +56,10 @@ export function ProfileSettings() {
   // Profile State
   const [profileName, setProfileName] = useState(user?.name || '');
   const [profileEmail, setProfileEmail] = useState(user?.email || '');
-  const [profilePhone, setProfilePhone] = useState(user?.phone || '');
+  const [profilePhone, setProfilePhone] = useState(() => formatPkPhone(user?.phone));
+  const [profileWhatsappPhone, setProfileWhatsappPhone] = useState(() =>
+    formatPkPhone(user?.whatsappPhone || user?.phone)
+  );
   const [profilePic, setProfilePic] = useState(user?.profilePic || '');
   const [avatarError, setAvatarError] = useState(false);
   const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
@@ -151,10 +155,15 @@ export function ProfileSettings() {
 
     try {
       setIsUpdatingProfile(true);
+      const normalizedPhone = formatPkPhone(profilePhone);
+      const normalizedWhatsapp = formatPkPhone(profileWhatsappPhone) || normalizedPhone;
+      setProfilePhone(normalizedPhone);
+      setProfileWhatsappPhone(normalizedWhatsapp);
       await updateUser(persistedUser?.id || user.id, {
         name: profileName.trim(),
         email: profileEmail.trim(),
-        phone: profilePhone.trim(),
+        phone: normalizedPhone,
+        whatsappPhone: normalizedWhatsapp,
         profilePic: profilePic.trim(),
       });
       toast.success('Profile updated successfully.');
@@ -400,23 +409,48 @@ export function ProfileSettings() {
                       htmlFor="profile-phone"
                       className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
                     >
-                      Phone Number
+                      Call Phone Number
                     </label>
                     <input
                       id="profile-phone"
                       type="tel"
-                      placeholder="e.g. +92 300 1234567"
+                      inputMode="tel"
+                      placeholder="+923001234567"
                       value={profilePhone}
-                      onChange={(e) => setProfilePhone(e.target.value)}
+                      onChange={(e) => setProfilePhone(formatPkPhoneInput(e.target.value))}
+                      onBlur={() => setProfilePhone((prev) => formatPkPhone(prev))}
                       readOnly={isVirtualParentSession}
                       className={cn(
-                        'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                        'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
                         isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                       )}
                     />
                   </div>
 
                   <div>
+                    <label
+                      htmlFor="profile-whatsapp"
+                      className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"
+                    >
+                      WhatsApp Number
+                    </label>
+                    <input
+                      id="profile-whatsapp"
+                      type="tel"
+                      inputMode="tel"
+                      placeholder="+923001234567"
+                      value={profileWhatsappPhone}
+                      onChange={(e) => setProfileWhatsappPhone(formatPkPhoneInput(e.target.value))}
+                      onBlur={() => setProfileWhatsappPhone((prev) => formatPkPhone(prev))}
+                      readOnly={isVirtualParentSession}
+                      className={cn(
+                        'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                        isVirtualParentSession && 'opacity-70 cursor-not-allowed'
+                      )}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
                     <label
                       htmlFor="profile-pic"
                       className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5"

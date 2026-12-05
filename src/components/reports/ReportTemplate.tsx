@@ -1,18 +1,35 @@
-import React, { useId } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { Button } from '../ui/button';
-import { Printer } from 'lucide-react';
+import { FileDown, Printer } from 'lucide-react';
+import { toast } from 'sonner';
 import blsLogo from '../../assets/logo-bls.jpeg';
+import {
+  type A4ReportPayload,
+  downloadA4ReportViaPythonOrPrint,
+  resolveCurrentPrintActor,
+} from '@/lib/pdf/pythonPrintClient';
 
 interface ReportTemplateProps {
   title: string;
   subtitle?: string;
   docRef?: string;
+  reportData?: Partial<A4ReportPayload>;
   children: React.ReactNode;
 }
 
-export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemplateProps) {
+export function ReportTemplate({
+  title,
+  subtitle,
+  docRef,
+  reportData,
+  children,
+}: ReportTemplateProps) {
   const reactId = useId();
   const cid = reactId.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'BLS';
+  const paperRef = useRef<HTMLDivElement>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+  const printActor = useMemo(() => resolveCurrentPrintActor(), []);
 
   const handlePrint = () => {
     window.print();
@@ -24,6 +41,58 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
     month: 'long',
     year: 'numeric',
   });
+  const printedTimestamp = new Date().toLocaleString('en-GB');
+
+  const handleDownloadPythonA4Pdf = async () => {
+    setIsGeneratingPdf(true);
+    try {
+      const schoolName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+        'BLS ISAKHEL';
+
+      let extractedHeaders: string[] | undefined = reportData?.headers;
+      let extractedRows: Array<Array<string | number>> | undefined = reportData?.rows;
+
+      if (!extractedHeaders && !extractedRows && paperRef.current) {
+        const innerTable = paperRef.current.querySelector('tbody table');
+        if (innerTable) {
+          extractedHeaders = Array.from(innerTable.querySelectorAll('thead th, thead td')).map(
+            (el) => (el.textContent || '').trim()
+          );
+          extractedRows = Array.from(innerTable.querySelectorAll('tbody tr')).map((tr) =>
+            Array.from(tr.querySelectorAll('td, th')).map((td) => (td.textContent || '').trim())
+          );
+        }
+      }
+
+      const downloaded = await downloadA4ReportViaPythonOrPrint(
+        {
+          title,
+          subtitle,
+          docRef: docRef || `ADM-REF: ${currentYear}`,
+          schoolName,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt: printedTimestamp,
+          headers: extractedHeaders,
+          rows: extractedRows,
+          htmlContent: paperRef.current?.innerHTML,
+          ...reportData,
+        },
+        () => {
+          toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+          handlePrint();
+        }
+      );
+
+      if (downloaded) {
+        toast.success('Official A4 PDF downloaded via Python PDF Engine.');
+      }
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
 
   return (
     <>
@@ -97,14 +166,16 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
           /* --- PRINT ENGINE (PIXEL PERFECT ALIGNMENT) --- */
           @media print {
             @page {
-              size: A4;
-              margin: 20mm;
+              size: A4 portrait;
+              margin: 12mm;
             }
 
             body {
               visibility: hidden !important;
               margin: 0 !important;
               padding: 0 !important;
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
             }
 
             .printable-zone, .printable-zone * {
@@ -113,7 +184,7 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
 
             .printable-zone {
               width: 100% !important;
-              max-width: 180mm !important;
+              max-width: 186mm !important;
               margin: 0 auto !important;
               padding: 0 !important;
               background: white !important;
@@ -148,7 +219,20 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
 
       <div className="report-root-container app-report-container printable-zone">
         {/* Floating Print Toolbar */}
-        <div className="print:hidden w-full max-w-[210mm] flex justify-center mb-4 sm:mb-10 sticky top-0 py-2.5 sm:py-4 z-20 backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
+        <div className="print:hidden w-full max-w-[210mm] flex flex-wrap justify-center gap-3 mb-4 sm:mb-10 sticky top-0 py-2.5 sm:py-4 z-20 backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isGeneratingPdf}
+            onClick={() => void handleDownloadPythonA4Pdf()}
+            size="lg"
+            className="rounded-xl bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white shadow-md px-5 sm:px-7 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-105 transition-transform"
+          >
+            <FileDown className="h-4 w-4 shrink-0" />
+            <span className="font-bold uppercase tracking-widest text-xs">
+              {isGeneratingPdf ? 'Generating PDF...' : 'A4 PDF (Python)'}
+            </span>
+          </Button>
           <Button
             onClick={handlePrint}
             size="lg"
@@ -159,7 +243,7 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
           </Button>
         </div>
 
-        <div className="a4-paper font-sans bg-white text-slate-900">
+        <div ref={paperRef} className="a4-paper font-sans bg-white text-slate-900">
           <div className="watermark-bg">BLS SCHOOL</div>
 
           <table className="w-full border-collapse a4-table">
@@ -224,9 +308,11 @@ export function ReportTemplate({ title, subtitle, docRef, children }: ReportTemp
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap justify-between items-center gap-2 text-[7px] font-bold text-slate-500 pt-3 mt-4 border-t border-slate-200 uppercase tracking-tighter">
-                    <p>Institutional Record • Mianwali, Punjab, Pakistan • BLS registry • Digital Archive</p>
-                    <p className="font-mono">CID: {cid}</p>
+                  <div className="flex flex-wrap justify-between items-center gap-2 text-[8px] font-bold text-slate-600 pt-3 mt-4 border-t border-slate-200 uppercase tracking-tight">
+                    <p>Institutional Record &bull; Mianwali, Punjab, Pakistan &bull; BLS Registry &bull; Digital Archive</p>
+                    <p className="font-mono">
+                      Printed By: {printActor.label} &bull; {printedTimestamp} &bull; CID: {cid}
+                    </p>
                   </div>
                 </td>
               </tr>

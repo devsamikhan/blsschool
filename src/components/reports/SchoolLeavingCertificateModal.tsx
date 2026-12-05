@@ -1,9 +1,14 @@
+import { useState } from 'react';
 import { User } from '@/types';
 import { Button } from '@/components/ui/button';
 import { AppModal } from '@/components/common/AppModal';
-import { Printer, Award, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Printer, FileDown, Award, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { toast } from 'sonner';
+import {
+  downloadA4ReportViaPythonOrPrint,
+  resolveCurrentPrintActor,
+} from '@/lib/pdf/pythonPrintClient';
 
 interface SchoolLeavingCertificateModalProps {
   isOpen: boolean;
@@ -31,7 +36,12 @@ export function SchoolLeavingCertificateModal({
   pendingBalance,
   exitReason,
 }: SchoolLeavingCertificateModalProps) {
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const printActor = resolveCurrentPrintActor();
+
   if (!student) return null;
+
+  const printedTimestamp = new Date().toLocaleString('en-GB');
 
   const handlePrint = () => {
     const el = document.getElementById('slc-print-area');
@@ -62,12 +72,73 @@ export function SchoolLeavingCertificateModal({
         <head>
           <meta charset="utf-8" />
           <title>School Leaving Certificate - ${safeTitle}</title>
-          <script src="https://cdn.tailwindcss.com"></script>
           <style>
-            @media print { body { margin: 0; padding: 24px; } }
+            @page { size: A4 portrait; margin: 12mm; }
+            * { box-sizing: border-box; }
+            body {
+              margin: 0;
+              padding: 8mm;
+              font-family: Georgia, "Times New Roman", Arial, sans-serif;
+              color: #0f172a;
+              background: #ffffff;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
+            #slc-print-area, .slc-card {
+              background: #ffffff;
+              color: #0f172a;
+              padding: 28px;
+              border: 4px double #1e293b;
+              border-radius: 12px;
+            }
+            .text-center { text-align: center; }
+            .text-right, .sm\\:text-right { text-align: right; }
+            .text-left { text-align: left; }
+            .uppercase { text-transform: uppercase; }
+            .font-bold { font-weight: 700; }
+            .font-black { font-weight: 900; }
+            .font-semibold { font-weight: 600; }
+            .font-mono { font-family: "Courier New", Courier, monospace; }
+            .border-b-2 { border-bottom: 2px solid #e2e8f0; }
+            .border-y { border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
+            .border-t { border-top: 1px solid #94a3b8; }
+            .border-dashed { border-top-style: dashed; }
+            .pb-4 { padding-bottom: 16px; }
+            .pt-2 { padding-top: 8px; }
+            .pt-3 { padding-top: 12px; }
+            .pt-6, .sm\\:pt-8 { padding-top: 28px; }
+            .py-4, .sm\\:py-5 { padding-top: 18px; padding-bottom: 18px; }
+            .mb-1 { margin-bottom: 4px; }
+            .mt-4 { margin-top: 16px; }
+            .space-y-2 > * + * { margin-top: 8px; }
+            .space-y-4 > * + *, .sm\\:space-y-6 > * + * { margin-top: 20px; }
+            .flex { display: flex; }
+            .flex-wrap { flex-wrap: wrap; }
+            .items-center { align-items: center; }
+            .justify-center { justify-content: center; }
+            .justify-between { justify-content: space-between; }
+            .gap-2 { gap: 8px; }
+            .gap-3, .sm\\:gap-4 { gap: 16px; }
+            .gap-6 { gap: 24px; }
+            .grid { display: grid; }
+            .grid-cols-1.sm\\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .grid-cols-1.sm\\:grid-cols-3, .print\\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .text-xs, .sm\\:text-sm { font-size: 13px; line-height: 1.6; }
+            .text-sm { font-size: 14px; }
+            .text-lg, .sm\\:text-2xl { font-size: 22px; }
+            .text-\\[10px\\] { font-size: 10px; }
+            .text-\\[11px\\] { font-size: 11px; }
+            .text-slate-500 { color: #64748b; }
+            .text-slate-600 { color: #475569; }
+            .text-emerald-700 { color: #047857; }
+            h2, p { margin: 0; }
+            svg { width: 22px; height: 22px; vertical-align: middle; }
+            @media print {
+              body { margin: 0; padding: 0; }
+            }
           </style>
         </head>
-        <body>${el.innerHTML}<script>setTimeout(function () { window.print(); window.close(); }, 450);</script></body>
+        <body><div class="slc-card">${el.innerHTML}</div><script>setTimeout(function () { window.print(); window.close(); }, 350);</script></body>
       </html>
     `);
       win.document.close();
@@ -76,6 +147,57 @@ export function SchoolLeavingCertificateModal({
         'Unable to render print preview in this WebView/browser. Please try from a desktop browser to print or save as PDF.',
         { duration: 6000 }
       );
+    }
+  };
+
+  const handleDownloadPythonPdf = async () => {
+    setIsDownloadingPdf(true);
+    try {
+      const schoolName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+        'BLS School System';
+      const el = document.getElementById('slc-print-area');
+      const regOrId = student.regNo || student.schoolId || student.id;
+
+      const downloaded = await downloadA4ReportViaPythonOrPrint(
+        {
+          title: 'School Leaving & Character Certificate (SLC)',
+          subtitle: `${student.name} (${regOrId})`,
+          docRef: `SLC-${regOrId}`,
+          schoolName,
+          filename: `SLC_${student.name}_${regOrId}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt: printedTimestamp,
+          headers: ['Field', 'Particulars'],
+          rows: [
+            ['Student Name', student.name],
+            ['Father / Guardian', student.fatherName || 'Guardian on Record'],
+            ['Registration / School ID', regOrId],
+            ['B-Form / CNIC', student.bFormNumber || 'N/A'],
+            ['Class', classNameLabel],
+            ['Admission Date', new Date(student.admissionDate || student.createdAt).toLocaleDateString()],
+            ['Exit Reason', exitReason],
+            [
+              'Fee Clearance Status',
+              pendingBalance > 0 ? `Rs. ${pendingBalance.toLocaleString()} Pending` : 'Cleared (Zero Dues)',
+            ],
+            ['Date of Issue', new Date().toLocaleDateString()],
+          ],
+          htmlContent: el?.innerHTML,
+        },
+        () => {
+          toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+          handlePrint();
+        }
+      );
+
+      if (downloaded) {
+        toast.success('Official SLC A4 PDF downloaded via Python PDF Engine.');
+      }
+    } finally {
+      setIsDownloadingPdf(false);
     }
   };
 
@@ -149,11 +271,28 @@ export function SchoolLeavingCertificateModal({
             <div className="border-t border-slate-400 pt-2">Accounts Clearance</div>
             <div className="border-t border-slate-400 pt-2">Principal Signature &amp; Stamp</div>
           </div>
+
+          <div className="pt-3 mt-4 border-t border-dashed border-slate-300 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600">
+            <span>
+              <strong>Printed By:</strong> {printActor.label}
+            </span>
+            <span className="font-mono text-slate-500">Printed: {printedTimestamp}</span>
+          </div>
         </div>
 
         <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-2">
           <Button variant="outline" onClick={onClose} className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl">
             Close
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isDownloadingPdf}
+            onClick={() => void handleDownloadPythonPdf()}
+            className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl"
+          >
+            <FileDown className="h-4 w-4 shrink-0" />
+            <span>{isDownloadingPdf ? 'Generating PDF...' : 'A4 PDF (Python)'}</span>
           </Button>
           <Button onClick={handlePrint} className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl bg-slate-900 text-white hover:bg-slate-800 whitespace-normal text-center leading-tight">
             <Printer className="h-4 w-4 shrink-0" /> Print Official SLC

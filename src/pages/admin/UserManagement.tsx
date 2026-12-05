@@ -9,6 +9,7 @@ import {
   generateParentAccessPassword,
 } from '@/lib/DataManager';
 import { DISCOUNT_POLICIES } from '@/lib/financeEngine';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { useActivation } from '@/contexts/ActivationContext';
 import { UserWelcomeSlipModal } from '@/components/admin/UserWelcomeSlipModal';
@@ -178,7 +179,8 @@ export function UserManagement() {
       setEditingUser(user);
       setFormData({
         ...user,
-        whatsappPhone: user.whatsappPhone || user.phone || '',
+        phone: formatPkPhone(user.phone),
+        whatsappPhone: formatPkPhone(user.whatsappPhone || user.phone),
         regNo: user.regNo || '',
         parentAccessPassword: user.parentAccessPassword || '',
         status: user.status || 'active',
@@ -216,7 +218,8 @@ export function UserManagement() {
     e.preventDefault();
     try {
       setIsSubmitting(true);
-      const resolvedWhatsapp = formData.whatsappPhone?.trim() || formData.phone?.trim() || '';
+      const normalizedPhone = formatPkPhone(formData.phone);
+      const resolvedWhatsapp = formatPkPhone(formData.whatsappPhone) || normalizedPhone;
       if (editingUser) {
         await updateUserWithRelations(editingUser.id, {
           name: formData.name?.trim() || '',
@@ -225,7 +228,7 @@ export function UserManagement() {
           oldClassId: editingUser.classId,
           studentIds: formData.studentIds,
           email: formData.email?.trim(),
-          phone: formData.phone?.trim(),
+          phone: normalizedPhone,
           whatsappPhone: resolvedWhatsapp,
           status: formData.status,
           regNo: editingUser.role === 'student' ? formData.regNo?.trim() : undefined,
@@ -287,7 +290,7 @@ export function UserManagement() {
           studentIds: formData.studentIds,
           subjects: formData.subjects,
           email: formData.email?.trim(),
-          phone: formData.phone?.trim(),
+          phone: normalizedPhone,
           whatsappPhone: resolvedWhatsapp,
           regNo: resolvedRegNo,
           parentAccessPassword: resolvedParentPass,
@@ -394,10 +397,10 @@ export function UserManagement() {
         <div className="space-y-0.5">
           <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{student.email || '—'}</div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-end md:justify-start gap-x-2 gap-y-0.5">
-            <span>Call: <span className="font-mono">{student.phone || '—'}</span></span>
-            {student.whatsappPhone && student.whatsappPhone !== student.phone && (
+            <span>Call: <span className="font-mono">{formatPkPhone(student.phone) || '—'}</span></span>
+            {formatPkPhone(student.whatsappPhone) && formatPkPhone(student.whatsappPhone) !== formatPkPhone(student.phone) && (
               <span className="text-emerald-600 dark:text-emerald-400">
-                WA: <span className="font-mono">{student.whatsappPhone}</span>
+                WA: <span className="font-mono">{formatPkPhone(student.whatsappPhone)}</span>
               </span>
             )}
           </div>
@@ -550,10 +553,10 @@ export function UserManagement() {
         <div className="space-y-0.5">
           <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{user.email || '—'}</div>
           <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-end md:justify-start gap-x-2 gap-y-0.5">
-            <span>Call: <span className="font-mono">{user.phone || '—'}</span></span>
-            {user.whatsappPhone && user.whatsappPhone !== user.phone && (
+            <span>Call: <span className="font-mono">{formatPkPhone(user.phone) || '—'}</span></span>
+            {formatPkPhone(user.whatsappPhone) && formatPkPhone(user.whatsappPhone) !== formatPkPhone(user.phone) && (
               <span className="text-emerald-600 dark:text-emerald-400">
-                WA: <span className="font-mono">{user.whatsappPhone}</span>
+                WA: <span className="font-mono">{formatPkPhone(user.whatsappPhone)}</span>
               </span>
             )}
             {user.pin && (
@@ -1102,10 +1105,12 @@ export function UserManagement() {
                 Call Phone Number
               </label>
               <input
-                type="text"
-                placeholder="e.g. 0300-1234567"
+                type="tel"
+                inputMode="tel"
+                placeholder="+923001234567"
                 value={formData.phone || ''}
-                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                onChange={(e) => setFormData({ ...formData, phone: formatPkPhoneInput(e.target.value) })}
+                onBlur={() => setFormData((prev) => ({ ...prev, phone: formatPkPhone(prev.phone) }))}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -1116,11 +1121,11 @@ export function UserManagement() {
                   <MessageCircle className="h-3 w-3 text-emerald-600" />
                   WhatsApp Number
                 </label>
-                {formData.phone && formData.whatsappPhone !== formData.phone && (
+                {formData.phone && formatPkPhone(formData.whatsappPhone) !== formatPkPhone(formData.phone) && (
                   <button
                     type="button"
                     data-compact="true"
-                    onClick={() => setFormData({ ...formData, whatsappPhone: formData.phone || '' })}
+                    onClick={() => setFormData({ ...formData, whatsappPhone: formatPkPhone(formData.phone) })}
                     className="text-[10px] font-bold text-emerald-600 hover:underline"
                   >
                     Same as Call #
@@ -1128,10 +1133,12 @@ export function UserManagement() {
                 )}
               </div>
               <input
-                type="text"
-                placeholder="Same as Call # if empty"
+                type="tel"
+                inputMode="tel"
+                placeholder="+923001234567 (same as Call # if empty)"
                 value={formData.whatsappPhone || ''}
-                onChange={(e) => setFormData({ ...formData, whatsappPhone: e.target.value })}
+                onChange={(e) => setFormData({ ...formData, whatsappPhone: formatPkPhoneInput(e.target.value) })}
+                onBlur={() => setFormData((prev) => ({ ...prev, whatsappPhone: formatPkPhone(prev.whatsappPhone) }))}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>

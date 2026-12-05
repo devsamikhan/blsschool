@@ -4,6 +4,13 @@ import {
   calculateMultiMonthArrears,
   convertNumberToWords,
 } from '../financeEngine';
+import {
+  formatActorLabel,
+  formatRoleLabel,
+  PrintActor,
+  resolveCurrentPrintActor,
+  tryDownloadPythonA4Pdf,
+} from './pythonPrintClient';
 
 export interface BulkChallanStudentInput {
   student: User;
@@ -17,6 +24,10 @@ export interface BulkChallanPrintOptions {
   lateFine?: number;
   includeAnnualAndOther?: boolean;
   schoolName?: string;
+  printedByName?: string;
+  printedByRole?: string;
+  receivedByName?: string;
+  receivedByRole?: string;
 }
 
 interface ChallanCopyConfig {
@@ -87,6 +98,51 @@ function parseMonthYearToDate(monthYear: string): Date {
   return monthIdx >= 0 ? new Date(year, monthIdx, 1) : now;
 }
 
+function resolveStudentMonthReceivedBy(
+  studentFees: FeeRecord[],
+  monthYear: string,
+  options: BulkChallanPrintOptions,
+  actor: PrintActor
+): string | null {
+  if (options.receivedByName && options.receivedByName.trim()) {
+    return formatActorLabel(
+      options.receivedByName,
+      options.receivedByRole || (options.receivedByName.trim() === actor.name ? actor.role : 'Accountant'),
+      actor
+    );
+  }
+
+  const lowerMonthYear = (monthYear || '').trim().toLowerCase();
+  const matched = studentFees.find((f) => {
+    if (f.isDeleted) return false;
+    const fMonth = (f.month || '').trim().toLowerCase();
+    const fYear = String(f.year || '').trim().toLowerCase();
+    const matchesCycle =
+      Boolean(fMonth && lowerMonthYear.includes(fMonth)) &&
+      (!fYear || lowerMonthYear.includes(fYear));
+    return (
+      matchesCycle &&
+      (f.status === 'paid' ||
+        (Number(f.paid) || 0) > 0 ||
+        (Array.isArray(f.payments) && f.payments.length > 0))
+    );
+  });
+
+  if (!matched) return null;
+
+  const payments = Array.isArray(matched.payments) ? matched.payments : [];
+  const latestPayment = payments[payments.length - 1];
+  const rawReceiver = (latestPayment?.receivedBy || matched.recordedBy || '').trim();
+  if (!rawReceiver) {
+    return matched.status === 'paid' ? actor.label : null;
+  }
+
+  const inferredRole =
+    options.receivedByRole ||
+    (rawReceiver === actor.name ? actor.role : 'Accountant');
+  return formatActorLabel(rawReceiver, inferredRole, actor);
+}
+
 /**
  * Generates HTML matching BLS Cash Record's Landscape A4 3-Part Challan PDF layout:
  * 1 student per Landscape A4 page with SCHOOL COPY | ACCOUNTS COPY | STUDENT / PARENT COPY.
@@ -95,11 +151,17 @@ export function buildBulk3PartChallanHtml(
   items: BulkChallanStudentInput[],
   options: BulkChallanPrintOptions
 ): string {
+  const actor = resolveCurrentPrintActor();
+  const printedByName = (options.printedByName || '').trim() || actor.name;
+  const printedByRole = formatRoleLabel(options.printedByRole || actor.role);
+  const printedByLabel = formatActorLabel(printedByName, printedByRole, actor);
+
   const schoolName = options.schoolName || 'BISMILLAH LOGICAL SCHOOL (BLS)';
   const monthYear = options.monthYear;
   const dueDayOrdinal = formatOrdinalDay(options.dueDayOfMonth ?? 8);
   const referenceDate = parseMonthYearToDate(monthYear);
   const issueDate = new Date().toLocaleDateString('en-GB');
+  const printedTimestamp = new Date().toLocaleString('en-GB');
 
   const pagesHtml = items
     .map(({ student, cls, studentFees }) => {
@@ -134,96 +196,111 @@ export function buildBulk3PartChallanHtml(
       const regOrId = student.regNo || student.schoolId || student.id;
       const challanNo = `CHL-${regOrId}`;
       const contact = student.whatsappPhone || student.phone || 'N/A';
+      const receivedByLabel = resolveStudentMonthReceivedBy(studentFees, monthYear, options, actor);
 
       const columnsHtml = THREE_PART_COPIES.map((copy) => {
         return `
           <div class="challan-col">
-            <div class="col-banner" style="background:${copy.color};">
-              <div class="school-title">${escapeHtml(schoolName)}</div>
-              <div class="school-sub">Affiliated &amp; Registered Institutional Fee Challan</div>
-            </div>
-
-            <div class="copy-badge" style="background:${copy.softBg};color:${copy.color};">
-              ${copy.label}
-            </div>
-
-            <div class="meta-row">
-              <div><strong>Challan #:</strong> <span class="mono">${escapeHtml(challanNo)}</span></div>
-              <div><strong>Issue:</strong> ${escapeHtml(issueDate)}</div>
-            </div>
-            <div class="meta-row">
-              <div><strong>Month:</strong> ${escapeHtml(monthYear)}</div>
-              <div class="due-text">DUE: ${dueDayOrdinal} ${escapeHtml(monthYear)}</div>
-            </div>
-
-            <div class="student-box">
-              <div class="stu-name">${escapeHtml(student.name)}</div>
-              <div>Father: ${escapeHtml(student.fatherName || 'Guardian')}</div>
-              <div class="meta-row-tight">
-                <span>Class: ${escapeHtml(classLabel)}</span>
-                <span>Reg: <strong class="mono">${escapeHtml(regOrId)}</strong></span>
+            <div class="col-top">
+              <div class="col-banner" style="background:${copy.color};">
+                <div class="school-title">${escapeHtml(schoolName)}</div>
+                <div class="school-sub">Affiliated &amp; Registered Institutional Fee Challan</div>
               </div>
-              <div>Contact: ${escapeHtml(contact)}</div>
+
+              <div class="copy-badge" style="background:${copy.softBg};color:${copy.color};">
+                ${copy.label}
+              </div>
+
+              <div class="meta-row">
+                <div><strong>Challan #:</strong> <span class="mono">${escapeHtml(challanNo)}</span></div>
+                <div><strong>Issue:</strong> ${escapeHtml(issueDate)}</div>
+              </div>
+              <div class="meta-row">
+                <div><strong>Month:</strong> ${escapeHtml(monthYear)}</div>
+                <div class="due-text">DUE: ${dueDayOrdinal} ${escapeHtml(monthYear)}</div>
+              </div>
+
+              <div class="student-box">
+                <div class="stu-name">${escapeHtml(student.name)}</div>
+                <div>Father: ${escapeHtml(student.fatherName || 'Guardian')}</div>
+                <div class="meta-row-tight">
+                  <span>Class: ${escapeHtml(classLabel)}</span>
+                  <span>Reg: <strong class="mono">${escapeHtml(regOrId)}</strong></span>
+                </div>
+                <div>Contact: ${escapeHtml(contact)}</div>
+              </div>
+
+              <table class="fee-table">
+                <thead>
+                  <tr>
+                    <th>Fee Particulars</th>
+                    <th class="right">Amount (Rs)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Monthly Tuition Fee</td>
+                    <td class="right">${grossMonthly.toLocaleString()}</td>
+                  </tr>
+                  ${
+                    discountAmt > 0
+                      ? `<tr style="color:#2E7D32;">
+                          <td>Discount (${escapeHtml(discountPolicy)})</td>
+                          <td class="right">-${discountAmt.toLocaleString()}</td>
+                        </tr>`
+                      : ''
+                  }
+                  ${
+                    annualAndOther > 0
+                      ? `<tr>
+                          <td>Annual &amp; Other Charges</td>
+                          <td class="right">${annualAndOther.toLocaleString()}</td>
+                        </tr>`
+                      : ''
+                  }
+                  ${
+                    arrears > 0
+                      ? `<tr style="color:#C62828;font-weight:700;">
+                          <td>Previous Arrears (${arrearsInfo.unpaidMonths.length}m)</td>
+                          <td class="right">${arrears.toLocaleString()}</td>
+                        </tr>`
+                      : ''
+                  }
+                </tbody>
+              </table>
             </div>
 
-            <table class="fee-table">
-              <thead>
-                <tr>
-                  <th>Fee Particulars</th>
-                  <th class="right">Amount (Rs)</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Monthly Tuition Fee</td>
-                  <td class="right">${grossMonthly.toLocaleString()}</td>
-                </tr>
+            <div class="col-bottom">
+              <div class="totals-box">
+                <div class="total-row due-on-time">
+                  <span>Payable By ${dueDayOrdinal}:</span>
+                  <span>Rs ${totalWithinDue.toLocaleString()}</span>
+                </div>
+                <div class="total-row fine-row">
+                  <span>Late Fee (After ${dueDayOrdinal}):</span>
+                  <span>+ Rs ${lateFine.toLocaleString()}</span>
+                </div>
+                <div class="total-row after-due">
+                  <span>Payable After ${dueDayOrdinal}:</span>
+                  <span>Rs ${totalAfterDue.toLocaleString()}</span>
+                </div>
+                <div class="words-line">${escapeHtml(inWords)}</div>
+              </div>
+
+              <div class="sig-row">
+                <div class="sig-line">Accounts Office</div>
+                <div class="sig-line">Cashier / Bank Stamp</div>
+              </div>
+
+              <div class="audit-footer">
+                <div><strong>Printed By:</strong> ${escapeHtml(printedByLabel)}</div>
                 ${
-                  discountAmt > 0
-                    ? `<tr style="color:#2E7D32;">
-                        <td>Discount (${escapeHtml(discountPolicy)})</td>
-                        <td class="right">-${discountAmt.toLocaleString()}</td>
-                      </tr>`
+                  receivedByLabel
+                    ? `<div><strong>Received By:</strong> ${escapeHtml(receivedByLabel)}</div>`
                     : ''
                 }
-                ${
-                  annualAndOther > 0
-                    ? `<tr>
-                        <td>Annual &amp; Other Charges</td>
-                        <td class="right">${annualAndOther.toLocaleString()}</td>
-                      </tr>`
-                    : ''
-                }
-                ${
-                  arrears > 0
-                    ? `<tr style="color:#C62828;font-weight:700;">
-                        <td>Previous Arrears (${arrearsInfo.unpaidMonths.length}m)</td>
-                        <td class="right">${arrears.toLocaleString()}</td>
-                      </tr>`
-                    : ''
-                }
-              </tbody>
-            </table>
-
-            <div class="totals-box">
-              <div class="total-row due-on-time">
-                <span>Payable By ${dueDayOrdinal}:</span>
-                <span>Rs ${totalWithinDue.toLocaleString()}</span>
+                <div class="audit-ts">Printed: ${escapeHtml(printedTimestamp)}</div>
               </div>
-              <div class="total-row fine-row">
-                <span>Late Fee (After ${dueDayOrdinal}):</span>
-                <span>+ Rs ${lateFine.toLocaleString()}</span>
-              </div>
-              <div class="total-row after-due">
-                <span>Payable After ${dueDayOrdinal}:</span>
-                <span>Rs ${totalAfterDue.toLocaleString()}</span>
-              </div>
-              <div class="words-line">${escapeHtml(inWords)}</div>
-            </div>
-
-            <div class="sig-row">
-              <div class="sig-line">Accounts Office</div>
-              <div class="sig-line">Cashier / Bank Stamp</div>
             </div>
           </div>
         `;
@@ -240,48 +317,58 @@ export function buildBulk3PartChallanHtml(
         <meta charset="utf-8" />
         <title>BLS 3-Part Class Fee Challans - ${escapeHtml(monthYear)}</title>
         <style>
-          @page { size: A4 landscape; margin: 8mm; }
+          @page { size: A4 landscape; margin: 5mm; }
           * { box-sizing: border-box; }
-          body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #1e293b; background: #fff; }
+          body {
+            margin: 0;
+            font-family: Arial, Helvetica, sans-serif;
+            color: #1e293b;
+            background: #fff;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
           .challan-page {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
-            gap: 10px;
+            gap: 8px;
             page-break-after: always;
             break-after: page;
-            padding: 4px;
+            padding: 2px;
+            width: 100%;
           }
           .challan-page:last-child { page-break-after: auto; break-after: auto; }
           .challan-col {
             border: 1.5px dashed #94a3b8;
             border-radius: 8px;
-            padding: 10px;
+            padding: 9px;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            min-height: 185mm;
+            min-height: 188mm;
+            page-break-inside: avoid;
+            break-inside: avoid;
           }
           .col-banner {
             color: #ffffff;
             border-radius: 6px;
-            padding: 8px 6px;
+            padding: 7px 6px;
             text-align: center;
           }
-          .school-title { font-size: 12px; font-weight: 800; letter-spacing: 0.4px; }
-          .school-sub { font-size: 8.5px; opacity: 0.9; margin-top: 2px; }
+          .school-title { font-size: 11.5px; font-weight: 800; letter-spacing: 0.4px; }
+          .school-sub { font-size: 8px; opacity: 0.92; margin-top: 2px; }
           .copy-badge {
             text-align: center;
-            font-size: 10px;
+            font-size: 9.5px;
             font-weight: 800;
-            padding: 4px;
-            margin: 6px 0;
+            padding: 3.5px;
+            margin: 5px 0;
             border-radius: 4px;
             letter-spacing: 0.6px;
           }
           .meta-row, .meta-row-tight {
             display: flex;
             justify-content: space-between;
-            font-size: 9.5px;
+            font-size: 9px;
             margin-bottom: 3px;
           }
           .due-text { color: #B71C1C; font-weight: 800; }
@@ -290,45 +377,57 @@ export function buildBulk3PartChallanHtml(
             background: #f1f5f9;
             border: 1px solid #e2e8f0;
             border-radius: 6px;
-            padding: 7px 8px;
-            font-size: 9.5px;
-            line-height: 1.4;
-            margin: 5px 0 8px 0;
+            padding: 6px 8px;
+            font-size: 9px;
+            line-height: 1.38;
+            margin: 4px 0 6px 0;
           }
-          .stu-name { font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 2px; }
-          .fee-table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 8px; }
+          .stu-name { font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; margin-bottom: 2px; }
+          .fee-table { width: 100%; border-collapse: collapse; font-size: 9px; margin-bottom: 6px; }
           .fee-table th {
             background: #e2e8f0;
             text-align: left;
             padding: 4px 6px;
-            font-size: 9px;
+            font-size: 8.5px;
             text-transform: uppercase;
           }
-          .fee-table td { padding: 4px 6px; border-bottom: 1px solid #f1f5f9; }
+          .fee-table td { padding: 3.5px 6px; border-bottom: 1px solid #f1f5f9; }
           .right { text-align: right !important; }
           .totals-box {
             border-top: 1.5px solid #cbd5e1;
-            padding-top: 6px;
-            font-size: 10px;
+            padding-top: 5px;
+            font-size: 9.5px;
           }
-          .total-row { display: flex; justify-content: space-between; margin-bottom: 3px; }
-          .due-on-time { font-size: 12px; font-weight: 800; color: #0f172a; }
-          .fine-row { color: #B71C1C; font-size: 9.5px; }
+          .total-row { display: flex; justify-content: space-between; margin-bottom: 2.5px; }
+          .due-on-time { font-size: 11.5px; font-weight: 800; color: #0f172a; }
+          .fine-row { color: #B71C1C; font-size: 9px; }
           .after-due { font-weight: 800; color: #B71C1C; }
-          .words-line { font-size: 8.5px; font-style: italic; color: #475569; margin-top: 4px; }
+          .words-line { font-size: 8px; font-style: italic; color: #475569; margin-top: 3px; }
           .sig-row {
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 10px;
-            margin-top: 18px;
+            margin-top: 14px;
           }
           .sig-line {
             border-top: 1px solid #94a3b8;
             padding-top: 3px;
             text-align: center;
-            font-size: 8.5px;
+            font-size: 8px;
             color: #64748b;
             text-transform: uppercase;
+          }
+          .audit-footer {
+            margin-top: 6px;
+            padding-top: 4px;
+            border-top: 1px dashed #cbd5e1;
+            font-size: 7.5px;
+            line-height: 1.35;
+            color: #475569;
+          }
+          .audit-ts {
+            font-family: monospace;
+            color: #64748b;
           }
         </style>
       </head>
@@ -340,6 +439,112 @@ export function buildBulk3PartChallanHtml(
       </body>
     </html>
   `;
+}
+
+/**
+ * Builds a structured payload for the Python A4 Landscape 3-part Challan PDF engine.
+ */
+export function buildBulkChallanPythonPayload(
+  items: BulkChallanStudentInput[],
+  options: BulkChallanPrintOptions
+): Record<string, unknown> {
+  const actor = resolveCurrentPrintActor();
+  const printedByName = (options.printedByName || '').trim() || actor.name;
+  const printedByRole = formatRoleLabel(options.printedByRole || actor.role);
+  const printedBy = formatActorLabel(printedByName, printedByRole, actor);
+  const schoolName = options.schoolName || 'BISMILLAH LOGICAL SCHOOL (BLS)';
+  const monthYear = options.monthYear;
+  const dueDayOfMonth = options.dueDayOfMonth ?? 8;
+  const referenceDate = parseMonthYearToDate(monthYear);
+  const issueDate = new Date().toLocaleDateString('en-GB');
+
+  const challans = items.map(({ student, cls, studentFees }) => {
+    const grossMonthly = Number(student.monthlyFee ?? cls?.defaultMonthlyFee ?? 2500) || 0;
+    const discountPolicy = student.discountType || 'None';
+    const discountedMonthly = calculateDiscountedFee(grossMonthly, discountPolicy);
+    const discountAmt = Math.max(0, grossMonthly - discountedMonthly);
+    const annualCharges = options.includeAnnualAndOther
+      ? Number(student.annualCharges ?? cls?.defaultAnnualCharges ?? 0) || 0
+      : 0;
+    const otherCharges = options.includeAnnualAndOther
+      ? Number(student.otherCharges ?? cls?.defaultOtherCharges ?? 0) || 0
+      : 0;
+    const annualAndOther = annualCharges + otherCharges;
+    const arrearsInfo = calculateMultiMonthArrears(
+      student.admissionDate || student.createdAt,
+      discountedMonthly,
+      studentFees,
+      referenceDate
+    );
+    const lateFine = options.lateFine ?? cls?.defaultLateFine ?? 300;
+    const totalWithinDue = discountedMonthly + annualAndOther + arrearsInfo.arrearsAmount;
+    const totalAfterDue = totalWithinDue + lateFine;
+    const regOrId = student.regNo || student.schoolId || student.id;
+    const receivedBy = resolveStudentMonthReceivedBy(studentFees, monthYear, options, actor);
+
+    return {
+      challanNo: `CHL-${regOrId}`,
+      issueDate,
+      monthYear,
+      dueDayOrdinal: formatOrdinalDay(dueDayOfMonth),
+      studentId: student.id,
+      studentName: student.name,
+      fatherName: student.fatherName || 'Guardian',
+      regNo: regOrId,
+      className: cls ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}` : 'Assigned Class',
+      contact: student.whatsappPhone || student.phone || 'N/A',
+      grossMonthly,
+      discountPolicy,
+      discountAmount: discountAmt,
+      annualAndOther,
+      arrearsAmount: arrearsInfo.arrearsAmount,
+      unpaidMonthsCount: arrearsInfo.unpaidMonths.length,
+      lateFine,
+      totalWithinDue,
+      totalAfterDue,
+      amountInWords: convertNumberToWords(totalWithinDue),
+      printedBy,
+      receivedBy,
+    };
+  });
+
+  return {
+    schoolName,
+    monthYear,
+    dueDayOfMonth,
+    orientation: 'landscape',
+    paperSize: 'A4',
+    printedBy,
+    printedByName,
+    printedByRole,
+    receivedBy: options.receivedByName
+      ? formatActorLabel(options.receivedByName, options.receivedByRole || actor.role, actor)
+      : undefined,
+    printedAt: new Date().toLocaleString('en-GB'),
+    challans,
+  };
+}
+
+/**
+ * Attempts to generate and download a Landscape A4 3-Part Challan PDF via the Python
+ * PDF engine (`http://127.0.0.1:8787`), returning `false` when offline so callers
+ * can fall back immediately to standardized browser A4 Print Preview.
+ */
+export async function tryDownloadBulk3PartChallanPythonPdf(
+  items: BulkChallanStudentInput[],
+  options: BulkChallanPrintOptions,
+  filename?: string
+): Promise<boolean> {
+  if (items.length === 0) return false;
+  const payload = buildBulkChallanPythonPayload(items, options);
+  const safeMonth = (options.monthYear || 'challans')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
+  return tryDownloadPythonA4Pdf(
+    'challan',
+    payload,
+    filename || `BLS_Challans_${safeMonth}.pdf`
+  );
 }
 
 /**

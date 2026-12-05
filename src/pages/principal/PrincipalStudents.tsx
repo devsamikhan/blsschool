@@ -17,6 +17,7 @@ import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
 import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
 import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 
 interface StudentTableRow {
   id: string;
@@ -111,13 +112,13 @@ export function PrincipalStudents() {
     setFormData({
       name: student.name,
       email: student.email,
-      phone: student.phone,
+      phone: formatPkPhone(student.phone),
       address: student.address,
       classId: student.classId || '',
     });
     setParentData({
       name: linkedParent?.name || student.fatherName || '',
-      phone: linkedParent?.phone || '',
+      phone: formatPkPhone(linkedParent?.phone),
       email: linkedParent?.email || '',
     });
     setIsModalOpen(true);
@@ -127,11 +128,13 @@ export function PrincipalStudents() {
     e.preventDefault();
     setIsSubmitting(true);
     try {
+      const normalizedStudentPhone = formatPkPhone(formData.phone);
+      const normalizedParentPhone = formatPkPhone(parentData.phone);
       if (editingStudent) {
         await updateUserWithRelations(editingStudent.id, {
           name: formData.name || '',
           email: formData.email,
-          phone: formData.phone,
+          phone: normalizedStudentPhone,
           address: formData.address,
           newClassId: formData.classId,
           oldClassId: editingStudent.classId,
@@ -142,15 +145,15 @@ export function PrincipalStudents() {
         if (linkedParent) {
           await updateUserWithRelations(linkedParent.id, {
             name: parentData.name || linkedParent.name,
-            phone: parentData.phone,
+            phone: normalizedParentPhone,
             email: parentData.email || undefined,
           });
-        } else if (parentData.name && (parentData.phone || parentData.email)) {
+        } else if (parentData.name && (normalizedParentPhone || parentData.email)) {
           await createUserWithRelations({
             name: parentData.name,
             role: 'parent',
             email: parentData.email,
-            phone: parentData.phone,
+            phone: normalizedParentPhone,
             password: 'welcome123',
             studentIds: [editingStudent.id],
           });
@@ -161,19 +164,19 @@ export function PrincipalStudents() {
           name: formData.name || '',
           role: 'student',
           email: formData.email,
-          phone: formData.phone,
+          phone: normalizedStudentPhone,
           address: formData.address,
           classId: formData.classId,
           fatherName: parentData.name || undefined,
           password: formData.password || 'welcome123',
         });
 
-        if (parentData.name && (parentData.phone || parentData.email)) {
+        if (parentData.name && (normalizedParentPhone || parentData.email)) {
           await createUserWithRelations({
             name: parentData.name,
             role: 'parent',
             email: parentData.email,
-            phone: parentData.phone,
+            phone: normalizedParentPhone,
             password: 'welcome123',
             studentIds: [savedStudent.id],
           });
@@ -225,7 +228,7 @@ export function PrincipalStudents() {
         className: cls ? `${cls.name} (${cls.section})` : 'Unassigned',
         classId: s.classId || '',
         guardianName: parent?.name || s.fatherName || 'Awaiting Link',
-        phone: s.phone || parent?.phone || '—',
+        phone: formatPkPhone(s.phone || parent?.phone) || '—',
         email: s.email || '—',
         status: s.status || 'active',
         rawStudent: s,
@@ -685,11 +688,13 @@ export function PrincipalStudents() {
                   Phone Number
                 </label>
                 <input
-                  type="text"
-                  placeholder="e.g. 0300-1234567"
+                  type="tel"
+                  inputMode="tel"
+                  placeholder="+923001234567"
                   value={formData.phone || ''}
-                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  onChange={(e) => setFormData({ ...formData, phone: formatPkPhoneInput(e.target.value) })}
+                  onBlur={() => setFormData((prev) => ({ ...prev, phone: formatPkPhone(prev.phone) }))}
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
@@ -719,11 +724,13 @@ export function PrincipalStudents() {
                   Guardian Phone
                 </label>
                 <input
-                  type="text"
-                  placeholder="e.g. 0300-9876543"
+                  type="tel"
+                  inputMode="tel"
+                  placeholder="+923001234567"
                   value={parentData.phone}
-                  onChange={(e) => setParentData({ ...parentData, phone: e.target.value })}
-                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  onChange={(e) => setParentData({ ...parentData, phone: formatPkPhoneInput(e.target.value) })}
+                  onBlur={() => setParentData((prev) => ({ ...prev, phone: formatPkPhone(prev.phone) }))}
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 

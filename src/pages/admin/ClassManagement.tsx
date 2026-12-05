@@ -7,7 +7,7 @@ import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { Search, Plus, Edit2, Trash2, Users, ArrowUpRight, BookOpen, AlertTriangle } from 'lucide-react';
+import { Search, Plus, Edit2, Trash2, Users, ArrowUpRight, ArrowDownRight, BookOpen, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 
 const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th'];
@@ -40,8 +40,9 @@ export function ClassManagement() {
   const [deleteTarget, setDeleteTarget] = useState<Class | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Bulk Class Promotion & Session Rollover State
+  // Bulk Class Promotion / Demotion & Session Rollover State
   const [isPromoteOpen, setIsPromoteOpen] = useState(false);
+  const [rolloverDirection, setRolloverDirection] = useState<'promote' | 'demote'>('promote');
   const [sourceClassId, setSourceClassId] = useState('');
   const [targetClassId, setTargetClassId] = useState('');
   const [applyAnnualCharges, setApplyAnnualCharges] = useState(false);
@@ -182,6 +183,16 @@ export function ClassManagement() {
     : 0;
   const sourceClassObj = classes.find((c) => c.id === sourceClassId);
   const targetClassObj = classes.find((c) => c.id === targetClassId);
+  const isDemote = rolloverDirection === 'demote';
+
+  const openRolloverModal = (direction: 'promote' | 'demote') => {
+    setRolloverDirection(direction);
+    if (direction === 'demote') {
+      setApplyAnnualCharges(false);
+    }
+    setIsPromoteOpen(true);
+  };
+
   const canConfirmPromotion =
     Boolean(sourceClassId) &&
     Boolean(targetClassId) &&
@@ -199,10 +210,17 @@ export function ClassManagement() {
         <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
           <Button
             variant="outline"
-            onClick={() => setIsPromoteOpen(true)}
+            onClick={() => openRolloverModal('promote')}
             className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-4 w-full sm:w-auto border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-semibold"
           >
             <ArrowUpRight className="h-4 w-4 shrink-0" /> Bulk Promote &amp; Rollover
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => openRolloverModal('demote')}
+            className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-4 w-full sm:w-auto border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/30 text-xs font-semibold"
+          >
+            <ArrowDownRight className="h-4 w-4 shrink-0" /> Bulk Demote Class
           </Button>
           <Button
             onClick={() => handleOpenModal()}
@@ -494,21 +512,51 @@ export function ClassManagement() {
         )}
       </AppModal>
 
-      {/* Bulk Class Promotion & Annual Session Rollover Modal */}
+      {/* Bulk Class Promotion / Demotion & Annual Session Rollover Modal */}
       <AppModal
         isOpen={isPromoteOpen}
         onClose={() => setIsPromoteOpen(false)}
-        title="Bulk Class Promotion & Session Rollover"
-        subtitle="Promote active students to next class"
+        title={isDemote ? 'Bulk Class Demotion & Rollback' : 'Bulk Class Promotion & Session Rollover'}
+        subtitle={isDemote ? 'Demote active students back to previous class' : 'Promote active students to next class'}
         maxWidth="md"
       >
         <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setRolloverDirection('promote')}
+              className={`flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg text-xs font-bold transition-all ${
+                !isDemote
+                  ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm border border-emerald-200 dark:border-emerald-800'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <ArrowUpRight className="h-3.5 w-3.5 shrink-0" /> Promote Class
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRolloverDirection('demote');
+                setApplyAnnualCharges(false);
+              }}
+              className={`flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg text-xs font-bold transition-all ${
+                isDemote
+                  ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 shadow-sm border border-amber-200 dark:border-amber-800'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <ArrowDownRight className="h-3.5 w-3.5 shrink-0" /> Demote Class
+            </button>
+          </div>
+
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Promote all active students from one class to the next and optionally bill Annual Session Charges.
+            {isDemote
+              ? 'Move all active students from a class back to a previous class. Annual session charges are not billed on demotion.'
+              : 'Promote all active students from one class to the next and optionally bill Annual Session Charges.'}
           </p>
           <div className="space-y-3">
             <div>
-              <label className="form-label">From Current Class</label>
+              <label className="form-label">{isDemote ? 'Demote From Class' : 'From Current Class'}</label>
               <select value={sourceClassId} onChange={(e) => setSourceClassId(e.target.value)} className="form-select">
                 <option value="">-- Select Source Class --</option>
                 {classes.map((c) => (
@@ -517,7 +565,7 @@ export function ClassManagement() {
               </select>
             </div>
             <div>
-              <label className="form-label">Promote To Class</label>
+              <label className="form-label">{isDemote ? 'Demote To Class' : 'Promote To Class'}</label>
               <select value={targetClassId} onChange={(e) => setTargetClassId(e.target.value)} className="form-select">
                 <option value="">-- Select Target Class --</option>
                 {classes.map((c) => (
@@ -530,33 +578,40 @@ export function ClassManagement() {
               <div
                 className={
                   sourceStudentsCount > 0
-                    ? 'p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 font-medium'
+                    ? isDemote
+                      ? 'p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 font-medium'
+                      : 'p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 font-medium'
                     : 'p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 font-medium'
                 }
               >
                 {sourceStudentsCount > 0 ? (
                   <>
                     <strong>{sourceStudentsCount}</strong> active student{sourceStudentsCount === 1 ? '' : 's'} in{' '}
-                    <strong>{sourceClassObj?.name} ({sourceClassObj?.section})</strong> will be promoted
+                    <strong>{sourceClassObj?.name} ({sourceClassObj?.section})</strong> will be{' '}
+                    {isDemote ? 'demoted' : 'promoted'}
                     {targetClassObj && targetClassId !== sourceClassId
                       ? ` to ${targetClassObj.name} (${targetClassObj.section})`
                       : ''}.
                   </>
                 ) : (
-                  <>No active students found in {sourceClassObj?.name} ({sourceClassObj?.section}) to promote.</>
+                  <>No active students found in {sourceClassObj?.name} ({sourceClassObj?.section}) to {isDemote ? 'demote' : 'promote'}.</>
                 )}
               </div>
             )}
 
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-1 min-h-[44px]">
-              <input type="checkbox" checked={applyAnnualCharges} onChange={(e) => setApplyAnnualCharges(e.target.checked)} className="h-4 w-4 rounded shrink-0" />
-              Apply Annual Session Charges Challan on Rollover
-            </label>
-            {applyAnnualCharges && (
-              <div>
-                <label className="form-label">Annual Charge Amount (Rs)</label>
-                <input type="number" min="0" value={annualChargeAmount} onChange={(e) => setAnnualChargeAmount(e.target.value)} className="form-input" />
-              </div>
+            {!isDemote && (
+              <>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-1 min-h-[44px]">
+                  <input type="checkbox" checked={applyAnnualCharges} onChange={(e) => setApplyAnnualCharges(e.target.checked)} className="h-4 w-4 rounded shrink-0" />
+                  Apply Annual Session Charges Challan on Rollover
+                </label>
+                {applyAnnualCharges && (
+                  <div>
+                    <label className="form-label">Annual Charge Amount (Rs)</label>
+                    <input type="number" min="0" value={annualChargeAmount} onChange={(e) => setAnnualChargeAmount(e.target.value)} className="form-input" />
+                  </div>
+                )}
+              </>
             )}
           </div>
           <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
@@ -578,22 +633,35 @@ export function ClassManagement() {
                   const count = await bulkPromoteClassWithRollover({
                     sourceClassId,
                     targetClassId,
-                    applyAnnualCharges,
-                    annualChargeAmount: Number(annualChargeAmount) || 0,
+                    direction: rolloverDirection,
+                    applyAnnualCharges: isDemote ? false : applyAnnualCharges,
+                    annualChargeAmount: isDemote ? 0 : (Number(annualChargeAmount) || 0),
                     recordedBy: user?.name || 'Admin',
                   });
-                  toast.success(`Promoted ${count} students successfully!`);
+                  toast.success(
+                    isDemote
+                      ? `Demoted ${count} students successfully!`
+                      : `Promoted ${count} students successfully!`
+                  );
                   setIsPromoteOpen(false);
                   fetchData();
                 } catch {
-                  toast.error('Bulk promotion failed.');
+                  toast.error(isDemote ? 'Bulk demotion failed.' : 'Bulk promotion failed.');
                 } finally {
                   setIsPromoting(false);
                 }
               }}
-              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 whitespace-normal text-center leading-tight"
+              className={`min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-white disabled:opacity-50 whitespace-normal text-center leading-tight ${
+                isDemote ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-500'
+              }`}
             >
-              {isPromoting ? 'Promoting...' : `Confirm Promotion (${sourceStudentsCount})`}
+              {isPromoting
+                ? isDemote
+                  ? 'Demoting...'
+                  : 'Promoting...'
+                : isDemote
+                  ? `Confirm Demote & Rollback (${sourceStudentsCount})`
+                  : `Confirm Promotion (${sourceStudentsCount})`}
             </Button>
           </div>
         </div>

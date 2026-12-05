@@ -19,6 +19,7 @@ import {
 } from '../types';
 import { dispatchCustomEvent, EVENTS } from './events';
 import { dummyUsers } from '../data/users';
+import { formatPkPhone } from './phoneUtils';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:3001';
 
@@ -502,6 +503,13 @@ export const createUser = async (user: Omit<User, 'id'>) => {
       ? requestedId
       : generateUniqueUserId(existingUsers);
 
+  if (payload.phone) {
+    payload.phone = formatPkPhone(payload.phone);
+  }
+  if (payload.whatsappPhone) {
+    payload.whatsappPhone = formatPkPhone(payload.whatsappPhone);
+  }
+
   const saved = await fetchAPI<User>('/users', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -608,6 +616,13 @@ export const updateUser = async (id: string, data: Partial<User>) => {
       );
     }
     sanitizedUpdate.regNo = cleanedRegNo;
+  }
+
+  if (sanitizedUpdate.phone !== undefined) {
+    sanitizedUpdate.phone = formatPkPhone(sanitizedUpdate.phone);
+  }
+  if (sanitizedUpdate.whatsappPhone !== undefined) {
+    sanitizedUpdate.whatsappPhone = formatPkPhone(sanitizedUpdate.whatsappPhone);
   }
 
   const updated = await fetchAPI<User>(`/users/${id}`, {
@@ -1307,30 +1322,39 @@ export const recordActivityLog = (entry: Omit<ActivityLogEntry, 'id' | 'timestam
     }),
   });
 
-// Bulk Class Promotion & Annual Session Rollover
+// Bulk Class Promotion, Demotion & Annual Session Rollover
 export const bulkPromoteClassWithRollover = async (params: {
   sourceClassId: string;
   targetClassId: string;
   applyAnnualCharges?: boolean;
   annualChargeAmount?: number;
   recordedBy: string;
+  direction?: 'promote' | 'demote';
 }) => {
+  const direction = params.direction ?? 'promote';
+  const isDemote = direction === 'demote';
   const allUsers = await getAllUsers();
   const students = allUsers.filter(
     (u) => u.role === 'student' && u.classId === params.sourceClassId && u.status === 'active'
   );
   const allClasses = await getAllClasses();
+  const sourceClass = allClasses.find((c) => c.id === params.sourceClassId);
   const targetClass = allClasses.find((c) => c.id === params.targetClassId);
+  const shouldBillAnnual = !isDemote && Boolean(params.applyAnnualCharges);
 
   for (const s of students) {
     await updateUser(s.id, { classId: params.targetClassId });
-    if (params.applyAnnualCharges && (params.annualChargeAmount || s.annualCharges || 0) > 0) {
+    if (shouldBillAnnual && (params.annualChargeAmount || s.annualCharges || 0) > 0) {
       const amt = params.annualChargeAmount || s.annualCharges || 0;
       await createFeeRecord({
         studentId: s.id,
         studentName: s.name,
         classId: params.targetClassId,
-        className: targetClass ? `${targetClass.name} ${targetClass.section}` : 'Promoted Class',
+        className: targetClass
+          ? `${targetClass.name} ${targetClass.section}`
+          : isDemote
+            ? 'Demoted Class'
+            : 'Promoted Class',
         feeType: 'annual',
         totalFee: amt,
         paid: 0,
@@ -1346,11 +1370,24 @@ export const bulkPromoteClassWithRollover = async (params: {
     }
   }
 
+  const sourceLabel = sourceClass ? `${sourceClass.name} ${sourceClass.section}` : params.sourceClassId;
+  const targetLabel = targetClass ? `${targetClass.name} ${targetClass.section}` : params.targetClassId;
+
   await recordActivityLog({
-    action: `Promoted ${students.length} students to ${targetClass ? `${targetClass.name} ${targetClass.section}` : params.targetClassId}${params.applyAnnualCharges ? ' with Annual Charges Rollover' : ''}`,
+    action: isDemote
+      ? `Bulk Class Demotion: Moved ${students.length} students from ${sourceLabel} to ${targetLabel}`
+      : `Bulk Class Promotion: Moved ${students.length} students from ${sourceLabel} to ${targetLabel}${shouldBillAnnual ? ' with Annual Charges Rollover' : ''}`,
     user: params.recordedBy,
     role: 'admin',
     type: 'user_management',
+    metadata: {
+      event: isDemote ? 'CLASS_DEMOTED' : 'CLASS_PROMOTED',
+      direction,
+      sourceClassId: params.sourceClassId,
+      targetClassId: params.targetClassId,
+      studentCount: students.length,
+      applyAnnualCharges: shouldBillAnnual,
+    },
   });
 
   return students.length;

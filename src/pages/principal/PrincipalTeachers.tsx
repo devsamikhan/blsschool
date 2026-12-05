@@ -15,6 +15,7 @@ import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 
 const SUBJECT_LIST = [...BLS_OFFICIAL_SUBJECTS];
 
@@ -117,7 +118,7 @@ export function PrincipalTeachers() {
     setFormData({
       name: teacher.name || '',
       email: teacher.email || '',
-      phone: teacher.phone || '',
+      phone: formatPkPhone(teacher.phone),
       address: teacher.address || '',
       subjects: teacher.subjects || [],
       classId: existingClassId,
@@ -129,11 +130,12 @@ export function PrincipalTeachers() {
     e.preventDefault();
     setIsSubmitting(true);
     try {
+      const normalizedPhone = formatPkPhone(formData.phone);
       if (editingTeacher) {
         await updateUserWithRelations(editingTeacher.id, {
           name: formData.name,
           email: formData.email,
-          phone: formData.phone,
+          phone: normalizedPhone,
           address: formData.address,
           subjects: formData.subjects,
           newClassId: formData.classId,
@@ -145,7 +147,7 @@ export function PrincipalTeachers() {
           name: formData.name,
           role: 'teacher',
           email: formData.email,
-          phone: formData.phone,
+          phone: normalizedPhone,
           address: formData.address,
           subjects: formData.subjects,
           classId: formData.classId || undefined,
@@ -198,7 +200,7 @@ export function PrincipalTeachers() {
         name: t.name,
         schoolId: t.schoolId || 'ID',
         email: t.email || '—',
-        phone: t.phone || '—',
+        phone: formatPkPhone(t.phone) || '—',
         subjects: t.subjects || [],
         assignedCount: tAssignments.length,
         status: t.status || 'active',
@@ -489,7 +491,7 @@ export function PrincipalTeachers() {
                     </div>
                     <div className="flex items-center gap-2 min-w-0">
                       <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                      <span className="truncate min-w-0">{teacher.phone || 'No phone registered'}</span>
+                      <span className="truncate min-w-0 font-mono">{formatPkPhone(teacher.phone) || 'No phone registered'}</span>
                     </div>
                   </div>
 
@@ -610,11 +612,13 @@ export function PrincipalTeachers() {
                 Phone Number
               </label>
               <input
-                type="text"
-                placeholder="e.g. 0300-1234567"
+                type="tel"
+                inputMode="tel"
+                placeholder="+923001234567"
                 value={formData.phone}
-                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                onChange={(e) => setFormData({ ...formData, phone: formatPkPhoneInput(e.target.value) })}
+                onBlur={() => setFormData((prev) => ({ ...prev, phone: formatPkPhone(prev.phone) }))}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 

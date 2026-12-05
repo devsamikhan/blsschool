@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Class, User } from '@/types';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 
 interface WhatsAppRecipient {
   key: string;
@@ -21,16 +22,6 @@ interface WhatsAppRecipient {
   parentName: string;
   studentNames: string[];
   classNames: string[];
-}
-
-function normalizeWaNumber(raw?: string): string {
-  if (!raw) return '';
-  const digits = raw.replace(/\D/g, '');
-  if (digits.length < 10) return '';
-  if (digits.startsWith('0')) return `92${digits.slice(1)}`;
-  if (digits.startsWith('92')) return digits;
-  if (digits.length === 10 && digits.startsWith('3')) return `92${digits}`;
-  return digits;
 }
 
 const EVENT_TEMPLATES = [
@@ -86,7 +77,7 @@ export function WhatsAppBulkBroadcast({
 
     for (const stu of filteredStudents) {
       const rawPhone = stu.whatsappPhone || stu.phone || '';
-      const waDigits = normalizeWaNumber(rawPhone);
+      const waDigits = normalizeWaDigits(rawPhone);
       if (!waDigits) continue;
 
       const clsName = (stu.classId && classMap.get(stu.classId)) || 'School';
@@ -101,7 +92,7 @@ export function WhatsAppBulkBroadcast({
       } else {
         byPhone.set(waDigits, {
           key: waDigits,
-          phoneDisplay: rawPhone,
+          phoneDisplay: formatPkPhone(rawPhone),
           waDigits,
           parentName: stu.fatherName || 'Respected Parent',
           studentNames: [stu.name],
@@ -114,11 +105,11 @@ export function WhatsAppBulkBroadcast({
       for (const u of allUsers) {
         if (u.role !== 'parent' || u.status !== 'active') continue;
         const rawPhone = u.whatsappPhone || u.phone || '';
-        const waDigits = normalizeWaNumber(rawPhone);
+        const waDigits = normalizeWaDigits(rawPhone);
         if (!waDigits || byPhone.has(waDigits)) continue;
         byPhone.set(waDigits, {
           key: waDigits,
-          phoneDisplay: rawPhone,
+          phoneDisplay: formatPkPhone(rawPhone),
           waDigits,
           parentName: u.name || 'Respected Parent',
           studentNames: ['Your Child'],

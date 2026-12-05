@@ -1,0 +1,275 @@
+"""Lightweight multi-threaded A4 PDF HTTP service using Python stdlib + Pillow."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import sys
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+# Allow running both `python backend_python/server.py` and `python -m backend_python.server`
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+from a4_pdf_engine import (  # noqa: E402
+    generate_a4_3part_challan_pdf,
+    generate_a4_receipt_pdf,
+    generate_a4_report_pdf,
+)
+
+ENGINE_NAME = "python-pillow-a4"
+ENGINE_VERSION = "1.0.0"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8787
+MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
+
+ALLOWED_ORIGINS = frozenset(
+    {
+        "http://localhost:8080",
+        "https://localhost:8080",
+        "http://localhost:5173",
+        "https://localhost:5173",
+        "tauri://localhost",
+        "https://tauri.localhost",
+    }
+)
+
+_FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _sanitize_filename(raw: str, fallback: str) -> str:
+    cleaned = _FILENAME_SAFE_RE.sub("_", raw.strip()).strip("._-")
+    return f"{cleaned}.pdf" if cleaned else fallback
+
+
+class A4PdfRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "BLSPythonPDF/1.0"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Concise structured stdout logging
+        sys.stdout.write(f"[pdf-service] {self.address_string()} - {format % args}\n")
+        sys.stdout.flush()
+
+    def _validate_origin(self) -> tuple[bool, Optional[str]]:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True, None
+        normalized = origin.strip().rstrip("/")
+        if normalized in ALLOWED_ORIGINS:
+            return True, normalized
+        return False, normalized
+
+    def _send_cors_headers(self, origin: Optional[str]) -> None:
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Max-Age", "600")
+
+    def _send_json(
+        self,
+        status: HTTPStatus,
+        body: Dict[str, Any],
+        origin: Optional[str] = None,
+    ) -> None:
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.send_response(status.value)
+        self._send_cors_headers(origin)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_pdf(
+        self,
+        pdf_bytes: bytes,
+        filename: str,
+        origin: Optional[str] = None,
+    ) -> None:
+        self.send_response(HTTPStatus.OK.value)
+        self._send_cors_headers(origin)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Disposition", f'inline; filename="{filename}"')
+        self.send_header("Content-Length", str(len(pdf_bytes)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(pdf_bytes)
+
+    def _read_json_body(self) -> Dict[str, Any]:
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type and content_type != "application/json":
+            raise ValueError("UNSUPPORTED_MEDIA_TYPE")
+
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            raise ValueError("MISSING_CONTENT_LENGTH")
+        try:
+            content_length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("INVALID_CONTENT_LENGTH") from exc
+
+        if content_length < 0:
+            raise ValueError("INVALID_CONTENT_LENGTH")
+        if content_length > MAX_BODY_BYTES:
+            raise ValueError("PAYLOAD_TOO_LARGE")
+
+        raw_bytes = self.rfile.read(content_length) if content_length > 0 else b"{}"
+        if len(raw_bytes) > MAX_BODY_BYTES:
+            raise ValueError("PAYLOAD_TOO_LARGE")
+
+        try:
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("INVALID_JSON") from exc
+
+        if not isinstance(parsed, dict):
+            raise ValueError("INVALID_JSON_OBJECT")
+        return parsed
+
+    def do_OPTIONS(self) -> None:
+        allowed, origin = self._validate_origin()
+        if not allowed:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": f"Origin '{origin}' is not allowed by CORS policy."},
+            )
+            return
+        self.send_response(HTTPStatus.NO_CONTENT.value)
+        self._send_cors_headers(origin)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        allowed, origin = self._validate_origin()
+        if not allowed:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": f"Origin '{origin}' is not allowed by CORS policy."},
+            )
+            return
+
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "engine": ENGINE_NAME, "version": ENGINE_VERSION},
+                origin=origin,
+            )
+            return
+
+        self._send_json(
+            HTTPStatus.NOT_FOUND,
+            {"ok": False, "error": f"Route '{path}' not found."},
+            origin=origin,
+        )
+
+    def do_POST(self) -> None:
+        allowed, origin = self._validate_origin()
+        if not allowed:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": f"Origin '{origin}' is not allowed by CORS policy."},
+            )
+            return
+
+        path = self.path.split("?", 1)[0]
+        routes: Dict[str, tuple[Callable[[Dict[str, Any]], bytes], str]] = {
+            "/api/pdf/challan": (generate_a4_3part_challan_pdf, "challan-a4.pdf"),
+            "/api/pdf/receipt": (generate_a4_receipt_pdf, "receipt-a4.pdf"),
+            "/api/pdf/report": (generate_a4_report_pdf, "report-a4.pdf"),
+        }
+
+        if path not in routes:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": f"Route '{path}' not found."},
+                origin=origin,
+            )
+            return
+
+        try:
+            payload = self._read_json_body()
+        except ValueError as err:
+            code = str(err)
+            if code == "PAYLOAD_TOO_LARGE":
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"ok": False, "error": f"Request body exceeds {MAX_BODY_BYTES} bytes limit."},
+                    origin=origin,
+                )
+            elif code == "UNSUPPORTED_MEDIA_TYPE":
+                self._send_json(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    {"ok": False, "error": "Content-Type must be application/json."},
+                    origin=origin,
+                )
+            else:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Invalid JSON request body ({code})."},
+                    origin=origin,
+                )
+            return
+
+        generator, default_name = routes[path]
+        try:
+            pdf_bytes = generator(payload)
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": f"Failed to render PDF: {exc}"},
+                origin=origin,
+            )
+            return
+
+        custom_name = str(
+            payload.get("filename")
+            or payload.get("voucherNo")
+            or payload.get("receiptNo")
+            or payload.get("title")
+            or ""
+        )
+        filename = _sanitize_filename(custom_name, default_name) if custom_name else default_name
+        self._send_pdf(pdf_bytes, filename, origin=origin)
+
+
+def run_server() -> None:
+    host = os.environ.get("PYTHON_PRINT_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST
+    raw_port = os.environ.get("PYTHON_PRINT_PORT", str(DEFAULT_PORT)).strip()
+    try:
+        port = int(raw_port)
+    except ValueError:
+        port = DEFAULT_PORT
+
+    server = ThreadingHTTPServer((host, port), A4PdfRequestHandler)
+    server.daemon_threads = True
+
+    def _shutdown(_signum: int, _frame: Any) -> None:
+        sys.stdout.write("\n[pdf-service] Shutting down...\n")
+        sys.stdout.flush()
+        server.shutdown()
+        server.server_close()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _shutdown)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _shutdown)
+
+    sys.stdout.write(
+        f"[pdf-service] {ENGINE_NAME} v{ENGINE_VERSION} listening on http://{host}:{port}\n"
+    )
+    sys.stdout.flush()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    run_server()

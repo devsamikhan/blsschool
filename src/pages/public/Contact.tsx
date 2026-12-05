@@ -13,6 +13,7 @@ import { PublicLayout } from '../../components/layout/PublicLayout';
 import { createInquiry } from '../../lib/api';
 import { EVENTS } from '../../lib/events';
 import { cn } from '../../lib/utils';
+import { formatPkPhone } from '@/lib/phoneUtils';
 
 export function Contact() {
   const navigate = useNavigate();
@@ -84,7 +85,7 @@ export function Contact() {
           <div className="max-w-7xl mx-auto px-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8 md:gap-10">
               {[
-                { icon: Phone, title: "Phone Line", detail: "0300 0136840", sub: "Operational: 08:00 - 15:00", color: "from-emerald-600 to-teal-500" },
+                { icon: Phone, title: "Phone Line", detail: formatPkPhone("0300 0136840"), sub: "Operational: 08:00 - 15:00", color: "from-emerald-600 to-teal-500" },
                 { icon: Mail, title: "Email Services", detail: "blendedlearningschoolpk@gmail.com", sub: "Response time: < 24h", color: "from-blue-600 to-indigo-500" },
                 { icon: MapPin, title: "Campus Address", detail: "Isakhel, Punjab", sub: "Official Headquarters", color: "from-purple-600 to-fuchsia-500" },
               ].map((item, i) => (

@@ -21,6 +21,7 @@ import {
   FeeRecord, Payment, StudentLifecycleStatus,
 } from '@/types';
 import { calculateDiscountedFee, generateAtomicVoucherNo } from '@/lib/financeEngine';
+import { formatPkPhone } from '@/lib/phoneUtils';
 import { syncEngine } from '@/lib/p2p/syncEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import {
@@ -313,6 +314,9 @@ export const createUserWithRelations = async (data: {
 
   const schoolId = generateUniqueSchoolId(data.role, existingUsers, targetTenantId);
 
+  const normalizedPhone = formatPkPhone(data.phone);
+  const normalizedWhatsapp = formatPkPhone(data.whatsappPhone) || normalizedPhone;
+
   const newUserBase: Partial<User> = {
     name: data.name,
     role: data.role,
@@ -322,8 +326,8 @@ export const createUserWithRelations = async (data: {
     status: 'active',
     tenantId: targetTenantId,
     email: data.email || '',
-    phone: data.phone || '',
-    whatsappPhone: (data.whatsappPhone ?? '').trim() || data.phone || '',
+    phone: normalizedPhone,
+    whatsappPhone: normalizedWhatsapp,
     address: data.address || '',
     profilePic: data.profilePic || '',
     subjects: data.subjects || [],
@@ -410,8 +414,8 @@ export const updateUserWithRelations = async (
   if (data.newClassId !== undefined) updatePayload.classId = data.newClassId;
   if (data.studentIds !== undefined) updatePayload.studentIds = data.studentIds;
   if (data.email !== undefined) updatePayload.email = data.email;
-  if (data.phone !== undefined) updatePayload.phone = data.phone;
-  if (data.whatsappPhone !== undefined) updatePayload.whatsappPhone = data.whatsappPhone;
+  if (data.phone !== undefined) updatePayload.phone = formatPkPhone(data.phone);
+  if (data.whatsappPhone !== undefined) updatePayload.whatsappPhone = formatPkPhone(data.whatsappPhone);
   if (data.address !== undefined) updatePayload.address = data.address;
   if (data.status !== undefined) updatePayload.status = data.status as User['status'];
   if (data.password) updatePayload.password = data.password;
@@ -700,8 +704,8 @@ export const admitStudentWithInitialFees = async (
 
   const discountType = input.discountType || 'None';
 
-  const callPhone = input.phone.trim();
-  const resolvedWhatsappPhone = input.whatsappPhone?.trim() || callPhone;
+  const callPhone = formatPkPhone(input.phone);
+  const resolvedWhatsappPhone = formatPkPhone(input.whatsappPhone) || callPhone;
   const parentAccessPassword =
     input.parentAccessPassword?.trim() || generateParentAccessPassword();
 
@@ -756,7 +760,7 @@ export const admitStudentWithInitialFees = async (
     let savedParent: User | null = null;
     const shouldCreateParent = input.createParentAccount !== false;
     if (shouldCreateParent && input.fatherName.trim() && (callPhone || input.email?.trim())) {
-      const normalizeDigits = (val?: string) => (val || '').replace(/\D/g, '');
+      const normalizeDigits = (val?: string) => formatPkPhone(val).replace(/\D/g, '');
       const phoneDigits = normalizeDigits(callPhone);
       const existingParent =
         phoneDigits.length >= 7
@@ -781,10 +785,10 @@ export const admitStudentWithInitialFees = async (
         const existingHasPass = Boolean((existingParent as any).password || existingParent.parentAccessPassword);
         savedParent = await updateUser(existingParent.id, {
           studentIds: mergedIds,
-          phone: existingParent.phone || callPhone,
+          phone: formatPkPhone(existingParent.phone) || callPhone,
           whatsappPhone:
-            input.whatsappPhone?.trim() ||
-            existingParent.whatsappPhone ||
+            formatPkPhone(input.whatsappPhone) ||
+            formatPkPhone(existingParent.whatsappPhone) ||
             resolvedWhatsappPhone,
           ...(!existingHasPass ? { password: parentAccessPassword, parentAccessPassword } : {}),
           ...(input.pin?.trim() ? { pin: input.pin.trim() } : {}),

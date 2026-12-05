@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { PublicLayout } from '../../components/layout/PublicLayout';
 import { createAdmission } from '../../lib/api';
 import { EVENTS } from '../../lib/events';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 
 const steps = [
   { icon: UserPlus, title: "Inquiry Submission", desc: "Submit your basic details through our digital helpdesk to start the journey." },
@@ -55,11 +56,12 @@ export function Admissions() {
 
     setLoading(true);
     try {
+      const normalizedParentPhone = formatPkPhone(parentPhone);
       const response = await createAdmission({
         studentName,
         gradeAppliedFor,
         fatherName,
-        parentPhone,
+        parentPhone: normalizedParentPhone,
         dateOfBirth: 'Not Provided',
         gender: 'other',
         previousSchool: 'Not Provided',
@@ -281,7 +283,16 @@ export function Admissions() {
                       </div>
                       <div className="space-y-3">
                         <Label className="text-xs font-bold uppercase tracking-widest text-slate-500 ml-2">Contact Number</Label>
-                        <Input type="tel" required value={parentPhone} onChange={e => setParentPhone(e.target.value)} placeholder="+92 3XX XXXXXXX" className="h-14 rounded-2xl bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 px-6 focus:ring-2 focus:ring-emerald-500" />
+                        <Input
+                          type="tel"
+                          inputMode="tel"
+                          required
+                          value={parentPhone}
+                          onChange={(e) => setParentPhone(formatPkPhoneInput(e.target.value))}
+                          onBlur={() => setParentPhone((prev) => formatPkPhone(prev))}
+                          placeholder="+923001234567"
+                          className="h-14 rounded-2xl bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 px-6 focus:ring-2 focus:ring-emerald-500 font-mono"
+                        />
                       </div>
                     </div>
 

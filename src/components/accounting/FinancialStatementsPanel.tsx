@@ -4,6 +4,7 @@ import {
   BarChart3,
   CheckCircle2,
   Download,
+  FileDown,
   FileSpreadsheet,
   Printer,
   RefreshCw,
@@ -27,6 +28,13 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { roundMoney } from '@/lib/financeEngine';
 import { escapeCsvCell } from '@/lib/rustReports';
+import {
+  type A4ReportPayload,
+  downloadA4ReportViaPythonOrPrint,
+  formatActorLabel,
+  formatRoleLabel,
+  resolveCurrentPrintActor,
+} from '@/lib/pdf/pythonPrintClient';
 import type { AgingBucketLabel, FinancialStatementsResponse } from '@/lib/accounting/erpTypes';
 import {
   computeCashFlowStatement,
@@ -84,7 +92,43 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
   const { bundle, statements, isLoading, refresh, fromDate, toDate, setDateRange } = erp;
 
   const [activeTab, setActiveTab] = useState<StatementTab>('income');
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const currency = bundle?.settings?.base_currency || 'PKR';
+
+  const printActor = useMemo(() => {
+    const fallback = resolveCurrentPrintActor();
+    if (erp.user?.name) {
+      const roleLabel = formatRoleLabel(erp.user.role || fallback.role);
+      return {
+        name: erp.user.name,
+        role: erp.user.role || fallback.role,
+        roleLabel,
+        label: formatActorLabel(erp.user.name, roleLabel, fallback),
+      };
+    }
+    return fallback;
+  }, [erp.user?.name, erp.user?.role]);
+
+  const schoolName = useMemo(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('bls_school_name');
+      if (saved && saved.trim()) return saved.trim();
+    }
+    return 'BLS School System';
+  }, []);
+
+  const activeStatementTitle = useMemo(() => {
+    switch (activeTab) {
+      case 'income':
+        return 'Income Statement (Profit & Loss)';
+      case 'balance':
+        return 'Balance Sheet';
+      case 'trial':
+        return 'Trial Balance';
+      case 'cashflow':
+        return 'Cash Flow & Aging Statement';
+    }
+  }, [activeTab]);
 
   const effectiveStatements: FinancialStatementsResponse | null = useMemo(() => {
     if (statements) return statements;
@@ -337,9 +381,210 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
     window.print();
   };
 
+  const handleDownloadPythonA4Pdf = async () => {
+    if (!effectiveStatements) {
+      toast.error('No financial statement data available to export.');
+      return;
+    }
+
+    setIsExportingPdf(true);
+    try {
+      const printedAt = new Date().toLocaleString('en-GB');
+      let payload: A4ReportPayload;
+
+      if (activeTab === 'income') {
+        const inc = effectiveStatements.income_statement;
+        payload = {
+          title: 'Income Statement (Profit & Loss)',
+          subtitle: `Period: ${fromDate} to ${toDate} (${currency})`,
+          schoolName,
+          filename: `income-statement_${fromDate}_to_${toDate}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt,
+          headers: ['Category', 'Code', 'Account Head', `Amount (${currency})`],
+          rows: [
+            ...incomeRows.map((r) => ['Income', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+            ['Total Income', '', '', (inc?.total_income ?? 0).toFixed(2)],
+            ...expenseRows.map((r) => ['Expense', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+            ['Total Expenses', '', '', (inc?.total_expense ?? 0).toFixed(2)],
+            ['Net Surplus / (Deficit)', '', '', (inc?.net_surplus ?? 0).toFixed(2)],
+          ],
+          summary: [
+            { label: 'Total Income', value: formatMoney(inc?.total_income ?? 0, currency) },
+            { label: 'Total Expenses', value: formatMoney(inc?.total_expense ?? 0, currency) },
+            { label: 'Net Surplus / (Deficit)', value: formatMoney(inc?.net_surplus ?? 0, currency) },
+          ],
+        };
+      } else if (activeTab === 'balance') {
+        const bs = effectiveStatements.balance_sheet;
+        payload = {
+          title: 'Balance Sheet',
+          subtitle: `As of ${toDate} (${currency})`,
+          schoolName,
+          filename: `balance-sheet_as-of_${toDate}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt,
+          headers: ['Section', 'Code', 'Account Head', `Balance (${currency})`],
+          rows: [
+            ...assetRows.map((r) => ['Asset', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+            ['Total Assets', '', '', (bs?.total_assets ?? 0).toFixed(2)],
+            ...liabilityRows.map((r) => ['Liability', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+            ['Total Liabilities', '', '', (bs?.total_liabilities ?? 0).toFixed(2)],
+            ...equityRows.map((r) => ['Equity', r.code, r.name, (r.amount ?? 0).toFixed(2)]),
+            ['Equity & Surplus', 'SURP', 'Accumulated & Current Period Surplus', accumulatedAndCurrentSurplus.toFixed(2)],
+            ['Total Equity & Surplus', '', '', (bs?.total_equity_and_surplus ?? 0).toFixed(2)],
+          ],
+          summary: [
+            { label: 'Total Assets', value: formatMoney(bs?.total_assets ?? 0, currency) },
+            { label: 'Total Liabilities', value: formatMoney(bs?.total_liabilities ?? 0, currency) },
+            { label: 'Total Equity & Surplus', value: formatMoney(bs?.total_equity_and_surplus ?? 0, currency) },
+          ],
+        };
+      } else if (activeTab === 'trial') {
+        const tb = effectiveStatements.trial_balance;
+        payload = {
+          title: 'Trial Balance',
+          subtitle: `Period: ${fromDate} to ${toDate} (${currency})`,
+          schoolName,
+          filename: `trial-balance_${fromDate}_to_${toDate}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt,
+          headers: [
+            'Code',
+            'Account Name',
+            'Type',
+            'Period Dr',
+            'Period Cr',
+            'Total Debit',
+            'Total Credit',
+            'Net Balance',
+          ],
+          rows: [
+            ...(effectiveStatements.accounts ?? []).map((r) => [
+              r.code,
+              r.name,
+              r.account_type,
+              (r.period_debit ?? 0).toFixed(2),
+              (r.period_credit ?? 0).toFixed(2),
+              (r.cum_debit ?? 0).toFixed(2),
+              (r.cum_credit ?? 0).toFixed(2),
+              (r.net_balance ?? 0).toFixed(2),
+            ]),
+            [
+              'TOTAL',
+              '',
+              '',
+              '',
+              '',
+              (tb?.total_debit ?? 0).toFixed(2),
+              (tb?.total_credit ?? 0).toFixed(2),
+              '',
+            ],
+          ],
+        };
+      } else {
+        payload = {
+          title: 'Cash Flow & Aging Statement',
+          subtitle: `Period: ${fromDate} to ${toDate} (${currency})`,
+          schoolName,
+          filename: `cashflow-aging_${fromDate}_to_${toDate}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt,
+          headers: ['Report', 'Item', `Amount (${currency})`],
+          rows: cashFlow
+            ? [
+                ['Cash Flow', 'Operating Inflows', cashFlow.operating_inflows.toFixed(2)],
+                ['Cash Flow', 'Operating Outflows', cashFlow.operating_outflows.toFixed(2)],
+                ['Cash Flow', 'Net Operating Cash Flow', cashFlow.net_operating.toFixed(2)],
+                ['Cash Flow', 'Investing Inflows', cashFlow.investing_inflows.toFixed(2)],
+                ['Cash Flow', 'Investing Outflows', cashFlow.investing_outflows.toFixed(2)],
+                ['Cash Flow', 'Net Investing Cash Flow', cashFlow.net_investing.toFixed(2)],
+                ['Cash Flow', 'Financing Inflows', cashFlow.financing_inflows.toFixed(2)],
+                ['Cash Flow', 'Financing Outflows', cashFlow.financing_outflows.toFixed(2)],
+                ['Cash Flow', 'Net Financing Cash Flow', cashFlow.net_financing.toFixed(2)],
+                ['Cash Flow', 'Opening Cash Balance', cashFlow.opening_cash_balance.toFixed(2)],
+                ['Cash Flow', 'Net Cash Change', cashFlow.net_cash_change.toFixed(2)],
+                ['Cash Flow', 'Closing Cash Balance', cashFlow.closing_cash_balance.toFixed(2)],
+                ['Receivables Aging Total', `As of ${toDate}`, (receivablesAging?.total ?? 0).toFixed(2)],
+                ['Payables Aging Total', `As of ${toDate}`, (payablesAging?.total ?? 0).toFixed(2)],
+              ]
+            : [],
+        };
+      }
+
+      const generated = await downloadA4ReportViaPythonOrPrint(payload, () => {
+        toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+        handlePrint();
+      });
+
+      if (generated) {
+        toast.success(`${activeStatementTitle} A4 PDF downloaded via Python PDF Engine.`);
+      }
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const printedTimestamp = new Date().toLocaleString('en-GB');
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4 fs-a4-printable">
+      <style>
+        {`
+          @media print {
+            @page {
+              size: A4 portrait;
+              margin: 12mm;
+            }
+            .fs-a4-printable {
+              width: 100% !important;
+              max-width: 186mm !important;
+              margin: 0 auto !important;
+              color: #0f172a !important;
+              background: #ffffff !important;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
+            .fs-a4-printable table {
+              font-size: 11px !important;
+              page-break-inside: auto;
+            }
+            .fs-a4-printable tr {
+              page-break-inside: avoid;
+              break-inside: avoid;
+            }
+          }
+        `}
+      </style>
+
+      {/* Print-only A4 Statement Header */}
+      <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-widest text-slate-600">{schoolName}</p>
+            <h1 className="text-xl font-bold text-slate-900 uppercase mt-0.5">{activeStatementTitle}</h1>
+            <p className="text-xs text-slate-600 mt-0.5">
+              {activeTab === 'balance' ? `As of ${toDate}` : `Period: ${fromDate} to ${toDate}`} &bull; Currency: {currency}
+            </p>
+          </div>
+          <div className="text-right text-[11px] text-slate-700 font-mono">
+            <div>
+              <strong>Printed By:</strong> {printActor.label}
+            </div>
+            <div>Printed: {printedTimestamp}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div>
           <h2 className="text-lg sm:text-xl font-semibold tracking-tight flex items-center gap-2">
             <BarChart3 className="h-5 w-5 text-primary" />
@@ -359,9 +604,18 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
             <Download className="h-4 w-4 mr-1.5" />
             Export CSV
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleDownloadPythonA4Pdf()}
+            disabled={isExportingPdf}
+          >
+            <FileDown className="h-4 w-4 mr-1.5" />
+            {isExportingPdf ? 'Generating...' : 'A4 PDF'}
+          </Button>
           <Button variant="outline" size="sm" onClick={handlePrint}>
             <Printer className="h-4 w-4 mr-1.5" />
-            Print
+            Print A4
           </Button>
         </div>
       </div>
@@ -1112,6 +1366,15 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
           </div>
         </TabsContent>
       </Tabs>
+
+      {/* Print-only A4 Statement Footer */}
+      <div className="hidden print:flex items-center justify-between gap-4 border-t border-slate-300 pt-3 mt-6 text-[10px] text-slate-600">
+        <span>
+          <strong>Printed By:</strong> {printActor.label}
+        </span>
+        <span className="font-mono">Printed: {printedTimestamp}</span>
+        <span>{schoolName} &bull; Official ERP Financial Statement</span>
+      </div>
     </div>
   );
 };

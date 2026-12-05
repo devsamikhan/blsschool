@@ -20,6 +20,7 @@ import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 
 interface StudentTableRow extends User {
   className: string;
@@ -210,7 +211,7 @@ export function TeacherStudentManagement() {
       setFormData({
         name: student.name,
         classId: student.classId || assignedClasses[0]?.id || '',
-        phone: student.phone || '',
+        phone: formatPkPhone(student.phone),
         email: student.email || '',
         address: student.address || '',
         status: student.status || 'active',
@@ -219,7 +220,7 @@ export function TeacherStudentManagement() {
       const parent = allUsers.find((u) => u.role === 'parent' && u.studentIds?.includes(student.id));
       setParentData({
         name: parent?.name || '',
-        phone: parent?.phone || '',
+        phone: formatPkPhone(parent?.phone),
         email: parent?.email || '',
       });
     } else {
@@ -247,11 +248,13 @@ export function TeacherStudentManagement() {
 
     try {
       setIsSubmitting(true);
+      const normalizedStudentPhone = formatPkPhone(formData.phone);
+      const normalizedParentPhone = formatPkPhone(parentData.phone);
       if (editingStudent) {
         await updateUserWithRelations(editingStudent.id, {
           name: formData.name.trim(),
           email: formData.email.trim(),
-          phone: formData.phone.trim(),
+          phone: normalizedStudentPhone,
           address: formData.address.trim(),
           status: formData.status,
           password: formData.password || undefined,
@@ -263,19 +266,19 @@ export function TeacherStudentManagement() {
           (u) => u.role === 'parent' && u.studentIds?.includes(editingStudent.id)
         );
         if (linkedParent) {
-          if (parentData.name.trim() || parentData.phone.trim() || parentData.email.trim()) {
+          if (parentData.name.trim() || normalizedParentPhone || parentData.email.trim()) {
             await updateUser(linkedParent.id, {
               name: parentData.name.trim() || linkedParent.name,
-              phone: parentData.phone.trim(),
+              phone: normalizedParentPhone,
               email: parentData.email.trim() || linkedParent.email,
             });
           }
-        } else if (parentData.name.trim() && (parentData.phone.trim() || parentData.email.trim())) {
+        } else if (parentData.name.trim() && (normalizedParentPhone || parentData.email.trim())) {
           await createUserWithRelations({
             name: parentData.name.trim(),
             role: 'parent',
             password: 'welcome123',
-            phone: parentData.phone.trim(),
+            phone: normalizedParentPhone,
             email: parentData.email.trim(),
             studentIds: [editingStudent.id],
           });
@@ -289,16 +292,16 @@ export function TeacherStudentManagement() {
           password: formData.password || 'welcome123',
           classId: formData.classId,
           email: formData.email.trim(),
-          phone: formData.phone.trim(),
+          phone: normalizedStudentPhone,
           address: formData.address.trim(),
         });
 
-        if (parentData.name.trim() && (parentData.phone.trim() || parentData.email.trim())) {
+        if (parentData.name.trim() && (normalizedParentPhone || parentData.email.trim())) {
           await createUserWithRelations({
             name: parentData.name.trim(),
             role: 'parent',
             password: 'welcome123',
-            phone: parentData.phone.trim(),
+            phone: normalizedParentPhone,
             email: parentData.email.trim(),
             studentIds: [saved.id],
           });
@@ -337,7 +340,7 @@ export function TeacherStudentManagement() {
           ? `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`
           : 'Class Section',
         guardianName: parent?.name || 'Not Registered',
-        guardianPhone: parent?.phone || s.phone || 'N/A',
+        guardianPhone: formatPkPhone(parent?.phone || s.phone) || 'N/A',
       };
     });
   }, [students, assignedClasses, allUsers]);
@@ -788,10 +791,11 @@ export function TeacherStudentManagement() {
               <input
                 type="tel"
                 inputMode="tel"
-                placeholder="0300-1234567"
+                placeholder="+923001234567"
                 value={parentData.phone}
-                onChange={(e) => setParentData({ ...parentData, phone: e.target.value })}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                onChange={(e) => setParentData({ ...parentData, phone: formatPkPhoneInput(e.target.value) })}
+                onBlur={() => setParentData((prev) => ({ ...prev, phone: formatPkPhone(prev.phone) }))}
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
           </div>

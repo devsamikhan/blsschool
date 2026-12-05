@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Printer,
+  FileDown,
   Users,
   Calendar,
   BookOpen,
@@ -17,10 +18,13 @@ import {
 import { Class, FeeRecord, User } from '@/types';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { calculateDiscountedFee, calculateMultiMonthArrears } from '@/lib/financeEngine';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
+  BulkChallanPrintOptions,
   BulkChallanStudentInput,
   buildBulk3PartChallanHtml,
   openBulk3PartChallanPrintWindow,
+  tryDownloadBulk3PartChallanPythonPdf,
 } from '@/lib/pdf/bulkChallanPrinter';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { WhatsAppBulkBroadcast } from '@/components/admin/WhatsAppBulkBroadcast';
@@ -41,6 +45,7 @@ const BILLING_MONTHS = [
 ];
 
 export function AdminBulkOps() {
+  const { user } = useAuth();
   const [classes, setClasses] = useState<Class[]>([]);
   const [students, setStudents] = useState<User[]>([]);
   const [allUsers, setAllUsers] = useState<User[]>([]);
@@ -160,6 +165,19 @@ export function AdminBulkOps() {
     [classCards]
   );
 
+  const buildPrintOpts = (singleCls?: Class): BulkChallanPrintOptions => {
+    const schoolName = localStorage.getItem('bls_school_name') || undefined;
+    return {
+      monthYear: monthYearLabel,
+      dueDayOfMonth: singleCls?.dueDayOfMonth ?? dueDayOfMonth,
+      lateFine: singleCls?.defaultLateFine ?? lateFine,
+      includeAnnualAndOther,
+      schoolName,
+      printedByName: user?.name,
+      printedByRole: user?.role,
+    };
+  };
+
   const handlePrintClassChallans = (
     classLabel: string,
     items: BulkChallanStudentInput[],
@@ -169,14 +187,7 @@ export function AdminBulkOps() {
       toast.error(`No active students enrolled in ${classLabel}.`);
       return;
     }
-    const schoolName = localStorage.getItem('bls_school_name') || undefined;
-    const printOpts = {
-      monthYear: monthYearLabel,
-      dueDayOfMonth: singleCls?.dueDayOfMonth ?? dueDayOfMonth,
-      lateFine: singleCls?.defaultLateFine ?? lateFine,
-      includeAnnualAndOther,
-      schoolName,
-    };
+    const printOpts = buildPrintOpts(singleCls);
     const opened = openBulk3PartChallanPrintWindow(items, printOpts);
     if (opened) {
       toast.success(
@@ -203,6 +214,30 @@ export function AdminBulkOps() {
         toast.error('Unable to open print preview. Please allow popups in your browser settings.');
       }
     }
+  };
+
+  const handleDownloadPythonClassChallans = async (
+    classLabel: string,
+    items: BulkChallanStudentInput[],
+    singleCls?: Class
+  ) => {
+    if (items.length === 0) {
+      toast.error(`No active students enrolled in ${classLabel}.`);
+      return;
+    }
+    const printOpts = buildPrintOpts(singleCls);
+    const safeSlug = classLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const generated = await tryDownloadBulk3PartChallanPythonPdf(
+      items,
+      printOpts,
+      `BLS_Challans_${safeSlug}_${month}_${resolvedYear}.pdf`
+    );
+    if (generated) {
+      toast.success(`Downloaded Landscape A4 PDF (${items.length} students) for ${classLabel}!`);
+      return;
+    }
+    toast.info('Python A4 PDF engine offline — falling back to browser A4 Print Preview.');
+    handlePrintClassChallans(classLabel, items, singleCls);
   };
 
   if (isLoading) {
@@ -239,15 +274,27 @@ export function AdminBulkOps() {
           </p>
         </div>
 
-        <Button
-          type="button"
-          disabled={allSchoolItems.length === 0}
-          onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
-          className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center whitespace-normal text-center leading-snug"
-        >
-          <Printer className="h-4 w-4 shrink-0" />
-          <span>Print All School Challans ({allSchoolItems.length} Students)</span>
-        </Button>
+        <div className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={allSchoolItems.length === 0}
+            onClick={() => void handleDownloadPythonClassChallans('All School Classes', allSchoolItems)}
+            className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center"
+          >
+            <FileDown className="h-4 w-4 shrink-0" />
+            <span>A4 PDF ({allSchoolItems.length})</span>
+          </Button>
+          <Button
+            type="button"
+            disabled={allSchoolItems.length === 0}
+            onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
+            className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center whitespace-normal text-center leading-snug"
+          >
+            <Printer className="h-4 w-4 shrink-0" />
+            <span>Print All School Challans ({allSchoolItems.length} Students)</span>
+          </Button>
+        </div>
       </div>
 
       {/* Challan Batch Settings Strip */}
@@ -386,14 +433,25 @@ export function AdminBulkOps() {
                     </div>
                   </div>
 
-                  <Button
-                    type="button"
-                    disabled={studentCount === 0}
-                    onClick={() => handlePrintClassChallans(`Class ${clsName}`, challanItems, cls)}
-                    className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center whitespace-normal text-center leading-snug"
-                  >
-                    <Printer className="h-4 w-4 shrink-0" /> <span>Print Class Challans ({studentCount})</span>
-                  </Button>
+                  <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={studentCount === 0}
+                      onClick={() => void handleDownloadPythonClassChallans(`Class ${clsName}`, challanItems, cls)}
+                      className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-bold gap-1.5 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center"
+                    >
+                      <FileDown className="h-4 w-4 shrink-0" /> <span>A4 PDF</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={studentCount === 0}
+                      onClick={() => handlePrintClassChallans(`Class ${clsName}`, challanItems, cls)}
+                      className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center whitespace-normal text-center leading-snug"
+                    >
+                      <Printer className="h-4 w-4 shrink-0" /> <span>Print Class Challans ({studentCount})</span>
+                    </Button>
+                  </div>
                 </div>
               );
             })}

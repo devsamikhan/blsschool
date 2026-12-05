@@ -8,6 +8,7 @@ import {
 import { toast } from 'sonner';
 import { User } from '@/types';
 import { cn } from '@/lib/utils';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 
 interface UserWelcomeSlipModalProps {
   isOpen: boolean;
@@ -33,7 +34,7 @@ export function UserWelcomeSlipModal({
 
   const roleTitle = user.role.charAt(0).toUpperCase() + user.role.slice(1);
   const displayPassword = password || 'welcome123';
-  const contactPhone = user.whatsappPhone || user.phone || '';
+  const contactPhone = formatPkPhone(user.whatsappPhone || user.phone || '');
   const displayLoginId =
     user.role === 'student' ? (user.regNo || user.schoolId) : user.schoolId;
 
@@ -72,14 +73,11 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
   };
 
   const handleWhatsApp = () => {
-    const cleanPhone = contactPhone.replace(/[^0-9]/g, '');
+    const waDigits = normalizeWaDigits(contactPhone);
     const encoded = encodeURIComponent(shareMessage);
-    const targetUrl =
-      cleanPhone && cleanPhone.length >= 10
-        ? `https://api.whatsapp.com/send?phone=${
-            cleanPhone.startsWith('92') ? cleanPhone : `92${cleanPhone.replace(/^0/, '')}`
-          }&text=${encoded}`
-        : `https://api.whatsapp.com/send?text=${encoded}`;
+    const targetUrl = waDigits
+      ? `https://api.whatsapp.com/send?phone=${waDigits}&text=${encoded}`
+      : `https://api.whatsapp.com/send?text=${encoded}`;
     window.open(targetUrl, '_blank', 'noopener,noreferrer');
   };
 

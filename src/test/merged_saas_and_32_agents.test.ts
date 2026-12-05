@@ -286,12 +286,12 @@ describe('Unified Finance Engine, SaaS Isolation & 32 Bounded AI Agents', () => 
       });
 
       expect(res.student.regNo).toBe(regNo);
-      expect(res.student.phone).toBe('0300-5551122');
-      expect(res.student.whatsappPhone).toBe('0321-7778899');
+      expect(res.student.phone).toBe('+923005551122');
+      expect(res.student.whatsappPhone).toBe('+923217778899');
       expect(res.parentAccessPassword).toBeTruthy();
       expect(res.student.parentAccessPassword).toBe(res.parentAccessPassword);
       expect(res.parent?.role).toBe('parent');
-      expect(res.parent?.whatsappPhone).toBe('0321-7778899');
+      expect(res.parent?.whatsappPhone).toBe('+923217778899');
       expect(res.parent?.studentIds).toContain(res.student.id);
       expect(res.feeRecords.length).toBe(4);
 

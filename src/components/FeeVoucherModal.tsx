@@ -1,12 +1,18 @@
 import { useState, useMemo } from 'react';
 import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
-import { Printer, Receipt } from 'lucide-react';
+import { FileDown, FileText, Printer, Receipt } from 'lucide-react';
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
 import { AppModal } from './common/AppModal';
 import { toast } from 'sonner';
+import {
+  formatActorLabel,
+  formatRoleLabel,
+  resolveCurrentPrintActor,
+  tryDownloadPythonA4Pdf,
+} from '@/lib/pdf/pythonPrintClient';
 
 interface FeeVoucherModalProps {
   isOpen: boolean;
@@ -25,14 +31,55 @@ function escapeHtml(text: string): string {
 }
 
 export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherModalProps) {
-  const [printMode, setPrintMode] = useState<'challan3' | 'thermal'>('challan3');
+  const [printMode, setPrintMode] = useState<'challan3' | 'a4receipt' | 'thermal'>('challan3');
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  const allUsers = useMemo(
+    () => (isOpen ? reactiveStore.getCollection<User>('users') : []),
+    [isOpen]
+  );
 
   const resolvedStudent = useMemo(() => {
     if (!fee) return student || null;
     if (student && student.id === fee.studentId) return student;
-    const allUsers = reactiveStore.getCollection<User>('users');
     return allUsers.find((u) => u.id === fee.studentId) || student || null;
-  }, [fee, student]);
+  }, [fee, student, allUsers]);
+
+  const printActor = resolveCurrentPrintActor();
+
+  const paymentsList = useMemo(
+    () => (Array.isArray(fee?.payments) ? fee.payments : []),
+    [fee?.payments]
+  );
+
+  const receivedByInfo = useMemo(() => {
+    const latestPayment = paymentsList[paymentsList.length - 1];
+    const rawReceiver = (latestPayment?.receivedBy || fee?.recordedBy || '').trim();
+    const isPaidOrReceipt =
+      Boolean(fee) &&
+      (fee!.status === 'paid' ||
+        fee!.status === 'partial' ||
+        (fee!.paid || 0) > 0 ||
+        paymentsList.length > 0 ||
+        printMode === 'a4receipt' ||
+        printMode === 'thermal');
+
+    const effectiveName = rawReceiver || printActor.name;
+    const matchedUser = allUsers.find(
+      (u) => u.name === effectiveName || u.schoolId === effectiveName || u.id === effectiveName
+    );
+    const resolvedName = matchedUser?.name || effectiveName;
+    const resolvedRole =
+      matchedUser?.role ||
+      (effectiveName === printActor.name ? printActor.role : 'accountant');
+    const roleLabel = formatRoleLabel(resolvedRole);
+    return {
+      isPaidOrReceipt,
+      name: resolvedName,
+      role: roleLabel,
+      label: formatActorLabel(resolvedName, roleLabel, printActor),
+    };
+  }, [fee, paymentsList, printMode, printActor, allUsers]);
 
   const concessionDisplay = Number(fee?.concessionAmount ?? 0) || 0;
   const appliedLateFine = Number(fee?.lateFine ?? 0) || 0;
@@ -60,7 +107,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const amountInWords = convertNumberToWords(primaryPayableAmount);
   const regNoLabel = resolvedStudent?.regNo || resolvedStudent?.schoolId || 'N/A';
   const fatherLabel = resolvedStudent?.fatherName || 'Guardian';
-  const paymentsList = Array.isArray(fee?.payments) ? fee.payments : [];
+  const printedTimestamp = new Date().toLocaleString('en-GB');
 
   const handlePrint = () => {
     if (!fee) return;
@@ -84,6 +131,12 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
 
     const safeTitle = escapeHtml(fee.studentName || 'Student');
     const baseHref = typeof window !== 'undefined' ? escapeHtml(window.location.origin) : '';
+    const pageRule =
+      printMode === 'thermal'
+        ? 'size: 80mm auto; margin: 3mm;'
+        : printMode === 'challan3'
+          ? 'size: A4 landscape; margin: 5mm;'
+          : 'size: A4 portrait; margin: 12mm;';
 
     try {
       printWindow.document.open();
@@ -96,40 +149,54 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <title>Fee Voucher - ${safeTitle}</title>
           <style>
             @page {
-              size: ${printMode === 'thermal' ? '80mm auto' : 'A4 portrait'};
-              margin: ${printMode === 'thermal' ? '3mm' : '6mm'};
+              ${pageRule}
             }
             * { box-sizing: border-box; }
             body {
               margin: 0;
-              padding: ${printMode === 'thermal' ? '6px' : '10px'};
+              padding: ${printMode === 'thermal' ? '6px' : printMode === 'challan3' ? '4px' : '8px'};
               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
               color: #0f172a;
               background: #ffffff;
               -webkit-print-color-adjust: exact;
               print-color-adjust: exact;
             }
+            .challan3-grid {
+              display: grid;
+              grid-template-columns: repeat(3, minmax(0, 1fr));
+              gap: 8px;
+              width: 100%;
+              align-items: stretch;
+            }
+            .challan3-grid .voucher-part {
+              margin-bottom: 0 !important;
+              padding: 9px 10px !important;
+              border-radius: 8px !important;
+              display: flex;
+              flex-direction: column;
+              justify-content: space-between;
+              min-height: 186mm;
+            }
             @media print {
               .no-print { display: none !important; }
               body { margin: 0; padding: 0; }
               .voucher-part {
-                padding: 10px 14px !important;
-                margin-bottom: 8px !important;
+                padding: ${printMode === 'challan3' ? '8px 9px' : '16px 20px'} !important;
+                margin-bottom: 0 !important;
                 border-radius: 8px !important;
               }
-              .voucher-part:last-child {
-                margin-bottom: 0 !important;
-              }
-              .voucher-part .mb-4 { margin-bottom: 6px !important; }
-              .voucher-part .py-3 { padding-top: 5px !important; padding-bottom: 5px !important; }
-              .voucher-part .mt-4 { margin-top: 8px !important; }
-              .voucher-part .w-10,
-              .voucher-part .w-12,
-              .voucher-part .sm\\:w-12 { width: 36px !important; height: 36px !important; }
-              .voucher-part .text-xl,
-              .voucher-part .sm\\:text-xl { font-size: 16px !important; }
-              .voucher-part .text-lg,
-              .voucher-part .sm\\:text-lg { font-size: 14px !important; }
+              .challan3-grid .voucher-part .mb-4 { margin-bottom: 5px !important; }
+              .challan3-grid .voucher-part .py-3 { padding-top: 4px !important; padding-bottom: 4px !important; }
+              .challan3-grid .voucher-part .mt-4 { margin-top: 6px !important; }
+              .challan3-grid .voucher-part .w-10,
+              .challan3-grid .voucher-part .w-12,
+              .challan3-grid .voucher-part .sm\\:w-12 { width: 28px !important; height: 28px !important; }
+              .challan3-grid .voucher-part .text-xl,
+              .challan3-grid .voucher-part .sm\\:text-xl { font-size: 13px !important; }
+              .challan3-grid .voucher-part .text-lg,
+              .challan3-grid .voucher-part .sm\\:text-lg { font-size: 12px !important; }
+              .challan3-grid .voucher-part .text-sm { font-size: 11px !important; }
+              .challan3-grid .voucher-part .text-xs { font-size: 9.5px !important; }
             }
             .voucher-part {
               border: 2px dashed #cbd5e1;
@@ -302,6 +369,68 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     }
   };
 
+  const handlePythonA4Pdf = async () => {
+    if (!fee) return;
+    setIsDownloadingPdf(true);
+    try {
+      const endpoint = printMode === 'challan3' ? 'challan' : 'receipt';
+      const schoolName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+        'BLS School System';
+      const voucherNo = fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`;
+      const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+      const generated = await tryDownloadPythonA4Pdf(
+        endpoint,
+        {
+          schoolName,
+          mode: printMode,
+          orientation: printMode === 'challan3' ? 'landscape' : 'portrait',
+          voucherNo,
+          studentId: fee.studentId,
+          studentName: fee.studentName,
+          fatherName: fatherLabel,
+          regNo: regNoLabel,
+          className: fee.className,
+          month: fee.month,
+          year: fee.year,
+          dueDate: fee.dueDate,
+          status: fee.status,
+          feeType: fee.feeType,
+          baseFee: baseDisplayFee,
+          concessionAmount: concessionDisplay,
+          concessionType: fee.concessionType || 'Policy',
+          lateFine: appliedLateFine,
+          standardLateFine,
+          totalFee: fee.totalFee,
+          paid: fee.paid || 0,
+          balance: fee.balance,
+          primaryPayableAmount,
+          payableAfterDueDate,
+          amountInWords,
+          payments: paymentsList,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          receivedBy: receivedByInfo.isPaidOrReceipt ? receivedByInfo.label : undefined,
+          receivedByName: receivedByInfo.isPaidOrReceipt ? receivedByInfo.name : undefined,
+          receivedByRole: receivedByInfo.isPaidOrReceipt ? receivedByInfo.role : undefined,
+          printedAt: printedTimestamp,
+        },
+        `BLS_${endpoint}_${safeSlug}_${voucherNo.replace(/[^a-zA-Z0-9_-]+/g, '')}.pdf`
+      );
+
+      if (generated) {
+        toast.success('A4 PDF downloaded via Python PDF Engine.');
+      } else {
+        toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+        handlePrint();
+      }
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   if (!fee) {
     return (
       <AppModal
@@ -340,7 +469,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <div className="min-w-0">
             <h4 className="text-base sm:text-xl font-black text-slate-900 tracking-tighter leading-none break-words">BLS School System</h4>
             <p className="text-[9px] text-slate-500 font-bold uppercase tracking-[0.12em] sm:tracking-[0.2em] mt-1 break-words">
-              Official 3-Part Institutional Challan
+              {printMode === 'a4receipt' ? 'Official Fee Payment Receipt (A4)' : 'Official 3-Part Institutional Challan'}
             </p>
           </div>
         </div>
@@ -440,6 +569,18 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest break-words">Bank / Cashier Stamp</p>
         </div>
       </div>
+
+      <div className="mt-3 pt-2 border-t border-dashed border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[9px] font-medium text-slate-600">
+        <span>
+          <strong>Printed By:</strong> {printActor.label}
+        </span>
+        {receivedByInfo.isPaidOrReceipt && (
+          <span>
+            <strong>Received By:</strong> {receivedByInfo.label}
+          </span>
+        )}
+        <span className="font-mono text-[8px] text-slate-500">Printed: {printedTimestamp}</span>
+      </div>
     </div>
   );
 
@@ -523,7 +664,9 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       )}
       <div className="text-[10px] text-center space-y-1 break-words">
         <p className="italic">{amountInWords}</p>
-        <p className="pt-2">Printed: {new Date().toLocaleString()}</p>
+        <p className="pt-1 font-bold">Received By: {receivedByInfo.label}</p>
+        <p>Printed By: {printActor.label}</p>
+        <p>Printed: {printedTimestamp}</p>
         <p className="font-bold">Thank you for your payment!</p>
       </div>
     </div>
@@ -548,25 +691,37 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
               type="button"
               onClick={() => setPrintMode('challan3')}
               className={cn(
-                'flex-1 sm:flex-initial min-h-[44px] h-10 px-3 sm:px-3.5 rounded-lg text-xs font-semibold transition-all',
+                'flex-1 sm:flex-initial min-h-[44px] h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all',
                 printMode === 'challan3'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               )}
             >
-              3-Part Challan
+              3-Part A4
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrintMode('a4receipt')}
+              className={cn(
+                'flex-1 sm:flex-initial min-h-[44px] h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                printMode === 'a4receipt'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              )}
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0" /> A4 Receipt
             </button>
             <button
               type="button"
               onClick={() => setPrintMode('thermal')}
               className={cn(
-                'flex-1 sm:flex-initial min-h-[44px] h-10 px-3 sm:px-3.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                'flex-1 sm:flex-initial min-h-[44px] h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
                 printMode === 'thermal'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               )}
             >
-              <Receipt className="h-3.5 w-3.5 shrink-0" /> 80mm Thermal
+              <Receipt className="h-3.5 w-3.5 shrink-0" /> 80mm
             </button>
           </div>
         </div>
@@ -575,11 +730,13 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         <div className="bg-slate-100 dark:bg-slate-950/60 p-2 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 sm:max-h-[65dvh] sm:overflow-y-auto scroll-touch custom-scrollbar min-w-0">
           <div id="fee-voucher-print-area" className="flex flex-col gap-0 min-w-0">
             {printMode === 'challan3' ? (
-              <>
+              <div className="challan3-grid grid grid-cols-1 gap-3">
                 <VoucherPart title="Bank Copy" />
                 <VoucherPart title="School Copy" />
                 <VoucherPart title="Student / Parent Copy" />
-              </>
+              </div>
+            ) : printMode === 'a4receipt' ? (
+              <VoucherPart title="Official Payment Receipt" />
             ) : (
               <ThermalSlip />
             )}
@@ -589,11 +746,28 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         {/* Footer Actions */}
         <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 sm:gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 no-print">
           <Button
+            type="button"
+            variant="outline"
+            disabled={isDownloadingPdf}
+            onClick={() => void handlePythonA4Pdf()}
+            className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100"
+          >
+            <FileDown className="h-4 w-4 shrink-0" />
+            <span>{isDownloadingPdf ? 'Generating A4 PDF...' : 'Python A4 PDF'}</span>
+          </Button>
+          <Button
             onClick={handlePrint}
             className="w-full sm:flex-1 sm:min-w-[200px] min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-sm whitespace-normal text-center leading-tight"
           >
             <Printer className="h-4 w-4 shrink-0" />
-            <span>Print {printMode === 'challan3' ? '3-Part Official Challan' : '80mm Thermal Slip'}</span>
+            <span>
+              Print{' '}
+              {printMode === 'challan3'
+                ? '3-Part Challan (A4 Landscape)'
+                : printMode === 'a4receipt'
+                  ? 'Official Receipt (A4 Portrait)'
+                  : '80mm Thermal Slip'}
+            </span>
           </Button>
           <Button
             variant="outline"

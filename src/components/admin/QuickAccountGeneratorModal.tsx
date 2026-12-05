@@ -5,6 +5,7 @@ import { Class, User, UserRole } from '@/types';
 import { getAllClasses, getAllUsers, recordActivityLog, updateUser } from '@/lib/api';
 import { createUserWithRelations } from '@/lib/DataManager';
 import { cn } from '@/lib/utils';
+import { normalizeWaDigits } from '@/lib/phoneUtils';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -299,14 +300,10 @@ export function QuickAccountGeneratorModal({
   const handleShareWhatsApp = () => {
     if (!shareMessage) return;
     const targetWa = createdUser?.whatsappPhone || createdUser?.phone || '';
-    const digits = targetWa.replace(/\D/g, '');
-    const normalized = digits.startsWith('92')
-      ? digits
-      : `92${digits.replace(/^0/, '')}`;
-    const url =
-      digits.length >= 10
-        ? `https://wa.me/${normalized}?text=${encodeURIComponent(shareMessage)}`
-        : `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
+    const normalized = normalizeWaDigits(targetWa);
+    const url = normalized
+      ? `https://wa.me/${normalized}?text=${encodeURIComponent(shareMessage)}`
+      : `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 

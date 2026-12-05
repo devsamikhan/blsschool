@@ -64,10 +64,32 @@ function formatCnicDigits(raw: string): string {
   return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`;
 }
 
-function formatPkPhoneDigits(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 11);
-  if (digits.length <= 4) return digits;
-  return `${digits.slice(0, 4)}-${digits.slice(4)}`;
+function formatPkPhoneInput(raw: string): string {
+  const trimmed = raw.trim();
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '').slice(0, 14);
+  if (!digits) return hasPlus ? '+' : '';
+  return hasPlus ? `+${digits}` : digits;
+}
+
+function normalizePkPhone(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('03')) {
+    return `+923${digits.slice(2, 11)}`;
+  }
+  if (digits.startsWith('00923')) {
+    return `+923${digits.slice(5, 14)}`;
+  }
+  if (digits.startsWith('923')) {
+    return `+923${digits.slice(3, 12)}`;
+  }
+  if (digits.startsWith('3') && digits.length === 10) {
+    return `+92${digits}`;
+  }
+  return trimmed.startsWith('+') ? `+${digits}` : digits;
 }
 
 export function StudentAdmissionModal({
@@ -274,6 +296,7 @@ export function StudentAdmissionModal({
   // Validation checks (matching AddStudentForm.kt invariants)
   const phoneDigits = phone.replace(/\D/g, '');
   const whatsappDigits = whatsappPhone.replace(/\D/g, '');
+  const normalizedPhoneClean = phone.replace(/[\s-]/g, '');
   const isNameValid = name.trim().length >= 2;
   const isFatherValid = fatherName.trim().length >= 2;
   const isClassValid = Boolean(classId);
@@ -282,7 +305,7 @@ export function StudentAdmissionModal({
     sameAsCallPhone ||
     whatsappDigits.length === 0 ||
     (whatsappDigits.length >= 10 && whatsappDigits.length <= 13);
-  const isPkMobile = /^03\d{9}$/.test(phoneDigits);
+  const isPkMobile = /^(\+923|923|03)\d{9}$/.test(normalizedPhoneClean);
   const isMonthlyValid = parsedMonthly > 0;
 
   const isSection1Valid = isNameValid && isFatherValid && isClassValid && isPhoneValid && isWhatsappValid;
@@ -292,7 +315,7 @@ export function StudentAdmissionModal({
     if (!isNameValid) return 'Student full name (minimum 2 characters) is required.';
     if (!isFatherValid) return 'Father / Guardian name (minimum 2 characters) is required.';
     if (!isClassValid) return 'Please select a classroom / grade level.';
-    if (!isPhoneValid) return 'Valid Call Phone Number (e.g. 0300-1234567) is required.';
+    if (!isPhoneValid) return 'Valid Call Phone Number (e.g. +923001234567) is required.';
     if (!isWhatsappValid) return 'Valid WhatsApp Number (10-13 digits) is required or check "Same as Call Number".';
     if (!isMonthlyValid) return 'Monthly tuition fee must be greater than Rs. 0.';
     return '';
@@ -322,6 +345,19 @@ export function StudentAdmissionModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (step === 1) {
+      setStep1Touched(true);
+      if (!isSection1Valid) {
+        toast.error(missingValidationMessage);
+        return;
+      }
+      setStep(2);
+      return;
+    }
+    if (step === 2) {
+      setStep(3);
+      return;
+    }
     if (!isFormValid) {
       toast.error(missingValidationMessage);
       if (!isSection1Valid) setStep(1);
@@ -330,9 +366,10 @@ export function StudentAdmissionModal({
 
     setIsSubmitting(true);
     try {
+      const normalizedPhone = normalizePkPhone(phone);
       const resolvedWhatsapp = sameAsCallPhone
-        ? phone.trim()
-        : whatsappPhone.trim() || phone.trim();
+        ? normalizedPhone
+        : normalizePkPhone(whatsappPhone) || normalizedPhone;
 
       const result = await admitStudentWithInitialFees({
         regNo: regNo.trim() || autoRegNo,
@@ -341,7 +378,7 @@ export function StudentAdmissionModal({
         classId,
         className: selectedClass ? selectedClass.name : undefined,
         classNameLabel: selectedClass ? `${selectedClass.name} (${selectedClass.section})` : undefined,
-        phone: phone.trim(),
+        phone: normalizedPhone,
         whatsappPhone: resolvedWhatsapp,
         email: email.trim(),
         address: address.trim(),
@@ -447,6 +484,7 @@ export function StudentAdmissionModal({
             .pt-1\\.5 { padding-top: 0.375rem; }
             .mt-0\\.5 { margin-top: 0.125rem; }
             .flex { display: flex; }
+            .flex-wrap { flex-wrap: wrap; }
             .flex-1 { flex: 1 1 0%; }
             .shrink-0 { flex-shrink: 0; }
             .items-center { align-items: center; }
@@ -484,6 +522,7 @@ export function StudentAdmissionModal({
             h1, h2, p { margin: 0; }
             @media print {
               body { margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+              .max-w-3xl { max-width: 100%; width: 100%; }
             }
           </style>
         </head>
@@ -496,8 +535,9 @@ export function StudentAdmissionModal({
   const handleShareWhatsApp = () => {
     if (!completedResult) return;
     const s = completedResult.student;
-    const targetWa = s.whatsappPhone || s.phone || '';
-    const digits = targetWa.replace(/\D/g, '');
+    const normalizedCall = normalizePkPhone(s.phone || '');
+    const normalizedWa = normalizePkPhone(s.whatsappPhone || s.phone || '');
+    const digits = normalizedWa.replace(/\D/g, '');
     const normalized = digits.startsWith('0')
       ? `92${digits.slice(1)}`
       : digits.startsWith('92')
@@ -523,8 +563,8 @@ We are pleased to confirm your child's admission at BLS School.
 🏫 *Portal ID:* ${s.schoolId}
 📚 *Class:* ${selectedClass ? `${selectedClass.name} (${selectedClass.section})` : 'Assigned'}
 👨‍👦 *Father / Guardian:* ${s.fatherName || '—'}
-📞 *Call Number:* ${s.phone || '—'}
-💬 *WhatsApp Number:* ${s.whatsappPhone || s.phone || '—'}
+📞 *Call Number:* ${normalizedCall || '—'}
+💬 *WhatsApp Number:* ${normalizedWa || normalizedCall || '—'}
 🔐 *Parent Portal Login:*
    • *ID:* ${s.regNo || s.schoolId}
    • *Password:* ${parentPass}
@@ -548,6 +588,10 @@ Welcome to the BLS School Community!`;
   const completedCollectedTotal = completedResult
     ? completedResult.feeRecords.reduce((s, f) => s + (f.paid || 0), 0)
     : 0;
+  const printedByName = authUser?.name || recordedBy || 'Admissions Office';
+  const printedByRole = authUser?.role || recordedByRole || 'principal';
+  const receivedByName = recordedBy || authUser?.name || 'Admissions Office';
+  const receivedByRole = recordedByRole || authUser?.role || 'principal';
 
   return (
     <AppModal
@@ -916,6 +960,20 @@ Welcome to the BLS School Community!`;
                   <div className="border-t border-slate-400 pt-1.5">Accounts Officer</div>
                   <div className="border-t border-slate-400 pt-1.5">Principal Signature &amp; Stamp</div>
                 </div>
+
+                <div className="border-t border-slate-200 pt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600">
+                  <span>
+                    <strong>Printed By:</strong> {printedByName} ({printedByRole})
+                  </span>
+                  {completedCollectedTotal > 0 && (
+                    <span>
+                      <strong>Received By:</strong> {receivedByName} ({receivedByRole})
+                    </span>
+                  )}
+                  <span className="font-mono text-slate-500">
+                    Printed On: {new Date().toLocaleString()}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -1184,14 +1242,23 @@ Welcome to the BLS School Community!`;
                     required
                     value={phone}
                     onChange={(e) => {
-                      const formatted = formatPkPhoneDigits(e.target.value);
+                      const formatted = formatPkPhoneInput(e.target.value);
                       setPhone(formatted);
                       if (sameAsCallPhone) {
                         setWhatsappPhone(formatted);
                       }
                     }}
-                    onBlur={() => setStep1Touched(true)}
-                    placeholder="03XX-XXXXXXX"
+                    onBlur={() => {
+                      setStep1Touched(true);
+                      const normalized = normalizePkPhone(phone);
+                      if (normalized && normalized !== phone) {
+                        setPhone(normalized);
+                      }
+                      if (sameAsCallPhone) {
+                        setWhatsappPhone(normalized || phone);
+                      }
+                    }}
+                    placeholder="+923001234567"
                     className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
@@ -1210,7 +1277,7 @@ Welcome to the BLS School Community!`;
                           const checked = e.target.checked;
                           setSameAsCallPhone(checked);
                           if (checked) {
-                            setWhatsappPhone(phone);
+                            setWhatsappPhone(normalizePkPhone(phone) || phone);
                           }
                         }}
                         className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
@@ -1222,8 +1289,16 @@ Welcome to the BLS School Community!`;
                     type="tel"
                     disabled={sameAsCallPhone}
                     value={sameAsCallPhone ? phone : whatsappPhone}
-                    onChange={(e) => setWhatsappPhone(formatPkPhoneDigits(e.target.value))}
-                    placeholder="03XX-XXXXXXX"
+                    onChange={(e) => setWhatsappPhone(formatPkPhoneInput(e.target.value))}
+                    onBlur={() => {
+                      if (!sameAsCallPhone && whatsappPhone.trim()) {
+                        const normalized = normalizePkPhone(whatsappPhone);
+                        if (normalized && normalized !== whatsappPhone) {
+                          setWhatsappPhone(normalized);
+                        }
+                      }
+                    }}
+                    placeholder="+923001234567"
                     className={cn(
                       'w-full min-h-[44px] h-11 sm:h-10 rounded-xl border px-3 text-xs font-mono focus:ring-2 focus:ring-emerald-500',
                       sameAsCallPhone
@@ -1768,8 +1843,11 @@ Welcome to the BLS School Community!`;
             <div className="flex items-center gap-2 w-full sm:w-auto sm:ml-auto">
               {step < 3 ? (
                 <Button
+                  key="wizard-next-step-btn"
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     if (step === 1) {
                       setStep1Touched(true);
                       if (!isSection1Valid) {
@@ -1787,6 +1865,7 @@ Welcome to the BLS School Community!`;
                 </Button>
               ) : (
                 <Button
+                  key="wizard-submit-admission-btn"
                   type="submit"
                   disabled={isSubmitting || !isFormValid}
                   className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"

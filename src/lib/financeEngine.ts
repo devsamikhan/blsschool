@@ -14,6 +14,7 @@ import {
   FeeRecord,
   User,
 } from '@/types';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 
 export const DISCOUNT_POLICIES: DiscountPolicyType[] = [
   'None',
@@ -723,13 +724,14 @@ export function groupStudentsByFamily(students: User[]): { familyKey: string; gu
   for (const s of students) {
     if (s.role !== 'student' || s.status !== 'active') continue;
     const cnicKey = (s.fatherCnic || '').replace(/\D/g, '');
-    const phoneKey = (s.phone || '').replace(/\D/g, '');
+    const formattedPhone = formatPkPhone(s.phone);
+    const phoneKey = formattedPhone.replace(/\D/g, '');
     const key = cnicKey.length >= 6 ? `cnic:${cnicKey}` : phoneKey.length >= 7 ? `phone:${phoneKey}` : `single:${s.id}`;
 
     if (!map.has(key)) {
       map.set(key, {
         guardianName: s.fatherName || `${s.name}'s Guardian`,
-        phone: s.phone || '',
+        phone: formattedPhone,
         fatherCnic: s.fatherCnic || '',
         members: [],
       });
@@ -750,8 +752,7 @@ export function buildWhatsAppReminderUrl(
   amountDue: number,
   monthLabel: string
 ): string {
-  const digits = phone.replace(/\D/g, '');
-  const normalized = digits.startsWith('0') ? `92${digits.slice(1)}` : digits.startsWith('92') ? digits : `92${digits}`;
+  const normalized = normalizeWaDigits(phone);
   const greeting = fatherName ? `Assalam-o-Alaikum ${fatherName}` : 'Assalam-o-Alaikum Respected Parent';
   const msg = `${greeting},\n\nThis is a polite reminder from BLS School regarding ${studentName}'s pending tuition fee of Rs. ${amountDue.toLocaleString()} for ${monthLabel}.\nKindly clear the dues at the school accounts office at your earliest convenience.\n\nJazakAllah Khair,\nBLS Accounts Office`;
   return `https://wa.me/${normalized}?text=${encodeURIComponent(msg)}`;
