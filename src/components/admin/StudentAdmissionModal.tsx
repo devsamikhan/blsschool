@@ -22,6 +22,8 @@ import {
   KeyRound,
   Phone,
   MessageCircle,
+  Link2,
+  Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppModal } from '@/components/common/AppModal';
@@ -43,6 +45,10 @@ import {
   admitStudentWithInitialFees,
   AdmitStudentResult,
 } from '@/lib/DataManager';
+import {
+  findFamilyMatches,
+  linkFamilyHousehold,
+} from '@/lib/users/userLifecycleEngine';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 
 export interface StudentAdmissionModalProps {
@@ -152,8 +158,19 @@ export function StudentAdmissionModal({
   const [collectInitialFeeNow, setCollectInitialFeeNow] = useState(false);
   const [initialFeeCollected, setInitialFeeCollected] = useState('');
   const [initialFeeMode, setInitialFeeMode] = useState<'cash' | 'bank'>('cash');
+  const [householdId, setHouseholdId] = useState('');
 
   const selectedClass = classes.find((c) => c.id === classId);
+  const familyMatches = useMemo(
+    () =>
+      findFamilyMatches({
+        fatherCnic,
+        phone,
+        whatsappPhone: sameAsCallPhone ? phone : whatsappPhone,
+        users: existingUsers,
+      }),
+    [fatherCnic, phone, whatsappPhone, sameAsCallPhone, existingUsers]
+  );
   const autoRegNo = useMemo(
     () => generateNextRegNo(existingUsers, selectedClass?.name || classId),
     [existingUsers, selectedClass?.name, classId]
@@ -203,6 +220,7 @@ export function StudentAdmissionModal({
     setCollectInitialFeeNow(false);
     setInitialFeeCollected('');
     setInitialFeeMode('cash');
+    setHouseholdId('');
   };
 
   useEffect(() => {
@@ -326,6 +344,93 @@ export function StudentAdmissionModal({
     [documents]
   );
 
+  const hasFamilyGraphMatch =
+    familyMatches.siblings.length > 0 || familyMatches.matchingParents.length > 0;
+  const isHouseholdMatchApplied =
+    Boolean(householdId) && householdId === familyMatches.suggestedHouseholdId;
+
+  const handleApplyFamilyMatch = () => {
+    if (familyMatches.suggestedDiscount && discountType === 'None') {
+      setDiscountType(familyMatches.suggestedDiscount);
+    }
+    if (familyMatches.suggestedHouseholdId) {
+      setHouseholdId(familyMatches.suggestedHouseholdId);
+    }
+    toast.success(
+      familyMatches.suggestedDiscount && discountType === 'None'
+        ? `Applied ${familyMatches.suggestedDiscount} & linked Household ${familyMatches.suggestedHouseholdId}`
+        : `Linked Household ${familyMatches.suggestedHouseholdId}`
+    );
+  };
+
+  const renderFamilyGraphBanner = () => {
+    if (!hasFamilyGraphMatch) return null;
+    return (
+      <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-gradient-to-r from-emerald-50/90 to-indigo-50/80 dark:from-emerald-950/35 dark:to-indigo-950/35 p-3 space-y-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                Family Graph Match Detected
+              </span>
+              {familyMatches.suggestedDiscount && (
+                <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                  Suggested: {familyMatches.suggestedDiscount}
+                </span>
+              )}
+            </div>
+
+            {familyMatches.siblings.length > 0 && (
+              <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                <span className="font-semibold">Sibling(s): </span>
+                {familyMatches.siblings
+                  .map((sib) => {
+                    const sibClass = classes.find((c) => c.id === sib.classId);
+                    return sibClass
+                      ? `${sib.name} (${sibClass.name}${sibClass.section ? ` ${sibClass.section}` : ''})`
+                      : sib.name;
+                  })
+                  .join(', ')}
+              </p>
+            )}
+
+            {familyMatches.matchingParents.length > 0 && (
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                <span className="font-semibold">Parent Account: </span>
+                {familyMatches.matchingParents.map((p) => p.name).join(', ')}
+              </p>
+            )}
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleApplyFamilyMatch}
+            className={cn(
+              'min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shrink-0',
+              isHouseholdMatchApplied
+                ? 'bg-emerald-700 hover:bg-emerald-700 text-white'
+                : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+            )}
+          >
+            {isHouseholdMatchApplied ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                Household Linked ({householdId})
+              </>
+            ) : (
+              <>
+                <Link2 className="h-3.5 w-3.5 shrink-0" />
+                Apply Sibling Discount &amp; Link Household
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -400,6 +505,29 @@ export function StudentAdmissionModal({
         recordedBy: recordedBy || authUser?.name || 'Admissions Office',
         recordedByRole: recordedByRole || authUser?.role || 'principal',
       });
+
+      if (householdId) {
+        try {
+          const linked = await linkFamilyHousehold({
+            studentIds: [...familyMatches.siblings.map((s) => s.id), result.student.id],
+            parentId: result.parent?.id || familyMatches.matchingParents[0]?.id,
+            fatherCnic: fatherCnic.trim(),
+            users: [
+              ...existingUsers,
+              result.student,
+              ...(result.parent ? [result.parent] : []),
+            ],
+            performedBy: recordedBy || authUser?.name || 'Admissions Office',
+            performedByRole: recordedByRole || authUser?.role || 'principal',
+          });
+          result.student.householdId = linked.householdId;
+          if (result.parent) {
+            result.parent.householdId = linked.householdId;
+          }
+        } catch {
+          toast.warning('Student admitted, but household linking will need manual sync.');
+        }
+      }
 
       setCompletedResult(result);
       toast.success(
@@ -1364,6 +1492,8 @@ Welcome to the BLS School Community!`;
                 </div>
               </div>
 
+              {renderFamilyGraphBanner()}
+
               <label className="flex items-center gap-2.5 p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1433,6 +1563,8 @@ Welcome to the BLS School Community!`;
                   />
                 </div>
               </div>
+
+              {renderFamilyGraphBanner()}
 
               <div className="space-y-2 pt-1">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">

@@ -19,6 +19,7 @@ if str(_THIS_DIR) not in sys.path:
 
 from a4_pdf_engine import (  # noqa: E402
     generate_a4_3part_challan_pdf,
+    generate_a4_id_cards_pdf,
     generate_a4_receipt_pdf,
     generate_a4_report_pdf,
 )
@@ -186,6 +187,8 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             "/api/pdf/challan": (generate_a4_3part_challan_pdf, "challan-a4.pdf"),
             "/api/pdf/receipt": (generate_a4_receipt_pdf, "receipt-a4.pdf"),
             "/api/pdf/report": (generate_a4_report_pdf, "report-a4.pdf"),
+            "/api/pdf/id-cards": (generate_a4_id_cards_pdf, "id-cards-a4.pdf"),
+            "/pdf/id-cards": (generate_a4_id_cards_pdf, "id-cards-a4.pdf"),
         }
 
         if path not in routes:

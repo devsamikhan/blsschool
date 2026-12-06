@@ -1,0 +1,525 @@
+import React, { useMemo } from 'react';
+import { Class, User, UserRole } from '@/types';
+import { Button } from '@/components/ui/button';
+import {
+  Archive,
+  CameraOff,
+  CheckCircle2,
+  Download,
+  FileWarning,
+  Filter,
+  IdCard,
+  Link2Off,
+  MessageCircle,
+  MessageSquareOff,
+  PowerOff,
+  Search,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+export type DirectoryStatusFilter = 'all' | 'active' | 'inactive' | 'archived';
+
+export type DirectoryQuickFlag =
+  | 'all'
+  | 'missing_docs'
+  | 'missing_photo'
+  | 'unlinked_parent'
+  | 'missing_whatsapp';
+
+export interface DirectoryFilters {
+  searchQuery: string;
+  roleFilter: 'all' | UserRole;
+  statusFilter: DirectoryStatusFilter;
+  quickFlag: DirectoryQuickFlag;
+  classFilter: 'all' | string;
+}
+
+export const DEFAULT_DIRECTORY_FILTERS: DirectoryFilters = {
+  searchQuery: '',
+  roleFilter: 'all',
+  statusFilter: 'all',
+  quickFlag: 'all',
+  classFilter: 'all',
+};
+
+export interface DirectoryCounts {
+  total: number;
+  active: number;
+  inactive: number;
+  archived: number;
+  missing_docs: number;
+  missing_photo: number;
+  unlinked_parent: number;
+  missing_whatsapp: number;
+}
+
+function buildLinkedStudentIdSet(users: User[]): Set<string> {
+  const linked = new Set<string>();
+  for (const user of users) {
+    if (user.role === 'parent' && !user.isArchived && Array.isArray(user.studentIds)) {
+      for (const sid of user.studentIds) {
+        if (sid) linked.add(sid);
+      }
+    }
+  }
+  return linked;
+}
+
+export function matchesQuickFlag(
+  user: User,
+  flag: DirectoryQuickFlag,
+  linkedStudentIds: Set<string>
+): boolean {
+  if (flag === 'all') return true;
+  if (flag === 'missing_photo') {
+    return !user.profilePic || !user.profilePic.trim();
+  }
+  if (flag === 'missing_whatsapp') {
+    return !user.whatsappPhone || !user.whatsappPhone.trim();
+  }
+  if (flag === 'missing_docs') {
+    if (user.role !== 'student') return false;
+    const docs = user.documents;
+    return (
+      !docs ||
+      !docs.schoolCertAttached ||
+      !docs.formBAttached ||
+      !docs.fatherCnicAttached ||
+      !docs.picsAttached
+    );
+  }
+  if (flag === 'unlinked_parent') {
+    if (user.role === 'parent') {
+      return !user.studentIds || user.studentIds.length === 0;
+    }
+    if (user.role === 'student') {
+      return !linkedStudentIds.has(user.id);
+    }
+    return false;
+  }
+  return true;
+}
+
+export function matchesStatusFilter(user: User, statusFilter: DirectoryStatusFilter): boolean {
+  if (statusFilter === 'all') return true;
+  if (statusFilter === 'archived') return Boolean(user.isArchived);
+  if (statusFilter === 'active') return !user.isArchived && user.status === 'active';
+  if (statusFilter === 'inactive') return !user.isArchived && user.status === 'inactive';
+  return true;
+}
+
+/**
+ * Pure filter helper for the Admin User Directory supporting text search, role,
+ * lifecycle status (including archived), class assignment, and smart audit flags.
+ */
+export function filterDirectoryUsers(users: User[], filters: DirectoryFilters): User[] {
+  const query = (filters.searchQuery || '').trim().toLowerCase();
+  const linkedStudentIds = buildLinkedStudentIdSet(users);
+
+  return users.filter((user) => {
+    if (filters.roleFilter !== 'all' && user.role !== filters.roleFilter) {
+      return false;
+    }
+
+    if (!matchesStatusFilter(user, filters.statusFilter)) {
+      return false;
+    }
+
+    if (filters.classFilter !== 'all') {
+      if (filters.classFilter === 'unassigned') {
+        if (user.classId) return false;
+      } else if (user.classId !== filters.classFilter) {
+        return false;
+      }
+    }
+
+    if (!matchesQuickFlag(user, filters.quickFlag, linkedStudentIds)) {
+      return false;
+    }
+
+    if (query) {
+      const searchableValues = [
+        user.name,
+        user.regNo,
+        user.schoolId,
+        user.phone,
+        user.whatsappPhone,
+        user.email,
+        user.fatherName,
+        user.fatherCnic,
+      ];
+      const matchesQuery = searchableValues.some(
+        (val) => typeof val === 'string' && val.toLowerCase().includes(query)
+      );
+      if (!matchesQuery) return false;
+    }
+
+    return true;
+  });
+}
+
+export function computeDirectoryCounts(users: User[]): DirectoryCounts {
+  const linkedStudentIds = buildLinkedStudentIdSet(users);
+  let active = 0;
+  let inactive = 0;
+  let archived = 0;
+  let missing_docs = 0;
+  let missing_photo = 0;
+  let unlinked_parent = 0;
+  let missing_whatsapp = 0;
+
+  for (const u of users) {
+    if (u.isArchived) archived += 1;
+    else if (u.status === 'active') active += 1;
+    else inactive += 1;
+
+    if (matchesQuickFlag(u, 'missing_docs', linkedStudentIds)) missing_docs += 1;
+    if (matchesQuickFlag(u, 'missing_photo', linkedStudentIds)) missing_photo += 1;
+    if (matchesQuickFlag(u, 'unlinked_parent', linkedStudentIds)) unlinked_parent += 1;
+    if (matchesQuickFlag(u, 'missing_whatsapp', linkedStudentIds)) missing_whatsapp += 1;
+  }
+
+  return {
+    total: users.length,
+    active,
+    inactive,
+    archived,
+    missing_docs,
+    missing_photo,
+    unlinked_parent,
+    missing_whatsapp,
+  };
+}
+
+export interface UserBulkToolbarProps {
+  users: User[];
+  classes: Class[];
+  filters: DirectoryFilters;
+  onFiltersChange: (next: DirectoryFilters) => void;
+  selectedUserIds: string[];
+  onPrintIdCards?: (userIds: string[]) => void;
+  onBulkActivate?: (userIds: string[]) => void;
+  onBulkDeactivate?: (userIds: string[]) => void;
+  onBulkArchive?: (userIds: string[]) => void;
+  onBulkWhatsAppPass?: (userIds: string[]) => void;
+  onExportCsv?: (userIds: string[]) => void;
+  onClearSelection?: () => void;
+}
+
+const ROLE_OPTIONS: Array<{ value: 'all' | UserRole; label: string }> = [
+  { value: 'all', label: 'All Roles' },
+  { value: 'student', label: 'Students' },
+  { value: 'teacher', label: 'Teachers' },
+  { value: 'parent', label: 'Parents' },
+  { value: 'principal', label: 'Principal' },
+  { value: 'accountant', label: 'Accountant' },
+  { value: 'admin', label: 'Admin' },
+];
+
+export function UserBulkToolbar({
+  users,
+  classes,
+  filters,
+  onFiltersChange,
+  selectedUserIds,
+  onPrintIdCards,
+  onBulkActivate,
+  onBulkDeactivate,
+  onBulkArchive,
+  onBulkWhatsAppPass,
+  onExportCsv,
+  onClearSelection,
+}: UserBulkToolbarProps) {
+  const counts = useMemo(() => computeDirectoryCounts(users), [users]);
+
+  const updateFilter = <K extends keyof DirectoryFilters>(key: K, value: DirectoryFilters[K]) => {
+    onFiltersChange({ ...filters, [key]: value });
+  };
+
+  const hasActiveFilters =
+    filters.searchQuery.trim() !== '' ||
+    filters.roleFilter !== 'all' ||
+    filters.statusFilter !== 'all' ||
+    filters.quickFlag !== 'all' ||
+    filters.classFilter !== 'all';
+
+  return (
+    <div className="space-y-3">
+      {/* Search & Dropdown Filters */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          {/* Search Box */}
+          <div className="md:col-span-5 relative">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={filters.searchQuery}
+              onChange={(e) => updateFilter('searchQuery', e.target.value)}
+              placeholder="Search name, Reg No, School ID, +923..., CNIC..."
+              aria-label="Search directory users"
+              className="w-full min-h-[44px] pl-9 pr-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            {filters.searchQuery && (
+              <button
+                type="button"
+                onClick={() => updateFilter('searchQuery', '')}
+                aria-label="Clear search query"
+                className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Role Filter */}
+          <div className="md:col-span-3">
+            <select
+              value={filters.roleFilter}
+              onChange={(e) => updateFilter('roleFilter', e.target.value as DirectoryFilters['roleFilter'])}
+              aria-label="Filter by role"
+              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {ROLE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Class Filter */}
+          <div className="md:col-span-3">
+            <select
+              value={filters.classFilter}
+              onChange={(e) => updateFilter('classFilter', e.target.value)}
+              aria-label="Filter by class"
+              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="all">All Classes</option>
+              <option value="unassigned">Unassigned Class</option>
+              {classes.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {cls.section ? `${cls.name} (${cls.section})` : cls.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Reset Filters */}
+          <div className="md:col-span-1 flex justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!hasActiveFilters}
+              onClick={() => onFiltersChange(DEFAULT_DIRECTORY_FILTERS)}
+              className="w-full md:w-auto min-h-[44px] px-3"
+              title="Reset all filters"
+            >
+              <Filter className="h-4 w-4 md:mr-0 mr-1.5" />
+              <span className="md:hidden">Reset</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Status & Smart Audit Filter Chips */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Status Chips */}
+          {(
+            [
+              { key: 'all', label: 'All', count: counts.total },
+              { key: 'active', label: 'Active', count: counts.active },
+              { key: 'inactive', label: 'Inactive', count: counts.inactive },
+              { key: 'archived', label: 'Archived', count: counts.archived },
+            ] as const
+          ).map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={() => updateFilter('statusFilter', chip.key)}
+              className={cn(
+                'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                filters.statusFilter === chip.key
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                  : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+              )}
+            >
+              <span>{chip.label}</span>
+              <span
+                className={cn(
+                  'px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                  filters.statusFilter === chip.key
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                )}
+              >
+                {chip.count}
+              </span>
+            </button>
+          ))}
+
+          <span className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 hidden sm:inline-block" />
+
+          {/* Smart Audit Quick-Flag Chips */}
+          {(
+            [
+              {
+                key: 'missing_docs',
+                label: 'Missing Docs',
+                count: counts.missing_docs,
+                icon: FileWarning,
+              },
+              {
+                key: 'missing_photo',
+                label: 'Missing Photo',
+                count: counts.missing_photo,
+                icon: CameraOff,
+              },
+              {
+                key: 'unlinked_parent',
+                label: 'Unlinked Parent',
+                count: counts.unlinked_parent,
+                icon: Link2Off,
+              },
+              {
+                key: 'missing_whatsapp',
+                label: 'Missing WhatsApp',
+                count: counts.missing_whatsapp,
+                icon: MessageSquareOff,
+              },
+            ] as const
+          ).map((flag) => {
+            const Icon = flag.icon;
+            const isSelected = filters.quickFlag === flag.key;
+            return (
+              <button
+                key={flag.key}
+                type="button"
+                onClick={() =>
+                  updateFilter('quickFlag', isSelected ? 'all' : flag.key)
+                }
+                className={cn(
+                  'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  isSelected
+                    ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                    : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-950/60'
+                )}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{flag.label}</span>
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                    isSelected
+                      ? 'bg-white/20 text-white'
+                      : 'bg-amber-200/70 dark:bg-amber-900/80 text-amber-900 dark:text-amber-200'
+                  )}
+                >
+                  {flag.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Floating / Sticky Multi-Select Bulk Actions Bar */}
+      {selectedUserIds.length > 0 && (
+        <div
+          role="region"
+          aria-label="Bulk user actions"
+          className="sticky bottom-3 z-30 rounded-2xl border border-indigo-200 dark:border-indigo-800 bg-slate-900/95 dark:bg-slate-950/95 text-white px-4 py-3 shadow-xl backdrop-blur-md flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-7 min-w-[28px] px-2 items-center justify-center rounded-full bg-indigo-500 text-xs font-bold">
+              {selectedUserIds.length}
+            </span>
+            <span className="text-sm font-semibold">
+              {selectedUserIds.length} user{selectedUserIds.length === 1 ? '' : 's'} selected
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-[44px] bg-indigo-600 hover:bg-indigo-500 text-white gap-1.5"
+              onClick={() => onPrintIdCards?.(selectedUserIds)}
+            >
+              <IdCard className="h-4 w-4" />
+              Print A4 ID Cards ({selectedUserIds.length})
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white border-0 gap-1.5"
+              onClick={() => onBulkActivate?.(selectedUserIds)}
+            >
+              <UserCheck className="h-4 w-4" />
+              Bulk Activate
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="min-h-[44px] bg-amber-600 hover:bg-amber-500 text-white border-0 gap-1.5"
+              onClick={() => onBulkDeactivate?.(selectedUserIds)}
+            >
+              <PowerOff className="h-4 w-4" />
+              Bulk Deactivate
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="min-h-[44px] bg-rose-600 hover:bg-rose-500 text-white border-0 gap-1.5"
+              onClick={() => onBulkArchive?.(selectedUserIds)}
+            >
+              <Archive className="h-4 w-4" />
+              Bulk Archive
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="min-h-[44px] bg-teal-600 hover:bg-teal-500 text-white border-0 gap-1.5"
+              onClick={() => onBulkWhatsAppPass?.(selectedUserIds)}
+            >
+              <MessageCircle className="h-4 w-4" />
+              Bulk WhatsApp Pass
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-[44px] border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700 gap-1.5"
+              onClick={() => onExportCsv?.(selectedUserIds)}
+            >
+              <Download className="h-4 w-4" />
+              Export CSV
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-[44px] text-slate-300 hover:text-white hover:bg-slate-800 gap-1"
+              onClick={() => onClearSelection?.()}
+            >
+              <CheckCircle2 className="h-4 w-4 hidden" />
+              <X className="h-4 w-4" />
+              Clear Selection
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

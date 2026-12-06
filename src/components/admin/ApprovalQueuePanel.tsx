@@ -1,0 +1,361 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User, UserApprovalRequest, UserRole } from '@/types';
+import { Button } from '@/components/ui/button';
+import { EVENTS, useEventListener } from '@/lib/events';
+import {
+  listApprovalRequests,
+  reviewApprovalRequest,
+  submitApprovalRequest,
+} from '@/lib/security/rbacEngine';
+import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
+import {
+  Archive,
+  BadgeDollarSign,
+  CheckCircle2,
+  Clock,
+  FilePlus2,
+  Percent,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  UserX,
+  XCircle,
+} from 'lucide-react';
+
+export interface ApprovalQueuePanelProps {
+  currentUser?: Pick<User, 'id' | 'name' | 'role' | 'tenantId'> | null;
+  tenantId?: string;
+  onApprovedAction?: (request: UserApprovalRequest) => void;
+  className?: string;
+}
+
+type QueueFilter = 'pending' | 'history' | 'all';
+
+const ACTION_META: Record<
+  UserApprovalRequest['actionType'],
+  { label: string; badgeClass: string; Icon: React.ComponentType<{ className?: string }> }
+> = {
+  fee_concession_change: {
+    label: 'Fee Concession Change',
+    badgeClass:
+      'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+    Icon: Percent,
+  },
+  salary_change: {
+    label: 'Salary / Payroll Change',
+    badgeClass:
+      'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    Icon: BadgeDollarSign,
+  },
+  student_strike_off: {
+    label: 'Student Strike-Off',
+    badgeClass:
+      'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-200 dark:border-rose-800',
+    Icon: UserX,
+  },
+  user_archive: {
+    label: 'User Archive',
+    badgeClass:
+      'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700',
+    Icon: Archive,
+  },
+  permission_escalation: {
+    label: 'Permission Escalation',
+    badgeClass:
+      'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
+    Icon: ShieldAlert,
+  },
+};
+
+const APPROVER_ROLES = new Set<UserRole>(['admin', 'principal', 'superadmin']);
+
+function formatTimestamp(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function ApprovalQueuePanel({
+  currentUser,
+  tenantId,
+  onApprovedAction,
+  className,
+}: ApprovalQueuePanelProps) {
+  const effectiveTenantId = tenantId ?? currentUser?.tenantId;
+  const reviewerRole: UserRole = currentUser?.role ?? 'admin';
+  const reviewerName = currentUser?.name || 'Campus Administrator';
+  const canReview = APPROVER_ROLES.has(reviewerRole);
+
+  const [requests, setRequests] = useState<UserApprovalRequest[]>([]);
+  const [filter, setFilter] = useState<QueueFilter>('pending');
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+
+  const refreshQueue = useCallback(() => {
+    setRequests(listApprovalRequests(effectiveTenantId));
+  }, [effectiveTenantId]);
+
+  useEffect(() => {
+    refreshQueue();
+  }, [refreshQueue]);
+
+  useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, refreshQueue);
+
+  const pendingCount = useMemo(
+    () => requests.filter((r) => r.status === 'pending').length,
+    [requests]
+  );
+  const historyCount = useMemo(
+    () => requests.filter((r) => r.status !== 'pending').length,
+    [requests]
+  );
+
+  const visibleRequests = useMemo(() => {
+    if (filter === 'pending') return requests.filter((r) => r.status === 'pending');
+    if (filter === 'history') return requests.filter((r) => r.status !== 'pending');
+    return requests;
+  }, [requests, filter]);
+
+  const handleDecision = (requestId: string, decision: 'approved' | 'rejected') => {
+    try {
+      const updated = reviewApprovalRequest({
+        requestId,
+        decision,
+        reviewerName,
+        reviewerRole,
+        reviewNote: reviewNotes[requestId],
+        tenantId: effectiveTenantId,
+      });
+      setReviewNotes((prev) => {
+        const next = { ...prev };
+        delete next[requestId];
+        return next;
+      });
+      refreshQueue();
+      toast.success(
+        `Request ${decision === 'approved' ? 'approved' : 'rejected'} for ${updated.targetUserName}.`
+      );
+      if (decision === 'approved') {
+        onApprovedAction?.(updated);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to process approval decision.');
+    }
+  };
+
+  const handleCreateDemoRequest = () => {
+    submitApprovalRequest({
+      actionType: 'fee_concession_change',
+      targetUserId: 'demo-student-1',
+      targetUserName: 'Sample Student (Class 5)',
+      requestedBy: currentUser?.name || 'Accountant Desk',
+      requestedById: currentUser?.id,
+      requestedByRole: currentUser?.role || 'accountant',
+      reason: 'Sibling 20% discount verification request',
+      payload: { requestedDiscount: 'Sibling 20%' },
+      tenantId: effectiveTenantId,
+    });
+    setFilter('pending');
+    refreshQueue();
+    toast.info('Sample approval request added to pending queue.');
+  };
+
+  return (
+    <section
+      className={cn(
+        'rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden',
+        className
+      )}
+    >
+      {/* Header */}
+      <div className="px-4 sm:px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/80">
+        <div className="flex items-start gap-3">
+          <div className="h-10 w-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              Maker-Checker Approval Queue
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              High-risk fee waivers, salary revisions, strike-offs, and permission escalations.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleCreateDemoRequest}
+            className="min-h-[44px] gap-1.5 text-xs"
+          >
+            <FilePlus2 className="h-4 w-4" />
+            Demo Request
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={refreshQueue}
+            aria-label="Refresh approval queue"
+            className="min-h-[44px] px-3"
+          >
+            <RefreshCw className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Filter Tabs */}
+      <div className="px-4 sm:px-5 pt-3 pb-2 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap gap-2">
+        {(
+          [
+            { id: 'pending', label: `Pending (${pendingCount})` },
+            { id: 'history', label: `History (${historyCount})` },
+            { id: 'all', label: `All (${requests.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setFilter(tab.id)}
+            className={cn(
+              'min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors',
+              filter === tab.id
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Body */}
+      <div className="p-4 sm:p-5">
+        {visibleRequests.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-2">
+            <Clock className="h-8 w-8 mx-auto text-slate-400" />
+            <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              {filter === 'pending'
+                ? 'No pending approval requests'
+                : 'No approval history recorded yet'}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              Sensitive changes submitted by staff appear here for Admin or Principal sign-off.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {visibleRequests.map((req) => {
+              const meta = ACTION_META[req.actionType];
+              const ActionIcon = meta.Icon;
+              const isPending = req.status === 'pending';
+
+              return (
+                <div
+                  key={req.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 sm:p-4 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border',
+                            meta.badgeClass
+                          )}
+                        >
+                          <ActionIcon className="h-3.5 w-3.5 shrink-0" />
+                          {meta.label}
+                        </span>
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold uppercase',
+                            req.status === 'pending' &&
+                              'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+                            req.status === 'approved' &&
+                              'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+                            req.status === 'rejected' &&
+                              'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                          )}
+                        >
+                          {req.status}
+                        </span>
+                      </div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white break-words">
+                        {req.targetUserName}
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-slate-300 break-words">
+                        {req.reason || 'No justification provided.'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Requested by <span className="font-semibold">{req.requestedBy}</span> (
+                        {req.requestedByRole}) • {formatTimestamp(req.requestedAt)}
+                      </div>
+                    </div>
+
+                    {!isPending && req.reviewedBy && (
+                      <div className="text-xs text-slate-500 dark:text-slate-400 sm:text-right shrink-0">
+                        <div>
+                          Reviewed by <span className="font-semibold">{req.reviewedBy}</span>
+                        </div>
+                        <div>{formatTimestamp(req.reviewedAt)}</div>
+                        {req.reviewNote && (
+                          <div className="italic text-slate-600 dark:text-slate-300 mt-0.5">
+                            “{req.reviewNote}”
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {isPending && canReview && (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                      <input
+                        type="text"
+                        value={reviewNotes[req.id] || ''}
+                        onChange={(e) =>
+                          setReviewNotes((prev) => ({ ...prev, [req.id]: e.target.value }))
+                        }
+                        placeholder="Optional review note..."
+                        aria-label={`Review note for ${req.targetUserName}`}
+                        className="flex-1 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          onClick={() => handleDecision(req.id, 'approved')}
+                          className="min-h-[44px] flex-1 sm:flex-none gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          Approve
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          onClick={() => handleDecision(req.id, 'rejected')}
+                          className="min-h-[44px] flex-1 sm:flex-none gap-1.5"
+                        >
+                          <XCircle className="h-4 w-4" />
+                          Reject
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

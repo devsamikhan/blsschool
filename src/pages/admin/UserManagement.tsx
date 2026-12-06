@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { User, UserRole, Class } from '@/types';
-import { getAllUsers, getAllClasses, getFeeRecordsByStudent } from '@/lib/api';
+import { getAllUsers, getAllClasses, getFeeRecordsByStudent, recordActivityLog, updateUser } from '@/lib/api';
 import {
   createUserWithRelations,
   updateUserWithRelations,
@@ -12,16 +12,36 @@ import { DISCOUNT_POLICIES } from '@/lib/financeEngine';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { useActivation } from '@/contexts/ActivationContext';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { UserWelcomeSlipModal } from '@/components/admin/UserWelcomeSlipModal';
 import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
 import { QuickAccountGeneratorModal } from '@/components/admin/QuickAccountGeneratorModal';
+import { UserProfileDrawer } from '@/components/admin/UserProfileDrawer';
+import { BulkUserImportModal } from '@/components/admin/BulkUserImportModal';
+import {
+  UserBulkToolbar,
+  DirectoryFilters,
+  DEFAULT_DIRECTORY_FILTERS,
+  filterDirectoryUsers,
+} from '@/components/admin/UserBulkToolbar';
+import { UserSecurityRbacModal } from '@/components/admin/UserSecurityRbacModal';
+import { ApprovalQueuePanel } from '@/components/admin/ApprovalQueuePanel';
+import {
+  archiveUserRecord,
+  isProtectedRootAccount,
+  maskCredentialSecret,
+  restoreArchivedUser,
+} from '@/lib/users/userLifecycleEngine';
+import { downloadOrPrintA4IdCards } from '@/lib/pdf/idCardPrinter';
+import { listApprovalRequests } from '@/lib/security/rbacEngine';
 import { SchoolLeavingCertificateModal } from '@/components/reports/SchoolLeavingCertificateModal';
 import { Button } from '@/components/ui/button';
 import {
   UserPlus, Edit2, Trash2, CheckCircle2, XCircle,
   GraduationCap, Users, ShieldAlert, Sparkles, FolderOpen,
   ChevronDown, ChevronRight, QrCode, Award, KeyRound, Send,
-  Phone, MessageCircle, RefreshCw, AlertTriangle
+  Phone, MessageCircle, RefreshCw, AlertTriangle, Shield,
+  Upload, IdCard, Archive, ArchiveRestore, ClipboardCheck, Eye
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -34,14 +54,23 @@ import { checkTenantQuota, getTenantUsageMetrics } from '@/lib/saas/tenantManage
 const ROLES: UserRole[] = ['admin', 'principal', 'teacher', 'accountant', 'student', 'parent'];
 const SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 
-type ViewTab = 'by_class' | 'all' | 'teachers' | 'staff' | 'parents';
+type ViewTab = 'by_class' | 'all' | 'teachers' | 'staff' | 'parents' | 'archived' | 'approvals';
 
 export function UserManagement() {
+  const { user: authUser } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<ViewTab>('by_class');
   const [expandedClasses, setExpandedClasses] = useState<Record<string, boolean>>({});
+  const [directoryFilters, setDirectoryFilters] = useState<DirectoryFilters>(DEFAULT_DIRECTORY_FILTERS);
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
+
+  // Enterprise Phase 1 / 2 / 3 Modals & Drawers
+  const [profileDrawerUser, setProfileDrawerUser] = useState<User | null>(null);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [securityModalUser, setSecurityModalUser] = useState<User | null>(null);
 
   const { generateToken } = useActivation();
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -132,12 +161,19 @@ export function UserManagement() {
       c.forEach((cls) => { expandMap[cls.id] = true; });
       expandMap['unassigned'] = true;
       setExpandedClasses(expandMap);
+      const approvals = listApprovalRequests(authUser?.tenantId);
+      setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
     } catch (error) {
       toast.error('Failed to load user records');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [authUser?.tenantId]);
+
+  const refreshApprovalBadge = useCallback(() => {
+    const approvals = listApprovalRequests(authUser?.tenantId);
+    setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
+  }, [authUser?.tenantId]);
 
   useEffect(() => {
     fetchUsers();
@@ -145,6 +181,146 @@ export function UserManagement() {
 
   useEventListener(EVENTS.USER_CHANGE, fetchUsers);
   useEventListener(EVENTS.CLASS_CHANGE, fetchUsers);
+  useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, refreshApprovalBadge);
+
+  const toggleSelectUser = (userId: string) => {
+    setSelectedUserIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
+  const handlePrintIdCardsBatch = async (targetIds?: string[]) => {
+    const chosenIds = targetIds && targetIds.length > 0 ? targetIds : selectedUserIds;
+    const targetUsers =
+      chosenIds.length > 0
+        ? users.filter((u) => chosenIds.includes(u.id))
+        : filteredDirectoryUsers.filter((u) => !u.isArchived);
+    if (targetUsers.length === 0) {
+      toast.info('Select users or ensure active users are visible to generate A4 ID Cards.');
+      return;
+    }
+    const res = await downloadOrPrintA4IdCards(targetUsers, classes, {
+      classes,
+      printedByName: authUser?.name,
+      printedByRole: authUser?.role,
+    });
+    if (res.mode === 'python_pdf') {
+      toast.success(`Downloaded Python A4 ID Cards PDF (${res.count} cards).`);
+    } else if (res.mode === 'print_preview') {
+      toast.success(`Opened A4 ID Cards Print Preview (${res.count} cards).`);
+    } else if (res.mode === 'popup_blocked') {
+      toast.error('Pop-up blocked. Please allow pop-ups or start Python PDF server for A4 ID cards.');
+    }
+  };
+
+  const handleBulkActivateOrDeactivate = async (userIds: string[], nextStatus: 'active' | 'inactive') => {
+    let updatedCount = 0;
+    for (const id of userIds) {
+      const target = users.find((u) => u.id === id);
+      if (!target || isProtectedRootAccount(target)) continue;
+      try {
+        await updateUser(id, { status: nextStatus });
+        updatedCount += 1;
+      } catch {
+        // skip individual failures safely
+      }
+    }
+    if (updatedCount > 0) {
+      await recordActivityLog({
+        action: `Bulk status update (${nextStatus}) applied to ${updatedCount} user(s)`,
+        user: authUser?.name || 'Administrator',
+        role: authUser?.role || 'admin',
+        type: 'user_management',
+      });
+      toast.success(`${updatedCount} user(s) marked ${nextStatus}.`);
+      setSelectedUserIds([]);
+      fetchUsers();
+    } else {
+      toast.info('No eligible users updated (Root Admin & SuperAdmin are protected).');
+    }
+  };
+
+  const handleBulkArchive = async (userIds: string[]) => {
+    let archivedCount = 0;
+    for (const id of userIds) {
+      const target = users.find((u) => u.id === id);
+      if (!target || isProtectedRootAccount(target) || target.isArchived) continue;
+      try {
+        await archiveUserRecord(id, {
+          archivedBy: authUser?.name || 'Administrator',
+          archivedByRole: authUser?.role || 'admin',
+          reason: 'Bulk archived via User Directory',
+        });
+        archivedCount += 1;
+      } catch {
+        // skip errors safely
+      }
+    }
+    if (archivedCount > 0) {
+      toast.success(`Archived ${archivedCount} user(s) safely (historical records preserved).`);
+      setSelectedUserIds([]);
+      fetchUsers();
+    } else {
+      toast.info('No eligible users archived.');
+    }
+  };
+
+  const handleBulkExportCsv = (userIds: string[]) => {
+    const chosen = users.filter((u) => userIds.includes(u.id));
+    if (chosen.length === 0) return;
+    const headers = ['School ID', 'Reg No', 'Name', 'Role', 'Call Phone', 'WhatsApp', 'Email', 'Status'];
+    const escapeCsv = (val?: string) => `"${String(val || '').replace(/"/g, '""')}"`;
+    const rows = chosen.map((u) =>
+      [
+        u.schoolId,
+        u.regNo || '',
+        u.name,
+        u.role,
+        formatPkPhone(u.phone),
+        formatPkPhone(u.whatsappPhone || u.phone),
+        u.email || '',
+        u.isArchived ? 'archived' : u.status,
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+    const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bls_selected_users_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast.success(`Exported ${chosen.length} user(s) to CSV.`);
+  };
+
+  const handleSoftArchiveSingle = async (targetUser: User) => {
+    try {
+      await archiveUserRecord(targetUser.id, {
+        archivedBy: authUser?.name || 'Administrator',
+        archivedByRole: authUser?.role || 'admin',
+        reason: 'Archived from User Directory',
+      });
+      toast.success(`"${targetUser.name}" moved to Archived Trash (ledgers preserved).`);
+      fetchUsers();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to archive user');
+    }
+  };
+
+  const handleRestoreArchivedSingle = async (targetUser: User) => {
+    try {
+      await restoreArchivedUser(
+        targetUser.id,
+        authUser?.name || 'Administrator',
+        authUser?.role || 'admin'
+      );
+      toast.success(`Restored "${targetUser.name}" to Active directory.`);
+      fetchUsers();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to restore user');
+    }
+  };
 
   const toggleClassExpand = (classId: string) => {
     setExpandedClasses((prev) => ({
@@ -366,6 +542,21 @@ export function UserManagement() {
   // Student specific Columns
   const studentColumns: Column<User>[] = [
     {
+      header: 'Select',
+      className: 'w-10 text-center',
+      cell: (student) => (
+        <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-center">
+          <input
+            type="checkbox"
+            checked={selectedUserIds.includes(student.id)}
+            onChange={() => toggleSelectUser(student.id)}
+            aria-label={`Select ${student.name}`}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+          />
+        </div>
+      ),
+    },
+    {
       header: 'Student Name',
       accessorKey: 'name',
       sortable: true,
@@ -406,7 +597,7 @@ export function UserManagement() {
           </div>
           {student.parentAccessPassword && (
             <div className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400">
-              Parent Pass: {student.parentAccessPassword}
+              Parent Key: {maskCredentialSecret(student.parentAccessPassword)}
             </div>
           )}
         </div>
@@ -440,7 +631,16 @@ export function UserManagement() {
       header: 'Actions',
       className: 'text-right md:whitespace-nowrap',
       cell: (student) => (
-        <div className="flex items-center justify-end gap-1">
+        <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setProfileDrawerUser(student)}
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            title="Open 360° Student Profile"
+          >
+            <Eye className="h-4 w-4" />
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -472,6 +672,15 @@ export function UserManagement() {
           <Button
             size="sm"
             variant="ghost"
+            onClick={() => handleSoftArchiveSingle(student)}
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+            title="Soft Archive Student (Preserves Fees & Attendance)"
+          >
+            <Archive className="h-4 w-4" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
             onClick={() => requestDelete(student)}
             className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Student"
@@ -485,6 +694,21 @@ export function UserManagement() {
 
   // Universal Columns for All / Staff Tabs
   const universalColumns: Column<User>[] = [
+    {
+      header: 'Select',
+      className: 'w-10 text-center',
+      cell: (user) => (
+        <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-center">
+          <input
+            type="checkbox"
+            checked={selectedUserIds.includes(user.id)}
+            onChange={() => toggleSelectUser(user.id)}
+            aria-label={`Select ${user.name}`}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+          />
+        </div>
+      ),
+    },
     {
       header: 'Member Name',
       accessorKey: 'name',
@@ -561,12 +785,12 @@ export function UserManagement() {
             )}
             {user.pin && (
               <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold">
-                PIN: {user.pin}
+                PIN: {maskCredentialSecret(user.pin)}
               </span>
             )}
             {user.parentAccessPassword && (
               <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-bold">
-                Pass: {user.parentAccessPassword}
+                Key: {maskCredentialSecret(user.parentAccessPassword)}
               </span>
             )}
           </div>
@@ -606,7 +830,16 @@ export function UserManagement() {
           user.schoolId === 'ADM001' ||
           user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
         return (
-          <div className="flex items-center justify-end gap-1">
+          <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setProfileDrawerUser(user)}
+              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Open 360° Profile Drawer"
+            >
+              <Eye className="h-4 w-4" />
+            </Button>
             <Button
               size="sm"
               variant="ghost"
@@ -616,6 +849,15 @@ export function UserManagement() {
             >
               <QrCode className="h-4 w-4 shrink-0" />
               <span>Pass / QR</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setSecurityModalUser(user)}
+              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40"
+              title="Permissions, Credential Reset & Force Logout"
+            >
+              <Shield className="h-4 w-4" />
             </Button>
             <Button
               size="sm"
@@ -645,16 +887,38 @@ export function UserManagement() {
               >
                 🔒 Root Master
               </span>
-            ) : (
+            ) : user.isArchived ? (
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => requestDelete(user)}
-                className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                title="Delete User"
+                onClick={() => handleRestoreArchivedSingle(user)}
+                className="h-11 min-h-[44px] px-3 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                title="Restore Archived User"
               >
-                <Trash2 className="h-4 w-4" />
+                <ArchiveRestore className="h-4 w-4 shrink-0" />
+                <span>Restore</span>
               </Button>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => handleSoftArchiveSingle(user)}
+                  className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                  title="Soft Archive User"
+                >
+                  <Archive className="h-4 w-4" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => requestDelete(user)}
+                  className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  title="Delete User"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </>
             )}
           </div>
         );
@@ -662,10 +926,18 @@ export function UserManagement() {
     },
   ];
 
-  const students = useMemo(() => users.filter((u) => u.role === 'student'), [users]);
-  const teachers = useMemo(() => users.filter((u) => u.role === 'teacher'), [users]);
-  const staff = useMemo(() => users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role)), [users]);
-  const parents = useMemo(() => users.filter((u) => u.role === 'parent'), [users]);
+  const students = useMemo(() => users.filter((u) => u.role === 'student' && !u.isArchived), [users]);
+  const teachers = useMemo(() => users.filter((u) => u.role === 'teacher' && !u.isArchived), [users]);
+  const staff = useMemo(
+    () => users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived),
+    [users]
+  );
+  const parents = useMemo(() => users.filter((u) => u.role === 'parent' && !u.isArchived), [users]);
+  const archivedUsers = useMemo(() => users.filter((u) => Boolean(u.isArchived)), [users]);
+  const filteredDirectoryUsers = useMemo(
+    () => filterDirectoryUsers(users, directoryFilters),
+    [users, directoryFilters]
+  );
   const studentQuota = checkTenantQuota('students');
   const teacherQuota = checkTenantQuota('teachers');
   const usageMetrics = getTenantUsageMetrics();
@@ -729,6 +1001,23 @@ export function UserManagement() {
             className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
           >
             <GraduationCap className="h-4 w-4 shrink-0" /> <span>BLS Student Admission</span>
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setIsBulkImportOpen(true)}
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2 text-center leading-snug"
+          >
+            <Upload className="h-4 w-4 shrink-0" /> <span>Bulk CSV Import</span>
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => void handlePrintIdCardsBatch()}
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 text-center leading-snug"
+          >
+            <IdCard className="h-4 w-4 shrink-0" />
+            <span>
+              A4 ID Cards{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
+            </span>
           </Button>
           <Button
             variant="outline"
@@ -816,9 +1105,60 @@ export function UserManagement() {
             <Users className="h-4 w-4 shrink-0" />
             <span>Parents &amp; Guardians ({parents.length})</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('archived')}
+            className={cn(
+              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
+              activeTab === 'archived'
+                ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <Archive className="h-4 w-4 shrink-0" />
+            <span>Archived Trash ({archivedUsers.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('approvals')}
+            className={cn(
+              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
+              activeTab === 'approvals'
+                ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <ClipboardCheck className="h-4 w-4 shrink-0" />
+            <span>
+              Approvals Queue{pendingApprovalCount > 0 ? ` (${pendingApprovalCount})` : ''}
+            </span>
+          </button>
         </div>
         <div className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent xl:hidden" />
       </div>
+
+      {activeTab !== 'approvals' && (
+        <UserBulkToolbar
+          users={users}
+          classes={classes}
+          filters={directoryFilters}
+          onFiltersChange={setDirectoryFilters}
+          selectedUserIds={selectedUserIds}
+          onPrintIdCards={(ids) => void handlePrintIdCardsBatch(ids)}
+          onBulkActivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'active')}
+          onBulkDeactivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'inactive')}
+          onBulkArchive={(ids) => void handleBulkArchive(ids)}
+          onBulkWhatsAppPass={(ids) => {
+            const first = users.find((u) => ids.includes(u.id));
+            if (first) {
+              setUserToShareCredentials(first);
+              setIsQuickPinModalOpen(true);
+            }
+          }}
+          onExportCsv={handleBulkExportCsv}
+          onClearSelection={() => setSelectedUserIds([])}
+        />
+      )}
 
       {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
       {activeTab === 'by_class' && (
@@ -896,6 +1236,7 @@ export function UserManagement() {
                           searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
                           exportFilename={`students_${cls.name.toLowerCase().replace(/\s+/g, '_')}`}
                           pageSize={8}
+                          onRowClick={(stu) => setProfileDrawerUser(stu)}
                         />
                       )}
                     </div>
@@ -938,6 +1279,7 @@ export function UserManagement() {
                     searchPlaceholder="Search unassigned students..."
                     exportFilename="unassigned_students"
                     pageSize={8}
+                    onRowClick={(stu) => setProfileDrawerUser(stu)}
                   />
                 </div>
               )}
@@ -949,12 +1291,13 @@ export function UserManagement() {
       {/* ── TAB 2: MASTER DIRECTORY (ALL USERS) ── */}
       {activeTab === 'all' && (
         <DataTable
-          data={users}
+          data={filteredDirectoryUsers}
           columns={universalColumns}
           searchPlaceholder="Search all users by name, RegNo, email, or school ID..."
           searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
           exportFilename="all_school_users"
           pageSize={12}
+          onRowClick={(u) => setProfileDrawerUser(u)}
           filters={[
             {
               key: 'role',
@@ -976,36 +1319,69 @@ export function UserManagement() {
       {/* ── TAB 3: TEACHING FACULTY ── */}
       {activeTab === 'teachers' && (
         <DataTable
-          data={teachers}
+          data={filteredDirectoryUsers.filter((u) => u.role === 'teacher' && !u.isArchived)}
           columns={universalColumns}
           searchPlaceholder="Search faculty members..."
           searchKeys={['name', 'email', 'phone', 'whatsappPhone', 'schoolId']}
           exportFilename="teaching_faculty"
           pageSize={10}
+          onRowClick={(u) => setProfileDrawerUser(u)}
         />
       )}
 
       {/* ── TAB 4: MANAGEMENT & STAFF ── */}
       {activeTab === 'staff' && (
         <DataTable
-          data={staff}
+          data={filteredDirectoryUsers.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived)}
           columns={universalColumns}
           searchPlaceholder="Search administrative staff..."
           searchKeys={['name', 'email', 'phone', 'whatsappPhone', 'schoolId']}
           exportFilename="management_staff"
           pageSize={10}
+          onRowClick={(u) => setProfileDrawerUser(u)}
         />
       )}
 
       {/* ── TAB 5: PARENTS & GUARDIANS ── */}
       {activeTab === 'parents' && (
         <DataTable
-          data={parents}
+          data={filteredDirectoryUsers.filter((u) => u.role === 'parent' && !u.isArchived)}
           columns={universalColumns}
           searchPlaceholder="Search parents & guardians..."
           searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
           exportFilename="parents_directory"
           pageSize={10}
+          onRowClick={(u) => setProfileDrawerUser(u)}
+        />
+      )}
+
+      {/* ── TAB 6: SOFT-ARCHIVED USERS (RESTORE WITHOUT DATA LOSS) ── */}
+      {activeTab === 'archived' && (
+        <DataTable
+          data={archivedUsers}
+          columns={universalColumns}
+          searchPlaceholder="Search archived users..."
+          searchKeys={['name', 'regNo', 'email', 'phone', 'schoolId', 'archiveReason']}
+          exportFilename="archived_users"
+          pageSize={10}
+          onRowClick={(u) => setProfileDrawerUser(u)}
+          emptyState={
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              No archived users in trash. Archived members retain all historical fee vouchers and attendance logs.
+            </div>
+          }
+        />
+      )}
+
+      {/* ── TAB 7: MAKER-CHECKER APPROVALS QUEUE ── */}
+      {activeTab === 'approvals' && (
+        <ApprovalQueuePanel
+          currentUser={authUser}
+          tenantId={authUser?.tenantId}
+          onApprovedAction={() => {
+            refreshApprovalBadge();
+            fetchUsers();
+          }}
         />
       )}
 
@@ -1553,6 +1929,50 @@ export function UserManagement() {
         existingUsers={users}
         initialUserToShare={userToShareCredentials}
         onSuccess={() => fetchUsers()}
+      />
+
+      {/* 360° Slide-Over User Profile Drawer */}
+      <UserProfileDrawer
+        isOpen={Boolean(profileDrawerUser)}
+        onClose={() => setProfileDrawerUser(null)}
+        user={profileDrawerUser}
+        allUsers={users}
+        classes={classes}
+        onEditUser={(target) => {
+          setProfileDrawerUser(null);
+          handleOpenModal(target);
+        }}
+        onOpenPassQr={(target) => {
+          setProfileDrawerUser(null);
+          void handleOpenSlip(target);
+        }}
+        onOpenSecurity={(target) => {
+          setProfileDrawerUser(null);
+          setSecurityModalUser(target);
+        }}
+        onArchivedOrRestored={() => fetchUsers()}
+      />
+
+      {/* Bulk CSV / Excel Import Wizard */}
+      <BulkUserImportModal
+        isOpen={isBulkImportOpen}
+        onClose={() => setIsBulkImportOpen(false)}
+        existingUsers={users}
+        classes={classes}
+        actorName={authUser?.name || 'Administrator'}
+        actorRole={authUser?.role || 'admin'}
+        tenantId={authUser?.tenantId}
+        onImportComplete={() => fetchUsers()}
+      />
+
+      {/* Enterprise Security, Permissions Matrix & Force Logout Modal */}
+      <UserSecurityRbacModal
+        isOpen={Boolean(securityModalUser)}
+        onClose={() => setSecurityModalUser(null)}
+        targetUser={securityModalUser}
+        actorName={authUser?.name || 'Administrator'}
+        actorRole={authUser?.role || 'admin'}
+        onUserUpdated={() => fetchUsers()}
       />
     </div>
   );

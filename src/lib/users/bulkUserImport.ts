@@ -1,0 +1,891 @@
+import { Class, StudentLifecycleStatus, User, UserRole } from '@/types';
+import { formatPkPhone, isValidPkPhone } from '@/lib/phoneUtils';
+import { createUserWithRelations, generateNextRegNo } from '@/lib/DataManager';
+import { checkTenantQuota, getActiveTenantId, normalizeTenantId } from '@/lib/saas/tenantManager';
+import { recordActivityLog } from '@/lib/api';
+
+export type BulkImportTemplateMode = 'student' | 'staff';
+export type BulkRowStatus = 'valid' | 'warning' | 'error';
+
+export type BulkCanonicalField =
+  | 'name'
+  | 'role'
+  | 'className'
+  | 'section'
+  | 'phone'
+  | 'whatsappPhone'
+  | 'fatherName'
+  | 'fatherCnic'
+  | 'cnic'
+  | 'email'
+  | 'regNo'
+  | 'monthlyFee'
+  | 'monthlySalary'
+  | 'designation'
+  | 'discountType'
+  | 'address'
+  | 'qualification'
+  | 'password';
+
+export interface ParsedBulkUserRow {
+  rowNumber: number;
+  raw: Record<string, string>;
+  name: string;
+  role: string;
+  className: string;
+  section: string;
+  phone: string;
+  whatsappPhone: string;
+  fatherName: string;
+  fatherCnic: string;
+  cnic: string;
+  email: string;
+  regNo: string;
+  monthlyFee?: number;
+  monthlySalary?: number;
+  monthlyFeeRaw: string;
+  monthlySalaryRaw: string;
+  designation: string;
+  discountType: string;
+  address: string;
+  qualification: string;
+  password: string;
+}
+
+export interface ParsedUsersCsvResult {
+  delimiter: ',' | '\t';
+  headers: string[];
+  mappedHeaders: Record<string, BulkCanonicalField | null>;
+  rows: ParsedBulkUserRow[];
+}
+
+export interface ValidatedBulkUserRow {
+  rowNumber: number;
+  status: BulkRowStatus;
+  canImport: boolean;
+  errors: string[];
+  warnings: string[];
+  messages: string[];
+  raw: ParsedBulkUserRow;
+  normalized: {
+    name: string;
+    role: UserRole;
+    classId: string;
+    classLabel: string;
+    phone: string;
+    whatsappPhone: string;
+    fatherName: string;
+    fatherCnic: string;
+    cnic: string;
+    email: string;
+    regNo: string;
+    monthlyFee?: number;
+    monthlySalary?: number;
+    designation: string;
+    discountType: string;
+    address: string;
+    qualification: string;
+    password?: string;
+    studentLifecycleStatus?: StudentLifecycleStatus;
+  };
+}
+
+export interface ValidateBulkUserRowsParams {
+  rows: ParsedBulkUserRow[];
+  existingUsers: User[];
+  classes: Class[];
+  defaultRole?: Exclude<UserRole, 'superadmin' | 'admin'>;
+}
+
+export interface ValidateBulkUserRowsResult {
+  rows: ValidatedBulkUserRow[];
+  summary: {
+    total: number;
+    valid: number;
+    warning: number;
+    error: number;
+    importable: number;
+  };
+}
+
+export interface ExecuteBulkUserImportParams {
+  validRows: ValidatedBulkUserRow[];
+  existingUsers: User[];
+  classes: Class[];
+  actorName: string;
+  actorRole: string;
+  tenantId?: string;
+}
+
+export interface ExecuteBulkUserImportResult {
+  created: User[];
+  failed: Array<{ rowNumber: number; name: string; error: string }>;
+}
+
+const ALLOWED_IMPORT_ROLES: ReadonlySet<UserRole> = new Set([
+  'student',
+  'teacher',
+  'principal',
+  'accountant',
+  'parent',
+]);
+
+const HEADER_ALIASES: Record<string, BulkCanonicalField> = {
+  name: 'name',
+  fullname: 'name',
+  studentname: 'name',
+  staffname: 'name',
+  teachername: 'name',
+  username: 'name',
+
+  role: 'role',
+  userrole: 'role',
+  accounttype: 'role',
+  usertype: 'role',
+
+  class: 'className',
+  classname: 'className',
+  grade: 'className',
+  classsection: 'className',
+  standard: 'className',
+
+  section: 'section',
+  sec: 'section',
+
+  phone: 'phone',
+  phonenumber: 'phone',
+  mobile: 'phone',
+  mobilenumber: 'phone',
+  contact: 'phone',
+  contactno: 'phone',
+  cell: 'phone',
+  emergencyphone: 'phone',
+
+  whatsapp: 'whatsappPhone',
+  whatsappphone: 'whatsappPhone',
+  whatsappno: 'whatsappPhone',
+  whatsappnumber: 'whatsappPhone',
+  waphone: 'whatsappPhone',
+  wa: 'whatsappPhone',
+
+  fathername: 'fatherName',
+  guardian: 'fatherName',
+  guardianname: 'fatherName',
+  parentname: 'fatherName',
+  so: 'fatherName',
+
+  fathercnic: 'fatherCnic',
+  guardiancnic: 'fatherCnic',
+
+  cnic: 'cnic',
+  nationalid: 'cnic',
+
+  email: 'email',
+  emailaddress: 'email',
+
+  regno: 'regNo',
+  registrationno: 'regNo',
+  registrationnumber: 'regNo',
+  admissionno: 'regNo',
+  rollno: 'regNo',
+
+  monthlyfee: 'monthlyFee',
+  tuitionfee: 'monthlyFee',
+  fee: 'monthlyFee',
+
+  monthlysalary: 'monthlySalary',
+  salary: 'monthlySalary',
+  basicsalary: 'monthlySalary',
+  pay: 'monthlySalary',
+
+  designation: 'designation',
+  jobtitle: 'designation',
+  post: 'designation',
+  title: 'designation',
+
+  discounttype: 'discountType',
+  discount: 'discountType',
+  concession: 'discountType',
+  concessiontype: 'discountType',
+
+  address: 'address',
+  homeaddress: 'address',
+  streetaddress: 'address',
+  location: 'address',
+
+  qualification: 'qualification',
+  degree: 'qualification',
+  education: 'qualification',
+
+  password: 'password',
+  initialpassword: 'password',
+};
+
+function normalizeHeaderKey(rawHeader: string): string {
+  return rawHeader
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function detectDelimiter(text: string): ',' | '\t' {
+  const firstLineEnd = text.search(/\r?\n|\r/);
+  const headerLine = firstLineEnd === -1 ? text : text.slice(0, firstLineEnd);
+
+  let inQuotes = false;
+  let tabs = 0;
+  let commas = 0;
+  for (let i = 0; i < headerLine.length; i += 1) {
+    const ch = headerLine[i];
+    if (ch === '"') {
+      if (inQuotes && headerLine[i + 1] === '"') {
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (!inQuotes) {
+      if (ch === '\t') tabs += 1;
+      else if (ch === ',') commas += 1;
+    }
+  }
+
+  return tabs > 0 && tabs >= commas ? '\t' : ',';
+}
+
+function parseDelimitedMatrix(rawText: string, delimiter: ',' | '\t'): string[][] {
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentField = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < rawText.length; i += 1) {
+    const ch = rawText[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (rawText[i + 1] === '"') {
+          currentField += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentField += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      currentRow.push(currentField.trim());
+      currentField = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && rawText[i + 1] === '\n') {
+        i += 1;
+      }
+      currentRow.push(currentField.trim());
+      currentField = '';
+      if (currentRow.some((cell) => cell.length > 0)) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+    } else {
+      currentField += ch;
+    }
+  }
+
+  currentRow.push(currentField.trim());
+  if (currentRow.some((cell) => cell.length > 0)) {
+    rows.push(currentRow);
+  }
+
+  return rows;
+}
+
+function parseOptionalNumber(raw: string): number | undefined {
+  const cleaned = raw.replace(/[,RsPKR\s]/gi, '').trim();
+  if (!cleaned) return undefined;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : Number.NaN;
+}
+
+/**
+ * Parses CSV (RFC-4180) or Excel tab-separated (TSV) text with BOM/CRLF handling
+ * and flexible case-insensitive column header aliasing.
+ */
+export function parseUsersCsvText(rawText: string): ParsedUsersCsvResult {
+  const cleanedText = (rawText || '').replace(/^\uFEFF/, '').trim();
+  if (!cleanedText) {
+    return { delimiter: ',', headers: [], mappedHeaders: {}, rows: [] };
+  }
+
+  const delimiter = detectDelimiter(cleanedText);
+  const matrix = parseDelimitedMatrix(cleanedText, delimiter);
+  if (matrix.length === 0) {
+    return { delimiter, headers: [], mappedHeaders: {}, rows: [] };
+  }
+
+  const headers = matrix[0].map((h) => h.replace(/^\uFEFF/, '').trim());
+  const mappedHeaders: Record<string, BulkCanonicalField | null> = {};
+  const colFields: Array<BulkCanonicalField | null> = headers.map((header) => {
+    const canonical = HEADER_ALIASES[normalizeHeaderKey(header)] ?? null;
+    mappedHeaders[header] = canonical;
+    return canonical;
+  });
+
+  const rows: ParsedBulkUserRow[] = [];
+  for (let r = 1; r < matrix.length; r += 1) {
+    const cells = matrix[r];
+    if (!cells.some((c) => c.trim().length > 0)) continue;
+
+    const raw: Record<string, string> = {};
+    const record: Record<BulkCanonicalField, string> = {
+      name: '',
+      role: '',
+      className: '',
+      section: '',
+      phone: '',
+      whatsappPhone: '',
+      fatherName: '',
+      fatherCnic: '',
+      cnic: '',
+      email: '',
+      regNo: '',
+      monthlyFee: '',
+      monthlySalary: '',
+      designation: '',
+      discountType: '',
+      address: '',
+      qualification: '',
+      password: '',
+    };
+
+    for (let c = 0; c < headers.length; c += 1) {
+      const value = (cells[c] ?? '').trim();
+      const header = headers[c] || `Column_${c + 1}`;
+      raw[header] = value;
+      const field = colFields[c];
+      if (field && !record[field] && value) {
+        record[field] = value;
+      }
+    }
+
+    const combinedClass =
+      record.className && record.section && !record.className.toLowerCase().includes(record.section.toLowerCase())
+        ? `${record.className} (${record.section})`
+        : record.className;
+
+    rows.push({
+      rowNumber: r + 1,
+      raw,
+      name: record.name,
+      role: record.role,
+      className: combinedClass,
+      section: record.section,
+      phone: record.phone,
+      whatsappPhone: record.whatsappPhone,
+      fatherName: record.fatherName,
+      fatherCnic: record.fatherCnic || (record.role.toLowerCase() === 'student' ? record.cnic : ''),
+      cnic: record.cnic,
+      email: record.email,
+      regNo: record.regNo,
+      monthlyFee: parseOptionalNumber(record.monthlyFee),
+      monthlySalary: parseOptionalNumber(record.monthlySalary),
+      monthlyFeeRaw: record.monthlyFee,
+      monthlySalaryRaw: record.monthlySalary,
+      designation: record.designation,
+      discountType: record.discountType,
+      address: record.address,
+      qualification: record.qualification,
+      password: record.password,
+    });
+  }
+
+  return { delimiter, headers, mappedHeaders, rows };
+}
+
+function normalizeClassToken(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/\b(class|grade|std|standard|section|sec)\b/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Resolves a free-form class/section label (e.g. `"Class 5"`, `"5 (A)"`, `"5-A"`)
+ * against the campus `Class[]` roster.
+ */
+export function resolveClassIdFromLabel(
+  classInput: string,
+  classes: Class[]
+): { classId: string; classLabel: string; matched: boolean } {
+  const cleaned = classInput.trim();
+  if (!cleaned || classes.length === 0) {
+    return { classId: '', classLabel: cleaned ? 'Unmatched' : '', matched: false };
+  }
+
+  const lower = cleaned.toLowerCase();
+  const byId = classes.find((c) => c.id.toLowerCase() === lower);
+  if (byId) {
+    return {
+      classId: byId.id,
+      classLabel: byId.section ? `${byId.name} (${byId.section})` : byId.name,
+      matched: true,
+    };
+  }
+
+  const normInput = normalizeClassToken(cleaned);
+
+  // 1. Exact full match with name + section (e.g. "Class 5 (A)" or "5A")
+  for (const cls of classes) {
+    const fullWithSec = normalizeClassToken(`${cls.name} ${cls.section || ''}`);
+    if (fullWithSec && fullWithSec === normInput) {
+      return {
+        classId: cls.id,
+        classLabel: cls.section ? `${cls.name} (${cls.section})` : cls.name,
+        matched: true,
+      };
+    }
+  }
+
+  // 2. Match class name alone (e.g. "Class 5" -> first section of Class 5)
+  for (const cls of classes) {
+    const nameOnly = normalizeClassToken(cls.name);
+    if (nameOnly && nameOnly === normInput) {
+      return {
+        classId: cls.id,
+        classLabel: cls.section ? `${cls.name} (${cls.section})` : cls.name,
+        matched: true,
+      };
+    }
+  }
+
+  // 3. Partial fallback for exact raw containment
+  const partial = classes.find((cls) => {
+    const label = `${cls.name} ${cls.section || ''}`.trim().toLowerCase();
+    return label === lower || label.includes(lower) || lower.includes(cls.name.trim().toLowerCase());
+  });
+  if (partial) {
+    return {
+      classId: partial.id,
+      classLabel: partial.section ? `${partial.name} (${partial.section})` : partial.name,
+      matched: true,
+    };
+  }
+
+  return { classId: '', classLabel: cleaned, matched: false };
+}
+
+/**
+ * Validates parsed CSV/TSV rows against existing directory users and campus classes.
+ * Marks each row `'valid' | 'warning' | 'error'` with specific human-readable messages.
+ */
+export function validateBulkUserRows({
+  rows,
+  existingUsers,
+  classes,
+  defaultRole,
+}: ValidateBulkUserRowsParams): ValidateBulkUserRowsResult {
+  const existingRegIds = new Set<string>();
+  const existingEmails = new Set<string>();
+
+  for (const user of existingUsers) {
+    if (user.regNo?.trim()) existingRegIds.add(user.regNo.trim().toUpperCase());
+    if (user.schoolId?.trim()) existingRegIds.add(user.schoolId.trim().toUpperCase());
+    if (user.email?.trim()) existingEmails.add(user.email.trim().toLowerCase());
+  }
+
+  const seenRegNos = new Map<string, number>();
+  const seenEmails = new Map<string, number>();
+  const seenComposites = new Map<string, number>();
+
+  const validatedRows: ValidatedBulkUserRow[] = rows.map((row) => {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    const name = row.name.trim();
+    if (!name) {
+      errors.push('Full name is required.');
+    }
+
+    const rawRoleLower = row.role.trim().toLowerCase();
+    let resolvedRole: UserRole = defaultRole ?? 'student';
+
+    if (!rawRoleLower) {
+      if (defaultRole) {
+        warnings.push(`Role was empty; defaulted to "${defaultRole}".`);
+      } else {
+        errors.push('Role is required (student, teacher, principal, accountant, or parent).');
+      }
+    } else if (rawRoleLower === 'superadmin' || rawRoleLower === 'admin') {
+      errors.push(`Role "${rawRoleLower}" is restricted and cannot be bulk-imported.`);
+    } else if (!ALLOWED_IMPORT_ROLES.has(rawRoleLower as UserRole)) {
+      errors.push(
+        `Invalid role "${row.role}". Allowed: student, teacher, principal, accountant, parent.`
+      );
+    } else {
+      resolvedRole = rawRoleLower as UserRole;
+    }
+
+    // Class mapping
+    const classMatch = resolveClassIdFromLabel(row.className, classes);
+    if (row.className && !classMatch.matched) {
+      warnings.push(`Class "${row.className}" did not match an existing class; left unassigned.`);
+    } else if (resolvedRole === 'student' && !row.className) {
+      warnings.push('No class specified for student.');
+    }
+
+    // Phone & WhatsApp normalization (+923...)
+    const normalizedPhone = formatPkPhone(row.phone);
+    if (row.phone && !isValidPkPhone(normalizedPhone)) {
+      warnings.push(`Phone "${row.phone}" is not a standard +923xxxxxxxxx mobile number.`);
+    }
+
+    const rawWa = row.whatsappPhone || row.phone;
+    const normalizedWhatsapp = formatPkPhone(rawWa) || normalizedPhone;
+    if (row.whatsappPhone && !isValidPkPhone(normalizedWhatsapp)) {
+      warnings.push(
+        `WhatsApp "${row.whatsappPhone}" is not a standard +923xxxxxxxxx mobile number.`
+      );
+    }
+
+    // Numeric checks
+    let monthlyFee = row.monthlyFee;
+    if (row.monthlyFeeRaw && (monthlyFee === undefined || Number.isNaN(monthlyFee) || monthlyFee < 0)) {
+      warnings.push(`Monthly fee "${row.monthlyFeeRaw}" is invalid; skipped.`);
+      monthlyFee = undefined;
+    }
+
+    let monthlySalary = row.monthlySalary;
+    if (
+      row.monthlySalaryRaw &&
+      (monthlySalary === undefined || Number.isNaN(monthlySalary) || monthlySalary < 0)
+    ) {
+      warnings.push(`Monthly salary "${row.monthlySalaryRaw}" is invalid; skipped.`);
+      monthlySalary = undefined;
+    }
+
+    // Duplicate RegNo check (existing directory + within CSV)
+    const regNo = row.regNo.trim();
+    if (regNo) {
+      const regKey = regNo.toUpperCase();
+      if (existingRegIds.has(regKey)) {
+        errors.push(`Duplicate Reg No "${regNo}" already exists in the directory.`);
+      } else if (seenRegNos.has(regKey)) {
+        errors.push(`Duplicate Reg No "${regNo}" found in CSV (row ${seenRegNos.get(regKey)}).`);
+      } else {
+        seenRegNos.set(regKey, row.rowNumber);
+      }
+    }
+
+    // Duplicate Email check (existing directory + within CSV)
+    const email = row.email.trim().toLowerCase();
+    if (email) {
+      if (existingEmails.has(email)) {
+        errors.push(`Duplicate email "${row.email.trim()}" already exists in the directory.`);
+      } else if (seenEmails.has(email)) {
+        errors.push(
+          `Duplicate email "${row.email.trim()}" found in CSV (row ${seenEmails.get(email)}).`
+        );
+      } else {
+        seenEmails.set(email, row.rowNumber);
+      }
+    }
+
+    // Duplicate person row check within CSV
+    if (name) {
+      const identityToken =
+        row.fatherName.trim().toLowerCase() ||
+        normalizedPhone ||
+        email ||
+        regNo.toLowerCase();
+      const compositeKey = `${name.toLowerCase()}|${resolvedRole}|${identityToken}`;
+      if (identityToken && seenComposites.has(compositeKey)) {
+        errors.push(
+          `Duplicate row in CSV matching row ${seenComposites.get(compositeKey)} (${name}).`
+        );
+      } else if (identityToken) {
+        seenComposites.set(compositeKey, row.rowNumber);
+      }
+    }
+
+    const status: BulkRowStatus =
+      errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
+
+    return {
+      rowNumber: row.rowNumber,
+      status,
+      canImport: status !== 'error',
+      errors,
+      warnings,
+      messages: [...errors, ...warnings],
+      raw: row,
+      normalized: {
+        name,
+        role: resolvedRole,
+        classId: classMatch.classId,
+        classLabel: classMatch.matched ? classMatch.classLabel : classMatch.classLabel || 'Unassigned',
+        phone: normalizedPhone,
+        whatsappPhone: normalizedWhatsapp,
+        fatherName: row.fatherName.trim(),
+        fatherCnic: row.fatherCnic.trim(),
+        cnic: row.cnic.trim(),
+        email: row.email.trim(),
+        regNo,
+        monthlyFee,
+        monthlySalary,
+        designation: row.designation.trim(),
+        discountType: row.discountType.trim() || 'None',
+        address: row.address.trim(),
+        qualification: row.qualification.trim(),
+        password: row.password.trim() || undefined,
+        studentLifecycleStatus: resolvedRole === 'student' ? 'Active' : undefined,
+      },
+    };
+  });
+
+  const valid = validatedRows.filter((r) => r.status === 'valid').length;
+  const warning = validatedRows.filter((r) => r.status === 'warning').length;
+  const error = validatedRows.filter((r) => r.status === 'error').length;
+
+  return {
+    rows: validatedRows,
+    summary: {
+      total: validatedRows.length,
+      valid,
+      warning,
+      error,
+      importable: valid + warning,
+    },
+  };
+}
+
+/**
+ * Generates ready-to-download CSV templates with realistic Pakistani BLS School sample rows
+ * formatted with canonical `+923...` phone numbers.
+ */
+export function buildCsvTemplate(mode: BulkImportTemplateMode): string {
+  if (mode === 'staff') {
+    const headers = [
+      'name',
+      'role',
+      'designation',
+      'class',
+      'phone',
+      'whatsapp',
+      'email',
+      'cnic',
+      'monthly_salary',
+      'qualification',
+      'address',
+    ];
+    const sampleRows = [
+      [
+        'Ustad Tariq Mahmood',
+        'teacher',
+        'Senior Mathematics Teacher',
+        'Class 5 (A)',
+        '+923001122334',
+        '+923001122334',
+        'tariq.mahmood@blsschool.edu.pk',
+        '38302-1234567-1',
+        '38000',
+        'M.Sc Mathematics',
+        'Mohalla Eidgah, Esakhel, Mianwali',
+      ],
+      [
+        'Sadia Parveen',
+        'teacher',
+        'English & Islamiat Lecturer',
+        'Class 4 (A)',
+        '+923334455667',
+        '+923334455667',
+        'sadia.parveen@blsschool.edu.pk',
+        '38302-7654321-2',
+        '35000',
+        'M.A English',
+        'Main Bazar Road, Esakhel, Mianwali',
+      ],
+      [
+        'Haji Muhammad Aslam',
+        'accountant',
+        'Campus Accounts Officer',
+        '',
+        '+923459876543',
+        '+923459876543',
+        'aslam.accounts@blsschool.edu.pk',
+        '38302-5544332-3',
+        '42000',
+        'B.Com',
+        'Civil Lines, Esakhel, Mianwali',
+      ],
+    ];
+    return [headers.join(','), ...sampleRows.map((r) => r.map(escapeCsvCell).join(','))].join('\r\n');
+  }
+
+  const headers = [
+    'name',
+    'role',
+    'class',
+    'reg_no',
+    'father_name',
+    'father_cnic',
+    'phone',
+    'whatsapp',
+    'email',
+    'discount_type',
+    'monthly_fee',
+    'address',
+  ];
+  const sampleRows = [
+    [
+      'Muhammad Bilal',
+      'student',
+      'Class 5 (A)',
+      '',
+      'Haji Abdul Rehman',
+      '38302-1122334-5',
+      '+923001234567',
+      '+923001234567',
+      '',
+      'None',
+      '3000',
+      'Mohalla Qureshiyan, Esakhel, Mianwali',
+    ],
+    [
+      'Ayesha Siddiqa',
+      'student',
+      'Class 4 (A)',
+      '',
+      'Ghulam Abbas Khan',
+      '38302-9988776-1',
+      '+923127654321',
+      '+923127654321',
+      '',
+      'Sibling 20%',
+      '2500',
+      'Chashma Road, Esakhel, Mianwali',
+    ],
+  ];
+  return [headers.join(','), ...sampleRows.map((r) => r.map(escapeCsvCell).join(','))].join('\r\n');
+}
+
+function escapeCsvCell(value: string): string {
+  const safe = value ?? '';
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+/**
+ * Executes sequential bulk user creation via `createUserWithRelations`,
+ * enforcing SaaS student/teacher quotas and recording a campus activity log entry.
+ */
+export async function executeBulkUserImport({
+  validRows,
+  existingUsers,
+  classes,
+  actorName,
+  actorRole,
+  tenantId,
+}: ExecuteBulkUserImportParams): Promise<ExecuteBulkUserImportResult> {
+  const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
+  const importableRows = validRows.filter((row) => row.canImport && row.status !== 'error');
+
+  const created: User[] = [];
+  const failed: Array<{ rowNumber: number; name: string; error: string }> = [];
+  const workingUsers: User[] = [...existingUsers];
+
+  const studentQuota = checkTenantQuota('students', targetTenantId);
+  const teacherQuota = checkTenantQuota('teachers', targetTenantId);
+  let createdStudents = 0;
+  let createdTeachers = 0;
+
+  for (const row of importableRows) {
+    const { normalized } = row;
+    try {
+      if (normalized.role === 'student') {
+        if (!studentQuota.allowed || studentQuota.current + createdStudents >= studentQuota.max) {
+          throw new Error(
+            `Campus student quota reached (${studentQuota.current + createdStudents}/${studentQuota.max}).`
+          );
+        }
+      } else if (normalized.role === 'teacher') {
+        if (!teacherQuota.allowed || teacherQuota.current + createdTeachers >= teacherQuota.max) {
+          throw new Error(
+            `Campus teacher quota reached (${teacherQuota.current + createdTeachers}/${teacherQuota.max}).`
+          );
+        }
+      }
+
+      const cls = classes.find((c) => c.id === normalized.classId);
+      const classLabelForReg = cls ? `${cls.name} ${cls.section || ''}`.trim() : undefined;
+      const resolvedRegNo =
+        normalized.role === 'student'
+          ? normalized.regNo ||
+            generateNextRegNo(workingUsers, classLabelForReg, new Date(), targetTenantId)
+          : undefined;
+
+      const saved = await createUserWithRelations({
+        name: normalized.name,
+        role: normalized.role,
+        password: normalized.password,
+        classId: normalized.classId || undefined,
+        email: normalized.email || undefined,
+        phone: normalized.phone || undefined,
+        whatsappPhone: normalized.whatsappPhone || normalized.phone || undefined,
+        address: normalized.address || undefined,
+        regNo: resolvedRegNo,
+        fatherName: normalized.fatherName || undefined,
+        fatherCnic: normalized.fatherCnic || undefined,
+        cnic: normalized.cnic || undefined,
+        discountType: normalized.discountType || undefined,
+        monthlyFee: normalized.monthlyFee,
+        monthlySalary: normalized.monthlySalary,
+        designation: normalized.designation || undefined,
+        qualification: normalized.qualification || undefined,
+        studentLifecycleStatus: normalized.studentLifecycleStatus,
+        tenantId: targetTenantId,
+      });
+
+      created.push(saved);
+      workingUsers.push(saved);
+      if (normalized.role === 'student') createdStudents += 1;
+      if (normalized.role === 'teacher') createdTeachers += 1;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to create user record.';
+      failed.push({
+        rowNumber: row.rowNumber,
+        name: normalized.name || `Row ${row.rowNumber}`,
+        error: message,
+      });
+    }
+  }
+
+  try {
+    await recordActivityLog({
+      action: `Bulk User Import: Created ${created.length} user(s)${failed.length > 0 ? `, ${failed.length} failed` : ''}`,
+      user: actorName || 'System Admin',
+      role: actorRole || 'admin',
+      type: 'user_management',
+      tenantId: targetTenantId,
+      metadata: {
+        event: 'BULK_USER_IMPORT',
+        createdCount: created.length,
+        failedCount: failed.length,
+        rolesCreated: created.reduce<Record<string, number>>((acc, u) => {
+          acc[u.role] = (acc[u.role] || 0) + 1;
+          return acc;
+        }, {}),
+      },
+    });
+  } catch {
+    // Non-blocking audit log write
+  }
+
+  return { created, failed };
+}

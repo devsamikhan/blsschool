@@ -16,6 +16,7 @@ import { OfflineStatus } from './components/ui/OfflineStatus';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { UpdateManagerModal } from './components/updater/UpdateManagerModal';
+import { ForcePasswordChangeModal } from './components/auth/ForcePasswordChangeModal';
 import { hasModuleEnabled } from './lib/saas/tenantManager';
 import { SaaSModuleKey } from './types';
 
@@ -122,7 +123,7 @@ function App() {
 }
 
 function AppContent() {
-  const { user, isResumedSession } = useAuth();
+  const { user, logout, isResumedSession } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -153,6 +154,10 @@ function AppContent() {
     <>
       <OfflineStatus />
       <UpdateManagerModal />
+      <ForcePasswordChangeModal
+        user={user && !user.id?.startsWith('parent-') ? user : null}
+        onLogout={logout}
+      />
       <Routes>
         {/* Dedicated App Root Route */}
         <Route 

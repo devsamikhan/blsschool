@@ -100,7 +100,7 @@ function createSealedSessionToken(user: User, expOverride?: number): string {
 function verifyAndUpgradeSessionToken(
   rawSession: string,
   user: User
-): { valid: boolean; token: string } {
+): { valid: boolean; token: string; iat: number } {
   let decoded = '';
   try {
     decoded = decodeURIComponent(escape(atob(rawSession)));
@@ -108,7 +108,7 @@ function verifyAndUpgradeSessionToken(
     try {
       decoded = atob(rawSession);
     } catch {
-      return { valid: false, token: '' };
+      return { valid: false, token: '', iat: 0 };
     }
   }
 
@@ -130,11 +130,11 @@ function verifyAndUpgradeSessionToken(
         parsed.nonce.length < 16 ||
         typeof parsed.seal !== 'string'
       ) {
-        return { valid: false, token: '' };
+        return { valid: false, token: '', iat: 0 };
       }
 
       if (now > parsed.exp || parsed.exp - now > SESSION_TTL_MS + 60_000) {
-        return { valid: false, token: '' };
+        return { valid: false, token: '', iat: 0 };
       }
 
       if (
@@ -142,7 +142,7 @@ function verifyAndUpgradeSessionToken(
         parsed.role !== user.role ||
         parsed.tenantId !== expectedTenantId
       ) {
-        return { valid: false, token: '' };
+        return { valid: false, token: '', iat: 0 };
       }
 
       const expectedSeal = computeSessionSeal({
@@ -154,29 +154,33 @@ function verifyAndUpgradeSessionToken(
       });
 
       if (parsed.seal !== expectedSeal) {
-        return { valid: false, token: '' };
+        return { valid: false, token: '', iat: 0 };
       }
 
-      return { valid: true, token: rawSession };
+      const sessionIat =
+        typeof parsed.iat === 'number' && Number.isFinite(parsed.iat)
+          ? parsed.iat
+          : parsed.exp - SESSION_TTL_MS;
+      return { valid: true, token: rawSession, iat: sessionIat };
     } catch {
-      return { valid: false, token: '' };
+      return { valid: false, token: '', iat: 0 };
     }
   }
 
   // Legacy token format: `${userId}-${issuedAtMs}`
   const legacyMatch = decoded.match(/^(.+)-(\d{10,15})$/);
   if (!legacyMatch || legacyMatch[1] !== user.id) {
-    return { valid: false, token: '' };
+    return { valid: false, token: '', iat: 0 };
   }
 
   const issuedAt = Number(legacyMatch[2]);
   if (!Number.isFinite(issuedAt) || issuedAt > now + 60_000 || now - issuedAt > SESSION_TTL_MS) {
-    return { valid: false, token: '' };
+    return { valid: false, token: '', iat: 0 };
   }
 
   // Upgrade valid legacy session to a cryptographically sealed session
   const upgradedToken = createSealedSessionToken(user, issuedAt + SESSION_TTL_MS);
-  return { valid: true, token: upgradedToken };
+  return { valid: true, token: upgradedToken, iat: issuedAt };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -275,7 +279,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (storedUser && storedSession) {
         try {
           const parsed = JSON.parse(storedUser) as User;
-          if (!parsed || !parsed.id || parsed.role === 'student' || parsed.status === 'inactive') {
+          if (!parsed || !parsed.id || parsed.role === 'student' || parsed.status === 'inactive' || parsed.isArchived) {
             logout();
             setIsLoading(false);
             return;
@@ -287,7 +291,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setIsLoading(false);
             return;
           }
+          if (
+            parsed.sessionRevokedBefore &&
+            sessionCheck.iat < Number(parsed.sessionRevokedBefore)
+          ) {
+            logout();
+            setIsLoading(false);
+            return;
+          }
           const activeSessionToken = sessionCheck.token;
+          const activeSessionIat = sessionCheck.iat;
 
           // Resolve active tenant before starting Supabase Realtime sync
           if (parsed.role === 'superadmin') {
@@ -347,7 +360,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               const latestUser = latestUsers.find((u) => u.id === parsed.id);
               const isVirtualParent = parsed.id?.startsWith('parent-');
               if (latestUser) {
-                if (latestUser.status !== 'active' || latestUser.role !== parsed.role) {
+                const isRevokedSession =
+                  Boolean(latestUser.sessionRevokedBefore) &&
+                  activeSessionIat < Number(latestUser.sessionRevokedBefore);
+                if (
+                  latestUser.isArchived ||
+                  latestUser.status !== 'active' ||
+                  latestUser.role !== parsed.role ||
+                  isRevokedSession
+                ) {
+                  if (isRevokedSession) {
+                    toast.error('Your active session was revoked by Administrator.');
+                  }
                   logout();
                 } else {
                   const clean = sanitizeUser({
@@ -414,7 +438,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           .getCollection<User>('users', lookupTenant)
           .find((u) => u.id === parsed.id);
         if (fresh) {
-          if (fresh.status !== 'active' || fresh.role !== parsed.role) {
+          const storedTok = localStorage.getItem('bls_session') || Cookies.get('bls_session') || '';
+          const tokInfo = storedTok ? verifyAndUpgradeSessionToken(storedTok, parsed) : null;
+          const isRevokedSession =
+            Boolean(fresh.sessionRevokedBefore) &&
+            Boolean(tokInfo?.iat) &&
+            (tokInfo?.iat || 0) < Number(fresh.sessionRevokedBefore);
+          if (fresh.isArchived || fresh.status !== 'active' || fresh.role !== parsed.role || isRevokedSession) {
+            if (isRevokedSession) {
+              toast.error('Your active session was revoked by Administrator.');
+            }
             logout();
             return;
           }

@@ -20,6 +20,8 @@ import {
 import { dispatchCustomEvent, EVENTS } from './events';
 import { dummyUsers } from '../data/users';
 import { formatPkPhone } from './phoneUtils';
+import { hashCredentialSecret, verifyCredentialSecret } from './security/credentialCrypto';
+import { detectCurrentDeviceInfo, recordUserSessionLogin } from './security/rbacEngine';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:3001';
 
@@ -74,7 +76,9 @@ const URL_FIELD_NAMES = new Set([
 
 const SKIP_TEXT_SANITIZE_FIELDS = new Set([
   'password',
+  'passwordHash',
   'pin',
+  'pinHash',
   'parentAccessPassword',
 ]);
 
@@ -321,10 +325,13 @@ function triggerAutoSyncEvent(resource: string) {
   }
 }
 
-// Security Helper: Strip password while preserving admin-shareable 4-digit PIN
+// Security Helper: Strip password and salted credential hashes before returning user objects to UI
 export const sanitizeUser = (user: User): User => {
   const sanitized = { ...user };
-  delete (sanitized as Partial<User> & { password?: string }).password;
+  const mutable = sanitized as Partial<User>;
+  delete mutable.password;
+  delete mutable.passwordHash;
+  delete mutable.pinHash;
   return sanitized;
 };
 
@@ -509,6 +516,14 @@ export const createUser = async (user: Omit<User, 'id'>) => {
   if (payload.whatsappPhone) {
     payload.whatsappPhone = formatPkPhone(payload.whatsappPhone);
   }
+  if (payload.password && String(payload.password).trim() !== '' && !payload.passwordHash) {
+    payload.passwordHash = await hashCredentialSecret(String(payload.password).trim());
+    payload.passwordUpdatedAt = payload.passwordUpdatedAt || new Date().toISOString();
+    payload.password = '';
+  }
+  if (payload.pin && String(payload.pin).trim() !== '' && !payload.pinHash) {
+    payload.pinHash = await hashCredentialSecret(String(payload.pin).trim());
+  }
 
   const saved = await fetchAPI<User>('/users', {
     method: 'POST',
@@ -623,6 +638,25 @@ export const updateUser = async (id: string, data: Partial<User>) => {
   }
   if (sanitizedUpdate.whatsappPhone !== undefined) {
     sanitizedUpdate.whatsappPhone = formatPkPhone(sanitizedUpdate.whatsappPhone);
+  }
+  if (
+    sanitizedUpdate.password !== undefined &&
+    String(sanitizedUpdate.password).trim() !== '' &&
+    !sanitizedUpdate.passwordHash
+  ) {
+    sanitizedUpdate.passwordHash = await hashCredentialSecret(
+      String(sanitizedUpdate.password).trim()
+    );
+    sanitizedUpdate.passwordUpdatedAt =
+      sanitizedUpdate.passwordUpdatedAt || new Date().toISOString();
+    sanitizedUpdate.password = '';
+  }
+  if (
+    sanitizedUpdate.pin !== undefined &&
+    String(sanitizedUpdate.pin).trim() !== '' &&
+    !sanitizedUpdate.pinHash
+  ) {
+    sanitizedUpdate.pinHash = await hashCredentialSecret(String(sanitizedUpdate.pin).trim());
   }
 
   const updated = await fetchAPI<User>(`/users/${id}`, {
@@ -844,12 +878,29 @@ export const loginUser = async (
     }
     const expectedPass = superAdmin.password || 'superadmin123';
     const expectedPin = superAdmin.pin ? String(superAdmin.pin).trim() : '';
-    if (cleanPass === expectedPass || (expectedPin !== '' && cleanPass === expectedPin)) {
+    const passCheck = await verifyCredentialSecret(cleanPass, superAdmin.passwordHash, expectedPass);
+    const pinCheck =
+      expectedPin !== '' || superAdmin.pinHash
+        ? await verifyCredentialSecret(cleanPass, superAdmin.pinHash, expectedPin)
+        : { matched: false, needsRehash: false };
+
+    if (passCheck.matched || pinCheck.matched) {
+      if (superAdmin.isArchived) {
+        throw new Error('Account has been archived by Administrator.');
+      }
       if (superAdmin.status === 'inactive') {
         throw new Error('Account has been deactivated by Administrator.');
       }
       resetLoginRateLimit(rateLimitKey);
-      return sanitizeUser({ ...superAdmin, tenantId: SUPERADMIN_TENANT_ID });
+      const nowIso = new Date().toISOString();
+      const device = detectCurrentDeviceInfo();
+      recordUserSessionLogin(superAdmin.id, Date.now(), SUPERADMIN_TENANT_ID);
+      return sanitizeUser({
+        ...superAdmin,
+        lastLoginAt: nowIso,
+        lastLoginDevice: device.deviceLabel,
+        tenantId: SUPERADMIN_TENANT_ID,
+      });
     }
     recordFailedLoginAttempt(rateLimitKey);
     throw new Error('Invalid SuperAdmin credentials. Please verify password or PIN.');
@@ -963,10 +1014,25 @@ export const loginUser = async (
     ) {
       const rootPassword = storedRootAdmin?.password || 'welcome123';
       const rootPin = storedRootAdmin?.pin ? String(storedRootAdmin.pin).trim() : '';
-      if (cleanPass === rootPassword || (rootPin !== '' && cleanPass === rootPin)) {
+      const rootPassCheck = await verifyCredentialSecret(
+        cleanPass,
+        storedRootAdmin?.passwordHash,
+        rootPassword
+      );
+      const rootPinCheck =
+        rootPin !== '' || storedRootAdmin?.pinHash
+          ? await verifyCredentialSecret(cleanPass, storedRootAdmin?.pinHash, rootPin)
+          : { matched: false, needsRehash: false };
+
+      if (rootPassCheck.matched || rootPinCheck.matched) {
+        if (storedRootAdmin?.isArchived) {
+          throw new Error('Account has been archived by Administrator.');
+        }
         if (storedRootAdmin?.status === 'inactive') {
           throw new Error('Account has been deactivated by Administrator.');
         }
+        const nowIso = new Date().toISOString();
+        const device = detectCurrentDeviceInfo();
         const masterAdmin: User = storedRootAdmin || {
           id: 'user-root-admin',
           name: 'Institutional Root Admin',
@@ -986,16 +1052,36 @@ export const loginUser = async (
         };
 
         if (!storedRootAdmin) {
+          const rootHash = await hashCredentialSecret('welcome123');
           reactiveStore.mutate('users', 'INSERT', {
             ...masterAdmin,
-            password: 'welcome123',
+            password: '',
+            passwordHash: rootHash,
+            lastLoginAt: nowIso,
+            lastLoginDevice: device.deviceLabel,
             tenantId: DEFAULT_TENANT_ID,
           } as any);
+        } else {
+          const patch: Partial<User> = {
+            lastLoginAt: nowIso,
+            lastLoginDevice: device.deviceLabel,
+          };
+          if (rootPassCheck.needsRehash && storedRootAdmin.password) {
+            patch.passwordHash = await hashCredentialSecret(storedRootAdmin.password);
+            patch.password = '';
+          }
+          reactiveStore.mutate('users', 'UPDATE', { id: storedRootAdmin.id, ...patch } as any);
         }
 
+        recordUserSessionLogin(masterAdmin.id, Date.now(), DEFAULT_TENANT_ID);
         resetLoginRateLimit(rateLimitKey);
         setActiveTenantId(DEFAULT_TENANT_ID);
-        return sanitizeUser({ ...masterAdmin, tenantId: DEFAULT_TENANT_ID });
+        return sanitizeUser({
+          ...masterAdmin,
+          lastLoginAt: nowIso,
+          lastLoginDevice: device.deviceLabel,
+          tenantId: DEFAULT_TENANT_ID,
+        });
       }
     }
   }
@@ -1014,33 +1100,54 @@ export const loginUser = async (
     const linkedParents = rawUsers.filter(
       (u) => u.role === 'parent' && Array.isArray(u.studentIds) && u.studentIds.includes(studentByIdentifier.id)
     );
+    const stuPassMatch = await verifyCredentialSecret(
+      cleanPass,
+      studentByIdentifier.passwordHash,
+      studentByIdentifier.password
+    );
+    const stuPinMatch = await verifyCredentialSecret(
+      cleanPass,
+      studentByIdentifier.pinHash,
+      studentByIdentifier.pin
+    );
     const matchesStudentCredentials =
       (Boolean(studentByIdentifier.parentAccessPassword) &&
         String(studentByIdentifier.parentAccessPassword).trim() === cleanPass) ||
-      (studentByIdentifier.pin !== undefined &&
-        studentByIdentifier.pin !== null &&
-        String(studentByIdentifier.pin).trim() !== '' &&
-        String(studentByIdentifier.pin).trim() === cleanPass) ||
-      (Boolean(studentByIdentifier.password) &&
-        String(studentByIdentifier.password).trim() === cleanPass);
-    const matchedLinkedParent = linkedParents.find(
-      (p) =>
-        String(p.password || '').trim() === cleanPass ||
-        (p.pin !== undefined && p.pin !== null && String(p.pin).trim() !== '' && String(p.pin).trim() === cleanPass)
-    );
+      stuPinMatch.matched ||
+      stuPassMatch.matched;
+
+    let matchedLinkedParent: User | undefined;
+    for (const p of linkedParents) {
+      const pPass = await verifyCredentialSecret(cleanPass, p.passwordHash, p.password);
+      const pPin = await verifyCredentialSecret(cleanPass, p.pinHash, p.pin);
+      if (pPass.matched || pPin.matched) {
+        matchedLinkedParent = p;
+        break;
+      }
+    }
 
     if (matchesStudentCredentials || matchedLinkedParent) {
       if (matchedLinkedParent) {
-        if (studentByIdentifier.status === 'inactive') {
+        if (studentByIdentifier.isArchived || studentByIdentifier.status === 'inactive') {
           throw new Error('Student account has been deactivated by Administrator.');
         }
-        if (matchedLinkedParent.status === 'inactive') {
+        if (matchedLinkedParent.isArchived || matchedLinkedParent.status === 'inactive') {
           throw new Error('Parent account has been deactivated by Administrator.');
         }
+        const nowIso = new Date().toISOString();
+        const device = detectCurrentDeviceInfo();
+        recordUserSessionLogin(matchedLinkedParent.id, Date.now(), resolvedTenantId);
+        reactiveStore.mutate('users', 'UPDATE', {
+          id: matchedLinkedParent.id,
+          lastLoginAt: nowIso,
+          lastLoginDevice: device.deviceLabel,
+        } as any);
         resetLoginRateLimit(rateLimitKey);
         setActiveTenantId(resolvedTenantId);
         return sanitizeUser({
           ...matchedLinkedParent,
+          lastLoginAt: nowIso,
+          lastLoginDevice: device.deviceLabel,
           studentIds: Array.from(new Set([...(matchedLinkedParent.studentIds || []), studentByIdentifier.id])),
           regNo: studentByIdentifier.regNo,
           tenantId: studentByIdentifier.tenantId || matchedLinkedParent.tenantId || resolvedTenantId,
@@ -1056,27 +1163,63 @@ export const loginUser = async (
     }
   }
 
-  // 3b. Exact match by schoolId, regNo, email, id, or normalized phone using stored password or 4-digit PIN
-  const found = rawUsers.find(u =>
-    (u.schoolId?.trim().toUpperCase() === cleanUpperId ||
-     u.regNo?.trim().toUpperCase() === cleanUpperId ||
-     u.email?.trim().toUpperCase() === cleanUpperId ||
-     u.id?.trim().toUpperCase() === cleanUpperId ||
-     matchesPhone(u)) &&
-    ((u.password && u.password === cleanPass) ||
-     (u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== '' && String(u.pin).trim() === cleanPass))
+  // 3b. Exact match by schoolId, regNo, email, id, or normalized phone using PBKDF2 hash or legacy fallback
+  const candidateUsers = rawUsers.filter(
+    (u) =>
+      u.schoolId?.trim().toUpperCase() === cleanUpperId ||
+      u.regNo?.trim().toUpperCase() === cleanUpperId ||
+      u.email?.trim().toUpperCase() === cleanUpperId ||
+      u.id?.trim().toUpperCase() === cleanUpperId ||
+      matchesPhone(u)
   );
 
+  let found: User | undefined;
+  let foundNeedsPasswordRehash = false;
+  let foundNeedsPinRehash = false;
+  for (const candidate of candidateUsers) {
+    const passCheck = await verifyCredentialSecret(cleanPass, candidate.passwordHash, candidate.password);
+    const pinCheck = await verifyCredentialSecret(cleanPass, candidate.pinHash, candidate.pin);
+    if (passCheck.matched || pinCheck.matched) {
+      found = candidate;
+      foundNeedsPasswordRehash = passCheck.matched && passCheck.needsRehash;
+      foundNeedsPinRehash = pinCheck.matched && pinCheck.needsRehash;
+      break;
+    }
+  }
+
   if (found) {
+    if (found.isArchived) {
+      throw new Error('Account has been archived by Administrator.');
+    }
     if (found.status === 'inactive') {
       throw new Error('Account has been deactivated by Administrator.');
     }
     if (found.role === 'student') {
       throw new Error('Student portal is disabled. Please login with your Parent account (Child RegNo / Phone & PIN).');
     }
+    const nowIso = new Date().toISOString();
+    const device = detectCurrentDeviceInfo();
+    const loginPatch: Partial<User> = {
+      lastLoginAt: nowIso,
+      lastLoginDevice: device.deviceLabel,
+    };
+    if (foundNeedsPasswordRehash && found.password) {
+      loginPatch.passwordHash = await hashCredentialSecret(found.password);
+      loginPatch.password = '';
+    }
+    if (foundNeedsPinRehash && found.pin) {
+      loginPatch.pinHash = await hashCredentialSecret(String(found.pin).trim());
+    }
+    reactiveStore.mutate('users', 'UPDATE', { id: found.id, ...loginPatch } as any);
+    recordUserSessionLogin(found.id, Date.now(), resolvedTenantId);
     resetLoginRateLimit(rateLimitKey);
     setActiveTenantId(resolvedTenantId);
-    return sanitizeUser({ ...found, tenantId: resolvedTenantId });
+    return sanitizeUser({
+      ...found,
+      lastLoginAt: nowIso,
+      lastLoginDevice: device.deviceLabel,
+      tenantId: resolvedTenantId,
+    });
   }
 
   recordFailedLoginAttempt(rateLimitKey);

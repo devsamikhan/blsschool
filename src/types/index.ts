@@ -26,6 +26,53 @@ export interface StudentDocumentsChecklist {
   picsAttached: boolean;
 }
 
+export type UserPermissionKey =
+  | 'users.view'
+  | 'users.create'
+  | 'users.edit'
+  | 'users.archive'
+  | 'users.reset_credentials'
+  | 'users.manage_permissions'
+  | 'fees.collect'
+  | 'fees.waive'
+  | 'salary.disburse'
+  | 'attendance.unlock'
+  | 'reports.export'
+  | 'approvals.review';
+
+export interface UserApprovalRequest {
+  id: string;
+  actionType:
+    | 'fee_concession_change'
+    | 'salary_change'
+    | 'student_strike_off'
+    | 'user_archive'
+    | 'permission_escalation';
+  targetUserId: string;
+  targetUserName: string;
+  requestedBy: string;
+  requestedById?: string;
+  requestedByRole: UserRole;
+  requestedAt: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reason: string;
+  payload: Record<string, unknown>;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  tenantId?: string;
+}
+
+export interface UserSessionRecord {
+  sessionId: string;
+  userId: string;
+  deviceLabel: string;
+  platform: 'windows' | 'android' | 'web';
+  issuedAt: number;
+  lastSeenAt: number;
+  revoked?: boolean;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -64,6 +111,21 @@ export interface User {
   monthlySalary?: number;
   joiningDate?: string;
   pin?: string; // 4-digit numeric PIN ported from BLS Cash Record
+  // Phase 1: Soft-Archive & Family Graph
+  isArchived?: boolean;
+  archivedAt?: string;
+  archivedBy?: string;
+  archiveReason?: string;
+  householdId?: string;
+  // Phase 3: Enterprise RBAC, Credential Hashing & Session Security
+  permissions?: UserPermissionKey[];
+  passwordHash?: string;
+  pinHash?: string;
+  mustChangePassword?: boolean;
+  passwordUpdatedAt?: string;
+  sessionRevokedBefore?: number;
+  lastLoginAt?: string;
+  lastLoginDevice?: string;
   tenantId?: string;
 }
 

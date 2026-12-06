@@ -25,6 +25,7 @@ import { toast } from 'sonner';
 import { useTheme } from 'next-themes';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { hashCredentialSecret, verifyCredentialSecret } from '@/lib/security/credentialCrypto';
 import {
   CURRENT_APP_VERSION,
   CURRENT_BUILD_NUMBER,
@@ -208,14 +209,25 @@ export function ProfileSettings() {
     );
 
     if (freshUser) {
-      const storedPass = freshUser.password ? String(freshUser.password).trim() : '';
-      const storedPin = freshUser.pin ? String(freshUser.pin).trim() : '';
-      const hasStoredSecret = Boolean(storedPass || storedPin);
+      const hasStoredSecret = Boolean(
+        freshUser.passwordHash ||
+          freshUser.pinHash ||
+          (freshUser.password && String(freshUser.password).trim() !== '') ||
+          (freshUser.pin && String(freshUser.pin).trim() !== '')
+      );
 
       if (hasStoredSecret) {
-        const matchesPass = storedPass !== '' && trimmedCurrent === storedPass;
-        const matchesPin = storedPin !== '' && trimmedCurrent === storedPin;
-        if (!matchesPass && !matchesPin) {
+        const passCheck = await verifyCredentialSecret(
+          trimmedCurrent,
+          freshUser.passwordHash,
+          freshUser.password
+        );
+        const pinCheck = await verifyCredentialSecret(
+          trimmedCurrent,
+          freshUser.pinHash,
+          freshUser.pin
+        );
+        if (!passCheck.matched && !pinCheck.matched) {
           toast.error('Current password or PIN is incorrect.');
           return;
         }
@@ -227,7 +239,13 @@ export function ProfileSettings() {
 
     try {
       setIsUpdatingPassword(true);
-      await updateUser(freshUser?.id || user.id, { password: trimmedNew });
+      const passwordHash = await hashCredentialSecret(trimmedNew);
+      await updateUser(freshUser?.id || user.id, {
+        password: '',
+        passwordHash,
+        mustChangePassword: false,
+        passwordUpdatedAt: new Date().toISOString(),
+      });
       toast.success('Account password updated successfully.');
       setCurrentPassword('');
       setNewPassword('');
