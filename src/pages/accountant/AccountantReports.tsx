@@ -24,11 +24,17 @@ import {
   Search,
   X,
   CheckCircle2,
+  FileDown,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { toast } from 'sonner';
+import { formatPkPhone } from '@/lib/phoneUtils';
+import {
+  downloadA4ReportViaPythonOrPrint,
+  resolveCurrentPrintActor,
+} from '@/lib/pdf/pythonPrintClient';
 
 export function AccountantReports() {
   const [report, setReport] = useState<FinancialAuditReport | null>(null);
@@ -38,7 +44,12 @@ export function AccountantReports() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [selectedClassId, setSelectedClassId] = useState<string>('__ALL__');
   const [defaulterSearch, setDefaulterSearch] = useState('');
+
+  const printActor = useMemo(() => resolveCurrentPrintActor(), []);
+  const printedTimestamp = new Date().toLocaleString('en-GB');
 
   const loadReport = useCallback(async () => {
     setIsLoading(true);
@@ -91,16 +102,35 @@ export function AccountantReports() {
     });
   }, [classes, fees]);
 
+  const visibleClassRecoveryRows = useMemo(() => {
+    if (selectedClassId === '__ALL__') return classRecoveryRows;
+    return classRecoveryRows.filter((row) => row.classId === selectedClassId);
+  }, [classRecoveryRows, selectedClassId]);
+
   const defaultersList = useMemo(() => {
-    const byStudent = new Map<string, { studentName: string; regNo: string; className: string; phone: string; dueAmount: number; unpaidCount: number }>();
+    const byStudent = new Map<
+      string,
+      {
+        classId: string;
+        studentName: string;
+        regNo: string;
+        className: string;
+        phone: string;
+        dueAmount: number;
+        unpaidCount: number;
+      }
+    >();
     for (const f of fees) {
       if ((Number(f.balance) || 0) <= 0) continue;
       const stu = students.find((s) => s.id === f.studentId);
+      const rawPhone = stu?.whatsappPhone || stu?.phone || '';
+      const normalizedPhone = formatPkPhone(rawPhone) || rawPhone || 'N/A';
       const current = byStudent.get(f.studentId) || {
+        classId: f.classId || stu?.classId || '',
         studentName: f.studentName,
         regNo: stu?.regNo || stu?.schoolId || 'N/A',
         className: f.className,
-        phone: stu?.whatsappPhone || stu?.phone || 'N/A',
+        phone: normalizedPhone,
         dueAmount: 0,
         unpaidCount: 0,
       };
@@ -113,15 +143,97 @@ export function AccountantReports() {
 
   const filteredDefaulters = useMemo(() => {
     const q = defaulterSearch.trim().toLowerCase();
-    if (!q) return defaultersList;
-    return defaultersList.filter(
-      (d) =>
+    return defaultersList.filter((d) => {
+      if (selectedClassId !== '__ALL__' && d.classId !== selectedClassId) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         d.studentName.toLowerCase().includes(q) ||
         d.regNo.toLowerCase().includes(q) ||
         d.className.toLowerCase().includes(q) ||
         d.phone.toLowerCase().includes(q)
-    );
-  }, [defaultersList, defaulterSearch]);
+      );
+    });
+  }, [defaultersList, defaulterSearch, selectedClassId]);
+
+  const handleDownloadA4Pdf = async () => {
+    setIsDownloadingPdf(true);
+    try {
+      const schoolName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+        'BLS School System';
+      const selectedCls = classes.find((c) => c.id === selectedClassId);
+      const scopeLabel = selectedCls
+        ? `${selectedCls.name}${selectedCls.section ? ` (${selectedCls.section})` : ''}`
+        : 'All Classes';
+
+      const downloaded = await downloadA4ReportViaPythonOrPrint(
+        {
+          title: 'Institutional Financial Audit & Recovery Report',
+          subtitle: `Class-Wise Fee Recovery, Defaulters Master List & Dual-Wallet Reconciliation (${scopeLabel})`,
+          docRef: `FIN-AUDIT-${new Date().toISOString().slice(0, 10)}`,
+          schoolName,
+          filename: `BLS_Financial_Audit_${new Date().toISOString().slice(0, 10)}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt: printedTimestamp,
+          summary: [
+            { label: 'Total Invoiced', value: `Rs. ${(report?.total_invoiced || 0).toLocaleString()}` },
+            { label: 'Recovered Fees', value: `Rs. ${(report?.total_collected || 0).toLocaleString()}` },
+            { label: 'Outstanding Dues', value: `Rs. ${(report?.total_pending || 0).toLocaleString()}` },
+            { label: 'Cash + Bank Net', value: `Rs. ${dualWallet.netBalance.toLocaleString()}` },
+          ],
+          sections: [
+            {
+              heading: 'Class-Wise Fee Recovery Audit',
+              headers: ['Class', 'Invoices', 'Billed (Rs)', 'Collected (Rs)', 'Pending (Rs)', 'Recovery %'],
+              rows: visibleClassRecoveryRows.map((row) => [
+                row.className,
+                row.invoicesCount,
+                row.billed.toLocaleString(),
+                row.collected.toLocaleString(),
+                row.pending.toLocaleString(),
+                `${row.rate}%`,
+              ]),
+            },
+            {
+              heading: 'Defaulters Master List',
+              headers: ['Reg No', 'Student Name', 'Class', 'Contact (+923...)', 'Unpaid Challans', 'Due (Rs)'],
+              rows: filteredDefaulters.map((d) => [
+                d.regNo,
+                d.studentName,
+                d.className,
+                formatPkPhone(d.phone) || d.phone || 'N/A',
+                d.unpaidCount,
+                d.dueAmount.toLocaleString(),
+              ]),
+            },
+            {
+              heading: 'Fee Collection Breakdown',
+              headers: ['Status Category', 'Records Count', 'Aggregated Amount (Rs)'],
+              rows: (report?.fee_status_breakdown || []).map((row) => [
+                row.status,
+                row.count,
+                row.total_amount.toLocaleString(),
+              ]),
+            },
+          ],
+        },
+        () => {
+          toast.info('PDF engine unavailable — opening browser A4 Print Preview.');
+          window.print();
+        }
+      );
+
+      if (downloaded) {
+        toast.success('Official Financial Audit A4 PDF downloaded.');
+      }
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
 
   const handleExportCSV = () => {
     if (!report) return;
@@ -141,11 +253,11 @@ export function AccountantReports() {
 
   const handleExportDefaultersCSV = () => {
     const headers = ['RegNo', 'Student Name', 'Class', 'Contact', 'Unpaid Challans', 'Total Due (Rs)'];
-    const rows = defaultersList.map((d) => [
+    const rows = filteredDefaulters.map((d) => [
       d.regNo,
       d.studentName,
       d.className,
-      d.phone,
+      formatPkPhone(d.phone) || d.phone || 'N/A',
       String(d.unpaidCount),
       String(d.dueAmount),
     ]);
@@ -188,6 +300,20 @@ export function AccountantReports() {
         </div>
 
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+          <select
+            aria-label="Filter report by class"
+            value={selectedClassId}
+            onChange={(e) => setSelectedClassId(e.target.value)}
+            className="col-span-2 sm:w-44 min-h-[44px] h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          >
+            <option value="__ALL__">All Classes</option>
+            {classes.map((cls) => (
+              <option key={cls.id} value={cls.id}>
+                {cls.name}{cls.section ? ` (${cls.section})` : ''}
+              </option>
+            ))}
+          </select>
+
           <Button
             size="sm"
             variant="outline"
@@ -222,10 +348,21 @@ export function AccountantReports() {
 
           <Button
             size="sm"
+            variant="outline"
+            disabled={isDownloadingPdf}
+            onClick={() => void handleDownloadA4Pdf()}
+            className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-bold border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+          >
+            <FileDown className="h-3.5 w-3.5 shrink-0" />
+            <span>{isDownloadingPdf ? 'Generating PDF...' : 'Download A4 PDF'}</span>
+          </Button>
+
+          <Button
+            size="sm"
             onClick={() => window.print()}
             className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
-            <Printer className="h-3.5 w-3.5 shrink-0" /> <span>Print Report</span>
+            <Printer className="h-3.5 w-3.5 shrink-0" /> <span>Print Official Report</span>
           </Button>
         </div>
       </div>
@@ -242,7 +379,10 @@ export function AccountantReports() {
         </div>
         <div className="text-right text-[11px] text-slate-700 shrink-0 tabular-nums">
           <p className="font-bold">
-            Printed: {new Date().toLocaleDateString('en-PK', { year: 'numeric', month: 'short', day: '2-digit' })}
+            Printed By: {printActor.label}
+          </p>
+          <p className="font-mono text-[10px]">
+            Printed: {printedTimestamp}
           </p>
           <p className="font-mono text-[10px]">
             Audited: {report?.generated_at ? new Date(report.generated_at).toLocaleTimeString() : new Date().toLocaleTimeString()}
@@ -309,17 +449,17 @@ export function AccountantReports() {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 print:text-slate-800 flex items-center gap-2">
             <Users className="h-4 w-4 text-indigo-600 dark:text-indigo-400 print:text-indigo-700 shrink-0" /> Class-Wise Fee Recovery Audit
           </h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400 print:text-slate-600 tabular-nums">{classRecoveryRows.length} Classes</span>
+          <span className="text-xs text-slate-500 dark:text-slate-400 print:text-slate-600 tabular-nums">{visibleClassRecoveryRows.length} Classes</span>
         </div>
 
         {/* Mobile Stacked Cards */}
         <div className="md:hidden print:hidden space-y-2.5">
-          {classRecoveryRows.length === 0 ? (
+          {visibleClassRecoveryRows.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
               No classes available yet.
             </div>
           ) : (
-            classRecoveryRows.map((row) => (
+            visibleClassRecoveryRows.map((row) => (
               <div
                 key={row.classId}
                 className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2.5 text-xs"
@@ -368,7 +508,7 @@ export function AccountantReports() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-slate-200">
-              {classRecoveryRows.map((row) => (
+              {visibleClassRecoveryRows.map((row) => (
                 <tr key={row.classId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 print:break-inside-avoid">
                   <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900">{row.className}</td>
                   <td className="p-3.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-200 print:text-slate-800">
@@ -385,7 +525,7 @@ export function AccountantReports() {
                   </td>
                 </tr>
               ))}
-              {classRecoveryRows.length === 0 && (
+              {visibleClassRecoveryRows.length === 0 && (
                 <tr>
                   <td colSpan={5} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
                     No classes available yet.
@@ -402,7 +542,9 @@ export function AccountantReports() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 print:text-slate-800 flex items-center gap-2 tabular-nums">
             <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700 shrink-0" /> Defaulters Master List (
-            {defaulterSearch.trim() ? `${filteredDefaulters.length} / ${defaultersList.length}` : defaultersList.length})
+            {defaulterSearch.trim() || selectedClassId !== '__ALL__'
+              ? `${filteredDefaulters.length} / ${defaultersList.length}`
+              : defaultersList.length})
           </h2>
 
           <div className="relative w-full sm:w-72 print:hidden">
@@ -610,7 +752,7 @@ export function AccountantReports() {
           <span>BLS Institutional Finance Auditor &bull; Supabase Cloud + Local Cache Reconciled</span>
         </div>
         <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300 print:text-slate-800">
-          Ledger Reconciled
+          Printed By: {printActor.label} &bull; {printedTimestamp} &bull; Ledger Reconciled
         </span>
       </div>
     </div>

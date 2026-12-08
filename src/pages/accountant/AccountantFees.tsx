@@ -13,8 +13,8 @@ import {
   createParentNotification,
 } from '../../lib/api';
 import {
+  downloadSmartBulk3PartChallanPdf,
   openBulk3PartChallanPrintWindow,
-  tryDownloadBulk3PartChallanPythonPdf,
 } from '../../lib/pdf/bulkChallanPrinter';
 import {
   calculateDiscountedFee,
@@ -607,16 +607,22 @@ export function AccountantFees() {
       return;
     }
     const { items, options } = buildBatchPrintPayload(targetRecords, fees);
-    const generated = await tryDownloadBulk3PartChallanPythonPdf(
+    const res = await downloadSmartBulk3PartChallanPdf(
       items,
       options,
       `BLS_Challans_${bulkMonth}_${bulkYear}.pdf`
     );
-    if (generated) {
-      toast.success(`Downloaded A4 PDF (${items.length} challans) via Python PDF Engine.`);
+    if (res.ok && res.mode === 'python_pdf') {
+      toast.success(`Downloaded Landscape A4 PDF (${items.length} challans) via Python PDF Engine.`);
       return;
     }
-    toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+    if (res.ok && res.mode === 'client_pdf') {
+      toast.success(
+        `Downloaded Landscape A4 PDF (${items.length} challans) via Built-in Offline PDF Engine.`
+      );
+      return;
+    }
+    toast.info('PDF generation unavailable — opening browser A4 Print Preview.');
     printBatchRecords(targetRecords, fees);
   };
 

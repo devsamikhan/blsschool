@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { 
   fetchAcademicReportFromRust, AcademicSummaryReport, exportToCSV 
 } from '@/lib/rustReports';
@@ -6,17 +6,25 @@ import { EVENTS, useEventListener } from '@/lib/events';
 import { Button } from '@/components/ui/button';
 import { 
   Printer, BarChart3, Users, BookOpen, 
-  GraduationCap, Download, RefreshCw, ShieldCheck, Sparkles 
+  GraduationCap, Download, RefreshCw, ShieldCheck, Sparkles, FileDown 
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { toast } from 'sonner';
+import {
+  downloadA4ReportViaPythonOrPrint,
+  resolveCurrentPrintActor,
+} from '@/lib/pdf/pythonPrintClient';
 
 export function PrincipalReports() {
   const [report, setReport] = useState<AcademicSummaryReport | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  const printActor = useMemo(() => resolveCurrentPrintActor(), []);
+  const printedTimestamp = new Date().toLocaleString('en-GB');
 
   const loadReport = useCallback(async (preserveExisting = false) => {
     if (!preserveExisting) {
@@ -58,6 +66,59 @@ export function PrincipalReports() {
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const handleDownloadA4Pdf = async () => {
+    if (!report) return;
+    setIsDownloadingPdf(true);
+    try {
+      const schoolName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+        'BLS School System';
+      const downloaded = await downloadA4ReportViaPythonOrPrint(
+        {
+          title: 'Executive Academic Report',
+          subtitle: 'Institutional Academic Performance, Faculty Loads & Classroom Analytics',
+          docRef: `ACAD-REP-${new Date().toISOString().slice(0, 10)}`,
+          schoolName,
+          filename: `BLS_Executive_Academic_Report_${new Date().toISOString().slice(0, 10)}.pdf`,
+          printedBy: printActor.label,
+          printedByName: printActor.name,
+          printedByRole: printActor.roleLabel,
+          printedAt: printedTimestamp,
+          summary: [
+            { label: 'Total Enrolled', value: report.total_students || 0 },
+            { label: 'Active Scholars', value: report.active_students || 0 },
+            { label: 'Faculty Members', value: report.total_teachers || 0 },
+            { label: 'Active Classrooms', value: report.total_classes || 0 },
+            { label: 'Avg Class Size', value: report.average_class_size || 0 },
+          ],
+          sections: [
+            {
+              heading: 'Classroom Breakdown & Academic Load',
+              headers: ['Classroom Name', 'Section', 'Enrolled Pupils', 'Active Assignments', 'Status'],
+              rows: report.class_breakdown.map((c) => [
+                c.class_name,
+                c.section,
+                `${c.student_count} Scholars`,
+                `${c.active_homework_count} Tasks Active`,
+                'Operational',
+              ]),
+            },
+          ],
+        },
+        () => {
+          toast.info('PDF engine unavailable — opening browser A4 Print Preview.');
+          handlePrint();
+        }
+      );
+
+      if (downloaded) {
+        toast.success('Executive Academic Report A4 PDF downloaded.');
+      }
+    } finally {
+      setIsDownloadingPdf(false);
+    }
   };
 
   if (isLoading) {
@@ -112,6 +173,17 @@ export function PrincipalReports() {
           </Button>
 
           <Button
+            type="button"
+            variant="outline"
+            disabled={isDownloadingPdf || !report}
+            onClick={() => void handleDownloadA4Pdf()}
+            className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-bold border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 flex-1 sm:flex-initial"
+          >
+            <FileDown className="h-3.5 w-3.5 shrink-0" />
+            <span>{isDownloadingPdf ? 'Generating PDF...' : 'Download A4 PDF'}</span>
+          </Button>
+
+          <Button
             onClick={handlePrint}
             className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 w-full sm:w-auto"
           >
@@ -131,7 +203,8 @@ export function PrincipalReports() {
           </p>
         </div>
         <div className="text-right text-xs text-slate-600 font-mono">
-          <div>Date: {new Date().toLocaleDateString()}</div>
+          <div className="font-bold">Printed By: {printActor.label}</div>
+          <div>Printed: {printedTimestamp}</div>
           <div>
             Generated: {report?.generated_at ? new Date(report.generated_at).toLocaleTimeString() : new Date().toLocaleTimeString()}
           </div>
@@ -306,7 +379,9 @@ export function PrincipalReports() {
           <ShieldCheck className="h-4 w-4 text-indigo-600 shrink-0" />
           <span>BLS Institutional Academic Verification &bull; Local SQLite WAL Database</span>
         </div>
-        <span className="font-mono text-[11px] shrink-0">Audit Certified</span>
+        <span className="font-mono text-[11px] shrink-0">
+          Printed By: {printActor.label} &bull; {printedTimestamp} &bull; Audit Certified
+        </span>
       </div>
     </div>
   );

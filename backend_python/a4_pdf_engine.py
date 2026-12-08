@@ -349,56 +349,217 @@ def _pages_to_pdf_bytes(pages: Sequence[Image.Image]) -> bytes:
     return buf.getvalue()
 
 
+def _format_pk_phone_py(raw: Any) -> str:
+    text = _safe_str(raw, "")
+    if not text:
+        return "N/A"
+    cleaned = re.sub(r"[\s\-()]+", "", text)
+    digits = re.sub(r"\D", "", cleaned)
+    if not digits:
+        return text
+    if digits.startswith("03") and len(digits) == 11:
+        return f"+92{digits[1:]}"
+    if digits.startswith("009203") and len(digits) == 15:
+        return f"+92{digits[5:]}"
+    if digits.startswith("00923") and len(digits) >= 13:
+        return f"+92{digits[4:]}"
+    if digits.startswith("9203") and len(digits) == 13:
+        return f"+92{digits[3:]}"
+    if digits.startswith("923") and len(digits) == 12:
+        return f"+{digits}"
+    if digits.startswith("3") and len(digits) == 10:
+        return f"+92{digits}"
+    return cleaned
+
+
+_ACTOR_SUFFIX_RE = re.compile(r"^(.*?)\s*\(([^()]+)\)\s*$")
+
+
+def _split_actor_name_role(
+    raw_name: Any,
+    raw_role: Any = "",
+    default_name: str = "",
+    default_role: str = "Staff",
+) -> Tuple[str, str]:
+    """Extract clean (name, role) without duplicating embedded '(Role)' suffixes."""
+    name_str = _safe_str(raw_name, "")
+    role_str = _safe_str(raw_role, "")
+
+    embedded_role = ""
+    if name_str:
+        match = _ACTOR_SUFFIX_RE.match(name_str)
+        if match:
+            base = match.group(1).strip()
+            embedded_role = match.group(2).strip()
+            if base:
+                name_str = base
+
+    if not name_str:
+        name_str = default_name
+
+    if not name_str:
+        return "", ""
+
+    resolved_role = role_str or embedded_role or default_role
+    return name_str, resolved_role
+
+
+def _format_actor_stamp(
+    name: Any,
+    role: Any = "",
+    default_role: str = "Staff",
+) -> str:
+    """Format '<Name> (<Role>)' cleanly without double '(Role) (Role)' suffixes."""
+    clean_name, clean_role = _split_actor_name_role(
+        name, role, default_name="", default_role=default_role
+    )
+    if not clean_name:
+        return ""
+    if not clean_role:
+        return clean_name
+    return f"{clean_name} ({clean_role})"
+
+
 def _extract_audit_info(payload: Dict[str, Any]) -> Dict[str, str]:
-    printed_by = _safe_str(payload.get("printedBy"), "System User")
-    printed_role = _safe_str(payload.get("printedRole"), "Staff")
+    raw_printed_name = _safe_str(
+        payload.get("printedByName") or payload.get("printedBy"), "System User"
+    )
+    raw_printed_role = _safe_str(
+        payload.get("printedByRole") or payload.get("printedRole"), ""
+    )
+    printed_by, printed_role = _split_actor_name_role(
+        raw_printed_name,
+        raw_printed_role,
+        default_name="System User",
+        default_role="Staff",
+    )
+    printed_stamp = _format_actor_stamp(printed_by, printed_role, default_role="Staff")
     printed_at = _fmt_timestamp(payload.get("printedAt") or payload.get("generatedAt"))
-    received_by = _safe_str(payload.get("receivedBy"), "")
-    received_role = _safe_str(payload.get("receivedRole"), "Accounts")
-    received_at = _fmt_timestamp(payload.get("receivedAt") or payload.get("paidAt"))
+
+    raw_received_name = _safe_str(
+        payload.get("receivedByName") or payload.get("receivedBy"), ""
+    )
+    raw_received_role = _safe_str(
+        payload.get("receivedByRole") or payload.get("receivedRole"), ""
+    )
+    received_by, received_role = _split_actor_name_role(
+        raw_received_name,
+        raw_received_role,
+        default_name="",
+        default_role="Accounts",
+    )
+    received_stamp = _format_actor_stamp(
+        received_by, received_role, default_role="Accounts"
+    )
+    received_at = _fmt_timestamp(
+        payload.get("receivedAt") or payload.get("paidAt") or payload.get("paymentDate")
+    )
     return {
         "printedBy": printed_by,
         "printedRole": printed_role,
+        "printedStamp": printed_stamp,
         "printedAt": printed_at,
         "receivedBy": received_by,
         "receivedRole": received_role,
+        "receivedStamp": received_stamp,
         "receivedAt": received_at,
     }
 
 
 def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
-    concession = _safe_num(payload.get("concessionAmount") or payload.get("concession"), 0.0)
-    applied_late = _safe_num(payload.get("lateFine") or payload.get("appliedLateFine"), 0.0)
-    total_fee = _safe_num(payload.get("totalFee"), 0.0)
-    base_fee_raw = payload.get("baseFee")
-    if base_fee_raw is not None:
-        base_fee = _safe_num(base_fee_raw, 0.0)
-    else:
-        base_fee = max(0.0, total_fee + concession - applied_late)
-
-    paid = _safe_num(payload.get("paid") or payload.get("paidAmount"), 0.0)
-    if "balance" in payload and payload.get("balance") is not None:
-        balance = max(0.0, _safe_num(payload.get("balance"), 0.0))
-    else:
-        balance = max(0.0, total_fee - paid)
-
-    standard_late = _safe_num(
-        payload.get("standardLateFine"), applied_late if applied_late > 0 else 300.0
+    is_bulk_shape = (
+        "totalWithinDue" in payload
+        or "grossMonthly" in payload
+        or "annualAndOther" in payload
+        or "arrearsAmount" in payload
     )
-    printable_amount = balance if balance > 0 else total_fee
-    payable_by_due = max(0.0, printable_amount - applied_late)
-    payable_after_due = payable_by_due + standard_late
 
-    status = _safe_str(payload.get("status"), "pending").lower()
-    is_overdue = status == "overdue" or applied_late > 0
-    if balance > 0:
-        primary_payable = printable_amount if is_overdue else payable_by_due
+    concession_raw = payload.get("concessionAmount")
+    if concession_raw is None:
+        concession_raw = payload.get("discountAmount")
+    if concession_raw is None:
+        concession_raw = payload.get("concession")
+    concession = _safe_num(concession_raw, 0.0)
+
+    annual_and_other = _safe_num(payload.get("annualAndOther"), 0.0)
+    arrears_amount = _safe_num(payload.get("arrearsAmount"), 0.0)
+    unpaid_months_count = int(max(0.0, _safe_num(payload.get("unpaidMonthsCount"), 0.0)))
+
+    if is_bulk_shape and payload.get("totalFee") is None:
+        base_raw = payload.get("baseFee")
+        if base_raw is None:
+            base_raw = payload.get("grossMonthly")
+        base_fee = _safe_num(base_raw, 0.0)
+
+        applied_late = _safe_num(payload.get("appliedLateFine"), 0.0)
+        standard_late = _safe_num(
+            payload.get("standardLateFine")
+            if payload.get("standardLateFine") is not None
+            else payload.get("lateFine"),
+            300.0,
+        )
+        computed_within_due = max(0.0, base_fee - concession) + annual_and_other + arrears_amount
+        total_within_due = _safe_num(payload.get("totalWithinDue"), computed_within_due)
+        total_fee = total_within_due
+        paid = _safe_num(payload.get("paid") or payload.get("paidAmount"), 0.0)
+        if "balance" in payload and payload.get("balance") is not None:
+            balance = max(0.0, _safe_num(payload.get("balance"), 0.0))
+        else:
+            balance = max(0.0, total_fee - paid)
+        payable_by_due = max(0.0, total_within_due - paid) if paid > 0 else total_within_due
+        payable_after_due = _safe_num(
+            payload.get("totalAfterDue"), payable_by_due + standard_late
+        )
+        status = _safe_str(payload.get("status"), "pending").lower()
+        is_overdue = status == "overdue" or applied_late > 0
+        primary_payable = _safe_num(
+            payload.get("primaryPayableAmount"),
+            balance if (balance > 0 and is_overdue) else payable_by_due,
+        )
     else:
-        primary_payable = printable_amount
+        applied_late = _safe_num(
+            payload.get("appliedLateFine")
+            if payload.get("appliedLateFine") is not None
+            else payload.get("lateFine"),
+            0.0,
+        )
+        total_fee = _safe_num(payload.get("totalFee"), 0.0)
+        base_fee_raw = payload.get("baseFee")
+        if base_fee_raw is None:
+            base_fee_raw = payload.get("grossMonthly")
+        if base_fee_raw is not None:
+            base_fee = _safe_num(base_fee_raw, 0.0)
+        else:
+            base_fee = max(0.0, total_fee + concession - applied_late)
+
+        paid = _safe_num(payload.get("paid") or payload.get("paidAmount"), 0.0)
+        if "balance" in payload and payload.get("balance") is not None:
+            balance = max(0.0, _safe_num(payload.get("balance"), 0.0))
+        else:
+            balance = max(0.0, total_fee - paid)
+
+        standard_late = _safe_num(
+            payload.get("standardLateFine"),
+            applied_late if applied_late > 0 else 300.0,
+        )
+        printable_amount = balance if balance > 0 else total_fee
+        payable_by_due = max(0.0, printable_amount - applied_late)
+        payable_after_due = payable_by_due + standard_late
+
+        status = _safe_str(payload.get("status"), "pending").lower()
+        is_overdue = status == "overdue" or applied_late > 0
+        if balance > 0:
+            primary_payable = printable_amount if is_overdue else payable_by_due
+        else:
+            primary_payable = printable_amount
 
     return {
+        "is_bulk_shape": is_bulk_shape,
         "base_fee": base_fee,
         "concession": concession,
+        "annual_and_other": annual_and_other,
+        "arrears_amount": arrears_amount,
+        "unpaid_months_count": unpaid_months_count,
         "applied_late": applied_late,
         "standard_late": standard_late,
         "paid": paid,
@@ -412,15 +573,27 @@ def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
-    """Generate Landscape A4 3-part institutional fee challan PDF.
+def _resolve_challan_due_label(data: Dict[str, Any]) -> str:
+    raw_due = data.get("dueDate")
+    if raw_due:
+        return _fmt_date(raw_due, "08th of Month")
+    month_year = _safe_str(data.get("monthYear") or data.get("billingCycle"), "")
+    due_ord = _safe_str(data.get("dueDayOrdinal"), "")
+    if not due_ord and data.get("dueDayOfMonth") is not None:
+        day_num = max(1, min(31, int(_safe_num(data.get("dueDayOfMonth"), 8))))
+        if 11 <= (day_num % 100) <= 13:
+            suffix = "th"
+        else:
+            suffix = {1: "st", 2: "nd", 3: "rd"}.get(day_num % 10, "th")
+        due_ord = f"{day_num:02d}{suffix}"
+    if due_ord:
+        return f"{due_ord} {month_year}".strip() if month_year else f"{due_ord} of Month"
+    return "08th of Month"
 
-    Columns:
-    1. SCHOOL COPY (#1B5E20)
-    2. ACCOUNTS COPY (#0D47A1)
-    3. STUDENT / PARENT COPY (#B71C1C)
-    """
-    data = payload if isinstance(payload, dict) else {}
+
+def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
+    """Render one Landscape A4 3-part institutional fee challan page."""
+    data = item_data if isinstance(item_data, dict) else {}
     img = Image.new("RGB", A4_LANDSCAPE_SIZE, WHITE)
     draw = ImageDraw.Draw(img)
 
@@ -440,10 +613,18 @@ def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
     class_name = _safe_str(data.get("className"), "Class")
     cycle_month = _safe_str(data.get("month"), "")
     cycle_year = _safe_str(data.get("year"), "")
-    cycle_label = _safe_str(data.get("billingCycle"), f"{cycle_month} {cycle_year}".strip() or "Current Cycle")
+    cycle_label = _safe_str(
+        data.get("billingCycle") or data.get("monthYear"),
+        f"{cycle_month} {cycle_year}".strip() or "Current Cycle",
+    )
     fee_type = _safe_str(data.get("feeType"), "Tuition")
-    concession_type = _safe_str(data.get("concessionType"), "Policy")
-    due_date = _fmt_date(data.get("dueDate"), "08th of Month")
+    concession_type = _safe_str(
+        data.get("concessionType") or data.get("discountPolicy"), "Policy"
+    )
+    due_date = _resolve_challan_due_label(data)
+    contact_str = _format_pk_phone_py(
+        data.get("contact") or data.get("whatsappPhone") or data.get("phone")
+    )
     currency = _safe_str(data.get("currency"), "Rs")
     logo_path = _safe_str(data.get("logoPath"), "") or None
 
@@ -462,6 +643,35 @@ def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
                 prefix = _safe_str(item.get("prefix"), "")
                 val_str = f"{prefix}{_fmt_money(amt, currency)}".strip()
                 heads.append((lbl, val_str, tone))
+    elif nums["is_bulk_shape"] or nums["annual_and_other"] > 0 or nums["arrears_amount"] > 0:
+        arrears_lbl = (
+            f"4. Previous Arrears ({nums['unpaid_months_count']}m)"
+            if nums["unpaid_months_count"] > 0
+            else "4. Previous Arrears"
+        )
+        disc_lbl = (
+            f"2. Discount ({concession_type})"
+            if concession_type.lower() != "none"
+            else "2. Discount / Concession"
+        )
+        heads = [
+            (f"1. Monthly {fee_type} Fee", _fmt_money(nums["base_fee"], currency), SLATE_900),
+            (
+                disc_lbl,
+                f"- {_fmt_money(nums['concession'], currency)}" if nums["concession"] > 0 else _fmt_money(0, currency),
+                "#047857" if nums["concession"] > 0 else SLATE_500,
+            ),
+            (
+                "3. Annual & Other Charges",
+                f"+ {_fmt_money(nums['annual_and_other'], currency)}" if nums["annual_and_other"] > 0 else _fmt_money(0, currency),
+                "#0D47A1" if nums["annual_and_other"] > 0 else SLATE_500,
+            ),
+            (
+                arrears_lbl,
+                f"+ {_fmt_money(nums['arrears_amount'], currency)}" if nums["arrears_amount"] > 0 else _fmt_money(0, currency),
+                "#B91C1C" if nums["arrears_amount"] > 0 else SLATE_500,
+            ),
+        ]
     else:
         heads = [
             (f"1. Gross {fee_type} Fee", _fmt_money(nums["base_fee"], currency), SLATE_900),
@@ -604,12 +814,19 @@ def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
             )
             sy += 26
 
-        # Issue / Challan metadata row inside box
-        draw.text((ix0 + 14, sy + 2), "Fee Category:", fill=SLATE_500, font=f_label)
+        # Fee Category + Contact row inside box
+        draw.text((ix0 + 14, sy + 2), "Category:", fill=SLATE_500, font=f_label)
         draw.text(
-            (ix0 + 110, sy + 1),
-            _truncate_text(draw, f"{fee_type.upper()} FEE", f_val_sm, inner_w - 126),
+            (ix0 + 82, sy + 1),
+            _truncate_text(draw, f"{fee_type.upper()} FEE", f_val_sm, mid_x - (ix0 + 90)),
             fill=SLATE_700,
+            font=f_val_sm,
+        )
+        draw.text((mid_x, sy + 2), "Contact:", fill=SLATE_500, font=f_label)
+        draw.text(
+            (mid_x + 70, sy + 1),
+            _truncate_text(draw, contact_str, f_val_sm, ix1 - (mid_x + 78)),
+            fill=SLATE_800,
             font=f_val_sm,
         )
         y += box_h + 18
@@ -729,23 +946,54 @@ def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
         stamp_h = card_bottom - 18 - stamp_y
         draw.rounded_rectangle([ix0, stamp_y, ix1, stamp_y + stamp_h], radius=8, fill=SLATE_100, outline=SLATE_300, width=1)
         ay = stamp_y + 10
-        printed_line = f"Printed By: {audit['printedBy']} ({audit['printedRole']})"
+        printed_line = f"Printed By: {audit['printedStamp']}"
         draw.text((ix0 + 10, ay), _truncate_text(draw, printed_line, f_footer_b, inner_w - 20), fill=SLATE_800, font=f_footer_b)
         ay += 19
         draw.text((ix0 + 10, ay), f"Printed At: {audit['printedAt']}", fill=SLATE_600, font=f_footer)
         ay += 21
 
         if is_paid_or_collected:
-            recv_name = audit["receivedBy"] or audit["printedBy"]
-            recv_role = audit["receivedRole"] if audit["receivedBy"] else audit["printedRole"]
-            recv_line = f"Received By: {recv_name} ({recv_role})"
+            recv_stamp = audit["receivedStamp"] or audit["printedStamp"]
+            recv_line = f"Received By: {recv_stamp}"
             draw.text((ix0 + 10, ay), _truncate_text(draw, recv_line, f_footer_b, inner_w - 20), fill="#1B5E20", font=f_footer_b)
             ay += 19
             draw.text((ix0 + 10, ay), f"Received At: {audit['receivedAt']}", fill="#1B5E20", font=f_footer)
         else:
             draw.text((ix0 + 10, ay), "Received By: ___________________________ (Pending Collection)", fill=SLATE_500, font=f_footer)
 
-    return _pages_to_pdf_bytes([img])
+    return img
+
+
+def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
+    """Generate Landscape A4 3-part institutional fee challan PDF.
+
+    Supports both single-challan payloads and bulk `challans[]` batch payloads
+    (1 Landscape A4 3-part page per student).
+
+    Columns:
+    1. SCHOOL COPY (#1B5E20)
+    2. ACCOUNTS COPY (#0D47A1)
+    3. STUDENT / PARENT COPY (#B71C1C)
+    """
+    data = payload if isinstance(payload, dict) else {}
+    raw_challans = data.get("challans")
+    if isinstance(raw_challans, list) and len(raw_challans) > 0:
+        parent_defaults = {
+            k: v for k, v in data.items() if k != "challans" and v is not None
+        }
+        pages: List[Image.Image] = []
+        for item in raw_challans:
+            if not isinstance(item, dict):
+                continue
+            merged = dict(parent_defaults)
+            for k, v in item.items():
+                if v is not None:
+                    merged[k] = v
+            pages.append(_render_single_challan_page(merged))
+        if pages:
+            return _pages_to_pdf_bytes(pages)
+
+    return _pages_to_pdf_bytes([_render_single_challan_page(data)])
 
 
 def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
@@ -772,20 +1020,28 @@ def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
     cycle_label = _safe_str(data.get("billingCycle"), f"{cycle_month} {cycle_year}".strip() or "Current Cycle")
     fee_type = _safe_str(data.get("feeType"), "Tuition Fee")
     payment_method = _safe_str(data.get("paymentMethod") or data.get("paymentMode") or data.get("method"), "Cash").upper()
-    payment_ref = _safe_str(data.get("referenceNo") or data.get("transactionId"), "-")
+    payment_ref = _safe_str(
+        data.get("referenceNo") or data.get("transactionId") or data.get("reference"), "-"
+    )
     remarks = _safe_str(data.get("remarks") or data.get("notes"), "Official institutional fee collection acknowledged.")
     currency = _safe_str(data.get("currency"), "Rs")
     logo_path = _safe_str(data.get("logoPath"), "") or None
 
     nums = _resolve_challan_numbers(data)
-    amount_paid_now = _safe_num(data.get("amountPaid") or data.get("paymentAmount") or nums["paid"] or nums["total_fee"], 0.0)
+    amount_paid_now = _safe_num(
+        data.get("amountPaid")
+        or data.get("paymentAmount")
+        or data.get("amount")
+        or nums["paid"]
+        or nums["total_fee"],
+        0.0,
+    )
     if amount_paid_now <= 0 and nums["total_fee"] > 0:
         amount_paid_now = nums["total_fee"]
     amount_words = _safe_str(data.get("amountInWords"), number_to_words(amount_paid_now))
 
     audit = _extract_audit_info(data)
-    received_by = audit["receivedBy"] or audit["printedBy"]
-    received_role = audit["receivedRole"] if audit["receivedBy"] else audit["printedRole"]
+    received_stamp = audit["receivedStamp"] or audit["printedStamp"]
 
     # Fonts
     f_title = _load_font(32, bold=True)
@@ -977,7 +1233,7 @@ def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
     # Card 1: Received By (Collector / Cashier)
     draw.rounded_rectangle([x0, box_y, x0 + box_w, box_y + box_h], radius=12, fill="#F0FDF4", outline="#1B5E20", width=2)
     draw.text((x0 + 20, box_y + 16), "PAYMENT RECEIVED BY (COLLECTOR / CASHIER)", fill="#1B5E20", font=_load_font(13, bold=True))
-    draw.text((x0 + 20, box_y + 44), _truncate_text(draw, f"{received_by} ({received_role})", _load_font(19, bold=True), box_w - 40), fill=SLATE_900, font=_load_font(19, bold=True))
+    draw.text((x0 + 20, box_y + 44), _truncate_text(draw, received_stamp, _load_font(19, bold=True), box_w - 40), fill=SLATE_900, font=_load_font(19, bold=True))
     draw.text((x0 + 20, box_y + 74), f"Received Timestamp: {audit['receivedAt']}", fill=SLATE_600, font=f_small)
     draw.line([(x0 + 24, box_y + 146), (x0 + box_w - 24, box_y + 146)], fill=SLATE_500, width=2)
     draw.text((x0 + 24, box_y + 154), "Authorized Signature & Official Stamp", fill=SLATE_600, font=f_small_b)
@@ -986,7 +1242,7 @@ def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
     px0 = x0 + box_w + box_gap
     draw.rounded_rectangle([px0, box_y, x1, box_y + box_h], radius=12, fill=SLATE_50, outline=SLATE_300, width=2)
     draw.text((px0 + 20, box_y + 16), "DOCUMENT PRINTED BY (SYSTEM AUDIT)", fill="#0D47A1", font=_load_font(13, bold=True))
-    draw.text((px0 + 20, box_y + 44), _truncate_text(draw, f"{audit['printedBy']} ({audit['printedRole']})", _load_font(19, bold=True), box_w - 40), fill=SLATE_900, font=_load_font(19, bold=True))
+    draw.text((px0 + 20, box_y + 44), _truncate_text(draw, audit["printedStamp"], _load_font(19, bold=True), box_w - 40), fill=SLATE_900, font=_load_font(19, bold=True))
     draw.text((px0 + 20, box_y + 74), f"Printed Timestamp: {audit['printedAt']}", fill=SLATE_600, font=f_small)
     draw.line([(px0 + 24, box_y + 146), (x1 - 24, box_y + 146)], fill=SLATE_500, width=2)
     draw.text((px0 + 24, box_y + 154), "Parent / Student / Accounts Verification", fill=SLATE_600, font=f_small_b)
@@ -1001,36 +1257,50 @@ def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
 
 
 def _normalize_report_sections(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Normalize top-level columns/rows or multi-section payloads into a uniform list."""
+    """Normalize top-level columns/headers/rows or multi-section payloads into a uniform list."""
     raw_sections = data.get("sections")
     if isinstance(raw_sections, list) and raw_sections:
         normalized: List[Dict[str, Any]] = []
         for idx, sec in enumerate(raw_sections):
             if not isinstance(sec, dict):
                 continue
-            cols = sec.get("columns") if isinstance(sec.get("columns"), list) else []
+            cols = (
+                sec.get("columns")
+                if isinstance(sec.get("columns"), list)
+                else (sec.get("headers") if isinstance(sec.get("headers"), list) else [])
+            )
             rows = sec.get("rows") if isinstance(sec.get("rows"), list) else []
+            sec_summary = sec.get("summary") if isinstance(sec.get("summary"), list) else []
             normalized.append(
                 {
-                    "title": _safe_str(sec.get("title"), f"Section {idx + 1}"),
+                    "title": _safe_str(sec.get("title") or sec.get("heading"), f"Section {idx + 1}"),
                     "columns": cols,
                     "rows": rows,
                     "totalsRow": sec.get("totalsRow") if isinstance(sec.get("totalsRow"), list) else None,
+                    "summary": sec_summary,
                 }
             )
         if normalized:
             return normalized
 
-    cols = data.get("columns") if isinstance(data.get("columns"), list) else []
+    cols = (
+        data.get("columns")
+        if isinstance(data.get("columns"), list)
+        else (data.get("headers") if isinstance(data.get("headers"), list) else [])
+    )
     rows = data.get("rows") if isinstance(data.get("rows"), list) else []
     totals_row = data.get("totalsRow") if isinstance(data.get("totalsRow"), list) else None
     if cols or rows:
         return [
             {
-                "title": _safe_str(data.get("tableTitle"), "Institutional Report Details"),
+                "title": _safe_str(
+                    data.get("tableTitle") or data.get("heading"),
+                    "Institutional Report Details",
+                ),
                 "columns": cols,
                 "rows": rows,
                 "totalsRow": totals_row,
+                "summary": [],
             }
         ]
     return [
@@ -1039,14 +1309,20 @@ def _normalize_report_sections(data: Dict[str, Any]) -> List[Dict[str, Any]]:
             "columns": [{"label": "Item", "align": "left"}, {"label": "Value", "align": "right"}],
             "rows": [["No tabular rows supplied in payload", "-"]],
             "totalsRow": None,
+            "summary": [],
         }
     ]
+
+
+_RIGHT_ALIGN_COL_RE = re.compile(
+    r"\b(amount|total|balance|fee|paid|debit|credit|dr|cr|pct|score|allocated|advance|net)\b"
+)
 
 
 def _resolve_column_specs(
     raw_cols: List[Any], sample_rows: List[Any], total_width: int
 ) -> List[Dict[str, Any]]:
-    """Normalize column definitions with widths & alignment."""
+    """Normalize column definitions with smart proportional widths & alignment."""
     col_count = len(raw_cols)
     if col_count == 0 and sample_rows:
         first = sample_rows[0]
@@ -1061,24 +1337,71 @@ def _resolve_column_specs(
         col_count = 2
 
     specs: List[Dict[str, Any]] = []
-    explicit_weights: List[float] = []
-    for c in raw_cols:
+    weights: List[float] = []
+    min_widths: List[int] = []
+    sampled = sample_rows[:25]
+
+    for col_idx, c in enumerate(raw_cols):
         if isinstance(c, dict):
             label = _safe_str(c.get("label") or c.get("header") or c.get("key"), "Col")
             key = _safe_str(c.get("key"), label)
             align = _safe_str(c.get("align"), "left").lower()
-            weight = _safe_num(c.get("width") or c.get("weight"), 1.0)
+            explicit_w = c.get("width") or c.get("weight")
         else:
             label = _safe_str(c, "Col")
             key = label
-            align = "right" if any(k in label.lower() for k in ("amount", "total", "balance", "fee", "paid", "debit", "credit", "pct", "%", "score")) else "left"
-            weight = 1.0
-        specs.append({"label": label, "key": key, "align": align})
-        explicit_weights.append(max(0.3, weight))
+            lower_lbl = label.lower()
+            align = "right" if (_RIGHT_ALIGN_COL_RE.search(lower_lbl) or "%" in lower_lbl) else "left"
+            explicit_w = None
 
-    sum_w = sum(explicit_weights) or 1.0
-    widths = [int(round(total_width * (w / sum_w))) for w in explicit_weights]
-    # Fix rounding remainder on first column
+        if explicit_w is not None:
+            weight = max(0.3, _safe_num(explicit_w, 1.0))
+        else:
+            cell_lens: List[int] = []
+            for r in sampled:
+                val: Any = ""
+                if isinstance(r, dict):
+                    if isinstance(r.get("cells"), list) and col_idx < len(r["cells"]):
+                        val = r["cells"][col_idx]
+                    else:
+                        val = r.get(key) or r.get(label) or ""
+                elif isinstance(r, (list, tuple)) and col_idx < len(r):
+                    val = r[col_idx]
+                cell_lens.append(len(_safe_str(val, "")))
+            cell_lens.sort()
+            p85 = cell_lens[int(0.85 * (len(cell_lens) - 1))] if cell_lens else 0
+            char_span = max(len(label), min(42, p85))
+            weight = max(0.65, min(3.2, (char_span + 4) / 14.0))
+
+        min_px = min(120, max(58, int(len(label) * 7.2) + 20))
+        specs.append({"label": label, "key": key, "align": align})
+        weights.append(weight)
+        min_widths.append(min_px)
+
+    # Ensure minimum widths never exceed total_width
+    min_sum = sum(min_widths)
+    if min_sum > total_width and min_sum > 0:
+        scale = total_width / float(min_sum)
+        min_widths = [max(36, int(mw * scale)) for mw in min_widths]
+
+    sum_w = sum(weights) or 1.0
+    widths = [max(mw, int(round(total_width * (w / sum_w)))) for w, mw in zip(weights, min_widths)]
+
+    # Rebalance excess down to total_width while honoring min_widths
+    diff = sum(widths) - total_width
+    if diff > 0:
+        flex_indices = sorted(range(len(widths)), key=lambda idx: widths[idx] - min_widths[idx], reverse=True)
+        for idx in flex_indices:
+            slack = widths[idx] - min_widths[idx]
+            if slack <= 0 or diff <= 0:
+                continue
+            take = min(slack, diff)
+            widths[idx] -= take
+            diff -= take
+    elif diff < 0:
+        widths[0] += -diff
+
+    # Final exact pixel sum guarantee
     widths[0] += total_width - sum(widths)
     for spec, cw in zip(specs, widths):
         spec["px_width"] = cw
@@ -1092,31 +1415,83 @@ def _extract_row_cells(row: Any, specs: List[Dict[str, Any]]) -> Tuple[List[str]
         is_bold = bool(row.get("isTotal") or row.get("isSubtotal") or row.get("bold"))
         if isinstance(row.get("cells"), list):
             raw_cells = row["cells"]
-            return ([_safe_str(raw_cells[i] if i < len(raw_cells) else "", "-") for i in range(len(specs))], is_bold)
-        return ([_safe_str(row.get(spec["key"]) or row.get(spec["label"]), "-") for spec in specs], is_bold)
+            cells = [_safe_str(raw_cells[i] if i < len(raw_cells) else "", "-") for i in range(len(specs))]
+            return (cells, is_bold)
+        cells = [_safe_str(row.get(spec["key"]) or row.get(spec["label"]), "-") for spec in specs]
+        return (cells, is_bold)
     if isinstance(row, (list, tuple)):
-        return ([_safe_str(row[i] if i < len(row) else "", "-") for i in range(len(specs))], is_bold)
+        cells = [_safe_str(row[i] if i < len(row) else "", "-") for i in range(len(specs))]
+        first_upper = cells[0].strip().upper() if cells else ""
+        if first_upper in ("TOTAL", "GRAND TOTAL") or first_upper.startswith(("TOTAL ", "NET SURPLUS")):
+            is_bold = True
+        return (cells, is_bold)
     return ([_safe_str(row, "-")] + [""] * (len(specs) - 1), is_bold)
 
 
+def _draw_section_summary_pills(
+    draw: ImageDraw.ImageDraw,
+    summary_items: List[Any],
+    x0: int,
+    x1: int,
+    y: int,
+    lbl_font: ImageFont.ImageFont,
+    val_font: ImageFont.ImageFont,
+) -> int:
+    """Render a compact pill bar of section-level summary items and return updated y."""
+    cleaned: List[Tuple[str, str]] = []
+    for item in summary_items:
+        if isinstance(item, dict):
+            lbl = _safe_str(item.get("label") or item.get("title"), "")
+            val = _safe_str(item.get("value"), "")
+            if lbl or val:
+                cleaned.append((lbl or "Summary", val or "-"))
+    if not cleaned:
+        return y
+
+    inner_w = x1 - x0
+    per_row = min(4, len(cleaned))
+    gap = 12
+    pill_w = (inner_w - gap * (per_row - 1)) // per_row
+    pill_h = 44
+
+    for row_start in range(0, len(cleaned), per_row):
+        row_items = cleaned[row_start : row_start + per_row]
+        for idx, (lbl, val) in enumerate(row_items):
+            px0 = x0 + idx * (pill_w + gap)
+            px1 = px0 + pill_w
+            draw.rounded_rectangle([px0, y, px1, y + pill_h], radius=8, fill=SLATE_100, outline=SLATE_300, width=1)
+            lbl_txt = _truncate_text(draw, f"{lbl}:", lbl_font, int(pill_w * 0.48))
+            draw.text((px0 + 12, y + 14), lbl_txt, fill=SLATE_600, font=lbl_font)
+            val_txt = _truncate_text(draw, val, val_font, int(pill_w * 0.48))
+            vw = _text_width(draw, val_txt, val_font)
+            draw.text((px1 - vw - 12, y + 13), val_txt, fill=SLATE_900, font=val_font)
+        y += pill_h + 10
+    return y
+
+
 def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
-    """Generate multi-page Portrait A4 Institutional Report PDF.
+    """Generate multi-page Portrait or Landscape A4 Institutional Report PDF.
 
     Supports Financial Statements (P&L, Balance Sheet, Trial Balance),
     Student Fee History, Principal Attendance/Exam Reports, and Expenses.
     """
     data = payload if isinstance(payload, dict) else {}
-    w, h = A4_PORTRAIT_SIZE
-    margin = 58
+    orientation = _safe_str(data.get("orientation"), "portrait").lower()
+    page_size = A4_LANDSCAPE_SIZE if orientation == "landscape" else A4_PORTRAIT_SIZE
+    w, h = page_size
+    margin = 52 if orientation == "landscape" else 58
     x0, x1 = margin, w - margin
     inner_w = x1 - x0
     footer_y_limit = h - 108
 
     school_name = _safe_str(data.get("schoolName") or data.get("institutionName"), "BLS School System")
     report_type = _safe_str(data.get("reportType"), "INSTITUTIONAL REPORT").upper()
+    doc_ref = _safe_str(data.get("docRef"), "")
     title = _safe_str(data.get("title") or data.get("reportTitle"), "Institutional Financial & Academic Report")
     subtitle = _safe_str(data.get("subtitle") or data.get("period"), "Official Statement & Audit Summary")
     filter_summary = _safe_str(data.get("filterSummary") or data.get("filters"), "")
+    if doc_ref and doc_ref not in subtitle and doc_ref not in filter_summary:
+        filter_summary = f"Ref: {doc_ref}  •  {filter_summary}" if filter_summary else f"Document Ref: {doc_ref}"
     logo_path = _safe_str(data.get("logoPath"), "") or None
     audit = _extract_audit_info(data)
 
@@ -1148,16 +1523,21 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
     f_kpi_lbl = _load_font(12, bold=True)
     f_kpi_val = _load_font(22, bold=True, mono=True)
     f_kpi_sub = _load_font(11, bold=False)
-    f_th = _load_font(13, bold=True)
-    f_td = _load_font(13, bold=False)
-    f_td_b = _load_font(13, bold=True)
+    f_th_std = _load_font(13, bold=True)
+    f_td_std = _load_font(13, bold=False)
+    f_td_b_std = _load_font(13, bold=True)
+    f_th_compact = _load_font(11, bold=True)
+    f_td_compact = _load_font(11, bold=False)
+    f_td_b_compact = _load_font(11, bold=True)
+    f_pill_lbl = _load_font(11, bold=True)
+    f_pill_val = _load_font(12, bold=True, mono=True)
     f_footer = _load_font(12, bold=False)
     f_footer_b = _load_font(12, bold=True)
 
     pages: List[Image.Image] = []
 
     def new_page(is_first: bool) -> Tuple[Image.Image, ImageDraw.ImageDraw, int]:
-        page = Image.new("RGB", A4_PORTRAIT_SIZE, WHITE)
+        page = Image.new("RGB", page_size, WHITE)
         d = ImageDraw.Draw(page)
         if is_first:
             y = 50
@@ -1166,9 +1546,10 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
             d.text((x0 + 88, y + 40), _truncate_text(d, f"{report_type} • {subtitle}", f_sub, inner_w - 280), fill=SLATE_500, font=f_sub)
 
             badge_w = 210
+            badge_sub = doc_ref if doc_ref else report_type
             d.rounded_rectangle([x1 - badge_w, y + 4, x1, y + 64], radius=10, fill="#0D47A1")
             d.text((x1 - badge_w + 14, y + 14), "OFFICIAL REPORT", fill="#BFDBFE", font=_load_font(11, bold=True))
-            d.text((x1 - badge_w + 14, y + 34), _truncate_text(d, report_type, f_rtype, badge_w - 28), fill=WHITE, font=f_rtype)
+            d.text((x1 - badge_w + 14, y + 34), _truncate_text(d, badge_sub, f_rtype, badge_w - 28), fill=WHITE, font=f_rtype)
 
             y += 88
             d.line([(x0, y), (x1, y)], fill=SLATE_900, width=3)
@@ -1212,26 +1593,29 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
                 draw.text((kx0 + 16, y + 69), _truncate_text(draw, kpi["sub"], f_kpi_sub, card_w - 28), fill=SLATE_500, font=f_kpi_sub)
         y += card_h + 24
 
-    def draw_table_header(d: ImageDraw.ImageDraw, specs: List[Dict[str, Any]], top_y: int) -> int:
+    def draw_table_header(
+        d: ImageDraw.ImageDraw, specs: List[Dict[str, Any]], top_y: int, th_font: ImageFont.ImageFont
+    ) -> int:
         hdr_h = 40
         d.rounded_rectangle([x0, top_y, x1, top_y + hdr_h], radius=8, fill=SLATE_900)
         d.rectangle([x0, top_y + 20, x1, top_y + hdr_h], fill=SLATE_900)
         cx = x0
         for spec in specs:
             cw = spec["px_width"]
-            lbl = _truncate_text(d, spec["label"].upper(), f_th, cw - 20)
+            pad_x = 8 if len(specs) >= 7 else 12
+            lbl = _truncate_text(d, spec["label"].upper(), th_font, cw - pad_x * 2)
             if spec["align"] == "right":
-                tw = _text_width(d, lbl, f_th)
-                d.text((cx + cw - tw - 12, top_y + 12), lbl, fill=WHITE, font=f_th)
+                tw = _text_width(d, lbl, th_font)
+                d.text((cx + cw - tw - pad_x, top_y + 13), lbl, fill=WHITE, font=th_font)
             elif spec["align"] == "center":
-                tw = _text_width(d, lbl, f_th)
-                d.text((cx + (cw - tw) / 2, top_y + 12), lbl, fill=WHITE, font=f_th)
+                tw = _text_width(d, lbl, th_font)
+                d.text((cx + (cw - tw) / 2, top_y + 13), lbl, fill=WHITE, font=th_font)
             else:
-                d.text((cx + 12, top_y + 12), lbl, fill=WHITE, font=f_th)
+                d.text((cx + pad_x, top_y + 13), lbl, fill=WHITE, font=th_font)
             cx += cw
         return top_y + hdr_h
 
-    row_h = 36
+    base_row_h = 36
     for sec in sections:
         sec_title = sec["title"]
         raw_rows = list(sec["rows"])
@@ -1239,57 +1623,93 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
             raw_rows.append({"cells": sec["totalsRow"], "isTotal": True})
 
         specs = _resolve_column_specs(sec["columns"], raw_rows, inner_w)
+        is_wide_table = len(specs) >= 7 and orientation != "landscape"
+        th_font = f_th_compact if is_wide_table else f_th_std
+        td_font = f_td_compact if is_wide_table else f_td_std
+        td_b_font = f_td_b_compact if is_wide_table else f_td_b_std
+        pad_x = 8 if is_wide_table else 12
+        max_cell_lines = 3 if len(specs) <= 2 else 2
+        line_step = 16 if is_wide_table else 18
+
+        if not raw_rows:
+            raw_rows = [[f"No {sec_title.lower()} records available"] + [""] * (len(specs) - 1)]
 
         # Ensure enough space for section title + header + at least 1 row
-        if y + 32 + 40 + row_h > footer_y_limit:
+        if y + 32 + 40 + base_row_h > footer_y_limit:
             current_page, draw, y = new_page(is_first=False)
             pages.append(current_page)
 
         draw.text((x0, y), _truncate_text(draw, sec_title.upper(), f_sec_title, inner_w), fill="#0D47A1", font=f_sec_title)
         y += 28
-        y = draw_table_header(draw, specs, y)
+        y = draw_table_header(draw, specs, y, th_font)
 
         for r_idx, raw_row in enumerate(raw_rows):
-            if y + row_h > footer_y_limit:
-                # Draw bottom border of table before breaking page
+            cells, is_total = _extract_row_cells(raw_row, specs)
+            cell_font = td_b_font if is_total else td_font
+
+            # Pre-wrap cell lines to compute exact row height cleanly
+            wrapped_cells: List[List[str]] = []
+            max_lines_in_row = 1
+            for c_val, spec in zip(cells, specs):
+                avail_w = max(16, spec["px_width"] - pad_x * 2)
+                lines = _wrap_text(draw, c_val, cell_font, avail_w, max_lines=max_cell_lines)
+                if not lines:
+                    lines = [c_val if c_val == "" else "-"]
+                wrapped_cells.append(lines)
+                if len(lines) > max_lines_in_row:
+                    max_lines_in_row = len(lines)
+
+            this_row_h = base_row_h if max_lines_in_row == 1 else max(base_row_h, 16 + max_lines_in_row * line_step)
+
+            if y + this_row_h > footer_y_limit:
                 draw.line([(x0, y), (x1, y)], fill=SLATE_300, width=1)
                 current_page, draw, y = new_page(is_first=False)
                 pages.append(current_page)
                 draw.text((x0, y), _truncate_text(draw, f"{sec_title.upper()} (CONT.)", f_sec_title, inner_w), fill="#0D47A1", font=f_sec_title)
                 y += 28
-                y = draw_table_header(draw, specs, y)
+                y = draw_table_header(draw, specs, y, th_font)
 
-            cells, is_total = _extract_row_cells(raw_row, specs)
             if is_total:
-                draw.rectangle([x0, y, x1, y + row_h], fill="#EFF6FF")
+                draw.rectangle([x0, y, x1, y + this_row_h], fill="#EFF6FF")
                 draw.line([(x0, y), (x1, y)], fill=SLATE_400, width=2)
             elif r_idx % 2 == 1:
-                draw.rectangle([x0, y, x1, y + row_h], fill=SLATE_50)
+                draw.rectangle([x0, y, x1, y + this_row_h], fill=SLATE_50)
 
-            draw.line([(x0, y), (x0, y + row_h)], fill=SLATE_200, width=1)
-            draw.line([(x1, y), (x1, y + row_h)], fill=SLATE_200, width=1)
+            draw.line([(x0, y), (x0, y + this_row_h)], fill=SLATE_200, width=1)
+            draw.line([(x1, y), (x1, y + this_row_h)], fill=SLATE_200, width=1)
 
             cx = x0
-            cell_font = f_td_b if is_total else f_td
             text_color = SLATE_900 if is_total else SLATE_700
-            for c_val, spec in zip(cells, specs):
+            for lines, spec in zip(wrapped_cells, specs):
                 cw = spec["px_width"]
-                txt = _truncate_text(draw, c_val, cell_font, cw - 20)
-                if spec["align"] == "right":
-                    tw = _text_width(draw, txt, cell_font)
-                    draw.text((cx + cw - tw - 12, y + 10), txt, fill=text_color, font=cell_font)
-                elif spec["align"] == "center":
-                    tw = _text_width(draw, txt, cell_font)
-                    draw.text((cx + (cw - tw) / 2, y + 10), txt, fill=text_color, font=cell_font)
-                else:
-                    d_x = cx + 12
-                    draw.text((d_x, y + 10), txt, fill=text_color, font=cell_font)
+                ly = y + (10 if len(lines) == 1 else 8)
+                for line_txt in lines:
+                    if not line_txt:
+                        ly += line_step
+                        continue
+                    if spec["align"] == "right":
+                        tw = _text_width(draw, line_txt, cell_font)
+                        draw.text((cx + cw - tw - pad_x, ly), line_txt, fill=text_color, font=cell_font)
+                    elif spec["align"] == "center":
+                        tw = _text_width(draw, line_txt, cell_font)
+                        draw.text((cx + (cw - tw) / 2, ly), line_txt, fill=text_color, font=cell_font)
+                    else:
+                        draw.text((cx + pad_x, ly), line_txt, fill=text_color, font=cell_font)
+                    ly += line_step
                 cx += cw
 
-            draw.line([(x0, y + row_h), (x1, y + row_h)], fill=SLATE_300 if is_total else SLATE_200, width=2 if is_total else 1)
-            y += row_h
+            draw.line([(x0, y + this_row_h), (x1, y + this_row_h)], fill=SLATE_300 if is_total else SLATE_200, width=2 if is_total else 1)
+            y += this_row_h
 
-        y += 24
+        sec_summary = sec.get("summary") or []
+        if sec_summary:
+            y += 12
+            if y + 54 > footer_y_limit:
+                current_page, draw, y = new_page(is_first=False)
+                pages.append(current_page)
+            y = _draw_section_summary_pills(draw, sec_summary, x0, x1, y, f_pill_lbl, f_pill_val)
+
+        y += 22
 
     # Stamp Page X of Y and Printed By footer on every page
     total_pages = len(pages)
@@ -1297,7 +1717,7 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
         d = ImageDraw.Draw(page)
         fy = h - 76
         d.line([(x0, fy - 12), (x1, fy - 12)], fill=SLATE_300, width=1)
-        printed_stamp = f"Printed By: {audit['printedBy']} ({audit['printedRole']})  •  Generated: {audit['printedAt']}"
+        printed_stamp = f"Printed By: {audit['printedStamp']}  •  Generated: {audit['printedAt']}"
         d.text((x0, fy), _truncate_text(d, printed_stamp, f_footer_b, inner_w - 150), fill=SLATE_700, font=f_footer_b)
         d.text((x0, fy + 20), f"{school_name} • Official Institutional Audit Copy", fill=SLATE_400, font=f_footer)
         page_label = f"Page {page_idx} of {total_pages}"
@@ -1318,40 +1738,18 @@ _ID_CARD_ROLE_THEMES: Dict[str, Tuple[str, str, str]] = {
 }
 
 
-def _format_pk_phone_py(raw: Any) -> str:
-    text = _safe_str(raw, "")
-    if not text:
-        return "N/A"
-    cleaned = re.sub(r"[\s\-()]+", "", text)
-    digits = re.sub(r"\D", "", cleaned)
-    if not digits:
-        return text
-    if digits.startswith("03") and len(digits) == 11:
-        return f"+92{digits[1:]}"
-    if digits.startswith("009203") and len(digits) == 15:
-        return f"+92{digits[5:]}"
-    if digits.startswith("00923") and len(digits) >= 13:
-        return f"+92{digits[4:]}"
-    if digits.startswith("9203") and len(digits) == 13:
-        return f"+92{digits[3:]}"
-    if digits.startswith("923") and len(digits) == 12:
-        return f"+{digits}"
-    if digits.startswith("3") and len(digits) == 10:
-        return f"+92{digits}"
-    return cleaned
-
-
 def _format_printed_by_stamp(data: Dict[str, Any], audit: Dict[str, str]) -> str:
-    name = _safe_str(data.get("printedByName"), "")
-    role = _safe_str(data.get("printedByRole"), "")
-    if name and role:
-        if re.search(r"\([^)]+\)\s*$", name):
-            return name
-        return f"{name} ({role})"
-    printed_by = audit["printedBy"]
-    if re.search(r"\([^)]+\)\s*$", printed_by):
-        return printed_by
-    return f"{printed_by} ({audit['printedRole']})"
+    if isinstance(data, dict) and (data.get("printedByName") or data.get("printedBy")):
+        return _format_actor_stamp(
+            data.get("printedByName") or data.get("printedBy"),
+            data.get("printedByRole") or data.get("printedRole") or audit.get("printedRole", "Staff"),
+            default_role="Staff",
+        )
+    return audit.get("printedStamp") or _format_actor_stamp(
+        audit.get("printedBy", "System User"),
+        audit.get("printedRole", "Staff"),
+        default_role="Staff",
+    )
 
 
 def _initials_from_name(name: str) -> str:

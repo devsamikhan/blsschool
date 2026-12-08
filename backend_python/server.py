@@ -28,17 +28,29 @@ ENGINE_NAME = "python-pillow-a4"
 ENGINE_VERSION = "1.0.0"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
-MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
+MAX_BODY_BYTES = 16 * 1024 * 1024  # 16 MB
 
 ALLOWED_ORIGINS = frozenset(
     {
+        "http://localhost",
+        "https://localhost",
         "http://localhost:8080",
         "https://localhost:8080",
         "http://localhost:5173",
         "https://localhost:5173",
+        "http://127.0.0.1:8080",
+        "https://127.0.0.1:8080",
+        "http://127.0.0.1:5173",
+        "https://127.0.0.1:5173",
         "tauri://localhost",
         "https://tauri.localhost",
+        "capacitor://localhost",
+        "app://localhost",
     }
+)
+
+_LOCAL_ORIGIN_RE = re.compile(
+    r"^https?://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$", re.IGNORECASE
 )
 
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -63,7 +75,7 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
         if not origin:
             return True, None
         normalized = origin.strip().rstrip("/")
-        if normalized in ALLOWED_ORIGINS:
+        if normalized in ALLOWED_ORIGINS or _LOCAL_ORIGIN_RE.match(normalized):
             return True, normalized
         return False, normalized
 
@@ -185,10 +197,20 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         routes: Dict[str, tuple[Callable[[Dict[str, Any]], bytes], str]] = {
             "/api/pdf/challan": (generate_a4_3part_challan_pdf, "challan-a4.pdf"),
+            "/pdf/challan": (generate_a4_3part_challan_pdf, "challan-a4.pdf"),
+            "/challan": (generate_a4_3part_challan_pdf, "challan-a4.pdf"),
+            "/api/pdf/challans": (generate_a4_3part_challan_pdf, "challans-a4.pdf"),
+            "/pdf/challans": (generate_a4_3part_challan_pdf, "challans-a4.pdf"),
+            "/challans": (generate_a4_3part_challan_pdf, "challans-a4.pdf"),
             "/api/pdf/receipt": (generate_a4_receipt_pdf, "receipt-a4.pdf"),
+            "/pdf/receipt": (generate_a4_receipt_pdf, "receipt-a4.pdf"),
+            "/receipt": (generate_a4_receipt_pdf, "receipt-a4.pdf"),
             "/api/pdf/report": (generate_a4_report_pdf, "report-a4.pdf"),
+            "/pdf/report": (generate_a4_report_pdf, "report-a4.pdf"),
+            "/report": (generate_a4_report_pdf, "report-a4.pdf"),
             "/api/pdf/id-cards": (generate_a4_id_cards_pdf, "id-cards-a4.pdf"),
             "/pdf/id-cards": (generate_a4_id_cards_pdf, "id-cards-a4.pdf"),
+            "/id-cards": (generate_a4_id_cards_pdf, "id-cards-a4.pdf"),
         }
 
         if path not in routes:

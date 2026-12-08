@@ -23,8 +23,8 @@ import {
   BulkChallanPrintOptions,
   BulkChallanStudentInput,
   buildBulk3PartChallanHtml,
+  downloadSmartBulk3PartChallanPdf,
   openBulk3PartChallanPrintWindow,
-  tryDownloadBulk3PartChallanPythonPdf,
 } from '@/lib/pdf/bulkChallanPrinter';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { WhatsAppBulkBroadcast } from '@/components/admin/WhatsAppBulkBroadcast';
@@ -227,16 +227,24 @@ export function AdminBulkOps() {
     }
     const printOpts = buildPrintOpts(singleCls);
     const safeSlug = classLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-    const generated = await tryDownloadBulk3PartChallanPythonPdf(
+    const res = await downloadSmartBulk3PartChallanPdf(
       items,
       printOpts,
       `BLS_Challans_${safeSlug}_${month}_${resolvedYear}.pdf`
     );
-    if (generated) {
-      toast.success(`Downloaded Landscape A4 PDF (${items.length} students) for ${classLabel}!`);
+    if (res.ok && res.mode === 'python_pdf') {
+      toast.success(
+        `Downloaded Landscape A4 PDF (${items.length} students) for ${classLabel} via Python PDF Engine!`
+      );
       return;
     }
-    toast.info('Python A4 PDF engine offline — falling back to browser A4 Print Preview.');
+    if (res.ok && res.mode === 'client_pdf') {
+      toast.success(
+        `Downloaded Landscape A4 PDF (${items.length} students) for ${classLabel} (Built-in Offline PDF Engine)!`
+      );
+      return;
+    }
+    toast.info('PDF generation unavailable — falling back to browser A4 Print Preview.');
     handlePrintClassChallans(classLabel, items, singleCls);
   };
 

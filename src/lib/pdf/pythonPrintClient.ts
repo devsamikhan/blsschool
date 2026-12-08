@@ -1,9 +1,29 @@
 import { Cookies } from '@/lib/CookieManager';
+import {
+  generateClientA4ChallanPdfBytes,
+  generateClientA4IdCardsPdfBytes,
+  generateClientA4ReceiptPdfBytes,
+  generateClientA4ReportPdfBytes,
+} from './clientA4PdfEngine';
+import {
+  detectNativePdfPlatform,
+  saveOrSharePdfNative,
+  type NativePdfSaveShareResult,
+} from './nativePdfShare';
 
 export const PYTHON_PDF_ENGINE_URL = 'http://127.0.0.1:8787';
 export const PYTHON_PDF_TIMEOUT_MS = 1500;
+export const PYTHON_HEALTH_PROBE_TIMEOUT_MS = 800;
+export const PYTHON_PDF_GENERATION_TIMEOUT_MS = 15_000;
 
-export type PythonPdfEndpoint = 'challan' | 'receipt' | 'report';
+export type PythonPdfEndpoint = 'challan' | 'challans' | 'receipt' | 'report' | 'id-cards';
+export type PdfGenerationMode = 'python_pdf' | 'client_pdf' | 'failed';
+
+export interface SmartPdfResult {
+  ok: boolean;
+  mode: PdfGenerationMode;
+  filename: string;
+}
 
 export interface PrintActor {
   name: string;
@@ -15,7 +35,9 @@ export interface PrintActor {
 
 export interface A4ReportSection {
   heading?: string;
+  title?: string;
   headers?: string[];
+  columns?: string[];
   rows?: Array<Array<string | number>>;
   summary?: Array<{ label: string; value: string | number }>;
 }
@@ -34,6 +56,7 @@ export interface A4ReportPayload {
   receivedByName?: string;
   receivedByRole?: string;
   headers?: string[];
+  columns?: string[];
   rows?: Array<Array<string | number>>;
   sections?: A4ReportSection[];
   summary?: Array<{ label: string; value: string | number }>;
@@ -179,7 +202,7 @@ export function resolveCurrentPrintActor(): PrintActor {
   };
 }
 
-function sanitizePdfFilename(filename: string): string {
+export function sanitizePdfFilename(filename: string): string {
   const cleaned = filename
     .trim()
     .replace(/[^a-zA-Z0-9._-]+/g, '_')
@@ -188,36 +211,101 @@ function sanitizePdfFilename(filename: string): string {
   return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
 }
 
-function triggerPdfBlobDownload(blob: Blob, filename: string): void {
-  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
-  const pdfBlob =
-    blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
-  const url = URL.createObjectURL(pdfBlob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = sanitizePdfFilename(filename);
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+/**
+ * Triggers a cross-platform PDF file download (Desktop, Web PWA, Tauri WebView2,
+ * and Android Capacitor WebView) with a safe 30s object URL revocation delay.
+ */
+export function triggerPdfBlobDownload(
+  blobOrBytes: Blob | Uint8Array,
+  filename: string
+): boolean {
+  const safeName = sanitizePdfFilename(filename);
+  if (detectNativePdfPlatform() !== 'web') {
+    void saveOrSharePdfNative(blobOrBytes, {
+      filename: safeName,
+      title: safeName,
+      openAfterSave: true,
+      action: 'save',
+    });
+    return true;
+  }
+
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return false;
+  }
+
+  try {
+    let pdfBlob: Blob;
+    if (blobOrBytes instanceof Uint8Array) {
+      const copy = new Uint8Array(blobOrBytes.byteLength);
+      copy.set(blobOrBytes);
+      pdfBlob = new Blob([copy.buffer], { type: 'application/pdf' });
+    } else {
+      pdfBlob =
+        blobOrBytes.type === 'application/pdf'
+          ? blobOrBytes
+          : new Blob([blobOrBytes], { type: 'application/pdf' });
+    }
+
+    const url = URL.createObjectURL(pdfBlob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeName;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    if (typeof URL.revokeObjectURL === 'function') {
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Attempts to generate and download an A4 PDF via the local Python PDF engine
- * (`http://127.0.0.1:8787`) within a 1500ms timeout.
- * Returns `true` if Python generated and downloaded the PDF, or `false` to fall
- * back seamlessly to standardized browser A4 Print Preview.
+ * Fast 800ms health probe against the local Python A4 PDF microservice.
+ * Immediately returns `false` when offline so packaged `.exe` / `.apk` / Web PWA
+ * clients fail over to the built-in client A4 PDF engine without hanging.
  */
-export async function tryDownloadPythonA4Pdf(
-  endpoint: PythonPdfEndpoint,
-  payload: Record<string, unknown>,
-  filename: string
+export async function checkPythonPdfEngineHealth(
+  timeoutMs: number = PYTHON_HEALTH_PROBE_TIMEOUT_MS
 ): Promise<boolean> {
   if (typeof fetch !== 'function') return false;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(`${PYTHON_PDF_ENGINE_URL}/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return false;
+    }
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const data = (await response.json().catch(() => null)) as { ok?: unknown } | null;
+      return data ? data.ok !== false : true;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function buildEnrichedPayload(payload: Record<string, unknown>): Record<string, unknown> {
   const actor = resolveCurrentPrintActor();
-  const enrichedPayload: Record<string, unknown> = {
+  return {
     printedAt: new Date().toLocaleString('en-GB'),
     printedBy: actor.label,
     printedByName: actor.name,
@@ -226,15 +314,50 @@ export async function tryDownloadPythonA4Pdf(
     paperSize: 'A4',
     ...payload,
   };
+}
+
+/**
+ * Generates pure client-side `%PDF-1.4` bytes for any supported A4 PDF endpoint.
+ */
+export function generateClientA4PdfByEndpoint(
+  endpoint: PythonPdfEndpoint,
+  payload: Record<string, unknown>
+): Uint8Array {
+  const enriched = buildEnrichedPayload(payload);
+  switch (endpoint) {
+    case 'challan':
+    case 'challans':
+      return generateClientA4ChallanPdfBytes(enriched);
+    case 'receipt':
+      return generateClientA4ReceiptPdfBytes(enriched);
+    case 'id-cards':
+      return generateClientA4IdCardsPdfBytes(enriched);
+    case 'report':
+    default:
+      return generateClientA4ReportPdfBytes(enriched);
+  }
+}
+
+export async function fetchPythonA4PdfBlobOnly(
+  endpoint: PythonPdfEndpoint,
+  enrichedPayload: Record<string, unknown>
+): Promise<Blob | null> {
+  if (typeof fetch !== 'function') return null;
+
+  const healthy = await checkPythonPdfEngineHealth();
+  if (!healthy) {
+    return null;
+  }
+
+  const normalizedEndpoint = endpoint === 'challans' ? 'challan' : endpoint;
+  const candidatePaths = [
+    `/api/pdf/${normalizedEndpoint}`,
+    `/pdf/${normalizedEndpoint}`,
+    `/${normalizedEndpoint}`,
+  ];
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), PYTHON_PDF_TIMEOUT_MS);
-
-  const candidatePaths = [
-    `/${endpoint}`,
-    `/pdf/${endpoint}`,
-    `/api/pdf/${endpoint}`,
-  ];
+  const timeoutId = setTimeout(() => controller.abort(), PYTHON_PDF_GENERATION_TIMEOUT_MS);
 
   try {
     for (const path of candidatePaths) {
@@ -250,34 +373,150 @@ export async function tryDownloadPythonA4Pdf(
       }
 
       if (!response.ok) {
-        return false;
+        return null;
       }
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
       if (contentType.includes('application/json') || contentType.includes('text/html')) {
-        return false;
+        return null;
       }
 
       const blob = await response.blob();
       if (!blob || blob.size === 0) {
-        return false;
+        return null;
       }
 
-      triggerPdfBlobDownload(blob, filename);
-      return true;
+      return blob;
     }
 
-    return false;
+    return null;
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
+async function tryPythonPdfEngineOnly(
+  endpoint: PythonPdfEndpoint,
+  enrichedPayload: Record<string, unknown>,
+  filename: string
+): Promise<boolean> {
+  const blob = await fetchPythonA4PdfBlobOnly(endpoint, enrichedPayload);
+  if (!blob) return false;
+  triggerPdfBlobDownload(blob, filename);
+  return true;
+}
+
 /**
- * Tries the Python A4 PDF engine for a structured report payload, and seamlessly
- * falls back to the caller's browser A4 print preview function if offline/unavailable.
+ * Generates an A4 PDF (Python engine when online, built-in client PDF offline) and shares it
+ * natively via WhatsApp / Android Share Sheet / Tauri Saved Folder + WhatsApp Desktop.
+ */
+export async function shareA4PdfViaWhatsApp(
+  endpoint: PythonPdfEndpoint,
+  payload: Record<string, unknown>,
+  filename: string,
+  shareMeta?: { title?: string; text?: string; phone?: string }
+): Promise<SmartPdfResult & { nativeResult?: NativePdfSaveShareResult }> {
+  const safeFilename = sanitizePdfFilename(filename);
+  const enrichedPayload = buildEnrichedPayload(payload);
+
+  const pythonBlob = await fetchPythonA4PdfBlobOnly(endpoint, enrichedPayload);
+  let mode: PdfGenerationMode = pythonBlob ? 'python_pdf' : 'client_pdf';
+  let data: Blob | Uint8Array | null = pythonBlob;
+
+  if (!data) {
+    try {
+      const bytes = generateClientA4PdfByEndpoint(endpoint, enrichedPayload);
+      if (bytes && bytes.byteLength > 0) {
+        data = bytes;
+      }
+    } catch {
+      data = null;
+      mode = 'failed';
+    }
+  }
+
+  if (!data) {
+    return { ok: false, mode: 'failed', filename: safeFilename };
+  }
+
+  const nativeResult = await saveOrSharePdfNative(data, {
+    filename: safeFilename,
+    title: shareMeta?.title || safeFilename,
+    text: shareMeta?.text,
+    phone: shareMeta?.phone,
+    shareToWhatsApp: true,
+    action: 'share',
+  });
+
+  if (!nativeResult.handled) {
+    triggerPdfBlobDownload(data, safeFilename);
+  }
+
+  return {
+    ok: true,
+    mode,
+    filename: safeFilename,
+    nativeResult,
+  };
+}
+
+/**
+ * Smart A4 PDF downloader:
+ * 1. Probes Python A4 PDF engine (`/health` in <= 800ms); if online, posts with a 15s timeout
+ *    so large class batches never abort prematurely.
+ * 2. When Python is offline (`.exe`, `.apk`, Web PWA), automatically generates a crisp,
+ *    zero-dependency `%PDF-1.4` A4 file via `clientA4PdfEngine` and downloads it cleanly.
+ */
+export async function downloadSmartA4Pdf(
+  endpoint: PythonPdfEndpoint,
+  payload: Record<string, unknown>,
+  filename: string
+): Promise<SmartPdfResult> {
+  const safeFilename = sanitizePdfFilename(filename);
+  const enrichedPayload = buildEnrichedPayload(payload);
+
+  const pythonOk = await tryPythonPdfEngineOnly(endpoint, enrichedPayload, safeFilename);
+  if (pythonOk) {
+    return { ok: true, mode: 'python_pdf', filename: safeFilename };
+  }
+
+  try {
+    const pdfBytes = generateClientA4PdfByEndpoint(endpoint, enrichedPayload);
+    if (!pdfBytes || pdfBytes.byteLength === 0) {
+      return { ok: false, mode: 'failed', filename: safeFilename };
+    }
+    triggerPdfBlobDownload(pdfBytes, safeFilename);
+    return { ok: true, mode: 'client_pdf', filename: safeFilename };
+  } catch {
+    return { ok: false, mode: 'failed', filename: safeFilename };
+  }
+}
+
+/**
+ * Generates and downloads an A4 PDF via the local Python PDF engine when online,
+ * or automatically via the built-in client-side A4 PDF engine when offline
+ * (unless `options.enableClientPdfFallback === false`).
+ */
+export async function tryDownloadPythonA4Pdf(
+  endpoint: PythonPdfEndpoint,
+  payload: Record<string, unknown>,
+  filename: string,
+  options?: { enableClientPdfFallback?: boolean }
+): Promise<boolean> {
+  if (options?.enableClientPdfFallback === false) {
+    const enrichedPayload = buildEnrichedPayload(payload);
+    return tryPythonPdfEngineOnly(endpoint, enrichedPayload, sanitizePdfFilename(filename));
+  }
+  const result = await downloadSmartA4Pdf(endpoint, payload, filename);
+  return result.ok;
+}
+
+/**
+ * Downloads an A4 PDF for a structured report payload using Python when online,
+ * seamlessly falling back to the client-side A4 PDF generator when offline, and
+ * invoking `fallbackPrintFn` only if PDF binary generation itself fails.
  */
 export async function downloadA4ReportViaPythonOrPrint(
   reportPayload: A4ReportPayload,
@@ -291,10 +530,11 @@ export async function downloadA4ReportViaPythonOrPrint(
 
   const safeTitleSlug = (reportPayload.filename || reportPayload.title || 'bls_report')
     .toLowerCase()
+    .replace(/\.pdf$/i, '')
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
 
-  const generated = await tryDownloadPythonA4Pdf(
+  const result = await downloadSmartA4Pdf(
     'report',
     {
       ...reportPayload,
@@ -307,8 +547,9 @@ export async function downloadA4ReportViaPythonOrPrint(
     `${safeTitleSlug || 'bls_report'}.pdf`
   );
 
-  if (!generated) {
+  if (!result.ok) {
     fallbackPrintFn();
+    return false;
   }
-  return generated;
+  return true;
 }

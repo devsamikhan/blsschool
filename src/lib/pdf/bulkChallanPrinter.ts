@@ -1,15 +1,18 @@
 import { Class, FeeRecord, User } from '@/types';
+import { formatPkPhone } from '@/lib/phoneUtils';
 import {
   calculateDiscountedFee,
   calculateMultiMonthArrears,
   convertNumberToWords,
 } from '../financeEngine';
+import { printHtmlContentSafely } from './printBridge';
 import {
+  downloadSmartA4Pdf,
   formatActorLabel,
   formatRoleLabel,
   PrintActor,
   resolveCurrentPrintActor,
-  tryDownloadPythonA4Pdf,
+  SmartPdfResult,
 } from './pythonPrintClient';
 
 export interface BulkChallanStudentInput {
@@ -195,7 +198,8 @@ export function buildBulk3PartChallanHtml(
         : 'Assigned Class';
       const regOrId = student.regNo || student.schoolId || student.id;
       const challanNo = `CHL-${regOrId}`;
-      const contact = student.whatsappPhone || student.phone || 'N/A';
+      const rawContact = student.whatsappPhone || student.phone || '';
+      const contact = formatPkPhone(rawContact) || rawContact || 'N/A';
       const receivedByLabel = resolveStudentMonthReceivedBy(studentFees, monthYear, options, actor);
 
       const columnsHtml = THREE_PART_COPIES.map((copy) => {
@@ -480,6 +484,8 @@ export function buildBulkChallanPythonPayload(
     const totalWithinDue = discountedMonthly + annualAndOther + arrearsInfo.arrearsAmount;
     const totalAfterDue = totalWithinDue + lateFine;
     const regOrId = student.regNo || student.schoolId || student.id;
+    const rawContact = student.whatsappPhone || student.phone || '';
+    const normalizedContact = formatPkPhone(rawContact) || rawContact || 'N/A';
     const receivedBy = resolveStudentMonthReceivedBy(studentFees, monthYear, options, actor);
 
     return {
@@ -492,7 +498,7 @@ export function buildBulkChallanPythonPayload(
       fatherName: student.fatherName || 'Guardian',
       regNo: regOrId,
       className: cls ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}` : 'Assigned Class',
-      contact: student.whatsappPhone || student.phone || 'N/A',
+      contact: normalizedContact,
       grossMonthly,
       discountPolicy,
       discountAmount: discountAmt,
@@ -526,29 +532,41 @@ export function buildBulkChallanPythonPayload(
 }
 
 /**
- * Attempts to generate and download a Landscape A4 3-Part Challan PDF via the Python
- * PDF engine (`http://127.0.0.1:8787`), returning `false` when offline so callers
- * can fall back immediately to standardized browser A4 Print Preview.
+ * Generates and downloads a Landscape A4 3-Part Challan PDF via the Python PDF engine
+ * when online, or automatically via the client-side A4 PDF engine when offline.
+ */
+export async function downloadSmartBulk3PartChallanPdf(
+  items: BulkChallanStudentInput[],
+  options: BulkChallanPrintOptions,
+  filename?: string
+): Promise<SmartPdfResult> {
+  const safeMonth = (options.monthYear || 'challans')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
+  const resolvedFilename = filename || `BLS_Challans_${safeMonth}.pdf`;
+  if (items.length === 0) {
+    return { ok: false, mode: 'failed', filename: resolvedFilename };
+  }
+  const payload = buildBulkChallanPythonPayload(items, options);
+  return downloadSmartA4Pdf('challan', payload, resolvedFilename);
+}
+
+/**
+ * Generates and downloads a Landscape A4 3-Part Challan PDF via Python (online)
+ * or the built-in client A4 PDF engine (offline).
  */
 export async function tryDownloadBulk3PartChallanPythonPdf(
   items: BulkChallanStudentInput[],
   options: BulkChallanPrintOptions,
   filename?: string
 ): Promise<boolean> {
-  if (items.length === 0) return false;
-  const payload = buildBulkChallanPythonPayload(items, options);
-  const safeMonth = (options.monthYear || 'challans')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_');
-  return tryDownloadPythonA4Pdf(
-    'challan',
-    payload,
-    filename || `BLS_Challans_${safeMonth}.pdf`
-  );
+  const result = await downloadSmartBulk3PartChallanPdf(items, options, filename);
+  return result.ok;
 }
 
 /**
- * Opens the Landscape A4 3-Part Class Challan Print Preview using the BLS Cash Record layout.
+ * Prints the Landscape A4 3-Part Class Challan batch safely using a hidden offscreen
+ * iframe on Desktop/Web (avoiding popup blockers), with popup and `.html` download fallbacks.
  */
 export function openBulk3PartChallanPrintWindow(
   items: BulkChallanStudentInput[],
@@ -556,10 +574,12 @@ export function openBulk3PartChallanPrintWindow(
 ): boolean {
   if (items.length === 0) return false;
   const html = buildBulk3PartChallanHtml(items, options);
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) return false;
-  printWindow.document.open();
-  printWindow.document.write(html);
-  printWindow.document.close();
-  return true;
+  const safeMonth = (options.monthYear || 'challans')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
+  const result = printHtmlContentSafely(html, {
+    title: `BLS 3-Part Class Fee Challans - ${options.monthYear}`,
+    downloadFallbackFilename: `BLS_Challans_${safeMonth}.html`,
+  });
+  return result.ok;
 }

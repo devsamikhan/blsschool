@@ -1,18 +1,21 @@
 import { useState, useMemo } from 'react';
 import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
-import { FileDown, FileText, Printer, Receipt } from 'lucide-react';
+import { FileDown, FileText, Printer, Receipt, Share2 } from 'lucide-react';
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
 import { AppModal } from './common/AppModal';
 import { toast } from 'sonner';
 import {
+  downloadSmartA4Pdf,
   formatActorLabel,
   formatRoleLabel,
   resolveCurrentPrintActor,
-  tryDownloadPythonA4Pdf,
+  shareA4PdfViaWhatsApp,
 } from '@/lib/pdf/pythonPrintClient';
+import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
+import { formatPkPhone } from '@/lib/phoneUtils';
 
 interface FeeVoucherModalProps {
   isOpen: boolean;
@@ -107,27 +110,14 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const amountInWords = convertNumberToWords(primaryPayableAmount);
   const regNoLabel = resolvedStudent?.regNo || resolvedStudent?.schoolId || 'N/A';
   const fatherLabel = resolvedStudent?.fatherName || 'Guardian';
+  const rawContact = resolvedStudent?.whatsappPhone || resolvedStudent?.phone || '';
+  const contactLabel = formatPkPhone(rawContact) || rawContact || '';
   const printedTimestamp = new Date().toLocaleString('en-GB');
 
   const handlePrint = () => {
     if (!fee) return;
     const printContent = document.getElementById('fee-voucher-print-area');
     if (!printContent) return;
-
-    let printWindow: Window | null = null;
-    try {
-      printWindow = window.open('', '_blank');
-    } catch {
-      printWindow = null;
-    }
-
-    if (!printWindow || !printWindow.document) {
-      toast.error(
-        'Print popup could not be opened on this device/WebView. Please allow popups or open on desktop/browser to print or save as PDF.',
-        { duration: 6000 }
-      );
-      return;
-    }
 
     const safeTitle = escapeHtml(fee.studentName || 'Student');
     const baseHref = typeof window !== 'undefined' ? escapeHtml(window.location.origin) : '';
@@ -138,9 +128,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           ? 'size: A4 landscape; margin: 5mm;'
           : 'size: A4 portrait; margin: 12mm;';
 
-    try {
-      printWindow.document.open();
-      printWindow.document.write(`
+    const fullHtml = `
       <!DOCTYPE html>
       <html>
         <head>
@@ -356,75 +344,111 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </head>
         <body>
           ${printContent.innerHTML}
-          <script>setTimeout(function () { window.print(); window.close(); }, 350);</script>
         </body>
       </html>
-    `);
-      printWindow.document.close();
-    } catch {
+    `;
+
+    const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const voucherNoSlug = (fee.voucherNo || fee.id.substring(0, 8)).replace(/[^a-zA-Z0-9_-]+/g, '');
+    const res = printHtmlContentSafely(fullHtml, {
+      title: `Fee Voucher - ${fee.studentName || 'Student'}`,
+      downloadFallbackFilename: `Fee_Voucher_${safeSlug}_${voucherNoSlug}.html`,
+    });
+
+    if (res.method === 'download') {
+      toast.info('Print popup unavailable on this device — downloaded printable voucher instead.');
+    } else if (!res.ok || res.method === 'blocked') {
       toast.error(
-        'Unable to render print preview in this WebView/browser. Please try from a desktop browser to print or save as PDF.',
+        'Unable to open print preview on this device/WebView. Please allow popups or use Download A4 PDF.',
         { duration: 6000 }
       );
     }
   };
 
+  const buildVoucherPdfConfig = () => {
+    if (!fee) return null;
+    const endpoint = printMode === 'challan3' ? ('challan' as const) : ('receipt' as const);
+    const schoolName =
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+      'BLS School System';
+    const voucherNo = fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`;
+    const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const filename = `BLS_${endpoint}_${safeSlug}_${voucherNo.replace(/[^a-zA-Z0-9_-]+/g, '')}.pdf`;
+    const payload = {
+      schoolName,
+      mode: printMode,
+      orientation: printMode === 'challan3' ? 'landscape' : 'portrait',
+      voucherNo,
+      studentId: fee.studentId,
+      studentName: fee.studentName,
+      fatherName: fatherLabel,
+      regNo: regNoLabel,
+      contact: contactLabel || 'N/A',
+      className: fee.className,
+      month: fee.month,
+      year: fee.year,
+      dueDate: fee.dueDate,
+      status: fee.status,
+      feeType: fee.feeType,
+      baseFee: baseDisplayFee,
+      concessionAmount: concessionDisplay,
+      concessionType: fee.concessionType || 'Policy',
+      lateFine: appliedLateFine,
+      standardLateFine,
+      totalFee: fee.totalFee,
+      paid: fee.paid || 0,
+      balance: fee.balance,
+      primaryPayableAmount,
+      payableAfterDueDate,
+      amountInWords,
+      payments: paymentsList,
+      printedBy: printActor.label,
+      printedByName: printActor.name,
+      printedByRole: printActor.roleLabel,
+      receivedBy: receivedByInfo.isPaidOrReceipt ? receivedByInfo.label : undefined,
+      receivedByName: receivedByInfo.isPaidOrReceipt ? receivedByInfo.name : undefined,
+      receivedByRole: receivedByInfo.isPaidOrReceipt ? receivedByInfo.role : undefined,
+      printedAt: printedTimestamp,
+    };
+    return { endpoint, payload, filename, voucherNo };
+  };
+
   const handlePythonA4Pdf = async () => {
-    if (!fee) return;
+    const cfg = buildVoucherPdfConfig();
+    if (!cfg) return;
     setIsDownloadingPdf(true);
     try {
-      const endpoint = printMode === 'challan3' ? 'challan' : 'receipt';
-      const schoolName =
-        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
-        'BLS School System';
-      const voucherNo = fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`;
-      const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
-
-      const generated = await tryDownloadPythonA4Pdf(
-        endpoint,
-        {
-          schoolName,
-          mode: printMode,
-          orientation: printMode === 'challan3' ? 'landscape' : 'portrait',
-          voucherNo,
-          studentId: fee.studentId,
-          studentName: fee.studentName,
-          fatherName: fatherLabel,
-          regNo: regNoLabel,
-          className: fee.className,
-          month: fee.month,
-          year: fee.year,
-          dueDate: fee.dueDate,
-          status: fee.status,
-          feeType: fee.feeType,
-          baseFee: baseDisplayFee,
-          concessionAmount: concessionDisplay,
-          concessionType: fee.concessionType || 'Policy',
-          lateFine: appliedLateFine,
-          standardLateFine,
-          totalFee: fee.totalFee,
-          paid: fee.paid || 0,
-          balance: fee.balance,
-          primaryPayableAmount,
-          payableAfterDueDate,
-          amountInWords,
-          payments: paymentsList,
-          printedBy: printActor.label,
-          printedByName: printActor.name,
-          printedByRole: printActor.roleLabel,
-          receivedBy: receivedByInfo.isPaidOrReceipt ? receivedByInfo.label : undefined,
-          receivedByName: receivedByInfo.isPaidOrReceipt ? receivedByInfo.name : undefined,
-          receivedByRole: receivedByInfo.isPaidOrReceipt ? receivedByInfo.role : undefined,
-          printedAt: printedTimestamp,
-        },
-        `BLS_${endpoint}_${safeSlug}_${voucherNo.replace(/[^a-zA-Z0-9_-]+/g, '')}.pdf`
-      );
-
-      if (generated) {
-        toast.success('A4 PDF downloaded via Python PDF Engine.');
+      const res = await downloadSmartA4Pdf(cfg.endpoint, cfg.payload, cfg.filename);
+      if (res.ok && res.mode === 'python_pdf') {
+        toast.success('A4 PDF saved & opened via Python PDF Engine.');
+      } else if (res.ok && res.mode === 'client_pdf') {
+        toast.success('Official A4 PDF saved (Built-in Offline PDF Engine).');
       } else {
-        toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+        toast.info('PDF engine unavailable — opening browser A4 Print Preview.');
         handlePrint();
+      }
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleSharePdfWhatsApp = async () => {
+    const cfg = buildVoucherPdfConfig();
+    if (!cfg || !fee) return;
+    setIsDownloadingPdf(true);
+    try {
+      const caption = `Assalam-o-Alaikum, ${fee.studentName} (${regNoLabel}) ka ${fee.month} ${fee.year} ${
+        cfg.endpoint === 'challan' ? 'Fee Challan' : 'Fee Receipt'
+      } (${cfg.voucherNo}) — Amount: Rs. ${primaryPayableAmount.toLocaleString()}.`;
+      const res = await shareA4PdfViaWhatsApp(cfg.endpoint, cfg.payload, cfg.filename, {
+        title: `${fee.studentName} - ${cfg.voucherNo}`,
+        text: caption,
+        phone: contactLabel,
+      });
+      if (res.ok) {
+        toast.success('PDF prepared for WhatsApp / Native Share!');
+      } else {
+        toast.error('Unable to generate PDF for sharing.');
       }
     } finally {
       setIsDownloadingPdf(false);
@@ -485,6 +509,11 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <p className="text-[10px] font-bold text-slate-500 uppercase mt-0.5 break-words">
             Class: {fee.className} | Cycle: {fee.month} {fee.year}
           </p>
+          {contactLabel && (
+            <p className="text-[10px] font-semibold text-slate-600 font-mono mt-0.5 break-all">
+              Contact: {contactLabel}
+            </p>
+          )}
         </div>
         <div className="text-left sm:text-right min-w-0">
           <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Due Date &amp; Cutoff</p>
@@ -608,6 +637,12 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <span className="shrink-0">Father:</span>
           <span className="min-w-0 text-right break-words">{fatherLabel}</span>
         </div>
+        {contactLabel && (
+          <div className="flex justify-between items-baseline gap-2">
+            <span className="shrink-0">Contact:</span>
+            <span className="min-w-0 text-right break-all">{contactLabel}</span>
+          </div>
+        )}
         <div className="flex justify-between items-baseline gap-2">
           <span className="shrink-0">Class:</span>
           <span className="min-w-0 text-right break-words">{fee.className}</span>
@@ -753,7 +788,17 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100"
           >
             <FileDown className="h-4 w-4 shrink-0" />
-            <span>{isDownloadingPdf ? 'Generating A4 PDF...' : 'Python A4 PDF'}</span>
+            <span>{isDownloadingPdf ? 'Saving A4 PDF...' : 'Save & Open PDF'}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isDownloadingPdf}
+            onClick={() => void handleSharePdfWhatsApp()}
+            className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+          >
+            <Share2 className="h-4 w-4 shrink-0" />
+            <span>WhatsApp / Share PDF</span>
           </Button>
           <Button
             onClick={handlePrint}

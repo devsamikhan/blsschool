@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import blsLogo from '../../assets/logo-bls.jpeg';
 import {
   type A4ReportPayload,
+  type A4ReportSection,
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
 } from '@/lib/pdf/pythonPrintClient';
@@ -52,16 +53,36 @@ export function ReportTemplate({
 
       let extractedHeaders: string[] | undefined = reportData?.headers;
       let extractedRows: Array<Array<string | number>> | undefined = reportData?.rows;
+      let extractedSections: A4ReportSection[] | undefined = reportData?.sections;
 
-      if (!extractedHeaders && !extractedRows && paperRef.current) {
-        const innerTable = paperRef.current.querySelector('tbody table');
-        if (innerTable) {
-          extractedHeaders = Array.from(innerTable.querySelectorAll('thead th, thead td')).map(
-            (el) => (el.textContent || '').trim()
-          );
-          extractedRows = Array.from(innerTable.querySelectorAll('tbody tr')).map((tr) =>
-            Array.from(tr.querySelectorAll('td, th')).map((td) => (td.textContent || '').trim())
-          );
+      if (!extractedSections && !extractedHeaders && !extractedRows && paperRef.current) {
+        const innerTables = Array.from(
+          paperRef.current.querySelectorAll('table:not(.a4-table)')
+        );
+        if (innerTables.length > 0) {
+          extractedSections = innerTables.map((tbl, idx) => {
+            const headers = Array.from(tbl.querySelectorAll('thead th, thead td')).map(
+              (el) => (el.textContent || '').trim()
+            );
+            const rows = Array.from(tbl.querySelectorAll('tbody tr')).map((tr) =>
+              Array.from(tr.querySelectorAll('td, th')).map((td) => (td.textContent || '').trim())
+            );
+            let heading = '';
+            const prevEl = tbl.previousElementSibling || tbl.parentElement?.previousElementSibling;
+            if (prevEl && /^H[1-6]|P|DIV$/.test(prevEl.tagName)) {
+              const candidate = (prevEl.textContent || '').trim();
+              if (candidate && candidate.length <= 100) {
+                heading = candidate;
+              }
+            }
+            return {
+              heading: heading || (innerTables.length > 1 ? `Section ${idx + 1}` : title),
+              headers,
+              rows,
+            };
+          });
+          extractedHeaders = extractedSections[0]?.headers;
+          extractedRows = extractedSections[0]?.rows;
         }
       }
 
@@ -77,17 +98,18 @@ export function ReportTemplate({
           printedAt: printedTimestamp,
           headers: extractedHeaders,
           rows: extractedRows,
+          sections: extractedSections,
           htmlContent: paperRef.current?.innerHTML,
           ...reportData,
         },
         () => {
-          toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+          toast.info('PDF generation unavailable — opening browser A4 Print Preview.');
           handlePrint();
         }
       );
 
       if (downloaded) {
-        toast.success('Official A4 PDF downloaded via Python PDF Engine.');
+        toast.success('Official A4 PDF downloaded.');
       }
     } finally {
       setIsGeneratingPdf(false);
@@ -197,9 +219,12 @@ export function ReportTemplate({
 
             .a4-paper {
               width: 100% !important;
+              max-width: 186mm !important;
+              min-height: 0 !important;
               padding: 0 !important;
-              margin: 0 !important;
+              margin: 0 auto !important;
               box-shadow: none !important;
+              overflow: visible !important;
             }
 
             .a4-table {
@@ -230,7 +255,7 @@ export function ReportTemplate({
           >
             <FileDown className="h-4 w-4 shrink-0" />
             <span className="font-bold uppercase tracking-widest text-xs">
-              {isGeneratingPdf ? 'Generating PDF...' : 'A4 PDF (Python)'}
+              {isGeneratingPdf ? 'Generating PDF...' : 'Download A4 PDF'}
             </span>
           </Button>
           <Button

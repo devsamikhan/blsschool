@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { Homework } from '@/types';
+import { detectNativePdfPlatform, saveOrSharePdfNative } from './nativePdfShare';
 
 export interface DiaryPdfInput {
   schoolName?: string;
@@ -253,11 +254,22 @@ export function isAndroidWebViewEnvironment(): boolean {
  */
 export function downloadSubjectWiseDiaryPdf(input: DiaryPdfInput): string {
   const bytes = buildSubjectWiseDiaryPdfBytes(input);
-  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-  const url = URL.createObjectURL(blob);
   const safeReg = (input.studentRegNo || 'student').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeDate = (input.diaryDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '');
   const filename = `BLS_Home_Diary_${safeReg}_${safeDate}.pdf`;
+
+  if (detectNativePdfPlatform() !== 'web') {
+    void saveOrSharePdfNative(bytes, {
+      filename,
+      title: `BLS Home Diary - ${input.studentName}`,
+      openAfterSave: true,
+      action: 'save',
+    });
+    return filename;
+  }
+
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
 
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -270,7 +282,7 @@ export function downloadSubjectWiseDiaryPdf(input: DiaryPdfInput): string {
 }
 
 /**
- * Exports subject-wise diary PDF with Android WebView/Capacitor popup + fallback handling.
+ * Exports subject-wise diary PDF with Android WebView/Capacitor native Share & Tauri desktop handling.
  */
 export function exportSubjectWiseDiaryPdf(input: DiaryPdfInput): {
   filename: string;
@@ -279,6 +291,18 @@ export function exportSubjectWiseDiaryPdf(input: DiaryPdfInput): {
   const safeReg = (input.studentRegNo || 'student').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeDate = (input.diaryDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '');
   const filename = `BLS_Home_Diary_${safeReg}_${safeDate}.pdf`;
+
+  if (detectNativePdfPlatform() === 'android') {
+    const bytes = buildSubjectWiseDiaryPdfBytes(input);
+    void saveOrSharePdfNative(bytes, {
+      filename,
+      title: `BLS Home Diary - ${input.studentName}`,
+      text: `Daily Home Diary for ${input.studentName} (${input.className}) — ${input.diaryDate}`,
+      shareToWhatsApp: false,
+      action: 'open',
+    });
+    return { filename, outcome: 'opened' };
+  }
 
   if (isAndroidWebViewEnvironment()) {
     const bytes = buildSubjectWiseDiaryPdfBytes(input);

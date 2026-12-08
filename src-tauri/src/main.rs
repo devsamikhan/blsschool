@@ -346,6 +346,145 @@ fn sanitize_installer_filename(raw: Option<String>) -> Result<String, String> {
     }
 }
 
+#[derive(Serialize, Deserialize, Debug)]
+struct SavedPdfResult {
+    file_path: String,
+    filename: String,
+    bytes_written: usize,
+    opened: bool,
+}
+
+fn sanitize_pdf_filename(raw: Option<String>) -> Result<String, String> {
+    let fallback = "BLS_Document.pdf".to_string();
+    let candidate = match raw {
+        Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => return Ok(fallback),
+    };
+    if candidate.contains("..") || candidate.contains('/') || candidate.contains('\\') {
+        return Err("Invalid PDF filename: path traversal characters are not allowed".to_string());
+    }
+    let clean: String = candidate
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = clean.trim_matches('.').to_string();
+    if base.is_empty() {
+        return Ok(fallback);
+    }
+    let stem = base.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if reserved.contains(&stem.as_str()) {
+        return Err(format!("Reserved Windows filename: {}", stem));
+    }
+    if base.to_ascii_lowercase().ends_with(".pdf") {
+        Ok(base)
+    } else {
+        Ok(format!("{}.pdf", base))
+    }
+}
+
+fn decode_base64_clean(input: &str) -> Result<Vec<u8>, String> {
+    let stripped = input
+        .split("base64,")
+        .last()
+        .unwrap_or(input)
+        .trim();
+    let mut val: u32 = 0;
+    let mut valb: i32 = -8;
+    let mut out = Vec::with_capacity((stripped.len() * 3) / 4);
+    for b in stripped.bytes() {
+        if b == b'=' || b.is_ascii_whitespace() {
+            continue;
+        }
+        let d: u8 = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("Invalid base64 character in PDF payload".to_string()),
+        };
+        val = (val << 6) + (d as u32);
+        valb += 6;
+        if valb >= 0 {
+            out.push(((val >> valb) & 0xFF) as u8);
+            valb -= 8;
+        }
+    }
+    Ok(out)
+}
+
+#[command]
+async fn save_and_open_pdf(
+    app: tauri::AppHandle,
+    filename: String,
+    base64_data: String,
+    open_after_save: Option<bool>,
+    open_folder: Option<bool>,
+) -> Result<SavedPdfResult, String> {
+    let safe_name = sanitize_pdf_filename(Some(filename))?;
+    let bytes = decode_base64_clean(&base64_data)?;
+    if bytes.is_empty() {
+        return Err("PDF payload is empty".to_string());
+    }
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("PDF payload exceeds 32 MB limit".to_string());
+    }
+
+    let base_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().app_local_data_dir())
+        .map_err(|e| format!("Failed to resolve Downloads folder: {}", e))?;
+    let reports_dir = base_dir.join("BLS-Reports");
+    tokio::fs::create_dir_all(&reports_dir)
+        .await
+        .map_err(|e| format!("Failed to prepare BLS-Reports folder: {}", e))?;
+
+    let dest_path = reports_dir.join(&safe_name);
+    tokio::fs::write(&dest_path, &bytes)
+        .await
+        .map_err(|e| format!("Failed to write PDF file: {}", e))?;
+
+    let mut opened = false;
+    let should_open = open_after_save.unwrap_or(true);
+    let highlight_folder = open_folder.unwrap_or(false);
+
+    #[cfg(target_os = "windows")]
+    {
+        if highlight_folder {
+            let select_arg = format!("/select,{}", dest_path.display());
+            if std::process::Command::new("explorer.exe").arg(select_arg).spawn().is_ok() {
+                opened = true;
+            }
+        } else if should_open {
+            if std::process::Command::new("explorer.exe").arg(&dest_path).spawn().is_ok() {
+                opened = true;
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    let _ = (should_open, highlight_folder);
+
+    Ok(SavedPdfResult {
+        file_path: dest_path.to_string_lossy().to_string(),
+        filename: safe_name,
+        bytes_written: bytes.len(),
+        opened,
+    })
+}
+
 #[command]
 async fn download_and_launch_installer(
     app: tauri::AppHandle,
@@ -587,7 +726,8 @@ fn main() {
             get_academic_report,
             get_financial_report,
             get_student_card_report,
-            download_and_launch_installer
+            download_and_launch_installer,
+            save_and_open_pdf
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri distributed application");

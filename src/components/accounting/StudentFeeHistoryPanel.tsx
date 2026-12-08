@@ -20,11 +20,13 @@ import { fetchAPI } from '@/lib/api';
 import { convertNumberToWords, roundMoney, sanitizeMoney } from '@/lib/financeEngine';
 import {
   downloadA4ReportViaPythonOrPrint,
+  downloadSmartA4Pdf,
   formatActorLabel,
   formatRoleLabel,
   resolveCurrentPrintActor,
-  tryDownloadPythonA4Pdf,
 } from '@/lib/pdf/pythonPrintClient';
+import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
+import { formatPkPhone } from '@/lib/phoneUtils';
 import {
   collectFeePayment,
   type ErpAccountingBundle,
@@ -442,12 +444,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           ],
         },
         () => {
-          toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+          toast.info('PDF engine unavailable — opening browser A4 Print Preview.');
           window.print();
         }
       );
       if (generated) {
-        toast.success('Student Financial Statement A4 PDF downloaded via Python PDF Engine.');
+        toast.success('Student Financial Statement A4 PDF downloaded.');
       }
     } finally {
       setExportingPdf(false);
@@ -460,8 +462,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     const receivedByLabel = resolveReceivedByLabel(pmt.received_by);
     const printedAt = new Date().toLocaleString('en-GB');
     const amountWords = convertNumberToWords(pmt.amount);
+    const rawContact = selectedStudent.whatsappPhone || selectedStudent.phone || '';
+    const formattedContact = formatPkPhone(rawContact) || rawContact || '';
 
-    const downloaded = await tryDownloadPythonA4Pdf(
+    const pdfRes = await downloadSmartA4Pdf(
       'receipt',
       {
         schoolName,
@@ -476,6 +480,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         studentName: selectedStudent.name,
         fatherName: selectedStudent.fatherName || 'Guardian',
         regNo: regOrId,
+        contact: formattedContact || 'N/A',
         className: selectedStudent.classId || 'N/A',
         amount: pmt.amount,
         allocatedAmount: pmt.allocated_amount,
@@ -490,19 +495,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       `Receipt_${pmt.receipt_no}_${regOrId}.pdf`
     );
 
-    if (downloaded) {
+    if (pdfRes.ok && pdfRes.mode === 'python_pdf') {
       toast.success(`Receipt ${pmt.receipt_no} A4 PDF downloaded via Python PDF Engine.`);
       return;
     }
-
-    let win: Window | null = null;
-    try {
-      win = window.open('', '_blank');
-    } catch {
-      win = null;
-    }
-    if (!win || !win.document) {
-      toast.error('Print popup blocked. Please allow popups to print the A4 receipt.');
+    if (pdfRes.ok && pdfRes.mode === 'client_pdf') {
+      toast.success(`Receipt ${pmt.receipt_no} A4 PDF downloaded (Built-in Offline PDF Engine).`);
       return;
     }
 
@@ -516,8 +514,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       )
       .join('');
 
-    win.document.open();
-    win.document.write(`
+    const receiptHtml = `
       <!DOCTYPE html>
       <html>
         <head>
@@ -561,6 +558,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <div>
                 <div><strong>Student:</strong> ${escapeHtml(selectedStudent.name)}</div>
                 <div><strong>Father:</strong> ${escapeHtml(selectedStudent.fatherName || 'Guardian')}</div>
+                ${formattedContact ? `<div><strong>Contact:</strong> <span class="mono">${escapeHtml(formattedContact)}</span></div>` : ''}
               </div>
               <div>
                 <div><strong>Reg / School ID:</strong> <span class="mono">${escapeHtml(regOrId)}</span></div>
@@ -594,11 +592,19 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <span class="mono">Printed: ${escapeHtml(printedAt)}</span>
             </div>
           </div>
-          <script>setTimeout(function () { window.print(); window.close(); }, 350);</script>
         </body>
       </html>
-    `);
-    win.document.close();
+    `;
+
+    const printRes = printHtmlContentSafely(receiptHtml, {
+      title: `Payment Receipt - ${pmt.receipt_no}`,
+      downloadFallbackFilename: `Receipt_${pmt.receipt_no}_${regOrId}.html`,
+    });
+    if (printRes.method === 'download') {
+      toast.info('Print popup unavailable on this device — downloaded printable receipt instead.');
+    } else if (!printRes.ok || printRes.method === 'blocked') {
+      toast.error('Print popup blocked. Please allow popups to print the A4 receipt.');
+    }
   };
 
   const openInvoicesForSelected = useMemo(() => {
@@ -897,6 +903,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <p className="text-xs text-slate-700 mt-1">
                 Student: <strong>{selectedStudent.name}</strong> ({selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) | Class:{' '}
                 {selectedStudent.classId || 'N/A'} | Father: {selectedStudent.fatherName || 'N/A'}
+                {(selectedStudent.whatsappPhone || selectedStudent.phone) ? ` | Contact: ${formatPkPhone(selectedStudent.whatsappPhone || selectedStudent.phone)}` : ''}
               </p>
               <p className="text-[11px] text-slate-600 mt-0.5">
                 Period: {effectiveDates.fromDate || 'Beginning'} to {effectiveDates.toDate || 'Present'}

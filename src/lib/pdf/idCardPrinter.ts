@@ -1,11 +1,15 @@
 import { Class, User, UserRole } from '@/types';
 import { formatPkPhone } from '@/lib/phoneUtils';
+import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
 import {
   PYTHON_PDF_ENGINE_URL,
-  PYTHON_PDF_TIMEOUT_MS,
+  PYTHON_PDF_GENERATION_TIMEOUT_MS,
+  SmartPdfResult,
+  downloadSmartA4Pdf,
   formatActorLabel,
   formatRoleLabel,
   resolveCurrentPrintActor,
+  triggerPdfBlobDownload,
 } from '@/lib/pdf/pythonPrintClient';
 
 export interface IdCardData {
@@ -466,41 +470,16 @@ export function buildIdCardPrintHtml(
 </html>`;
 }
 
-function triggerPdfDownload(blob: Blob, filename: string): void {
-  if (
-    typeof document === 'undefined' ||
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function'
-  ) {
-    return;
-  }
-  const pdfBlob =
-    blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
-  const url = URL.createObjectURL(pdfBlob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  if (typeof URL.revokeObjectURL === 'function') {
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  }
-}
-
-async function tryDownloadIdCardsPythonPdf(
+function buildIdCardsPayload(
   cards: IdCardData[],
   options: IdCardPrintOptions
-): Promise<boolean> {
-  if (typeof fetch !== 'function' || cards.length === 0) return false;
-
+): Record<string, unknown> {
   const actor = resolveCurrentPrintActor();
   const printedByName = (options.printedByName || '').trim() || actor.name;
   const printedByRole = formatRoleLabel(options.printedByRole || actor.role);
   const printedBy = formatActorLabel(printedByName, printedByRole, actor);
 
-  const payload = {
+  return {
     schoolName: options.schoolName || 'BLS School System',
     schoolSubtitle: options.schoolSubtitle || 'Esakhel Campus • Official Identity Card',
     academicYear: options.academicYear || '2026-2027',
@@ -513,9 +492,17 @@ async function tryDownloadIdCardsPythonPdf(
     filename: options.filename || 'bls-id-cards-a4.pdf',
     cards,
   };
+}
 
+async function tryDownloadIdCardsPythonPdf(
+  cards: IdCardData[],
+  options: IdCardPrintOptions
+): Promise<boolean> {
+  if (typeof fetch !== 'function' || cards.length === 0) return false;
+
+  const payload = buildIdCardsPayload(cards, options);
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), PYTHON_PDF_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), PYTHON_PDF_GENERATION_TIMEOUT_MS);
 
   try {
     for (const path of ['/api/pdf/id-cards', '/pdf/id-cards']) {
@@ -540,7 +527,7 @@ async function tryDownloadIdCardsPythonPdf(
       if (!blob || blob.size === 0) {
         return false;
       }
-      triggerPdfDownload(blob, options.filename || 'bls-id-cards-a4.pdf');
+      triggerPdfBlobDownload(blob, options.filename || 'bls-id-cards-a4.pdf');
       return true;
     }
     return false;
@@ -552,9 +539,27 @@ async function tryDownloadIdCardsPythonPdf(
 }
 
 /**
+ * Generates and downloads Portrait A4 Photo ID Cards (8 CR80 cards per sheet)
+ * via Python when online, or via the built-in client-side A4 PDF engine when offline.
+ */
+export async function downloadSmartIdCardsPdf(
+  users: User[],
+  classes: Class[],
+  options: IdCardPrintOptions = {}
+): Promise<SmartPdfResult> {
+  const filename = options.filename || 'bls-id-cards-a4.pdf';
+  if (!users || users.length === 0) {
+    return { ok: false, mode: 'failed', filename };
+  }
+  const cards = mapUsersToIdCards(users, classes);
+  const payload = buildIdCardsPayload(cards, options);
+  return downloadSmartA4Pdf('id-cards', payload, filename);
+}
+
+/**
  * Generates Portrait A4 Photo ID Cards (8 CR80 cards per sheet) via the local Python
- * PDF engine (`http://127.0.0.1:8787/api/pdf/id-cards` with 1500ms timeout) and falls
- * back seamlessly to a standardized A4 Print Preview window (`window.open`) if offline.
+ * PDF engine (`http://127.0.0.1:8787/api/pdf/id-cards`) and falls back seamlessly
+ * to safe cross-platform Print Preview (popup, hidden iframe, or `.html` download).
  */
 export async function downloadOrPrintA4IdCards(
   users: User[],
@@ -571,18 +576,21 @@ export async function downloadOrPrintA4IdCards(
     return { ok: true, mode: 'python_pdf', count: cards.length };
   }
 
-  if (typeof window === 'undefined' || typeof window.open !== 'function') {
+  if (typeof window === 'undefined') {
     return { ok: false, mode: 'popup_blocked', count: cards.length };
   }
 
   const html = buildIdCardPrintHtml(cards, options);
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) {
+  const fallbackHtmlName = (options.filename || 'bls-id-cards-a4.pdf').replace(/\.pdf$/i, '.html');
+  const printResult = printHtmlContentSafely(html, {
+    title: 'BLS A4 Photo ID Cards',
+    preferPopup: true,
+    downloadFallbackFilename: fallbackHtmlName,
+  });
+
+  if (!printResult.ok) {
     return { ok: false, mode: 'popup_blocked', count: cards.length };
   }
 
-  printWindow.document.open();
-  printWindow.document.write(html);
-  printWindow.document.close();
   return { ok: true, mode: 'print_preview', count: cards.length };
 }

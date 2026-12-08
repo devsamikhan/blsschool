@@ -2,13 +2,16 @@ import { useState } from 'react';
 import { User } from '@/types';
 import { Button } from '@/components/ui/button';
 import { AppModal } from '@/components/common/AppModal';
-import { Printer, FileDown, Award, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Printer, FileDown, Award, CheckCircle2, AlertTriangle, Share2 } from 'lucide-react';
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { toast } from 'sonner';
 import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
+  shareA4PdfViaWhatsApp,
 } from '@/lib/pdf/pythonPrintClient';
+import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
+import { formatPkPhone } from '@/lib/phoneUtils';
 
 interface SchoolLeavingCertificateModalProps {
   isOpen: boolean;
@@ -47,26 +50,14 @@ export function SchoolLeavingCertificateModal({
     const el = document.getElementById('slc-print-area');
     if (!el) return;
 
-    let win: Window | null = null;
-    try {
-      win = window.open('', '_blank');
-    } catch {
-      win = null;
-    }
-
-    if (!win || !win.document) {
-      toast.error(
-        'Print popup could not be opened on this device/WebView. Please allow popups or open on desktop/browser to print or save as PDF.',
-        { duration: 6000 }
-      );
-      return;
-    }
-
     const safeTitle = escapeHtml(student.name || 'Student');
+    const regOrId = student.regNo || student.schoolId || student.id;
+    const safeSlug = `${student.name || 'student'}_${regOrId}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
 
-    try {
-      win.document.open();
-      win.document.write(`
+    const fullHtml = `
       <!DOCTYPE html>
       <html>
         <head>
@@ -138,63 +129,99 @@ export function SchoolLeavingCertificateModal({
             }
           </style>
         </head>
-        <body><div class="slc-card">${el.innerHTML}</div><script>setTimeout(function () { window.print(); window.close(); }, 350);</script></body>
+        <body><div class="slc-card">${el.innerHTML}</div></body>
       </html>
-    `);
-      win.document.close();
-    } catch {
+    `;
+
+    const res = printHtmlContentSafely(fullHtml, {
+      title: `School Leaving Certificate - ${student.name || 'Student'}`,
+      downloadFallbackFilename: `SLC_${safeSlug || 'student'}.html`,
+    });
+
+    if (res.method === 'download') {
+      toast.info('Print popup unavailable on this device — downloaded printable SLC instead.');
+    } else if (!res.ok || res.method === 'blocked') {
       toast.error(
-        'Unable to render print preview in this WebView/browser. Please try from a desktop browser to print or save as PDF.',
+        'Unable to open print preview on this device/WebView. Please allow popups or use Download A4 PDF.',
         { duration: 6000 }
       );
     }
   };
 
+  const buildSlcReportPayload = () => {
+    const schoolName =
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+      'BLS School System';
+    const el = document.getElementById('slc-print-area');
+    const regOrId = student.regNo || student.schoolId || student.id;
+    const filename = `SLC_${student.name}_${regOrId}.pdf`;
+    return {
+      regOrId,
+      filename,
+      payload: {
+        title: 'School Leaving & Character Certificate (SLC)',
+        subtitle: `${student.name} (${regOrId})`,
+        docRef: `SLC-${regOrId}`,
+        schoolName,
+        filename,
+        printedBy: printActor.label,
+        printedByName: printActor.name,
+        printedByRole: printActor.roleLabel,
+        printedAt: printedTimestamp,
+        headers: ['Field', 'Particulars'],
+        rows: [
+          ['Student Name', student.name],
+          ['Father / Guardian', student.fatherName || 'Guardian on Record'],
+          ['Registration / School ID', regOrId],
+          ['B-Form / CNIC', student.bFormNumber || 'N/A'],
+          ['Class', classNameLabel],
+          ['Admission Date', new Date(student.admissionDate || student.createdAt).toLocaleDateString()],
+          ['Exit Reason', exitReason],
+          [
+            'Fee Clearance Status',
+            pendingBalance > 0 ? `Rs. ${pendingBalance.toLocaleString()} Pending` : 'Cleared (Zero Dues)',
+          ],
+          ['Date of Issue', new Date().toLocaleDateString()],
+        ],
+        htmlContent: el?.innerHTML,
+      },
+    };
+  };
+
   const handleDownloadPythonPdf = async () => {
     setIsDownloadingPdf(true);
     try {
-      const schoolName =
-        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
-        'BLS School System';
-      const el = document.getElementById('slc-print-area');
-      const regOrId = student.regNo || student.schoolId || student.id;
-
+      const { payload } = buildSlcReportPayload();
       const downloaded = await downloadA4ReportViaPythonOrPrint(
-        {
-          title: 'School Leaving & Character Certificate (SLC)',
-          subtitle: `${student.name} (${regOrId})`,
-          docRef: `SLC-${regOrId}`,
-          schoolName,
-          filename: `SLC_${student.name}_${regOrId}.pdf`,
-          printedBy: printActor.label,
-          printedByName: printActor.name,
-          printedByRole: printActor.roleLabel,
-          printedAt: printedTimestamp,
-          headers: ['Field', 'Particulars'],
-          rows: [
-            ['Student Name', student.name],
-            ['Father / Guardian', student.fatherName || 'Guardian on Record'],
-            ['Registration / School ID', regOrId],
-            ['B-Form / CNIC', student.bFormNumber || 'N/A'],
-            ['Class', classNameLabel],
-            ['Admission Date', new Date(student.admissionDate || student.createdAt).toLocaleDateString()],
-            ['Exit Reason', exitReason],
-            [
-              'Fee Clearance Status',
-              pendingBalance > 0 ? `Rs. ${pendingBalance.toLocaleString()} Pending` : 'Cleared (Zero Dues)',
-            ],
-            ['Date of Issue', new Date().toLocaleDateString()],
-          ],
-          htmlContent: el?.innerHTML,
-        },
+        payload,
         () => {
-          toast.info('Python A4 PDF engine offline — opening browser A4 Print Preview.');
+          toast.info('PDF engine unavailable — opening browser A4 Print Preview.');
           handlePrint();
         }
       );
 
       if (downloaded) {
-        toast.success('Official SLC A4 PDF downloaded via Python PDF Engine.');
+        toast.success('Official SLC A4 PDF saved.');
+      }
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleShareSlcWhatsApp = async () => {
+    setIsDownloadingPdf(true);
+    try {
+      const { payload, filename, regOrId } = buildSlcReportPayload();
+      const phone = formatPkPhone(student.whatsappPhone || student.phone || '');
+      const res = await shareA4PdfViaWhatsApp('report', payload, filename, {
+        title: `SLC - ${student.name} (${regOrId})`,
+        text: `School Leaving & Character Certificate (SLC) for ${student.name} (${regOrId}).`,
+        phone,
+      });
+      if (res.ok) {
+        toast.success('SLC PDF ready for WhatsApp / Native Share!');
+      } else {
+        toast.error('Unable to generate SLC PDF for sharing.');
       }
     } finally {
       setIsDownloadingPdf(false);
@@ -292,7 +319,17 @@ export function SchoolLeavingCertificateModal({
             className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl"
           >
             <FileDown className="h-4 w-4 shrink-0" />
-            <span>{isDownloadingPdf ? 'Generating PDF...' : 'A4 PDF (Python)'}</span>
+            <span>{isDownloadingPdf ? 'Saving PDF...' : 'Save & Open PDF'}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isDownloadingPdf}
+            onClick={() => void handleShareSlcWhatsApp()}
+            className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30"
+          >
+            <Share2 className="h-4 w-4 shrink-0" />
+            <span>WhatsApp / Share</span>
           </Button>
           <Button onClick={handlePrint} className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl bg-slate-900 text-white hover:bg-slate-800 whitespace-normal text-center leading-tight">
             <Printer className="h-4 w-4 shrink-0" /> Print Official SLC
