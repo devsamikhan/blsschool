@@ -36,13 +36,17 @@ export function ReportTemplate({
     window.print();
   };
 
-  const currentYear = new Date().getFullYear();
-  const dateStr = new Date().toLocaleDateString('en-US', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
-  const printedTimestamp = new Date().toLocaleString('en-GB');
+  const currentYear = useMemo(() => new Date().getFullYear(), []);
+  const dateStr = useMemo(
+    () =>
+      new Date().toLocaleDateString('en-US', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }),
+    []
+  );
+  const printedTimestamp = useMemo(() => new Date().toLocaleString('en-GB'), []);
 
   const handleDownloadPythonA4Pdf = async () => {
     setIsGeneratingPdf(true);
@@ -244,27 +248,27 @@ export function ReportTemplate({
 
       <div className="report-root-container app-report-container printable-zone">
         {/* Floating Print Toolbar */}
-        <div className="print:hidden w-full max-w-[210mm] flex flex-wrap justify-center gap-3 mb-4 sm:mb-10 sticky top-0 py-2.5 sm:py-4 z-20 backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
+        <div className="print:hidden w-full max-w-[210mm] grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2.5 sm:gap-3 mb-4 sm:mb-10 sticky top-0 py-2.5 sm:py-4 z-20 backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
           <Button
             type="button"
             variant="outline"
             disabled={isGeneratingPdf}
             onClick={() => void handleDownloadPythonA4Pdf()}
             size="lg"
-            className="rounded-xl bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white shadow-md px-5 sm:px-7 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-105 transition-transform"
+            className="w-full sm:w-auto rounded-xl bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white shadow-md px-4 sm:px-7 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-[1.02] transition-transform"
           >
             <FileDown className="h-4 w-4 shrink-0" />
-            <span className="font-bold uppercase tracking-widest text-xs">
+            <span className="font-bold uppercase tracking-wider sm:tracking-widest text-[11px] sm:text-xs">
               {isGeneratingPdf ? 'Generating PDF...' : 'Download A4 PDF'}
             </span>
           </Button>
           <Button
             onClick={handlePrint}
             size="lg"
-            className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white border-2 border-slate-800 shadow-xl px-5 sm:px-10 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-105 transition-transform"
+            className="w-full sm:w-auto rounded-xl bg-slate-900 hover:bg-slate-800 text-white border-2 border-slate-800 shadow-xl px-4 sm:px-10 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-[1.02] transition-transform"
           >
             <Printer className="h-4 w-4 shrink-0" />
-            <span className="font-bold uppercase tracking-widest text-xs">Print Official Report</span>
+            <span className="font-bold uppercase tracking-wider sm:tracking-widest text-[11px] sm:text-xs">Print Official Report</span>
           </Button>
         </div>
 
@@ -334,9 +338,9 @@ export function ReportTemplate({
                   </div>
 
                   <div className="flex flex-wrap justify-between items-center gap-2 text-[8px] font-bold text-slate-600 pt-3 mt-4 border-t border-slate-200 uppercase tracking-tight">
-                    <p>Institutional Record &bull; Mianwali, Punjab, Pakistan &bull; BLS Registry &bull; Digital Archive</p>
+                    <p>Institutional Record • Mianwali, Punjab, Pakistan • BLS Registry • Digital Archive</p>
                     <p className="font-mono">
-                      Printed By: {printActor.label} &bull; {printedTimestamp} &bull; CID: {cid}
+                      Printed By: {printActor.label} • {printedTimestamp} • CID: {cid}
                     </p>
                   </div>
                 </td>

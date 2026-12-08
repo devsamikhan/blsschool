@@ -339,7 +339,7 @@ export function UserBulkToolbar({
               type="button"
               onClick={() => updateFilter('statusFilter', chip.key)}
               className={cn(
-                'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                 filters.statusFilter === chip.key
                   ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                   : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -400,7 +400,7 @@ export function UserBulkToolbar({
                   updateFilter('quickFlag', isSelected ? 'all' : flag.key)
                 }
                 className={cn(
-                  'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   isSelected
                     ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
                     : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-950/60'

@@ -4,11 +4,23 @@ import {
   getAllExpensesWithDeleted,
   getAllTeachers,
   createExpense,
+  updateExpense,
   softDeleteExpense,
   restoreExpense,
   recordActivityLog,
+  recordExpenseToErp,
 } from '@/lib/api';
-import { EXPENSE_CATEGORIES, generateAtomicVoucherNo, isContraTransfer } from '@/lib/financeEngine';
+import {
+  EXPENSE_CATEGORIES,
+  convertNumberToWords,
+  generateAtomicVoucherNo,
+  isContraTransfer,
+  todayLocalYmd,
+} from '@/lib/financeEngine';
+import { fetchAccountingBundle } from '@/lib/accounting/erpService';
+import { exportToCSV } from '@/lib/rustReports';
+import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
+import { resolveCurrentPrintActor } from '@/lib/pdf/pythonPrintClient';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   Plus,
@@ -19,6 +31,11 @@ import {
   RotateCcw,
   Search,
   X,
+  Edit2,
+  Printer,
+  Download,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
@@ -54,18 +71,29 @@ export function AccountantExpenses() {
   const [payrollAuditMsg, setPayrollAuditMsg] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [trashTargetExpense, setTrashTargetExpense] = useState<Expense | null>(null);
   const [isDeletingExpense, setIsDeletingExpense] = useState(false);
+  const [approvalThreshold, setApprovalThreshold] = useState<number>(25000);
 
-  // Mobile card list search / filter / pagination state
+  // Shared Date Range Filter
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  // Mobile card list search / filter / sort / pagination state
   const [mobileSearch, setMobileSearch] = useState('');
   const [mobileCategoryFilter, setMobileCategoryFilter] = useState('all');
   const [mobileWalletFilter, setMobileWalletFilter] = useState<'all' | 'cash' | 'bank' | 'online' | 'cheque'>('all');
+  const [mobileSortBy, setMobileSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
   const [mobilePage, setMobilePage] = useState(1);
 
+  const isAdminOrPrincipal = ['admin', 'principal', 'superadmin'].includes(
+    (user?.role || '').toLowerCase()
+  );
+
   const [formData, setFormData] = useState({
-    date: new Date().toLocaleDateString('en-CA'),
+    date: todayLocalYmd(),
     category: 'maintenance' as Expense['category'],
     amount: '',
     description: '',
@@ -81,15 +109,23 @@ export function AccountantExpenses() {
   const fetchData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [e, t] = await Promise.all([getAllExpensesWithDeleted(), getAllTeachers()]);
+      const tenantId = user?.tenantId || 'bls-esakhel-main';
+      const [e, t, erpBundle] = await Promise.all([
+        getAllExpensesWithDeleted(),
+        getAllTeachers(),
+        fetchAccountingBundle(tenantId).catch(() => null),
+      ]);
       setAllExpensesRaw(e.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
       setTeachers(t.filter((teacher) => teacher.status === 'active'));
+      if (erpBundle?.settings?.expense_approval_threshold != null) {
+        setApprovalThreshold(Number(erpBundle.settings.expense_approval_threshold) || 25000);
+      }
     } catch {
       toast.error('Failed to synchronize expense ledger.');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [user?.tenantId]);
 
   useEffect(() => {
     fetchData();
@@ -112,44 +148,110 @@ export function AccountantExpenses() {
     }));
   };
 
-  const handleAddExpense = async (e: React.FormEvent) => {
+  const openNewExpenseModal = () => {
+    setEditingExpense(null);
+    setFormData({
+      date: todayLocalYmd(),
+      category: 'maintenance',
+      amount: '',
+      description: '',
+      paidTo: '',
+      paymentMethod: 'cash',
+      teacherId: '',
+      invoiceNo: '',
+    });
+    setIsModalOpen(true);
+  };
+
+  const openEditExpenseModal = (row: Expense) => {
+    setEditingExpense(row);
+    setFormData({
+      date: (row.date || todayLocalYmd()).slice(0, 10),
+      category: row.category,
+      amount: String(row.amount ?? ''),
+      description: row.description || '',
+      paidTo: row.paidTo || '',
+      paymentMethod: row.paymentMethod || 'cash',
+      teacherId: row.teacherId || '',
+      invoiceNo: row.invoiceNo || '',
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.amount || isNaN(Number(formData.amount)) || Number(formData.amount) <= 0 || !formData.description) {
+    const numericAmount = Number(formData.amount);
+    if (!formData.amount || isNaN(numericAmount) || numericAmount <= 0 || !formData.description) {
       toast.error('Please provide a valid amount and description.');
       return;
     }
 
+    const requiresApproval = numericAmount > approvalThreshold && !isAdminOrPrincipal;
+
     try {
       setIsSubmitting(true);
-      const isSalary = formData.category === 'salary' || formData.category === 'teachers_pay';
-      const voucherNo = generateAtomicVoucherNo(isSalary ? 'BLS-SAL' : 'BLS-EXP', allExpensesRaw.length);
+      if (editingExpense) {
+        const updatedPayload: Partial<Expense> = {
+          date: formData.date,
+          category: formData.category,
+          amount: numericAmount,
+          description: formData.description.trim(),
+          paidTo: formData.paidTo.trim() || 'Vendor / Payee',
+          paymentMethod: formData.paymentMethod,
+          teacherId: formData.teacherId || undefined,
+          invoiceNo: formData.invoiceNo.trim() || undefined,
+          approvedBy: requiresApproval
+            ? 'Pending Approval'
+            : editingExpense.approvedBy === 'Pending Approval' && isAdminOrPrincipal
+              ? (user?.name || 'Admin')
+              : editingExpense.approvedBy,
+        };
+        await updateExpense(editingExpense.id, updatedPayload);
+        await recordActivityLog({
+          action: `Edited Expense ${editingExpense.receiptNo || editingExpense.id}: Rs. ${numericAmount.toLocaleString()} (${formData.category}) to ${updatedPayload.paidTo}`,
+          user: user?.name || 'Accountant',
+          role: user?.role || 'accountant',
+          type: 'finance',
+        });
+        toast.success(`Voucher ${editingExpense.receiptNo || ''} updated.`);
+      } else {
+        const isSalary = formData.category === 'salary' || formData.category === 'teachers_pay';
+        const voucherNo = generateAtomicVoucherNo(isSalary ? 'BLS-SAL' : 'BLS-EXP', allExpensesRaw.length);
 
-      const newExp: Omit<Expense, 'id'> = {
-        date: formData.date,
-        category: formData.category,
-        amount: Number(formData.amount),
-        description: formData.description.trim(),
-        paidTo: formData.paidTo.trim() || 'Vendor / Payee',
-        paymentMethod: formData.paymentMethod,
-        receiptNo: voucherNo,
-        approvedBy: user?.name || 'Finance Department',
-        recordedBy: user?.name || 'Accountant',
-        teacherId: formData.teacherId || undefined,
-        invoiceNo: formData.invoiceNo.trim() || undefined,
-        createdAt: new Date().toISOString(),
-      };
+        const newExp: Omit<Expense, 'id'> = {
+          date: formData.date,
+          category: formData.category,
+          amount: numericAmount,
+          description: formData.description.trim(),
+          paidTo: formData.paidTo.trim() || 'Vendor / Payee',
+          paymentMethod: formData.paymentMethod,
+          receiptNo: voucherNo,
+          approvedBy: requiresApproval ? 'Pending Approval' : (user?.name || 'Finance Department'),
+          recordedBy: user?.name || 'Accountant',
+          teacherId: formData.teacherId || undefined,
+          invoiceNo: formData.invoiceNo.trim() || undefined,
+          createdAt: new Date().toISOString(),
+        };
 
-      await createExpense(newExp);
-      await recordActivityLog({
-        action: `Recorded Expense ${voucherNo}: Rs. ${newExp.amount.toLocaleString()} (${newExp.category}) to ${newExp.paidTo}`,
-        user: user?.name || 'Accountant',
-        role: user?.role || 'accountant',
-        type: 'finance',
-      });
-      toast.success(`Voucher ${voucherNo} (Rs ${Number(formData.amount).toLocaleString()}) recorded.`);
+        const created = await createExpense(newExp);
+        void recordExpenseToErp({ expense: created, isAdmin: isAdminOrPrincipal });
+        await recordActivityLog({
+          action: `Recorded Expense ${voucherNo}: Rs. ${newExp.amount.toLocaleString()} (${newExp.category}) to ${newExp.paidTo}${requiresApproval ? ' [Pending Approval]' : ''}`,
+          user: user?.name || 'Accountant',
+          role: user?.role || 'accountant',
+          type: 'finance',
+        });
+        if (requiresApproval) {
+          toast.info(`Voucher ${voucherNo} recorded & flagged for Admin/Principal approval (> Rs. ${approvalThreshold.toLocaleString()}).`);
+        } else {
+          toast.success(`Voucher ${voucherNo} (Rs ${numericAmount.toLocaleString()}) recorded.`);
+        }
+      }
+
       setIsModalOpen(false);
+      setEditingExpense(null);
       setFormData({
-        date: new Date().toLocaleDateString('en-CA'),
+        date: todayLocalYmd(),
         category: 'maintenance',
         amount: '',
         description: '',
@@ -163,6 +265,125 @@ export function AccountantExpenses() {
       toast.error('Failed to commit expenditure to ledger.');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleApproveOperationalExpense = async (row: Expense) => {
+    if (!isAdminOrPrincipal) {
+      toast.error('Only Admin or Principal can approve high-value expenses.');
+      return;
+    }
+    try {
+      await updateExpense(row.id, { approvedBy: user?.name || 'Admin' });
+      await recordActivityLog({
+        action: `Approved high-value expense ${row.receiptNo || row.id} (Rs. ${Number(row.amount || 0).toLocaleString()})`,
+        user: user?.name || 'Admin',
+        role: user?.role || 'admin',
+        type: 'finance',
+      });
+      toast.success(`Expense ${row.receiptNo || ''} approved.`);
+      fetchData();
+    } catch {
+      toast.error('Failed to approve expense.');
+    }
+  };
+
+  const handlePrintVoucher = (row: Expense) => {
+    const schoolName =
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+      'BLS School System';
+    const catLabel = (CATEGORY_MAP[row.category] || CATEGORY_MAP.other).label;
+    const printActor = resolveCurrentPrintActor();
+    const printedAt = new Date().toLocaleString('en-GB');
+    const amountNum = Number(row.amount || 0);
+    const amountWords = convertNumberToWords(amountNum);
+    const esc = (s: string) =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Payment Voucher - ${esc(row.receiptNo || row.id)}</title>
+<style>
+  @page { size: A4 portrait; margin: 14mm; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; }
+  .box { border: 2px solid #0f172a; border-radius: 10px; padding: 20px; max-width: 182mm; margin: 0 auto; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px; }
+  .school { font-size: 18px; font-weight: 800; text-transform: uppercase; }
+  .sub { font-size: 12px; color: #475569; margin-top: 2px; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; font-size: 12px; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 14px; }
+  th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+  th { background: #e2e8f0; text-transform: uppercase; font-size: 10px; }
+  .right { text-align: right; font-family: monospace; font-weight: 700; }
+  .words { font-size: 11px; font-style: italic; color: #334155; margin-bottom: 28px; }
+  .sigs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; margin-top: 32px; }
+  .sig { border-top: 1px solid #64748b; padding-top: 4px; text-align: center; font-size: 10px; text-transform: uppercase; color: #475569; }
+  .foot { margin-top: 16px; border-top: 1px dashed #cbd5e1; padding-top: 8px; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="head">
+      <div>
+        <div class="school">${esc(schoolName)}</div>
+        <div class="sub">Official Payment / Expenditure Voucher</div>
+      </div>
+      <div style="text-align:right;font-size:12px;">
+        <div><strong>Voucher #:</strong> <span style="font-family:monospace;">${esc(row.receiptNo || row.id)}</span></div>
+        <div><strong>Date:</strong> ${esc(row.date)}</div>
+        <div><strong>Wallet:</strong> ${esc((row.paymentMethod || 'cash').toUpperCase())}</div>
+      </div>
+    </div>
+    <div class="meta">
+      <div><strong>Paid To (Payee):</strong> ${esc(row.paidTo || 'Vendor')}</div>
+      <div><strong>Category:</strong> ${esc(catLabel)}</div>
+      <div><strong>Bill / Invoice #:</strong> ${esc(row.invoiceNo || 'N/A')}</div>
+      <div><strong>Approval Status:</strong> ${esc(row.approvedBy || 'Approved')}</div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Particulars / Description</th>
+          <th class="right">Amount (PKR)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>${esc(row.description)}</td>
+          <td class="right">Rs. ${amountNum.toLocaleString()}</td>
+        </tr>
+        <tr style="background:#f1f5f9;">
+          <td><strong>Total Paid</strong></td>
+          <td class="right">Rs. ${amountNum.toLocaleString()}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="words"><strong>Amount in Words:</strong> ${esc(amountWords)}</div>
+    <div class="sigs">
+      <div class="sig">Prepared By (${esc(row.recordedBy || 'Accountant')})</div>
+      <div class="sig">Approved By (${esc(row.approvedBy || 'Principal / Admin')})</div>
+      <div class="sig">Receiver Signature</div>
+    </div>
+    <div class="foot">
+      <span>Printed By: ${esc(printActor.label)}</span>
+      <span>Printed: ${esc(printedAt)}</span>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    const res = printHtmlContentSafely(html, {
+      title: `Payment Voucher - ${row.receiptNo || row.id}`,
+      downloadFallbackFilename: `Voucher_${row.receiptNo || row.id}.html`,
+    });
+    if (res.method === 'download') {
+      toast.info('Print popup unavailable — downloaded printable voucher HTML.');
     }
   };
 
@@ -231,10 +452,19 @@ export function AccountantExpenses() {
     [expenses]
   );
 
-  const activeList = showTrash ? deletedExpenses : expenses;
+  const activeList = useMemo(() => {
+    const base = showTrash ? deletedExpenses : expenses;
+    return base.filter((exp) => {
+      const ymd = (exp.date || '').slice(0, 10);
+      if (dateFrom && ymd < dateFrom) return false;
+      if (dateTo && ymd > dateTo) return false;
+      return true;
+    });
+  }, [showTrash, deletedExpenses, expenses, dateFrom, dateTo]);
+
   const mobileFilteredExpenses = useMemo(() => {
     const q = mobileSearch.trim().toLowerCase();
-    return activeList.filter((exp) => {
+    const filtered = activeList.filter((exp) => {
       if (mobileCategoryFilter !== 'all' && exp.category !== mobileCategoryFilter) return false;
       if (mobileWalletFilter !== 'all' && exp.paymentMethod !== mobileWalletFilter) return false;
       if (!q) return true;
@@ -245,15 +475,48 @@ export function AccountantExpenses() {
         (exp.receiptNo || '').toLowerCase().includes(q)
       );
     });
-  }, [activeList, mobileSearch, mobileCategoryFilter, mobileWalletFilter]);
+
+    return [...filtered].sort((a, b) => {
+      if (mobileSortBy === 'date_asc') return new Date(a.date).getTime() - new Date(b.date).getTime();
+      if (mobileSortBy === 'amount_desc') return (Number(b.amount) || 0) - (Number(a.amount) || 0);
+      if (mobileSortBy === 'amount_asc') return (Number(a.amount) || 0) - (Number(b.amount) || 0);
+      return new Date(b.date).getTime() - new Date(a.date).getTime();
+    });
+  }, [activeList, mobileSearch, mobileCategoryFilter, mobileWalletFilter, mobileSortBy]);
+
+  const handleMobileExportCsv = () => {
+    if (mobileFilteredExpenses.length === 0) {
+      toast.error('No expense records available to export.');
+      return;
+    }
+    const headers = ['Date', 'Voucher #', 'Category', 'Description', 'Paid To', 'Wallet', 'Amount (Rs)', 'Approval'];
+    const rows = mobileFilteredExpenses.map((e) => [
+      e.date,
+      e.receiptNo || e.id,
+      e.category,
+      e.description,
+      e.paidTo || '',
+      e.paymentMethod,
+      String(e.amount || 0),
+      e.approvedBy || '',
+    ]);
+    exportToCSV(`${showTrash ? 'accountant_expenses_trash' : 'accountant_expense_ledger'}_${todayLocalYmd()}.csv`, headers, rows);
+    toast.success('Expense ledger CSV exported.');
+  };
 
   const hasActiveMobileFilters =
-    Boolean(mobileSearch.trim()) || mobileCategoryFilter !== 'all' || mobileWalletFilter !== 'all';
+    Boolean(mobileSearch.trim()) ||
+    mobileCategoryFilter !== 'all' ||
+    mobileWalletFilter !== 'all' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
 
   const resetMobileFilters = () => {
     setMobileSearch('');
     setMobileCategoryFilter('all');
     setMobileWalletFilter('all');
+    setDateFrom('');
+    setDateTo('');
     setMobilePage(1);
   };
 
@@ -287,6 +550,7 @@ export function AccountantExpenses() {
       cell: (row) => {
         const cat = CATEGORY_MAP[row.category] || CATEGORY_MAP.other;
         const isContra = Boolean(row.isContra || isContraTransfer(row.category));
+        const isPendingApproval = row.approvedBy === 'Pending Approval';
         return (
           <div className="max-w-md">
             <div className="flex flex-wrap items-center gap-1.5 mb-1">
@@ -296,6 +560,11 @@ export function AccountantExpenses() {
               {isContra && (
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 inline-block">
                   Contra
+                </span>
+              )}
+              {isPendingApproval && (
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800 inline-block">
+                  Pending Approval
                 </span>
               )}
             </div>
@@ -336,26 +605,63 @@ export function AccountantExpenses() {
     {
       header: 'Actions',
       className: 'text-right',
-      cell: (row) =>
-        showTrash ? (
-          <Button
-            size="sm"
-            onClick={() => handleRestore(row)}
-            className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Restore
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setTrashTargetExpense(row)}
-            className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"
-            title="Soft-Delete Record"
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
-        ),
+      cell: (row) => {
+        const isContra = Boolean(row.isContra || isContraTransfer(row.category));
+        if (showTrash) {
+          return (
+            <Button
+              size="sm"
+              onClick={() => handleRestore(row)}
+              className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Restore
+            </Button>
+          );
+        }
+        return (
+          <div className="inline-flex items-center justify-end gap-1">
+            {row.approvedBy === 'Pending Approval' && isAdminOrPrincipal && (
+              <Button
+                size="sm"
+                onClick={() => handleApproveOperationalExpense(row)}
+                className="min-h-[36px] px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold gap-1"
+                title="Approve High-Value Expense"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handlePrintVoucher(row)}
+              className="min-h-[40px] min-w-[40px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              title="Print Payment Voucher"
+            >
+              <Printer className="h-4 w-4" />
+            </Button>
+            {!isContra && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => openEditExpenseModal(row)}
+                className="min-h-[40px] min-w-[40px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                title="Edit Expense"
+              >
+                <Edit2 className="h-4 w-4" />
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setTrashTargetExpense(row)}
+              className="min-h-[40px] min-w-[40px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+              title="Soft-Delete Record"
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -405,7 +711,7 @@ export function AccountantExpenses() {
             <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>FIN-05 Payroll Preview</span>
           </Button>
           <Button
-            onClick={() => setIsModalOpen(true)}
+            onClick={openNewExpenseModal}
             className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 whitespace-normal leading-tight text-center min-w-0"
           >
             <Plus className="h-4 w-4 shrink-0" /> <span>Record Expense / Salary</span>
@@ -473,6 +779,56 @@ export function AccountantExpenses() {
         </div>
       )}
 
+      {/* Date Range Filter Bar (Desktop & Mobile) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:items-end gap-3 flex-1">
+          <div className="space-y-1">
+            <label htmlFor="exp-filter-from" className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+              From Date
+            </label>
+            <input
+              id="exp-filter-from"
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setMobilePage(1);
+              }}
+              className="w-full sm:w-40 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="exp-filter-to" className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+              To Date
+            </label>
+            <input
+              id="exp-filter-to"
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setMobilePage(1);
+              }}
+              className="w-full sm:w-40 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
+        {(dateFrom || dateTo) && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setDateFrom('');
+              setDateTo('');
+              setMobilePage(1);
+            }}
+            className="min-h-[44px] px-4 rounded-xl text-xs font-semibold shrink-0"
+          >
+            Clear Dates
+          </Button>
+        )}
+      </div>
+
       {/* Mobile Expense Cards (md:hidden) */}
       <div className="md:hidden space-y-3">
         <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
@@ -539,6 +895,30 @@ export function AccountantExpenses() {
               <option value="cheque">Cheque</option>
             </select>
           </div>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              aria-label="Sort expenses"
+              value={mobileSortBy}
+              onChange={(e) => {
+                setMobileSortBy(e.target.value as 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc');
+                setMobilePage(1);
+              }}
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="date_desc">Sort: Newest</option>
+              <option value="date_asc">Sort: Oldest</option>
+              <option value="amount_desc">Sort: Highest Rs</option>
+              <option value="amount_asc">Sort: Lowest Rs</option>
+            </select>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleMobileExportCsv}
+              className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+            >
+              <Download className="h-4 w-4 shrink-0" /> Export CSV
+            </Button>
+          </div>
           {hasActiveMobileFilters && (
             <Button
               type="button"
@@ -586,6 +966,11 @@ export function AccountantExpenses() {
                             Contra
                           </span>
                         )}
+                        {row.approvedBy === 'Pending Approval' && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800">
+                            Pending Approval
+                          </span>
+                        )}
                       </div>
                       <p className="font-bold text-slate-900 dark:text-white text-xs break-words">
                         {row.description}
@@ -623,14 +1008,46 @@ export function AccountantExpenses() {
                       <RotateCcw className="h-4 w-4 shrink-0" /> Restore Voucher
                     </Button>
                   ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setTrashTargetExpense(row)}
-                      className="w-full min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5"
-                    >
-                      <Trash2 className="h-4 w-4 shrink-0" /> Delete
-                    </Button>
+                    <div className="grid grid-cols-2 gap-2">
+                      {row.approvedBy === 'Pending Approval' && isAdminOrPrincipal && (
+                        <Button
+                          size="sm"
+                          onClick={() => handleApproveOperationalExpense(row)}
+                          className="col-span-2 min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <CheckCircle2 className="h-4 w-4 shrink-0" /> Approve Expense
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handlePrintVoucher(row)}
+                        className="min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <Printer className="h-4 w-4 shrink-0" /> Voucher
+                      </Button>
+                      {!isContra && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openEditExpenseModal(row)}
+                          className="min-h-[44px] px-3 rounded-xl border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <Edit2 className="h-4 w-4 shrink-0" /> Edit
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setTrashTargetExpense(row)}
+                        className={cn(
+                          'min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5',
+                          !isContra && 'col-span-2'
+                        )}
+                      >
+                        <Trash2 className="h-4 w-4 shrink-0" /> Delete
+                      </Button>
+                    </div>
                   )}
                 </div>
               );
@@ -668,7 +1085,7 @@ export function AccountantExpenses() {
       {/* Desktop DataTable */}
       <div className="hidden md:block">
         <DataTable
-          data={showTrash ? deletedExpenses : expenses}
+          data={activeList}
           columns={columns}
           searchPlaceholder={showTrash ? 'Search soft-deleted expenses...' : 'Search expenses by description, payee, or receipt #...'}
           searchKeys={['description', 'paidTo', 'category', 'receiptNo']}
@@ -700,12 +1117,23 @@ export function AccountantExpenses() {
 
       <AppModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        title="Record Expense or Teacher Salary"
-        subtitle="Log operational expenditure or link directly to a teacher payroll entry."
+        onClose={() => {
+          setIsModalOpen(false);
+          setEditingExpense(null);
+        }}
+        title={editingExpense ? `Edit Expense (${editingExpense.receiptNo || editingExpense.id})` : 'Record Expense or Teacher Salary'}
+        subtitle={editingExpense ? 'Update expenditure details and audit trail.' : 'Log operational expenditure or link directly to a teacher payroll entry.'}
         maxWidth="lg"
       >
-        <form onSubmit={handleAddExpense} className="space-y-4">
+        <form onSubmit={handleSaveExpense} className="space-y-4">
+          {Number(formData.amount) > approvalThreshold && !isAdminOrPrincipal && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                <strong>High-Value Approval Threshold (&gt; Rs {approvalThreshold.toLocaleString()}):</strong> This expense will be flagged as <strong>Pending Approval</strong> until verified by Admin or Principal.
+              </span>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
@@ -845,7 +1273,7 @@ export function AccountantExpenses() {
               className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5"
             >
               <Receipt className="h-4 w-4" />
-              {isSubmitting ? 'Recording...' : 'Record Voucher'}
+              {isSubmitting ? 'Saving...' : editingExpense ? 'Update Voucher' : 'Record Voucher'}
             </Button>
           </div>
         </form>

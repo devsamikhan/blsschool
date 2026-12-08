@@ -385,6 +385,7 @@ export const updateUserWithRelations = async (
   data: {
     name: string;
     subjects?: string[];
+    classId?: string;
     newClassId?: string;
     oldClassId?: string;
     studentIds?: string[];
@@ -409,9 +410,14 @@ export const updateUserWithRelations = async (
     monthlySalary?: number;
   }
 ) => {
+  const existingUser = await getUser(userId).catch(() => null);
+  const hasClassUpdate = data.newClassId !== undefined || data.classId !== undefined;
+  const resolvedNewClassId = data.newClassId !== undefined ? data.newClassId : data.classId;
+  const resolvedOldClassId = data.oldClassId !== undefined ? data.oldClassId : existingUser?.classId;
+
   const updatePayload: Partial<User> = { name: data.name };
   if (data.subjects) updatePayload.subjects = data.subjects;
-  if (data.newClassId !== undefined) updatePayload.classId = data.newClassId;
+  if (hasClassUpdate) updatePayload.classId = resolvedNewClassId || '';
   if (data.studentIds !== undefined) updatePayload.studentIds = data.studentIds;
   if (data.email !== undefined) updatePayload.email = data.email;
   if (data.phone !== undefined) updatePayload.phone = formatPkPhone(data.phone);
@@ -436,16 +442,47 @@ export const updateUserWithRelations = async (
   // 1. User update karo
   const updatedUser = await updateUser(userId, updatePayload);
 
-  // 2. Agar Teacher hai aur newClassId di hai to teacherClasses relation sync karo
-  if (data.newClassId && updatedUser.role === 'teacher') {
+  // 2. Agar Teacher hai aur classId change/clear hui hai to stale teacherClasses primary assignment cleanly sync/remove karo
+  if (hasClassUpdate && updatedUser.role === 'teacher') {
     try {
       const existing = await getTeacherClasses(userId);
-      if (!existing.some((tc) => tc.classId === data.newClassId)) {
-        await assignClassToTeacher(
-          userId,
-          data.newClassId,
-          data.subjects && data.subjects.length > 0 ? data.subjects[0] : 'All Subjects'
-        );
+      const unwrapTcClassId = (val: unknown): string => {
+        if (typeof val === 'object' && val !== null) {
+          const obj = val as Record<string, unknown>;
+          return String(obj.classId ?? obj.id ?? '');
+        }
+        return typeof val === 'string' ? val : '';
+      };
+
+      const targetClassId = (resolvedNewClassId || '').trim();
+      const prevClassId = (resolvedOldClassId || '').trim();
+      const removedIds = new Set<string>();
+
+      for (const tc of existing) {
+        const tcClassId = unwrapTcClassId(tc.classId);
+        const isStalePrevious = prevClassId !== '' && tcClassId === prevClassId && prevClassId !== targetClassId;
+        const isClearedPrimary = targetClassId === '' && (!prevClassId || tcClassId === prevClassId || tc.subject === 'All Subjects');
+        if (isStalePrevious || isClearedPrimary) {
+          await removeClassFromTeacher(tc.id);
+          removedIds.add(tc.id);
+        }
+      }
+
+      if (targetClassId !== '') {
+        const remaining = existing.filter((tc) => !removedIds.has(tc.id));
+        const matching = remaining.filter((tc) => unwrapTcClassId(tc.classId) === targetClassId);
+        if (matching.length === 0) {
+          await assignClassToTeacher(
+            userId,
+            targetClassId,
+            data.subjects && data.subjects.length > 0 ? data.subjects[0] : 'All Subjects'
+          );
+        } else if (matching.length > 1) {
+          // Deduplicate accidental duplicate entries for the same classId
+          for (const dup of matching.slice(1)) {
+            await removeClassFromTeacher(dup.id);
+          }
+        }
       }
     } catch (e) {
       console.warn('[DataManager] Failed to sync teacherClasses relation on update:', e);

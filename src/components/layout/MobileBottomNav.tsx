@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -43,7 +44,7 @@ const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
     { label: 'Home', href: '/admin/dashboard', icon: LayoutDashboard },
     { label: 'Users', href: '/admin/users', icon: Users },
     { label: 'Classes', href: '/admin/classes', icon: BookOpen },
-    { label: 'Inventory', href: '/admin/inventory', icon: Package, moduleKey: 'inventory' },
+    { label: 'Inventory', href: '/admin/accounting-erp?tab=inventory', icon: Package, moduleKey: 'inventory' },
   ],
   principal: [
     { label: 'Home', href: '/principal/dashboard', icon: LayoutDashboard },
@@ -60,8 +61,9 @@ const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
   accountant: [
     { label: 'Home', href: '/accountant/dashboard', icon: LayoutDashboard },
     { label: 'Fees', href: '/accountant/fees', icon: CreditCard, moduleKey: 'fees' },
-    { label: 'Expenses', href: '/accountant/expenses', icon: DollarSign },
-    { label: 'Reports', href: '/accountant/reports', icon: PieChart },
+    { label: 'Expenses', href: '/accountant/expenses', icon: DollarSign, moduleKey: 'fees' },
+    { label: 'ERP Hub', href: '/accountant/erp', icon: BookOpen, moduleKey: 'fees' },
+    { label: 'Reports', href: '/accountant/reports', icon: PieChart, moduleKey: 'fees' },
   ],
   parent: [
     { label: 'Home', href: '/parent/dashboard', icon: LayoutDashboard },
@@ -72,15 +74,71 @@ const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
 };
 
 export function MobileBottomNav({ onOpenSidebar }: MobileBottomNavProps) {
-  const { user } = useAuth();
-  if (!user || user.role === 'student') return null;
+  const { user, activeTenant } = useAuth();
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const isTextInputElement = (el: Element | null): boolean => {
+      if (!el || !(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = (el as HTMLInputElement).type?.toLowerCase() || 'text';
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'hidden'].includes(type);
+      }
+      return false;
+    };
+
+    let blurTimer: number | undefined;
+
+    const evaluateKeyboard = () => {
+      const isSmallScreen = window.innerWidth < 1024;
+      if (!isSmallScreen) {
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const isCoarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const vv = window.visualViewport;
+      const viewportShrunk = vv ? window.innerHeight - vv.height > 140 : false;
+      const focusedInput = isTextInputElement(document.activeElement);
+      setIsKeyboardOpen(viewportShrunk || (isCoarse && focusedInput));
+    };
+
+    const onFocusIn = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      evaluateKeyboard();
+    };
+
+    const onFocusOut = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(evaluateKeyboard, 100);
+    };
+
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    window.addEventListener('resize', evaluateKeyboard);
+    window.visualViewport?.addEventListener('resize', evaluateKeyboard);
+
+    return () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('resize', evaluateKeyboard);
+      window.visualViewport?.removeEventListener('resize', evaluateKeyboard);
+    };
+  }, []);
+
+  if (!user || user.role === 'student' || isKeyboardOpen) return null;
 
   const role = user.role as Exclude<UserRole, 'student'>;
   const rawTabs = ROLE_TABS[role] || [];
 
   const visibleTabs = rawTabs.filter((tab) => {
     if (role === 'superadmin' || !tab.moduleKey) return true;
-    return hasModuleEnabled(tab.moduleKey);
+    return hasModuleEnabled(tab.moduleKey, activeTenant);
   });
 
   return (

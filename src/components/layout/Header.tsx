@@ -42,9 +42,14 @@ const roleBadgeColors: Record<string, string> = {
 export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const { user, activeTenant, logout } = useAuth();
   const navigate = useNavigate();
-  const { theme, setTheme } = useTheme();
+  const { theme, resolvedTheme, setTheme } = useTheme();
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.profilePic]);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -82,10 +87,13 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const badgeClass = roleBadgeColors[user?.role || 'admin'] || roleBadgeColors.admin;
   const schoolTitle = activeTenant?.schoolName || 'BLS Esakhel';
   const runtimePlatform = detectRuntimePlatform();
+  const currentTheme = resolvedTheme || theme || 'light';
+  const homePath = user?.role ? `/${user.role}/dashboard` : '/';
+  const settingsPath = user?.role === 'admin' ? '/admin/settings' : '/settings';
 
   return (
     <header className="sticky top-0 z-30 min-h-[4rem] pt-safe pl-safe pr-safe print:hidden border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md transition-all select-none">
-      <div className="min-h-[4rem] px-2.5 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1 sm:gap-3 lg:gap-4 max-w-full min-w-0">
+      <div className="min-h-[4rem] px-2 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4 max-w-full min-w-0">
 
         {/* Left Section: Mobile Menu & School Identity */}
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 lg:flex-initial lg:max-w-[240px] xl:max-w-[300px]">
@@ -93,7 +101,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             type="button"
             data-compact="true"
             onClick={toggleSidebar}
-            className="lg:hidden h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="lg:hidden h-11 w-11 sm:h-9 sm:w-9 flex items-center justify-center rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             aria-label="Toggle Navigation"
           >
             <Menu className="h-5 w-5" />
@@ -103,11 +111,11 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             type="button"
             data-compact="true"
             className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group min-w-0 w-full overflow-hidden min-h-[44px] text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            onClick={() => navigate('/')}
+            onClick={() => navigate(homePath)}
             aria-label="Go to dashboard home"
           >
             {/* Crisp Circular School Emblem Badge */}
-            <div className="hidden min-[420px]:flex h-8 w-8 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-center justify-center p-1 group-hover:border-indigo-500/60 transition-all shrink-0">
+            <div className="flex h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-center justify-center p-1 group-hover:border-indigo-500/60 transition-all shrink-0">
               <img
                 src="/assets/logo.png"
                 alt={schoolTitle}
@@ -150,14 +158,14 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
         </div>
 
         {/* Right Section: Search, Cloud Sync Status, Updates, System Actions & User Profile */}
-        <div className="flex items-center gap-0.5 sm:gap-1.5 md:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 shrink-0">
 
           {/* Mobile & Tablet Command Palette Search Trigger */}
           <button
             type="button"
             data-compact="true"
             onClick={onOpenCommandPalette}
-            className="lg:hidden h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="lg:hidden h-11 w-11 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             title="Search records & pages"
             aria-label="Search records and pages"
           >
@@ -177,7 +185,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
               toast.success('Synced live with Supabase Cloud Database!');
             }}
             className={cn(
-              'relative flex h-10 min-h-[44px] px-2 md:px-2.5 rounded-xl border text-[10px] font-bold uppercase tracking-wider items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
+              'relative flex h-11 min-w-[44px] sm:h-9 sm:min-w-[36px] px-2.5 md:px-3 rounded-xl border text-[10px] font-bold uppercase tracking-wider items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
               isOnline && isSupabaseConfigured()
                 ? 'bg-emerald-50/80 text-emerald-700 border-emerald-200/80 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/60'
                 : 'bg-amber-50/80 text-amber-700 border-amber-200/80 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/60'
@@ -204,15 +212,12 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             <span className="hidden md:inline">{isOnline && isSupabaseConfigured() ? 'Supabase Online' : 'Offline'}</span>
           </button>
 
-          {/* OTA App Update Check Button (hidden on <sm unless an update is available) */}
+          {/* OTA App Update Check Button (desktop/tablet) */}
           <button
             type="button"
             data-compact="true"
             onClick={handleOpenUpdater}
-            className={cn(
-              'relative h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl items-center justify-center text-slate-600 hover:text-indigo-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-emerald-400 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
-              updateAvailable ? 'flex' : 'hidden sm:flex'
-            )}
+            className="hidden sm:flex relative h-11 w-11 sm:h-9 sm:w-9 rounded-xl items-center justify-center text-slate-600 hover:text-indigo-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-emerald-400 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             title={
               updateAvailable
                 ? `Update available! (Current: v${CURRENT_APP_VERSION} • ${runtimePlatform})`
@@ -223,22 +228,22 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             <ArrowUpCircle className="h-4 w-4" />
             {updateAvailable && (
               <span
-                className="absolute top-2 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950"
+                className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950"
                 aria-hidden="true"
               />
             )}
           </button>
 
-          {/* Theme Switcher */}
+          {/* Theme Switcher (sm+; mobile uses Sidebar quick toggle) */}
           <button
             type="button"
             data-compact="true"
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            className="h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            onClick={() => setTheme(currentTheme === 'dark' ? 'light' : 'dark')}
+            className="hidden sm:flex h-11 w-11 sm:h-9 sm:w-9 rounded-xl items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            title={currentTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            aria-label={currentTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           >
-            {theme === 'dark' ? (
+            {currentTheme === 'dark' ? (
               <Sun className="h-4 w-4 text-amber-400 transition-transform hover:rotate-45" />
             ) : (
               <Moon className="h-4 w-4 transition-transform hover:-rotate-12" />
@@ -264,20 +269,33 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
               </span>
             </div>
 
-            {/* Avatar Badge with Initial */}
-            <div
-              className="hidden sm:flex h-9 w-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-600 text-white font-extrabold text-xs items-center justify-center shadow-sm ring-1 ring-white dark:ring-slate-900 shrink-0"
-              title={`${user?.name || 'User'} (${user?.role?.toUpperCase()})`}
+            {/* Clickable Avatar Button -> Profile / Settings */}
+            <button
+              type="button"
+              data-compact="true"
+              onClick={() => navigate(settingsPath)}
+              className="flex h-11 w-11 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-600 text-white font-extrabold text-xs items-center justify-center shadow-sm ring-1 ring-white dark:ring-slate-900 shrink-0 overflow-hidden hover:ring-indigo-400 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              title={`${user?.name || 'User'} (${user?.role?.toUpperCase()}) — Open Settings`}
+              aria-label="Open profile and account settings"
             >
-              {user?.name?.charAt(0)?.toUpperCase() || 'A'}
-            </div>
+              {user?.profilePic && !avatarError ? (
+                <img
+                  src={user.profilePic}
+                  alt={user?.name || 'User Avatar'}
+                  onError={() => setAvatarError(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                user?.name?.charAt(0)?.toUpperCase() || 'A'
+              )}
+            </button>
 
-            {/* Clean Logout Trigger */}
+            {/* Clean Logout Trigger (sm+; mobile uses Sidebar quick logout to prevent accidental tap next to Bell) */}
             <button
               type="button"
               data-compact="true"
               onClick={handleLogout}
-              className="h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl flex items-center justify-center text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+              className="hidden sm:flex h-11 w-11 sm:h-9 sm:w-9 rounded-xl items-center justify-center text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               title="Logout"
               aria-label="Logout"
             >

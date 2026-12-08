@@ -1,7 +1,9 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { updateUser } from '../../lib/api';
 import { reactiveStore } from '../../lib/reactiveStore';
+import { dispatchCustomEvent, EVENTS } from '../../lib/events';
+import { SUPERADMIN_TENANT_ID } from '../../lib/saas/tenantManager';
 import { User as UserType } from '../../types';
 import { Button } from '../../components/ui/button';
 import {
@@ -35,20 +37,26 @@ import {
   type UpdateChannel,
 } from '@/lib/updater/updateService';
 
-export function ProfileSettings() {
+interface ProfileSettingsProps {
+  embedded?: boolean;
+}
+
+export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {}) {
   const { user } = useAuth();
-  const { theme, setTheme } = useTheme();
+  const { theme, resolvedTheme, setTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<'profile' | 'security'>('profile');
   const isParent = user?.role === 'parent';
+  const currentTheme = resolvedTheme || theme || 'light';
+  const userBucketTenantId = user?.role === 'superadmin' ? SUPERADMIN_TENANT_ID : undefined;
 
   // Detect virtual child-pass guardian session (e.g. `parent-<studentId>` with no persisted parent row)
   const persistedUser = useMemo(() => {
     if (!user) return undefined;
-    const rawUsers = reactiveStore.getCollection<UserType>('users');
+    const rawUsers = reactiveStore.getCollection<UserType>('users', userBucketTenantId);
     return rawUsers.find(
       (u) => u.id === user.id || (user.schoolId && u.role === user.role && u.schoolId === user.schoolId)
     );
-  }, [user]);
+  }, [user, userBucketTenantId]);
 
   const isVirtualParentSession = Boolean(
     user?.id?.startsWith('parent-') && !persistedUser
@@ -62,8 +70,26 @@ export function ProfileSettings() {
     formatPkPhone(user?.whatsappPhone || user?.phone)
   );
   const [profilePic, setProfilePic] = useState(user?.profilePic || '');
+  const [isProfileDirty, setIsProfileDirty] = useState(false);
+  const lastSyncedUserIdRef = useRef<string | undefined>(user?.id);
   const [avatarError, setAvatarError] = useState(false);
   const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    const userChanged = lastSyncedUserIdRef.current !== user.id;
+    if (userChanged) {
+      lastSyncedUserIdRef.current = user.id;
+      setIsProfileDirty(false);
+    }
+    if (userChanged || !isProfileDirty) {
+      setProfileName(user.name || '');
+      setProfileEmail(user.email || '');
+      setProfilePhone(formatPkPhone(user.phone));
+      setProfileWhatsappPhone(formatPkPhone(user.whatsappPhone || user.phone));
+      setProfilePic(user.profilePic || '');
+    }
+  }, [user, isProfileDirty]);
 
   // Password State
   const [currentPassword, setCurrentPassword] = useState('');
@@ -160,13 +186,31 @@ export function ProfileSettings() {
       const normalizedWhatsapp = formatPkPhone(profileWhatsappPhone) || normalizedPhone;
       setProfilePhone(normalizedPhone);
       setProfileWhatsappPhone(normalizedWhatsapp);
-      await updateUser(persistedUser?.id || user.id, {
+      const profileUpdates: Partial<UserType> = {
         name: profileName.trim(),
         email: profileEmail.trim(),
         phone: normalizedPhone,
         whatsappPhone: normalizedWhatsapp,
         profilePic: profilePic.trim(),
-      });
+      };
+      const targetUserId = persistedUser?.id || user.id;
+      if (user.role === 'superadmin') {
+        reactiveStore.mutate(
+          'users',
+          'UPDATE',
+          {
+            ...(persistedUser || user),
+            ...profileUpdates,
+            id: targetUserId,
+            tenantId: SUPERADMIN_TENANT_ID,
+          },
+          { superadminContext: true }
+        );
+        dispatchCustomEvent(EVENTS.USER_CHANGE);
+      } else {
+        await updateUser(targetUserId, profileUpdates);
+      }
+      setIsProfileDirty(false);
       toast.success('Profile updated successfully.');
     } catch {
       toast.error('Failed to update profile. Please try again.');
@@ -203,7 +247,7 @@ export function ProfileSettings() {
       return;
     }
 
-    const rawUsers = reactiveStore.getCollection<UserType>('users');
+    const rawUsers = reactiveStore.getCollection<UserType>('users', userBucketTenantId);
     const freshUser = rawUsers.find(
       (u) => u.id === user.id || (user.schoolId && u.role === user.role && u.schoolId === user.schoolId)
     );
@@ -240,12 +284,29 @@ export function ProfileSettings() {
     try {
       setIsUpdatingPassword(true);
       const passwordHash = await hashCredentialSecret(trimmedNew);
-      await updateUser(freshUser?.id || user.id, {
+      const securityUpdates: Partial<UserType> = {
         password: '',
         passwordHash,
         mustChangePassword: false,
         passwordUpdatedAt: new Date().toISOString(),
-      });
+      };
+      const targetUserId = freshUser?.id || user.id;
+      if (user.role === 'superadmin') {
+        reactiveStore.mutate(
+          'users',
+          'UPDATE',
+          {
+            ...(freshUser || user),
+            ...securityUpdates,
+            id: targetUserId,
+            tenantId: SUPERADMIN_TENANT_ID,
+          },
+          { superadminContext: true }
+        );
+        dispatchCustomEvent(EVENTS.USER_CHANGE);
+      } else {
+        await updateUser(targetUserId, securityUpdates);
+      }
       toast.success('Account password updated successfully.');
       setCurrentPassword('');
       setNewPassword('');
@@ -259,45 +320,47 @@ export function ProfileSettings() {
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-4 lg:pb-8">
-      {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Account Settings
-          </h1>
-          <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm mt-1">
-            Manage your personal profile, security credentials, and interface theme.
-          </p>
-        </div>
+      {/* Clean Page Header Card (hidden when embedded in AdminSettings) */}
+      {!embedded && (
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Account Settings
+            </h1>
+            <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm mt-1">
+              Manage your personal profile, security credentials, and interface theme.
+            </p>
+          </div>
 
-        {/* Quick Theme Switcher */}
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
-          <button
-            type="button"
-            onClick={() => setTheme('light')}
-            className={cn(
-              'min-h-[44px] flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
-              theme === 'light'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            )}
-          >
-            <Sun className="h-3.5 w-3.5 text-amber-500" /> Light
-          </button>
-          <button
-            type="button"
-            onClick={() => setTheme('dark')}
-            className={cn(
-              'min-h-[44px] flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
-              theme === 'dark'
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            )}
-          >
-            <Moon className="h-3.5 w-3.5 text-indigo-400" /> Dark
-          </button>
+          {/* Quick Theme Switcher */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setTheme('light')}
+              className={cn(
+                'min-h-[44px] flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+                currentTheme === 'light'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              )}
+            >
+              <Sun className="h-3.5 w-3.5 text-amber-500" /> Light
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              className={cn(
+                'min-h-[44px] flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all',
+                currentTheme === 'dark'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              )}
+            >
+              <Moon className="h-3.5 w-3.5 text-indigo-400" /> Dark
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         {/* Responsive 2-Col Pills (mobile) -> Vertical Sidebar (desktop) */}
@@ -311,9 +374,9 @@ export function ProfileSettings() {
               type="button"
               onClick={() => setActiveTab(tab.id as 'profile' | 'security')}
               className={cn(
-                'min-h-[44px] w-full flex items-center justify-center md:justify-start gap-2 px-3 sm:px-4 py-2.5 rounded-xl text-xs font-semibold transition-all text-center md:text-left border min-w-0',
+                'min-h-[44px] w-full flex items-center justify-center md:justify-start gap-2 px-3 sm:px-4 py-2.5 rounded-xl text-xs font-semibold transition-all text-center md:text-start border min-w-0',
                 activeTab === tab.id
-                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border-slate-200 dark:border-slate-800 shadow-xs'
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border-slate-200 dark:border-slate-800 shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 border-transparent bg-slate-100/70 dark:bg-slate-800/40 md:bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
               )}
             >
@@ -349,7 +412,7 @@ export function ProfileSettings() {
               <form onSubmit={handleProfileUpdate} className="space-y-6">
                 {/* User Summary Card */}
                 <div className="flex items-center gap-4 border-b border-slate-100 dark:border-slate-800 pb-6">
-                  <div className="h-16 w-16 rounded-2xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-extrabold text-xl border border-indigo-100 dark:border-indigo-800 shadow-xs shrink-0 overflow-hidden">
+                  <div className="h-16 w-16 rounded-2xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-extrabold text-xl border border-indigo-100 dark:border-indigo-800 shadow-sm shrink-0 overflow-hidden">
                     {profilePic && !avatarError ? (
                       <img
                         src={profilePic}
@@ -391,7 +454,10 @@ export function ProfileSettings() {
                       required
                       type="text"
                       value={profileName}
-                      onChange={(e) => setProfileName(e.target.value)}
+                      onChange={(e) => {
+                        setIsProfileDirty(true);
+                        setProfileName(e.target.value);
+                      }}
                       readOnly={isVirtualParentSession}
                       className={cn(
                         'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500',
@@ -413,7 +479,10 @@ export function ProfileSettings() {
                       type="email"
                       placeholder={isParent ? 'Optional guardian email' : 'name@blsschool.edu.pk'}
                       value={profileEmail}
-                      onChange={(e) => setProfileEmail(e.target.value)}
+                      onChange={(e) => {
+                        setIsProfileDirty(true);
+                        setProfileEmail(e.target.value);
+                      }}
                       readOnly={isVirtualParentSession}
                       className={cn(
                         'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
@@ -435,7 +504,10 @@ export function ProfileSettings() {
                       inputMode="tel"
                       placeholder="+923001234567"
                       value={profilePhone}
-                      onChange={(e) => setProfilePhone(formatPkPhoneInput(e.target.value))}
+                      onChange={(e) => {
+                        setIsProfileDirty(true);
+                        setProfilePhone(formatPkPhoneInput(e.target.value));
+                      }}
                       onBlur={() => setProfilePhone((prev) => formatPkPhone(prev))}
                       readOnly={isVirtualParentSession}
                       className={cn(
@@ -458,7 +530,10 @@ export function ProfileSettings() {
                       inputMode="tel"
                       placeholder="+923001234567"
                       value={profileWhatsappPhone}
-                      onChange={(e) => setProfileWhatsappPhone(formatPkPhoneInput(e.target.value))}
+                      onChange={(e) => {
+                        setIsProfileDirty(true);
+                        setProfileWhatsappPhone(formatPkPhoneInput(e.target.value));
+                      }}
                       onBlur={() => setProfileWhatsappPhone((prev) => formatPkPhone(prev))}
                       readOnly={isVirtualParentSession}
                       className={cn(
@@ -480,7 +555,10 @@ export function ProfileSettings() {
                       type="url"
                       placeholder="https://..."
                       value={profilePic}
-                      onChange={(e) => setProfilePic(e.target.value)}
+                      onChange={(e) => {
+                        setIsProfileDirty(true);
+                        setProfilePic(e.target.value);
+                      }}
                       readOnly={isVirtualParentSession}
                       className={cn(
                         'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
@@ -534,7 +612,7 @@ export function ProfileSettings() {
                         onChange={(e) => setCurrentPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
                         className={cn(
-                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 ps-3 pe-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
                           isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                         )}
                       />
@@ -543,7 +621,7 @@ export function ProfileSettings() {
                         data-compact="true"
                         onClick={() => setShowCurrentPassword((v) => !v)}
                         aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
-                        className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                        className="absolute end-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                       >
                         {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -569,7 +647,7 @@ export function ProfileSettings() {
                         onChange={(e) => setNewPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
                         className={cn(
-                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 ps-3 pe-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
                           isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                         )}
                       />
@@ -578,7 +656,7 @@ export function ProfileSettings() {
                         data-compact="true"
                         onClick={() => setShowNewPassword((v) => !v)}
                         aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
-                        className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                        className="absolute end-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                       >
                         {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -604,7 +682,7 @@ export function ProfileSettings() {
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
                         className={cn(
-                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border pl-3 pr-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2',
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border ps-3 pe-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2',
                           passwordsMismatch
                             ? 'border-rose-400 dark:border-rose-700 focus:ring-rose-500'
                             : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500',
@@ -616,7 +694,7 @@ export function ProfileSettings() {
                         data-compact="true"
                         onClick={() => setShowConfirmPassword((v) => !v)}
                         aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                        className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                        className="absolute end-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                       >
                         {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -708,7 +786,7 @@ export function ProfileSettings() {
                     className={cn(
                       'min-h-[44px] rounded-lg text-xs font-semibold border transition-all',
                       updateChannel === 'stable'
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                         : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                     )}
                   >
@@ -720,7 +798,7 @@ export function ProfileSettings() {
                     className={cn(
                       'min-h-[44px] rounded-lg text-xs font-semibold border transition-all',
                       updateChannel === 'beta'
-                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
                         : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                     )}
                   >

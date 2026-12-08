@@ -16,6 +16,7 @@ export const EVENTS = {
   DAILY_CLOSING_CHANGE: 'daily-closing-storage-change',
   ACTIVITY_LOG_CHANGE: 'activity-log-storage-change',
   PARENT_NOTIFICATION_CHANGE: 'parent-notification-change',
+  EXAM_RESULT_CHANGE: 'exam-results-change',
   AGENT_EVENT: 'bls-agent-event',
 };
 

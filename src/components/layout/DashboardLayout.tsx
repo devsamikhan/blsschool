@@ -80,7 +80,7 @@ export function DashboardLayout() {
                 type="button"
                 disabled={isExitingImpersonation}
                 onClick={() => void handleExitImpersonation()}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] sm:min-h-[38px] px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition-colors shrink-0 disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition-colors shrink-0 disabled:opacity-60"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span>{isExitingImpersonation ? 'Returning...' : 'Back to SuperAdmin'}</span>
@@ -111,7 +111,7 @@ export function DashboardLayout() {
                 data-compact="true"
                 onClick={() => setGraceBannerDismissed(true)}
                 aria-label="Dismiss grace period warning"
-                className="h-8 w-8 rounded-lg flex items-center justify-center text-amber-700 hover:text-amber-950 hover:bg-amber-200/60 dark:text-amber-300 dark:hover:text-white dark:hover:bg-amber-900/60 transition-colors shrink-0"
+                className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg flex items-center justify-center text-amber-700 hover:text-amber-950 hover:bg-amber-200/60 dark:text-amber-300 dark:hover:text-white dark:hover:bg-amber-900/60 transition-colors shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>

@@ -3,7 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { AppModal } from '@/components/common/AppModal';
 import { Button } from '@/components/ui/button';
 import {
-  Check, Copy, Printer, Share2, ShieldCheck, QrCode
+  Check, Copy, Printer, Share2, ShieldCheck, QrCode, Shield
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { User } from '@/types';
@@ -17,6 +17,7 @@ interface UserWelcomeSlipModalProps {
   tokenBundle: string;
   password?: string;
   classNameTitle?: string;
+  onOpenSecurity?: (user: User) => void;
 }
 
 export function UserWelcomeSlipModal({
@@ -24,8 +25,9 @@ export function UserWelcomeSlipModal({
   onClose,
   user,
   tokenBundle,
-  password = 'welcome123',
+  password = '',
   classNameTitle,
+  onOpenSecurity,
 }: UserWelcomeSlipModalProps) {
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
@@ -33,19 +35,31 @@ export function UserWelcomeSlipModal({
   if (!user) return null;
 
   const roleTitle = user.role.charAt(0).toUpperCase() + user.role.slice(1);
-  const displayPassword = password || 'welcome123';
+  const rawPass = (password || '').trim();
+  const hasPlaintextPassword =
+    Boolean(rawPass) &&
+    rawPass !== '(Configured Password)' &&
+    rawPass !== 'Set via Security Reset';
+  const hasPlaintextPin = Boolean(user.pin && user.pin.trim());
+  const hasRecoverableCredential = hasPlaintextPassword || hasPlaintextPin;
+
+  const displayPassword = hasPlaintextPassword ? rawPass : 'Set via Security Reset';
   const contactPhone = formatPkPhone(user.whatsappPhone || user.phone || '');
   const displayLoginId =
     user.role === 'student' ? (user.regNo || user.schoolId) : user.schoolId;
 
-  const displayPin = user.pin || displayPassword;
+  const displayPin = hasPlaintextPin
+    ? user.pin!.trim()
+    : hasPlaintextPassword
+      ? rawPass
+      : 'Set via Security Reset';
 
   // Clean WhatsApp & Share Text (Credentials-only, zero confusing token dumps)
   const shareMessage = `🏫 *BLS School — Official Login Credentials*
 👤 Name: ${user.name}
 🏷️ Role: ${roleTitle}
 🆔 Login ID: ${displayLoginId}
-${contactPhone ? `📱 Phone: ${contactPhone}\n` : ''}🔑 Password / PIN: ${displayPin}
+${contactPhone ? `📱 Phone: ${contactPhone}\n` : ''}${hasRecoverableCredential ? `🔑 Password / PIN: ${displayPin}` : '🔑 Password / PIN: Set via Security Reset (contact school admin if needed)'}
 ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
 📲 *How to Login:* Open BLS School App, pick ${roleTitle === 'Student' || roleTitle === 'Parent' ? 'Parent Portal' : 'Staff & Admin'}, and enter your Login ID / Phone with Password or PIN.`;
 
@@ -268,9 +282,16 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                 {/* Password Box */}
                 <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 min-w-0">
                   <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
-                    Account Password
+                    Account Password / PIN
                   </span>
-                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5 select-all break-all">
+                  <span
+                    className={cn(
+                      'text-xs font-mono font-bold block mt-0.5 select-all break-all',
+                      hasRecoverableCredential
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    )}
+                  >
                     {displayPassword}
                   </span>
                 </div>
@@ -314,7 +335,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
           {/* Quick Credentials Copy Footer */}
           <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all min-w-0 flex-1">
-              Login ID: {displayLoginId} &bull; PIN: {user.pin || displayPassword}
+              Login ID: {displayLoginId} &bull; PIN: {displayPin}
             </span>
             <button
               type="button"
@@ -322,10 +343,33 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
               className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold inline-flex items-center gap-1 shrink-0 min-h-[44px] px-2.5 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
             >
               {copiedToken ? <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" /> : <Copy className="h-3.5 w-3.5 shrink-0" />}
-              {copiedToken ? 'Copied' : 'Copy ID & PIN'}
+              {copiedToken ? 'Copied' : hasRecoverableCredential ? 'Copy ID & PIN' : 'Copy Login ID'}
             </button>
           </div>
         </div>
+
+        {/* Hashed Credential Notice + Link to Security Modal */}
+        {!hasRecoverableCredential && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+            <p className="text-amber-900 dark:text-amber-200 leading-snug">
+              Password/PIN is stored as a one-way cryptographic hash. Issue a fresh password or 4-digit PIN via Security Reset to print plaintext credentials.
+            </p>
+            {onOpenSecurity && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  onClose();
+                  onOpenSecurity(user);
+                }}
+                className="min-h-[44px] h-auto py-2 px-3 rounded-xl border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 font-bold text-xs shrink-0 flex items-center gap-1.5"
+              >
+                <Shield className="h-3.5 w-3.5 shrink-0" />
+                Open Security Reset
+              </Button>
+            )}
+          </div>
+        )}
 
         {/* 2-Tier Action Controls Grid (Zero Horizontal Cramping) */}
         <div className="space-y-2 pt-1">

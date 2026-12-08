@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -62,6 +62,7 @@ export function Login() {
   });
   const [showCustomCampusInput, setShowCustomCampusInput] = useState(false);
   const [showHelpBox, setShowHelpBox] = useState(false);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
 
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -222,11 +223,11 @@ export function Login() {
   const hasMultipleCampuses = tenants.length > 1;
 
   return (
-    <div className="min-h-[100dvh] pt-safe pb-safe pl-safe pr-safe overflow-y-auto flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-6 sm:py-10 font-sans">
-      <div className="w-full max-w-[420px] space-y-5 my-auto">
+    <div className="min-h-[100dvh] pt-safe pb-safe pl-safe pr-safe overflow-y-auto flex flex-col items-center justify-start sm:justify-center bg-slate-50 dark:bg-slate-950 px-4 py-6 sm:py-10 font-sans">
+      <div className="w-full max-w-[420px] space-y-5 sm:my-auto">
         {/* Minimal Brand Header */}
         <div className="text-center space-y-2">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs p-2 flex items-center justify-center">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-2 flex items-center justify-center">
             <img
               src="/assets/logo.png"
               alt={headerSchoolName}
@@ -265,7 +266,7 @@ export function Login() {
               className={cn(
                 'min-h-[44px] rounded-lg text-[11px] sm:text-xs whitespace-nowrap font-semibold transition-all flex items-center justify-center gap-1.5 px-2',
                 portalTab === 'parent'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
               )}
             >
@@ -284,7 +285,7 @@ export function Login() {
               className={cn(
                 'min-h-[44px] rounded-lg text-[11px] sm:text-xs whitespace-nowrap font-semibold transition-all flex items-center justify-center gap-1.5 px-2',
                 portalTab === 'staff'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
               )}
             >
@@ -379,18 +380,42 @@ export function Login() {
                       )}
                     </div>
                     <div className="relative">
-                      <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                      <Building2 className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                       <input
                         id="login-tenant-code"
                         type="text"
                         spellCheck={false}
                         autoCapitalize="characters"
+                        enterKeyHint="next"
                         value={tenantCode}
                         onChange={(e) => handleSelectCampus(e.target.value)}
-                        className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-3 text-slate-900 dark:text-white text-sm font-mono font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                        className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-9 pe-3 text-slate-900 dark:text-white text-sm font-mono font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
                         placeholder={DEFAULT_SCHOOL_CODE}
                       />
                     </div>
+                    {tenantCode.trim() && (
+                      <p
+                        className={cn(
+                          'text-[11px] font-medium flex items-center gap-1.5',
+                          activeCampus
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'h-1.5 w-1.5 rounded-full shrink-0',
+                            activeCampus ? 'bg-emerald-500' : 'bg-amber-500'
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">
+                          {activeCampus
+                            ? `Campus matched: ${activeCampus.schoolName}`
+                            : 'Code not cached locally — will verify on sign in'}
+                        </span>
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -408,20 +433,21 @@ export function Login() {
               </label>
               <div className="relative">
                 {portalTab === 'parent' ? (
-                  <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                  <Phone className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                 ) : (
-                  <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                  <User className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                 )}
                 <input
                   id="login-school-id"
                   type="text"
                   required
                   autoComplete="username"
+                  enterKeyHint="next"
                   spellCheck={false}
                   autoCapitalize={portalTab === 'parent' ? 'characters' : 'off'}
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-3 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-9 pe-3 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
                   placeholder={
                     portalTab === 'parent'
                       ? 'e.g. BLS-26-1-0001 or 03001234567'
@@ -449,7 +475,10 @@ export function Login() {
                   <button
                     type="button"
                     data-compact="true"
-                    onClick={() => setPinKeypadOnly((v) => !v)}
+                    onClick={() => {
+                      setPinKeypadOnly((v) => !v);
+                      window.requestAnimationFrame(() => passwordInputRef.current?.focus());
+                    }}
                     className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline px-2 py-1 -my-1 rounded-lg"
                   >
                     {pinKeypadOnly ? 'Use Text Keyboard' : 'Use Number Keypad'}
@@ -457,17 +486,19 @@ export function Login() {
                 )}
               </div>
               <div className="relative">
-                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                <Lock className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                 <input
+                  ref={passwordInputRef}
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   inputMode={portalTab === 'parent' && pinKeypadOnly ? 'numeric' : 'text'}
+                  enterKeyHint="go"
                   required
                   autoComplete="current-password"
                   spellCheck={false}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-12 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-9 pe-12 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
                   placeholder={
                     portalTab === 'parent'
                       ? 'Enter 4-digit PIN or password'
@@ -479,7 +510,7 @@ export function Login() {
                   data-compact="true"
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
+                  className="absolute end-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -503,7 +534,7 @@ export function Login() {
             <Button
               type="submit"
               disabled={isLoading || isCooldownActive}
-              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-semibold text-sm shadow-xs transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-semibold text-sm shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {isCooldownActive
                 ? `Locked (${cooldownSeconds}s)`
@@ -520,7 +551,7 @@ export function Login() {
               <button
                 type="button"
                 onClick={() => setShowHelpBox((v) => !v)}
-                className="w-full min-h-[44px] flex items-center justify-between gap-2 text-left text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white py-1.5"
+                className="w-full min-h-[44px] flex items-center justify-between gap-2 text-start text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white py-1.5"
               >
                 <span className="inline-flex items-center gap-1.5 min-w-0">
                   <HelpCircle className="h-3.5 w-3.5 text-indigo-500 shrink-0" />

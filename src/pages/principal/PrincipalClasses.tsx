@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Class, User } from '../../types';
-import { getAllClasses, getAllUsers, createClass, deleteClass } from '../../lib/api';
-import { 
-  Users, BookOpen, Plus, LayoutGrid, Table as TableIcon, 
-  GraduationCap, ArrowRight, Trash2, AlertTriangle 
+import { getAllClasses, getAllUsers, createClass, updateClass, deleteClass } from '../../lib/api';
+import {
+  Users, BookOpen, Plus, LayoutGrid, Table as TableIcon,
+  GraduationCap, ArrowRight, Trash2, AlertTriangle, Edit2,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Link } from 'react-router-dom';
@@ -22,19 +22,23 @@ interface ClassRow {
   section: string;
   studentCount: number;
   maxStudents: number;
+  defaultMonthlyFee?: number;
   occupancyRate: number;
+  rawClass: Class;
 }
 
 export function PrincipalClasses() {
   const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingClass, setEditingClass] = useState<Class | null>(null);
   const [formData, setFormData] = useState<{ name: string; section: string }>({
     name: '',
     section: '',
   });
   const [maxStudentsInput, setMaxStudentsInput] = useState('40');
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [defaultFeeInput, setDefaultFeeInput] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string; studentCount: number } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Queries
@@ -62,26 +66,78 @@ export function PrincipalClasses() {
       queryClient.invalidateQueries({ queryKey: ['classes'] });
       toast.success('Class successfully added to school registry.');
       setIsModalOpen(false);
+      setEditingClass(null);
       setFormData({ name: '', section: '' });
       setMaxStudentsInput('40');
+      setDefaultFeeInput('');
     },
     onError: () => toast.error('Failed to create class entry.'),
   });
 
-  const handleCreateClass = async (e: React.FormEvent) => {
+  const updateMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: Partial<Class> }) => updateClass(id, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['classes'] });
+      toast.success('Classroom details updated successfully.');
+      setIsModalOpen(false);
+      setEditingClass(null);
+    },
+    onError: () => toast.error('Failed to update class entry.'),
+  });
+
+  const openCreateClassModal = () => {
+    setEditingClass(null);
+    setFormData({ name: '', section: '' });
+    setMaxStudentsInput('40');
+    setDefaultFeeInput('');
+    setIsModalOpen(true);
+  };
+
+  const openEditClassModal = (cls: Class) => {
+    setEditingClass(cls);
+    setFormData({ name: cls.name || '', section: cls.section || '' });
+    setMaxStudentsInput(String(cls.maxStudents || 40));
+    setDefaultFeeInput(
+      cls.defaultMonthlyFee !== undefined && cls.defaultMonthlyFee !== null
+        ? String(cls.defaultMonthlyFee)
+        : ''
+    );
+    setIsModalOpen(true);
+  };
+
+  const handleSaveClass = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsedMax = parseInt(maxStudentsInput, 10);
     if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 200) {
       toast.error('Maximum student capacity must be between 1 and 200.');
       return;
     }
-    createMutation.mutate({
-      name: formData.name.trim(),
-      section: formData.section.trim(),
-      maxStudents: parsedMax,
-      studentIds: [],
-      createdAt: new Date().toISOString(),
-    });
+    const parsedFee = defaultFeeInput.trim() === '' ? undefined : Number(defaultFeeInput);
+    if (parsedFee !== undefined && (!Number.isFinite(parsedFee) || parsedFee < 0)) {
+      toast.error('Default monthly fee must be a valid non-negative amount.');
+      return;
+    }
+
+    if (editingClass) {
+      updateMutation.mutate({
+        id: editingClass.id,
+        payload: {
+          name: formData.name.trim(),
+          section: formData.section.trim(),
+          maxStudents: parsedMax,
+          ...(parsedFee !== undefined ? { defaultMonthlyFee: parsedFee } : {}),
+        },
+      });
+    } else {
+      createMutation.mutate({
+        name: formData.name.trim(),
+        section: formData.section.trim(),
+        maxStudents: parsedMax,
+        ...(parsedFee !== undefined ? { defaultMonthlyFee: parsedFee } : {}),
+        studentIds: [],
+        createdAt: new Date().toISOString(),
+      });
+    }
   };
 
   const handleConfirmDeleteClass = async () => {
@@ -99,7 +155,10 @@ export function PrincipalClasses() {
     }
   };
 
-  const students = useMemo(() => users.filter((u) => u.role === 'student'), [users]);
+  const students = useMemo(
+    () => users.filter((u) => u.role === 'student' && !u.isArchived),
+    [users]
+  );
 
   // Flattened Data for Table
   const tableData: ClassRow[] = useMemo(() => {
@@ -113,7 +172,9 @@ export function PrincipalClasses() {
         section: cls.section,
         studentCount,
         maxStudents: max,
+        defaultMonthlyFee: cls.defaultMonthlyFee,
         occupancyRate,
+        rawClass: cls,
       };
     });
   }, [classes, students]);
@@ -178,7 +239,7 @@ export function PrincipalClasses() {
       header: 'Actions',
       className: 'text-right',
       cell: (row) => (
-        <div className="flex items-center justify-end gap-1.5">
+        <div className="flex items-center justify-end gap-1">
           <Button asChild size="sm" variant="ghost" className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap">
             <Link to={`/principal/students?classId=${row.id}`}>
               Students <ArrowRight className="h-3.5 w-3.5 ml-1" />
@@ -187,9 +248,20 @@ export function PrincipalClasses() {
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})` })}
+            onClick={() => openEditClassModal(row.rawClass)}
+            className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+            title="Edit Class"
+            aria-label={`Edit Grade ${row.name}`}
+          >
+            <Edit2 className="h-4 w-4" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})`, studentCount: row.studentCount })}
             className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Class"
+            aria-label={`Delete Grade ${row.name}`}
           >
             <Trash2 className="h-4 w-4" />
           </Button>
@@ -202,7 +274,7 @@ export function PrincipalClasses() {
     return (
       <div className="space-y-6 animate-pulse pb-12">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -261,11 +333,7 @@ export function PrincipalClasses() {
           </div>
 
           <Button
-            onClick={() => {
-              setFormData({ name: '', section: '' });
-              setMaxStudentsInput('40');
-              setIsModalOpen(true);
-            }}
+            onClick={openCreateClassModal}
             className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
           >
             <Plus className="h-4 w-4 shrink-0" /> Add Classroom
@@ -274,7 +342,7 @@ export function PrincipalClasses() {
       </div>
 
       {/* Capacity Overview Stats */}
-      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Classrooms</p>
           <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{classes.length}</h3>
@@ -313,7 +381,7 @@ export function PrincipalClasses() {
               description="Add your first classroom grade and section to organize students and capacity."
               action={
                 <Button
-                  onClick={() => setIsModalOpen(true)}
+                  onClick={openCreateClassModal}
                   className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
                 >
                   <Plus className="h-4 w-4" /> Add Classroom
@@ -370,7 +438,7 @@ export function PrincipalClasses() {
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5">
                   <Button
                     asChild
                     variant="outline"
@@ -384,9 +452,21 @@ export function PrincipalClasses() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => setDeleteTarget({ id: cls.id, name: `Class ${cls.name} (${cls.section})` })}
+                    onClick={() => openEditClassModal(cls)}
+                    className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                    title="Edit Class"
+                    aria-label={`Edit Class ${cls.name}`}
+                  >
+                    <Edit2 className="h-4 w-4" />
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setDeleteTarget({ id: cls.id, name: `Class ${cls.name} (${cls.section})`, studentCount })}
                     className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                     title="Delete Class"
+                    aria-label={`Delete Class ${cls.name}`}
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
@@ -460,7 +540,16 @@ export function PrincipalClasses() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})` })}
+                  onClick={() => openEditClassModal(row.rawClass)}
+                  className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                  title="Edit Class"
+                >
+                  <Edit2 className="h-4 w-4" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})`, studentCount: row.studentCount })}
                   className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                   title="Delete Class"
                 >
@@ -472,15 +561,15 @@ export function PrincipalClasses() {
         />
       )}
 
-      {/* Add Classroom Modal */}
+      {/* Add / Edit Classroom Modal */}
       <AppModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title="Add New Classroom"
-        subtitle="Create a new class grade and section in the school registry."
+        title={editingClass ? 'Edit Classroom' : 'Add New Classroom'}
+        subtitle={editingClass ? 'Update grade, section, capacity, and default monthly tuition.' : 'Create a new class grade and section in the school registry.'}
         maxWidth="md"
       >
-        <form onSubmit={handleCreateClass} className="space-y-4">
+        <form onSubmit={handleSaveClass} className="space-y-4">
           <div>
             <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
               Class Grade / Name (e.g. Nursery, 1, 5, 10) *
@@ -509,26 +598,42 @@ export function PrincipalClasses() {
             />
           </div>
 
-          <div>
-            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Maximum Student Capacity *
-            </label>
-            <input
-              required
-              type="number"
-              min="1"
-              max="200"
-              value={maxStudentsInput}
-              onChange={(e) => setMaxStudentsInput(e.target.value)}
-              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Maximum Student Capacity *
+              </label>
+              <input
+                required
+                type="number"
+                min="1"
+                max="200"
+                value={maxStudentsInput}
+                onChange={(e) => setMaxStudentsInput(e.target.value)}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Default Monthly Fee (Rs., Optional)
+              </label>
+              <input
+                type="number"
+                min="0"
+                placeholder="e.g. 3500"
+                value={defaultFeeInput}
+                onChange={(e) => setDefaultFeeInput(e.target.value)}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
           </div>
 
           <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
               variant="outline"
-              disabled={createMutation.isPending}
+              disabled={createMutation.isPending || updateMutation.isPending}
               onClick={() => setIsModalOpen(false)}
               className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center whitespace-normal text-center"
             >
@@ -536,10 +641,14 @@ export function PrincipalClasses() {
             </Button>
             <Button
               type="submit"
-              disabled={createMutation.isPending}
+              disabled={createMutation.isPending || updateMutation.isPending}
               className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
-              {createMutation.isPending ? 'Creating...' : 'Create Classroom'}
+              {createMutation.isPending || updateMutation.isPending
+                ? 'Saving...'
+                : editingClass
+                ? 'Update Classroom'
+                : 'Create Classroom'}
             </Button>
           </div>
         </form>
@@ -556,9 +665,16 @@ export function PrincipalClasses() {
         <div className="space-y-4">
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
             <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
-              Are you sure you want to delete <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
-            </p>
+            <div className="space-y-1.5 text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+              <p>
+                Are you sure you want to delete <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
+              </p>
+              {deleteTarget && deleteTarget.studentCount > 0 && (
+                <p className="font-bold text-rose-700 dark:text-rose-300">
+                  Warning: {deleteTarget.studentCount} enrolled student{deleteTarget.studentCount === 1 ? '' : 's'} are currently assigned to this classroom and will need reassignment.
+                </p>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button

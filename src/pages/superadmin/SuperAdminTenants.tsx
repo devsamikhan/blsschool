@@ -41,6 +41,7 @@ import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { cn } from '@/lib/utils';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 import type { SaaSModuleKey, SaaSTenant, TenantStatus, User } from '@/types';
 
 const MODULE_DEFINITIONS: Array<{
@@ -74,7 +75,7 @@ const STATUS_LABEL_MAP: Record<TenantStatus, string> = {
   archived: 'Archived',
 };
 
-type FilterTab = 'all' | 'active' | 'trial' | 'grace_period' | 'suspended';
+type FilterTab = 'all' | 'active' | 'trial' | 'grace_period' | 'suspended' | 'archived';
 
 const FILTER_TABS: Array<{ id: FilterTab; label: string }> = [
   { id: 'all', label: 'All' },
@@ -82,7 +83,10 @@ const FILTER_TABS: Array<{ id: FilterTab; label: string }> = [
   { id: 'trial', label: 'Trial' },
   { id: 'grace_period', label: 'Grace Period' },
   { id: 'suspended', label: 'Suspended' },
+  { id: 'archived', label: 'Archived' },
 ];
+
+const VALID_FILTER_TABS: FilterTab[] = ['all', 'active', 'trial', 'grace_period', 'suspended', 'archived'];
 
 function generateSchoolCodeSuggestion(name: string): string {
   const words = name
@@ -113,7 +117,10 @@ export function SuperAdminTenants() {
   const queryClient = useQueryClient();
   const { impersonateTenant } = useAuth();
 
-  const [statusFilter, setStatusFilter] = useState<FilterTab>('all');
+  const initialStatus = searchParams.get('status') as FilterTab | null;
+  const [statusFilter, setStatusFilter] = useState<FilterTab>(() =>
+    initialStatus && VALID_FILTER_TABS.includes(initialStatus) ? initialStatus : 'all'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
@@ -175,8 +182,12 @@ export function SuperAdminTenants() {
     return map;
   }, [effectivePlans]);
 
-  // Auto-open Onboard Modal if navigated with ?action=onboard
+  // Auto-open Onboard Modal if navigated with ?action=onboard & sync ?status= filter
   useEffect(() => {
+    const statusParam = searchParams.get('status') as FilterTab | null;
+    if (statusParam && VALID_FILTER_TABS.includes(statusParam)) {
+      setStatusFilter(statusParam);
+    }
     if (searchParams.get('action') === 'onboard') {
       setIsOnboardOpen(true);
       const next = new URLSearchParams(searchParams);
@@ -185,6 +196,17 @@ export function SuperAdminTenants() {
     }
   }, [searchParams, setSearchParams]);
 
+  const handleStatusTabChange = (tab: FilterTab) => {
+    setStatusFilter(tab);
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'all') {
+      next.delete('status');
+    } else {
+      next.set('status', tab);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
   const statusCounts = useMemo(() => {
     return {
       all: tenants.length,
@@ -192,6 +214,7 @@ export function SuperAdminTenants() {
       trial: tenants.filter((t) => t.status === 'trial').length,
       grace_period: tenants.filter((t) => t.status === 'grace_period').length,
       suspended: tenants.filter((t) => t.status === 'suspended').length,
+      archived: tenants.filter((t) => t.status === 'archived').length,
     };
   }, [tenants]);
 
@@ -262,7 +285,7 @@ export function SuperAdminTenants() {
         adminEmail: adminEmail.trim(),
         adminPassword,
         address: campusAddress.trim(),
-        phone: campusPhone.trim(),
+        phone: formatPkPhone(campusPhone),
         academicYear: academicYear.trim() || '2026-2027',
       });
 
@@ -484,7 +507,7 @@ export function SuperAdminTenants() {
             className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-            Controls
+            Governance
           </Button>
           <Button
             type="button"
@@ -680,7 +703,7 @@ export function SuperAdminTenants() {
             />
           </div>
 
-          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0 self-start sm:self-auto">
+          <div className="hidden md:flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0 self-start sm:self-auto">
             <button
               type="button"
               onClick={() => setViewMode('cards')}
@@ -719,7 +742,7 @@ export function SuperAdminTenants() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setStatusFilter(tab.id)}
+                onClick={() => handleStatusTabChange(tab.id)}
                 className={cn(
                   'inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all',
                   active
@@ -773,8 +796,7 @@ export function SuperAdminTenants() {
         <DataTable
           data={filteredTenants}
           columns={columns}
-          searchKeys={['schoolName', 'schoolCode', 'email', 'planId', 'status']}
-          searchPlaceholder="Filter table rows..."
+          hideToolbar
           exportFilename="bls_saas_tenants"
           pageSize={10}
           mobileCardRender={(row) => renderTenantCard(row)}
@@ -1032,10 +1054,12 @@ export function SuperAdminTenants() {
                 <input
                   id="onboard-phone"
                   type="tel"
+                  inputMode="tel"
                   value={campusPhone}
-                  onChange={(e) => setCampusPhone(e.target.value)}
-                  placeholder="+92 300 0000000"
-                  className="form-input"
+                  onChange={(e) => setCampusPhone(formatPkPhoneInput(e.target.value))}
+                  onBlur={() => setCampusPhone((prev) => formatPkPhone(prev))}
+                  placeholder="+923001234567"
+                  className="form-input font-mono"
                 />
               </div>
 

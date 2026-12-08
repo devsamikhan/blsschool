@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { ArrowUpRight, ArrowDownRight, Activity, Zap } from 'lucide-react';
 import { Card } from '../ui/card';
 import { fetchAPI } from '../../lib/api';
-import { computeDualWalletStats } from '../../lib/financeEngine';
+import { computeDualWalletStats, isAdvanceFeeRecord, sanitizeMoney } from '../../lib/financeEngine';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { FeeRecord, Expense } from '../../types';
 import { cn } from '../../lib/utils';
@@ -26,13 +26,15 @@ export function FinancialPulse() {
       ]);
 
       const activeFees = fees.filter((f) => !f.isDeleted);
-      const wallet = computeDualWalletStats(activeFees, expenses);
+      const billableFees = activeFees.filter((f) => !isAdvanceFeeRecord(f));
+      const billableWallet = computeDualWalletStats(billableFees, []);
+      const fullWallet = computeDualWalletStats(activeFees, expenses);
 
-      const totalProjected = activeFees.reduce((acc, curr) => acc + (Number(curr.totalFee) || 0), 0);
-      const totalRealized = wallet.totalIncome;
-      const totalExpenses = wallet.totalExpense;
-      const netLiquidity = wallet.netBalance;
-      const collectionRate = totalProjected > 0 ? (totalRealized / totalProjected) * 100 : 0;
+      const totalProjected = billableFees.reduce((acc, curr) => acc + sanitizeMoney(curr.totalFee), 0);
+      const totalRealized = billableWallet.totalIncome;
+      const totalExpenses = fullWallet.totalExpense;
+      const netLiquidity = fullWallet.netBalance;
+      const collectionRate = totalProjected > 0 ? Math.min(100, (totalRealized / totalProjected) * 100) : 0;
 
       setData({
         totalProjected,
@@ -87,7 +89,7 @@ export function FinancialPulse() {
         <Card className="p-4 sm:p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm rounded-2xl relative overflow-hidden min-w-0">
           <div className="relative z-10 min-w-0">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Projected Fees</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white tracking-tight tabular-nums break-words">Rs {data.totalProjected.toLocaleString()}</h3>
+            <h3 className="text-lg min-[380px]:text-xl xl:text-2xl font-bold text-slate-900 dark:text-white tracking-tight tabular-nums break-words">Rs {data.totalProjected.toLocaleString()}</h3>
             <div className="mt-4 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                <Activity className="h-3.5 w-3.5 shrink-0" /> Total Invoiced
             </div>
@@ -98,7 +100,7 @@ export function FinancialPulse() {
         <Card className="p-4 sm:p-5 bg-slate-900 dark:bg-slate-800/90 text-white border border-slate-800 dark:border-slate-700 shadow-sm rounded-2xl relative overflow-hidden min-w-0">
           <div className="relative z-10 min-w-0">
             <p className="text-xs font-semibold text-indigo-300 uppercase tracking-wider mb-1">Collected Fees</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-white tracking-tight tabular-nums break-words">Rs {data.totalRealized.toLocaleString()}</h3>
+            <h3 className="text-lg min-[380px]:text-xl xl:text-2xl font-bold text-white tracking-tight tabular-nums break-words">Rs {data.totalRealized.toLocaleString()}</h3>
             <div className="mt-4 space-y-1.5">
                <div className="flex justify-between items-center text-xs font-medium gap-2">
                   <span className="text-indigo-200">Collection Rate</span>
@@ -115,7 +117,7 @@ export function FinancialPulse() {
         <Card className="p-4 sm:p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm rounded-2xl relative overflow-hidden min-w-0">
           <div className="relative z-10 min-w-0">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Total Expenses</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 tracking-tight tabular-nums break-words">Rs {data.totalExpenses.toLocaleString()}</h3>
+            <h3 className="text-lg min-[380px]:text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 tracking-tight tabular-nums break-words">Rs {data.totalExpenses.toLocaleString()}</h3>
             <div className="mt-4 flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400">
                <ArrowDownRight className="h-3.5 w-3.5 shrink-0" /> Institutional Spending
             </div>
@@ -129,7 +131,7 @@ export function FinancialPulse() {
         )}>
           <div className="relative z-10 min-w-0">
             <p className="text-xs font-semibold text-white/80 uppercase tracking-wider mb-1">Net Balance</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-white tracking-tight tabular-nums break-words">Rs {data.netLiquidity.toLocaleString()}</h3>
+            <h3 className="text-lg min-[380px]:text-xl xl:text-2xl font-bold text-white tracking-tight tabular-nums break-words">Rs {data.netLiquidity.toLocaleString()}</h3>
             <div className="mt-4 flex items-center gap-1.5 text-xs text-white/90">
                <ArrowUpRight className="h-3.5 w-3.5 shrink-0" /> Available Cashflow
             </div>

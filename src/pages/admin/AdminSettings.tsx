@@ -15,9 +15,11 @@ import { cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   getTenantUsageMetrics,
+  hasModuleEnabled,
   saveTenantConfig,
   upsertSaasTenant,
 } from '../../lib/saas/tenantManager';
+import { formatPkPhone, formatPkPhoneInput } from '../../lib/phoneUtils';
 import type { SaaSModuleKey } from '../../types';
 
 const MODULE_LABELS: { key: SaaSModuleKey; label: string }[] = [
@@ -55,7 +57,7 @@ export function AdminSettings() {
     return activeTenant?.academicYear || localStorage.getItem('bls_academic_year') || '2026-2027';
   });
   const [schoolPhone, setSchoolPhone] = useState(() => {
-    return activeTenant?.phone || localStorage.getItem('bls_school_phone') || '+92 300 0000000';
+    return formatPkPhone(activeTenant?.phone || localStorage.getItem('bls_school_phone') || '+923000000000');
   });
   const [isSavingSchool, setIsSavingSchool] = useState(false);
 
@@ -64,7 +66,7 @@ export function AdminSettings() {
     if (activeTenant.schoolName) setSchoolName(activeTenant.schoolName);
     if (activeTenant.address !== undefined) setSchoolAddress(activeTenant.address || '');
     if (activeTenant.academicYear) setAcademicYear(activeTenant.academicYear);
-    if (activeTenant.phone !== undefined) setSchoolPhone(activeTenant.phone || '');
+    if (activeTenant.phone !== undefined) setSchoolPhone(formatPkPhone(activeTenant.phone || ''));
   }, [activeTenant]);
 
   const [isPurging, setIsPurging] = useState(false);
@@ -82,7 +84,8 @@ export function AdminSettings() {
     try {
       const cleanName = schoolName.trim();
       const cleanAddress = schoolAddress.trim();
-      const cleanPhone = schoolPhone.trim();
+      const cleanPhone = formatPkPhone(schoolPhone);
+      setSchoolPhone(cleanPhone);
       localStorage.setItem('bls_school_name', cleanName);
       localStorage.setItem('bls_school_address', cleanAddress);
       localStorage.setItem('bls_academic_year', academicYear);
@@ -283,27 +286,29 @@ export function AdminSettings() {
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500 pb-16">
+    <div className="space-y-6 animate-in fade-in duration-500 pb-16 max-w-5xl mx-auto">
       {/* Header Banner */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 shadow-xs relative overflow-hidden">
-        <div className="relative z-10 space-y-4">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              School Settings &amp; Database Registry
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Manage institutional profile, school identity, backup archives, and production cleanup.
-            </p>
-          </div>
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-xs relative overflow-hidden">
+        <div className="relative z-10 space-y-3">
+          {activeTab !== 'profile' && (
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                School Settings &amp; Database Registry
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Manage institutional profile, school identity, backup archives, and production cleanup.
+              </p>
+            </div>
+          )}
 
           <div className="relative">
-            <div className="flex flex-nowrap overflow-x-auto scroll-touch no-scrollbar gap-2 pt-2 pr-8">
+            <div className="flex flex-nowrap overflow-x-auto scroll-touch no-scrollbar gap-2 pt-1 pr-8">
               <button
                 type="button"
                 className={cn(
                   'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0',
                   activeTab === 'profile'
-                    ? 'bg-indigo-600 text-white shadow-xs'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
                 onClick={() => setActiveTab('profile')}
@@ -315,7 +320,7 @@ export function AdminSettings() {
                 className={cn(
                   'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0',
                   activeTab === 'school'
-                    ? 'bg-indigo-600 text-white shadow-xs'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
                 onClick={() => setActiveTab('school')}
@@ -327,7 +332,7 @@ export function AdminSettings() {
                 className={cn(
                   'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0',
                   activeTab === 'backup'
-                    ? 'bg-indigo-600 text-white shadow-xs'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
                 onClick={() => setActiveTab('backup')}
@@ -340,12 +345,12 @@ export function AdminSettings() {
         </div>
       </div>
 
-      <div className="max-w-4xl">
-        {activeTab === 'profile' && <ProfileSettings />}
+      <div>
+        {activeTab === 'profile' && <ProfileSettings embedded />}
 
         {activeTab === 'school' && (
           <div className="space-y-6">
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 shadow-xs space-y-6">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 shadow-sm space-y-6">
               <div className="flex items-center gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
                 <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                   <Globe className="h-5 w-5" />
@@ -377,10 +382,13 @@ export function AdminSettings() {
                     </label>
                     <input
                       required
-                      type="text"
+                      type="tel"
+                      inputMode="tel"
+                      placeholder="+923001234567"
                       value={schoolPhone}
-                      onChange={e => setSchoolPhone(e.target.value)}
-                      className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                      onChange={e => setSchoolPhone(formatPkPhoneInput(e.target.value))}
+                      onBlur={() => setSchoolPhone(prev => formatPkPhone(prev))}
+                      className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-sm sm:text-xs font-mono font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
                     />
                   </div>
 
@@ -515,7 +523,7 @@ export function AdminSettings() {
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {MODULE_LABELS.map((mod) => {
-                    const enabled = activeTenant?.enabledModules?.[mod.key] ?? true;
+                    const enabled = hasModuleEnabled(mod.key, activeTenant);
                     return (
                       <div
                         key={mod.key}

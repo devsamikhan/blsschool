@@ -26,7 +26,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { roundMoney } from '@/lib/financeEngine';
+import { roundMoney, todayLocalYmd } from '@/lib/financeEngine';
 import { escapeCsvCell } from '@/lib/rustReports';
 import {
   type A4ReportPayload,
@@ -46,18 +46,12 @@ import { useAccountingErp, type UseAccountingErpResult } from './useAccountingEr
 
 type StatementTab = 'income' | 'balance' | 'trial' | 'cashflow';
 
-function formatLocalYmd(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 function formatMoney(amount: number, currency: string = 'PKR'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
+  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
   return `${currency} ${safe.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
 }
 
@@ -238,27 +232,28 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
     };
   }, [bundle, toDate]);
 
-  const applyPreset = (preset: 'month' | 'quarter' | 'fy2627' | 'all') => {
+  const applyPreset = (preset: 'month' | 'quarter' | 'all') => {
     const now = new Date();
-    const today = formatLocalYmd(now);
+    const today = todayLocalYmd(now);
 
     if (preset === 'month') {
       const start = new Date(now.getFullYear(), now.getMonth(), 1);
-      setDateRange(formatLocalYmd(start), today);
+      setDateRange(todayLocalYmd(start), today);
       return;
     }
     if (preset === 'quarter') {
       const qStartMonth = Math.floor(now.getMonth() / 3) * 3;
       const start = new Date(now.getFullYear(), qStartMonth, 1);
-      setDateRange(formatLocalYmd(start), today);
-      return;
-    }
-    if (preset === 'fy2627') {
-      setDateRange('2026-07-01', '2027-06-30');
+      setDateRange(todayLocalYmd(start), today);
       return;
     }
     setDateRange('2000-01-01', today);
   };
+
+  const fiscalYearPresets = useMemo(
+    () => (bundle?.fiscalYears ?? []).filter((fy) => Boolean(fy?.id && fy.start_date && fy.end_date)).slice(0, 3),
+    [bundle?.fiscalYears]
+  );
 
   const handleExportCsv = () => {
     if (!effectiveStatements) {
@@ -651,16 +646,24 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <Button variant="secondary" size="sm" onClick={() => applyPreset('month')}>
+            <Button variant="secondary" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => applyPreset('month')}>
               This Month
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => applyPreset('quarter')}>
+            <Button variant="secondary" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => applyPreset('quarter')}>
               This Quarter
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => applyPreset('fy2627')}>
-              FY 2026-2027
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => applyPreset('all')}>
+            {fiscalYearPresets.map((fy) => (
+              <Button
+                key={fy.id}
+                variant="secondary"
+                size="sm"
+                className="min-h-[44px] md:min-h-[32px]"
+                onClick={() => setDateRange(fy.start_date, fy.end_date)}
+              >
+                {fy.name}
+              </Button>
+            ))}
+            <Button variant="secondary" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => applyPreset('all')}>
               All Time
             </Button>
           </div>
@@ -705,17 +708,17 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
             <>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <Card>
-                  <CardContent className="pt-4">
+                  <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Total Income</div>
-                    <div className="text-xl font-bold font-mono text-emerald-700 mt-1">
+                    <div className="text-base min-[380px]:text-lg sm:text-xl font-bold font-mono text-emerald-700 mt-1 tabular-nums whitespace-nowrap">
                       {formatMoney(effectiveStatements.income_statement?.total_income ?? 0, currency)}
                     </div>
                   </CardContent>
                 </Card>
                 <Card>
-                  <CardContent className="pt-4">
+                  <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Total Expenses</div>
-                    <div className="text-xl font-bold font-mono text-rose-700 mt-1">
+                    <div className="text-base min-[380px]:text-lg sm:text-xl font-bold font-mono text-rose-700 mt-1 tabular-nums whitespace-nowrap">
                       {formatMoney(effectiveStatements.income_statement?.total_expense ?? 0, currency)}
                     </div>
                   </CardContent>
@@ -727,14 +730,14 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       : 'border-rose-200 bg-rose-50/40'
                   }
                 >
-                  <CardContent className="pt-4">
+                  <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">
                       {(effectiveStatements.income_statement?.net_surplus ?? 0) >= 0
                         ? 'Net Surplus'
                         : 'Net Deficit'}
                     </div>
                     <div
-                      className={`text-xl font-bold font-mono mt-1 ${
+                      className={`text-base min-[380px]:text-lg sm:text-xl font-bold font-mono mt-1 tabular-nums whitespace-nowrap ${
                         (effectiveStatements.income_statement?.net_surplus ?? 0) >= 0
                           ? 'text-emerald-800'
                           : 'text-rose-800'
@@ -756,7 +759,34 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       {fromDate} to {toDate}
                     </CardDescription>
                   </CardHeader>
-                  <CardContent className="p-0 overflow-x-auto">
+                  <CardContent className="p-0">
+                    {/* Mobile Cards */}
+                    <div className="md:hidden print:hidden divide-y">
+                      {incomeRows.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-muted-foreground">
+                          No income accounts recorded in this period.
+                        </div>
+                      ) : (
+                        incomeRows.map((row) => (
+                          <div key={row.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <span className="font-mono text-[11px] text-muted-foreground mr-1.5">{row.code}</span>
+                              <span className="font-medium">{row.name}</span>
+                            </div>
+                            <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                              {formatMoney(row.amount, currency)}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                      <div className="p-3 bg-muted/40 flex items-center justify-between gap-2 text-xs font-bold">
+                        <span>Total Income</span>
+                        <span className="font-mono tabular-nums whitespace-nowrap">
+                          {formatMoney(effectiveStatements.income_statement?.total_income ?? 0, currency)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="hidden md:block print:block overflow-x-auto">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -777,7 +807,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                             <TableRow key={row.id}>
                               <TableCell className="font-mono text-xs">{row.code}</TableCell>
                               <TableCell className="text-sm">{row.name}</TableCell>
-                              <TableCell className="text-right font-mono text-sm">
+                              <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                                 {formatMoney(row.amount, currency)}
                               </TableCell>
                             </TableRow>
@@ -785,12 +815,13 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                         )}
                         <TableRow className="bg-muted/40 font-semibold">
                           <TableCell colSpan={2}>Total Income</TableCell>
-                          <TableCell className="text-right font-mono">
+                          <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                             {formatMoney(effectiveStatements.income_statement?.total_income ?? 0, currency)}
                           </TableCell>
                         </TableRow>
                       </TableBody>
                     </Table>
+                    </div>
                   </CardContent>
                 </Card>
 
@@ -803,7 +834,34 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       {fromDate} to {toDate}
                     </CardDescription>
                   </CardHeader>
-                  <CardContent className="p-0 overflow-x-auto">
+                  <CardContent className="p-0">
+                    {/* Mobile Cards */}
+                    <div className="md:hidden print:hidden divide-y">
+                      {expenseRows.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-muted-foreground">
+                          No expense accounts recorded in this period.
+                        </div>
+                      ) : (
+                        expenseRows.map((row) => (
+                          <div key={row.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <span className="font-mono text-[11px] text-muted-foreground mr-1.5">{row.code}</span>
+                              <span className="font-medium">{row.name}</span>
+                            </div>
+                            <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                              {formatMoney(row.amount, currency)}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                      <div className="p-3 bg-muted/40 flex items-center justify-between gap-2 text-xs font-bold">
+                        <span>Total Expenses</span>
+                        <span className="font-mono tabular-nums whitespace-nowrap">
+                          {formatMoney(effectiveStatements.income_statement?.total_expense ?? 0, currency)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="hidden md:block print:block overflow-x-auto">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -824,7 +882,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                             <TableRow key={row.id}>
                               <TableCell className="font-mono text-xs">{row.code}</TableCell>
                               <TableCell className="text-sm">{row.name}</TableCell>
-                              <TableCell className="text-right font-mono text-sm">
+                              <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                                 {formatMoney(row.amount, currency)}
                               </TableCell>
                             </TableRow>
@@ -832,7 +890,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                         )}
                         <TableRow className="bg-muted/40 font-semibold">
                           <TableCell colSpan={2}>Total Expenses</TableCell>
-                          <TableCell className="text-right font-mono">
+                          <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                             {formatMoney(
                               effectiveStatements.income_statement?.total_expense ?? 0,
                               currency
@@ -841,6 +899,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                         </TableRow>
                       </TableBody>
                     </Table>
+                    </div>
                   </CardContent>
                 </Card>
               </div>
@@ -885,7 +944,32 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       Cash, bank, receivables &amp; fixed assets
                     </CardDescription>
                   </CardHeader>
-                  <CardContent className="p-0 overflow-x-auto">
+                  <CardContent className="p-0">
+                    {/* Mobile Cards */}
+                    <div className="md:hidden print:hidden divide-y">
+                      {assetRows.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-muted-foreground">No asset accounts found.</div>
+                      ) : (
+                        assetRows.map((row) => (
+                          <div key={row.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <span className="font-mono text-[11px] text-muted-foreground mr-1.5">{row.code}</span>
+                              <span className="font-medium">{row.name}</span>
+                            </div>
+                            <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                              {formatMoney(row.amount, currency)}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                      <div className="p-3 bg-muted/40 flex items-center justify-between gap-2 text-xs font-bold">
+                        <span>Total Assets</span>
+                        <span className="font-mono tabular-nums whitespace-nowrap">
+                          {formatMoney(effectiveStatements.balance_sheet?.total_assets ?? 0, currency)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="hidden md:block print:block overflow-x-auto">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -906,7 +990,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                             <TableRow key={row.id}>
                               <TableCell className="font-mono text-xs">{row.code}</TableCell>
                               <TableCell className="text-sm">{row.name}</TableCell>
-                              <TableCell className="text-right font-mono text-sm">
+                              <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                                 {formatMoney(row.amount, currency)}
                               </TableCell>
                             </TableRow>
@@ -914,12 +998,13 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                         )}
                         <TableRow className="bg-muted/40 font-semibold">
                           <TableCell colSpan={2}>Total Assets</TableCell>
-                          <TableCell className="text-right font-mono">
+                          <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                             {formatMoney(effectiveStatements.balance_sheet?.total_assets ?? 0, currency)}
                           </TableCell>
                         </TableRow>
                       </TableBody>
                     </Table>
+                    </div>
                   </CardContent>
                 </Card>
 
@@ -933,7 +1018,31 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                         Vendor payables &amp; student advances
                       </CardDescription>
                     </CardHeader>
-                    <CardContent className="p-0 overflow-x-auto">
+                    <CardContent className="p-0">
+                      <div className="md:hidden print:hidden divide-y">
+                        {liabilityRows.length === 0 ? (
+                          <div className="p-4 text-center text-xs text-muted-foreground">No liability accounts found.</div>
+                        ) : (
+                          liabilityRows.map((row) => (
+                            <div key={row.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0">
+                                <span className="font-mono text-[11px] text-muted-foreground mr-1.5">{row.code}</span>
+                                <span className="font-medium">{row.name}</span>
+                              </div>
+                              <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                                {formatMoney(row.amount, currency)}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                        <div className="p-3 bg-muted/40 flex items-center justify-between gap-2 text-xs font-bold">
+                          <span>Total Liabilities</span>
+                          <span className="font-mono tabular-nums whitespace-nowrap">
+                            {formatMoney(effectiveStatements.balance_sheet?.total_liabilities ?? 0, currency)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="hidden md:block print:block overflow-x-auto">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -954,7 +1063,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                               <TableRow key={row.id}>
                                 <TableCell className="font-mono text-xs">{row.code}</TableCell>
                                 <TableCell className="text-sm">{row.name}</TableCell>
-                                <TableCell className="text-right font-mono text-sm">
+                                <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                                   {formatMoney(row.amount, currency)}
                                 </TableCell>
                               </TableRow>
@@ -962,7 +1071,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                           )}
                           <TableRow className="bg-muted/40 font-semibold">
                             <TableCell colSpan={2}>Total Liabilities</TableCell>
-                            <TableCell className="text-right font-mono">
+                            <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                               {formatMoney(
                                 effectiveStatements.balance_sheet?.total_liabilities ?? 0,
                                 currency
@@ -971,6 +1080,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                           </TableRow>
                         </TableBody>
                       </Table>
+                      </div>
                     </CardContent>
                   </Card>
 
@@ -983,7 +1093,48 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                         Opening capital &amp; retained surplus
                       </CardDescription>
                     </CardHeader>
-                    <CardContent className="p-0 overflow-x-auto">
+                    <CardContent className="p-0">
+                      <div className="md:hidden print:hidden divide-y">
+                        {equityRows.map((row) => (
+                          <div key={row.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <span className="font-mono text-[11px] text-muted-foreground mr-1.5">{row.code}</span>
+                              <span className="font-medium">{row.name}</span>
+                            </div>
+                            <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                              {formatMoney(row.amount, currency)}
+                            </span>
+                          </div>
+                        ))}
+                        <div className="p-3 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <span className="font-mono text-[11px] text-muted-foreground mr-1.5">SURP</span>
+                            <span className="font-medium">Retained &amp; Current Period Surplus</span>
+                          </div>
+                          <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                            {formatMoney(accumulatedAndCurrentSurplus, currency)}
+                          </span>
+                        </div>
+                        <div className="p-3 bg-muted/40 flex items-center justify-between gap-2 text-xs font-semibold">
+                          <span>Total Equity &amp; Surplus</span>
+                          <span className="font-mono tabular-nums whitespace-nowrap">
+                            {formatMoney(effectiveStatements.balance_sheet?.total_equity_and_surplus ?? 0, currency)}
+                          </span>
+                        </div>
+                        <div className="p-3 bg-primary/5 flex items-center justify-between gap-2 text-xs font-bold">
+                          <span>Total Liabilities + Equity</span>
+                          <span className="font-mono tabular-nums whitespace-nowrap">
+                            {formatMoney(
+                              roundMoney(
+                                (effectiveStatements.balance_sheet?.total_liabilities ?? 0) +
+                                  (effectiveStatements.balance_sheet?.total_equity_and_surplus ?? 0)
+                              ),
+                              currency
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="hidden md:block print:block overflow-x-auto">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -997,7 +1148,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                             <TableRow key={row.id}>
                               <TableCell className="font-mono text-xs">{row.code}</TableCell>
                               <TableCell className="text-sm">{row.name}</TableCell>
-                              <TableCell className="text-right font-mono text-sm">
+                              <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                                 {formatMoney(row.amount, currency)}
                               </TableCell>
                             </TableRow>
@@ -1007,13 +1158,13 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                             <TableCell className="text-sm">
                               Retained &amp; Current Period Surplus
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm">
+                            <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                               {formatMoney(accumulatedAndCurrentSurplus, currency)}
                             </TableCell>
                           </TableRow>
                           <TableRow className="bg-muted/40 font-semibold">
                             <TableCell colSpan={2}>Total Equity &amp; Surplus</TableCell>
-                            <TableCell className="text-right font-mono">
+                            <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                               {formatMoney(
                                 effectiveStatements.balance_sheet?.total_equity_and_surplus ?? 0,
                                 currency
@@ -1022,7 +1173,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                           </TableRow>
                           <TableRow className="bg-primary/5 font-bold">
                             <TableCell colSpan={2}>Total Liabilities + Equity</TableCell>
-                            <TableCell className="text-right font-mono">
+                            <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                               {formatMoney(
                                 roundMoney(
                                   (effectiveStatements.balance_sheet?.total_liabilities ?? 0) +
@@ -1034,6 +1185,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                           </TableRow>
                         </TableBody>
                       </Table>
+                      </div>
                     </CardContent>
                   </Card>
                 </div>
@@ -1077,7 +1229,56 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
               </div>
 
               <Card>
-                <CardContent className="p-0 overflow-x-auto">
+                <CardContent className="p-0">
+                  <div className="md:hidden print:hidden divide-y">
+                    {(effectiveStatements.accounts ?? []).length === 0 ? (
+                      <div className="p-6 text-center text-xs text-muted-foreground">
+                        No ledger accounts found for this period.
+                      </div>
+                    ) : (
+                      (effectiveStatements.accounts ?? []).map((row) => (
+                        <div key={row.id} className="p-3 space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-mono font-semibold mr-1.5">{row.code}</span>
+                              <span className="font-medium">{row.name}</span>
+                            </div>
+                            <Badge variant="outline" className="text-[10px] capitalize shrink-0">
+                              {row.account_type}
+                            </Badge>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-[11px] pt-1 border-t border-border/50 tabular-nums">
+                            <div>
+                              <span className="text-muted-foreground block">Debit</span>
+                              <span className="font-mono font-medium whitespace-nowrap">
+                                {formatMoney(row.cum_debit, currency)}
+                              </span>
+                            </div>
+                            <div className="text-center">
+                              <span className="text-muted-foreground block">Credit</span>
+                              <span className="font-mono font-medium whitespace-nowrap">
+                                {formatMoney(row.cum_credit, currency)}
+                              </span>
+                            </div>
+                            <div className="text-right">
+                              <span className="text-muted-foreground block">Net</span>
+                              <span className="font-mono font-bold whitespace-nowrap">
+                                {formatMoney(row.net_balance, currency)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                    <div className="p-3 bg-muted/50 flex items-center justify-between gap-2 text-xs font-bold tabular-nums">
+                      <span>Totals</span>
+                      <span className="font-mono whitespace-nowrap">
+                        Dr {formatMoney(effectiveStatements.trial_balance?.total_debit ?? 0, currency)} / Cr{' '}
+                        {formatMoney(effectiveStatements.trial_balance?.total_credit ?? 0, currency)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="hidden md:block print:block overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1108,19 +1309,19 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                             <TableCell className="text-xs capitalize text-muted-foreground">
                               {row.account_type}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-xs">
+                            <TableCell className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                               {formatMoney(row.period_debit, currency)}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-xs">
+                            <TableCell className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                               {formatMoney(row.period_credit, currency)}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm">
+                            <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                               {formatMoney(row.cum_debit, currency)}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm">
+                            <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                               {formatMoney(row.cum_credit, currency)}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm font-semibold">
+                            <TableCell className="text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap">
                               {formatMoney(row.net_balance, currency)}
                             </TableCell>
                           </TableRow>
@@ -1128,16 +1329,17 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       )}
                       <TableRow className="bg-muted/50 font-bold">
                         <TableCell colSpan={5}>Grand Totals (Cumulative)</TableCell>
-                        <TableCell className="text-right font-mono">
+                        <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                           {formatMoney(effectiveStatements.trial_balance?.total_debit ?? 0, currency)}
                         </TableCell>
-                        <TableCell className="text-right font-mono">
+                        <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                           {formatMoney(effectiveStatements.trial_balance?.total_credit ?? 0, currency)}
                         </TableCell>
                         <TableCell />
                       </TableRow>
                     </TableBody>
                   </Table>
+                  </div>
                 </CardContent>
               </Card>
             </>
@@ -1164,7 +1366,72 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   Cash &amp; bank movements by activity
                 </CardDescription>
               </CardHeader>
-              <CardContent className="p-0 overflow-x-auto">
+              <CardContent className="p-0">
+                <div className="md:hidden print:hidden divide-y text-xs">
+                  {[
+                    {
+                      label: 'Operating Activities',
+                      inflow: cashFlow.operating_inflows,
+                      outflow: cashFlow.operating_outflows,
+                      net: cashFlow.net_operating,
+                    },
+                    {
+                      label: 'Investing Activities (Fixed Assets)',
+                      inflow: cashFlow.investing_inflows,
+                      outflow: cashFlow.investing_outflows,
+                      net: cashFlow.net_investing,
+                    },
+                    {
+                      label: 'Financing Activities (Equity / Capital)',
+                      inflow: cashFlow.financing_inflows,
+                      outflow: cashFlow.financing_outflows,
+                      net: cashFlow.net_financing,
+                    },
+                  ].map((act) => (
+                    <div key={act.label} className="p-3 space-y-1.5">
+                      <div className="font-semibold">{act.label}</div>
+                      <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                        <div>
+                          <span className="text-muted-foreground block">Inflows</span>
+                          <span className="font-mono text-emerald-700 whitespace-nowrap">
+                            {formatMoney(act.inflow, currency)}
+                          </span>
+                        </div>
+                        <div className="text-center">
+                          <span className="text-muted-foreground block">Outflows</span>
+                          <span className="font-mono text-rose-700 whitespace-nowrap">
+                            {formatMoney(act.outflow, currency)}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-muted-foreground block">Net</span>
+                          <span className="font-mono font-semibold whitespace-nowrap">
+                            {formatMoney(act.net, currency)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="p-3 bg-muted/30 flex justify-between gap-2 tabular-nums">
+                    <span className="font-medium">Opening Cash &amp; Bank</span>
+                    <span className="font-mono font-semibold whitespace-nowrap">
+                      {formatMoney(cashFlow.opening_cash_balance, currency)}
+                    </span>
+                  </div>
+                  <div className="p-3 bg-muted/30 flex justify-between gap-2 tabular-nums">
+                    <span className="font-medium">Net Change in Cash</span>
+                    <span className="font-mono font-semibold whitespace-nowrap">
+                      {formatMoney(cashFlow.net_cash_change, currency)}
+                    </span>
+                  </div>
+                  <div className="p-3 bg-primary/5 flex justify-between gap-2 font-bold tabular-nums">
+                    <span>Closing Cash &amp; Bank</span>
+                    <span className="font-mono whitespace-nowrap">
+                      {formatMoney(cashFlow.closing_cash_balance, currency)}
+                    </span>
+                  </div>
+                </div>
+                <div className="hidden md:block print:block overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1177,13 +1444,13 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   <TableBody>
                     <TableRow>
                       <TableCell className="font-medium">Operating Activities</TableCell>
-                      <TableCell className="text-right font-mono text-emerald-700">
+                      <TableCell className="text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.operating_inflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-rose-700">
+                      <TableCell className="text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.operating_outflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
+                      <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.net_operating, currency)}
                       </TableCell>
                     </TableRow>
@@ -1191,13 +1458,13 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       <TableCell className="font-medium">
                         Investing Activities (Fixed Assets)
                       </TableCell>
-                      <TableCell className="text-right font-mono text-emerald-700">
+                      <TableCell className="text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.investing_inflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-rose-700">
+                      <TableCell className="text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.investing_outflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
+                      <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.net_investing, currency)}
                       </TableCell>
                     </TableRow>
@@ -1205,13 +1472,13 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       <TableCell className="font-medium">
                         Financing Activities (Equity / Capital)
                       </TableCell>
-                      <TableCell className="text-right font-mono text-emerald-700">
+                      <TableCell className="text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.financing_inflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-rose-700">
+                      <TableCell className="text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.financing_outflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
+                      <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.net_financing, currency)}
                       </TableCell>
                     </TableRow>
@@ -1219,7 +1486,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       <TableCell colSpan={3} className="font-medium">
                         Opening Cash &amp; Bank Balance
                       </TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
+                      <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.opening_cash_balance, currency)}
                       </TableCell>
                     </TableRow>
@@ -1227,18 +1494,19 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       <TableCell colSpan={3} className="font-medium">
                         Net Change in Cash
                       </TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
+                      <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.net_cash_change, currency)}
                       </TableCell>
                     </TableRow>
                     <TableRow className="bg-primary/5 font-bold">
                       <TableCell colSpan={3}>Closing Cash &amp; Bank Balance</TableCell>
-                      <TableCell className="text-right font-mono">
+                      <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.closing_cash_balance, currency)}
                       </TableCell>
                     </TableRow>
                   </TableBody>
                 </Table>
+                </div>
               </CardContent>
             </Card>
           )}
@@ -1265,7 +1533,26 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                     </div>
                   ))}
                 </div>
-                <div className="overflow-x-auto">
+                <div className="md:hidden print:hidden space-y-2">
+                  {(receivablesAging?.rows ?? []).length === 0 ? (
+                    <p className="text-center text-xs text-muted-foreground py-4">No outstanding fee receivables.</p>
+                  ) : (
+                    (receivablesAging?.rows ?? []).slice(0, 15).map((row) => (
+                      <div key={`${row.reference_no}-${row.entity_id}`} className="rounded-lg border p-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{row.entity_name}</div>
+                          <div className="text-[11px] text-muted-foreground font-mono">
+                            {row.reference_no} &bull; {row.bucket}d ({row.days_past_due}d)
+                          </div>
+                        </div>
+                        <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                          {formatMoney(row.balance_amount, currency)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="hidden md:block print:block overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1292,7 +1579,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                               {row.bucket}d ({row.days_past_due}d)
                             </Badge>
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs">
+                          <TableCell className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                             {formatMoney(row.balance_amount, currency)}
                           </TableCell>
                         </TableRow>
@@ -1325,7 +1612,26 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                     </div>
                   ))}
                 </div>
-                <div className="overflow-x-auto">
+                <div className="md:hidden print:hidden space-y-2">
+                  {(payablesAging?.rows ?? []).length === 0 ? (
+                    <p className="text-center text-xs text-muted-foreground py-4">No unpaid vendor bills.</p>
+                  ) : (
+                    (payablesAging?.rows ?? []).slice(0, 15).map((row) => (
+                      <div key={`${row.reference_no}-${row.entity_id}`} className="rounded-lg border p-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{row.entity_name}</div>
+                          <div className="text-[11px] text-muted-foreground font-mono">
+                            {row.reference_no} &bull; {row.bucket}d ({row.days_past_due}d)
+                          </div>
+                        </div>
+                        <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                          {formatMoney(row.balance_amount, currency)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="hidden md:block print:block overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1352,7 +1658,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                               {row.bucket}d ({row.days_past_due}d)
                             </Badge>
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs">
+                          <TableCell className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                             {formatMoney(row.balance_amount, currency)}
                           </TableCell>
                         </TableRow>

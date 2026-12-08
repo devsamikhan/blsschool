@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { User, UserRole, Class } from '@/types';
 import { getAllUsers, getAllClasses, getFeeRecordsByStudent, recordActivityLog, updateUser } from '@/lib/api';
 import {
@@ -56,16 +57,40 @@ const SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 
 type ViewTab = 'by_class' | 'all' | 'teachers' | 'staff' | 'parents' | 'archived' | 'approvals';
 
+const VALID_TABS: ViewTab[] = ['by_class', 'all', 'teachers', 'staff', 'parents', 'archived', 'approvals'];
+
 export function UserManagement() {
   const { user: authUser } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [users, setUsers] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<ViewTab>('by_class');
+  const initialTabParam = searchParams.get('tab') as ViewTab | null;
+  const [activeTab, setActiveTab] = useState<ViewTab>(() =>
+    initialTabParam && VALID_TABS.includes(initialTabParam) ? initialTabParam : 'by_class'
+  );
   const [expandedClasses, setExpandedClasses] = useState<Record<string, boolean>>({});
   const [directoryFilters, setDirectoryFilters] = useState<DirectoryFilters>(DEFAULT_DIRECTORY_FILTERS);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab') as ViewTab | null;
+    if (tabParam && VALID_TABS.includes(tabParam)) {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (tab: ViewTab) => {
+    setActiveTab(tab);
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'by_class') {
+      next.delete('tab');
+    } else {
+      next.set('tab', tab);
+    }
+    setSearchParams(next, { replace: true });
+  };
 
   // Enterprise Phase 1 / 2 / 3 Modals & Drawers
   const [profileDrawerUser, setProfileDrawerUser] = useState<User | null>(null);
@@ -88,6 +113,7 @@ export function UserManagement() {
 
   // BLS-Cash-Record Admission Wizard & Quick PIN Generator Modal States
   const [isAdmissionWizardOpen, setIsAdmissionWizardOpen] = useState(false);
+  const [admissionDefaultClassId, setAdmissionDefaultClassId] = useState<string>('');
   const [isQuickPinModalOpen, setIsQuickPinModalOpen] = useState(false);
   const [userToShareCredentials, setUserToShareCredentials] = useState<User | null>(null);
 
@@ -141,7 +167,7 @@ export function UserManagement() {
         pass ||
           targetUser.parentAccessPassword ||
           targetUser.pin ||
-          '(Configured Password)'
+          ''
       );
       setSlipModalOpen(true);
     } catch (e: any) {
@@ -329,7 +355,7 @@ export function UserManagement() {
     }));
   };
 
-  const handleOpenAdmissionWizard = () => {
+  const handleOpenAdmissionWizard = (defaultClassId = '') => {
     const quota = checkTenantQuota('students');
     if (!quota.allowed) {
       toast.error(
@@ -337,6 +363,7 @@ export function UserManagement() {
       );
       return;
     }
+    setAdmissionDefaultClassId(defaultClassId);
     setIsAdmissionWizardOpen(true);
   };
 
@@ -610,7 +637,11 @@ export function UserManagement() {
       className: 'md:whitespace-nowrap',
       cell: (student) => (
         <button
-          onClick={() => handleToggleStatus(student)}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleToggleStatus(student);
+          }}
           className={cn(
             'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-[11px] font-semibold rounded-lg border transition-colors md:whitespace-nowrap',
             student.status === 'active'
@@ -631,7 +662,7 @@ export function UserManagement() {
       header: 'Actions',
       className: 'text-right md:whitespace-nowrap',
       cell: (student) => (
-        <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
+        <div onClick={(e) => e.stopPropagation()} className="flex flex-wrap items-center justify-end gap-1">
           <Button
             size="sm"
             variant="ghost"
@@ -804,7 +835,11 @@ export function UserManagement() {
       className: 'md:whitespace-nowrap',
       cell: (user) => (
         <button
-          onClick={() => handleToggleStatus(user)}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleToggleStatus(user);
+          }}
           className={cn(
             'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-xs font-semibold rounded-lg border transition-colors md:whitespace-nowrap',
             user.status === 'active'
@@ -830,7 +865,7 @@ export function UserManagement() {
           user.schoolId === 'ADM001' ||
           user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
         return (
-          <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
+          <div onClick={(e) => e.stopPropagation()} className="flex flex-wrap items-center justify-end gap-1">
             <Button
               size="sm"
               variant="ghost"
@@ -938,6 +973,40 @@ export function UserManagement() {
     () => filterDirectoryUsers(users, directoryFilters),
     [users, directoryFilters]
   );
+  const filteredActiveStudents = useMemo(
+    () => filteredDirectoryUsers.filter((u) => u.role === 'student' && !u.isArchived),
+    [filteredDirectoryUsers]
+  );
+  const filteredArchivedUsers = useMemo(
+    () => filteredDirectoryUsers.filter((u) => Boolean(u.isArchived)),
+    [filteredDirectoryUsers]
+  );
+  const hasActiveDirectoryFilter = useMemo(
+    () =>
+      directoryFilters.searchQuery.trim() !== '' ||
+      directoryFilters.roleFilter !== 'all' ||
+      directoryFilters.statusFilter !== 'all' ||
+      directoryFilters.quickFlag !== 'all' ||
+      directoryFilters.classFilter !== 'all',
+    [directoryFilters]
+  );
+  const visibleClassesByFilter = useMemo(() => {
+    if (directoryFilters.classFilter === 'unassigned') return [];
+    const scopedClasses =
+      directoryFilters.classFilter === 'all'
+        ? classes
+        : classes.filter((c) => c.id === directoryFilters.classFilter);
+    if (!hasActiveDirectoryFilter) return scopedClasses;
+    return scopedClasses.filter((cls) =>
+      filteredActiveStudents.some((s) => s.classId === cls.id)
+    );
+  }, [classes, directoryFilters.classFilter, hasActiveDirectoryFilter, filteredActiveStudents]);
+  const visibleUnassignedStudents = useMemo(() => {
+    if (directoryFilters.classFilter !== 'all' && directoryFilters.classFilter !== 'unassigned') {
+      return [];
+    }
+    return filteredActiveStudents.filter((s) => !s.classId);
+  }, [directoryFilters.classFilter, filteredActiveStudents]);
   const studentQuota = checkTenantQuota('students');
   const teacherQuota = checkTenantQuota('teachers');
   const usageMetrics = getTenantUsageMetrics();
@@ -995,10 +1064,10 @@ export function UserManagement() {
             BLS Admission Wizard, 4-Digit PIN Account Generator, class rosters &amp; staff directory.
           </p>
         </div>
-        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full lg:w-auto shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full lg:w-auto shrink-0">
           <Button
-            onClick={handleOpenAdmissionWizard}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
+            onClick={() => handleOpenAdmissionWizard('')}
+            className="col-span-2 sm:w-auto min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
           >
             <GraduationCap className="h-4 w-4 shrink-0" /> <span>BLS Student Admission</span>
           </Button>
@@ -1038,11 +1107,11 @@ export function UserManagement() {
         </div>
       </div>
 
-      {/* Directory Section Navigation Tabs (Single-row horizontal scroll on mobile with fade cue) */}
+      {/* Directory Section Navigation Tabs (Scrollable on mobile, wrapping on md+) */}
       <div className="relative">
-        <div className="flex flex-nowrap overflow-x-auto scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pr-8 no-scrollbar">
+        <div className="flex flex-nowrap md:flex-wrap overflow-x-auto md:overflow-visible scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pr-8 md:pr-0 no-scrollbar">
           <button
-            onClick={() => setActiveTab('by_class')}
+            onClick={() => handleTabChange('by_class')}
             className={cn(
               'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
               activeTab === 'by_class'
@@ -1055,7 +1124,7 @@ export function UserManagement() {
           </button>
 
           <button
-            onClick={() => setActiveTab('all')}
+            onClick={() => handleTabChange('all')}
             className={cn(
               'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
               activeTab === 'all'
@@ -1068,7 +1137,7 @@ export function UserManagement() {
           </button>
 
           <button
-            onClick={() => setActiveTab('teachers')}
+            onClick={() => handleTabChange('teachers')}
             className={cn(
               'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
               activeTab === 'teachers'
@@ -1081,7 +1150,7 @@ export function UserManagement() {
           </button>
 
           <button
-            onClick={() => setActiveTab('staff')}
+            onClick={() => handleTabChange('staff')}
             className={cn(
               'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
               activeTab === 'staff'
@@ -1094,7 +1163,7 @@ export function UserManagement() {
           </button>
 
           <button
-            onClick={() => setActiveTab('parents')}
+            onClick={() => handleTabChange('parents')}
             className={cn(
               'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
               activeTab === 'parents'
@@ -1107,7 +1176,7 @@ export function UserManagement() {
           </button>
 
           <button
-            onClick={() => setActiveTab('archived')}
+            onClick={() => handleTabChange('archived')}
             className={cn(
               'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
               activeTab === 'archived'
@@ -1120,7 +1189,7 @@ export function UserManagement() {
           </button>
 
           <button
-            onClick={() => setActiveTab('approvals')}
+            onClick={() => handleTabChange('approvals')}
             className={cn(
               'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
               activeTab === 'approvals'
@@ -1134,7 +1203,7 @@ export function UserManagement() {
             </span>
           </button>
         </div>
-        <div className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent xl:hidden" />
+        <div className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent md:hidden" />
       </div>
 
       {activeTab !== 'approvals' && (
@@ -1149,11 +1218,15 @@ export function UserManagement() {
           onBulkDeactivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'inactive')}
           onBulkArchive={(ids) => void handleBulkArchive(ids)}
           onBulkWhatsAppPass={(ids) => {
-            const first = users.find((u) => ids.includes(u.id));
-            if (first) {
-              setUserToShareCredentials(first);
-              setIsQuickPinModalOpen(true);
+            const selectedList = users.filter((u) => ids.includes(u.id));
+            if (selectedList.length === 0) return;
+            if (selectedList.length > 1) {
+              toast.info(
+                `Opening credential pass for ${selectedList[0].name} (1 of ${selectedList.length} selected — WhatsApp credential passes open 1-by-1).`
+              );
             }
+            setUserToShareCredentials(selectedList[0]);
+            setIsQuickPinModalOpen(true);
           }}
           onExportCsv={handleBulkExportCsv}
           onClearSelection={() => setSelectedUserIds([])}
@@ -1169,9 +1242,27 @@ export function UserManagement() {
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">No classes created yet</p>
               <p className="text-xs text-slate-400 mt-1">Please create classes in the Class Management module first.</p>
             </div>
+          ) : visibleClassesByFilter.length === 0 && visibleUnassignedStudents.length === 0 ? (
+            <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+              <FolderOpen className="h-10 w-10 text-slate-400 mx-auto" />
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                No active students match the current filters
+              </p>
+              <p className="text-xs text-slate-400">
+                Try clearing your search, class filter, or audit flags to view class rosters.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setDirectoryFilters(DEFAULT_DIRECTORY_FILTERS)}
+                className="min-h-[44px] rounded-xl px-4 text-xs font-semibold"
+              >
+                Reset Filters
+              </Button>
+            </div>
           ) : (
-            classes.map((cls) => {
-              const classStudents = students.filter((s) => s.classId === cls.id);
+            visibleClassesByFilter.map((cls) => {
+              const classStudents = filteredActiveStudents.filter((s) => s.classId === cls.id);
               const isExpanded = expandedClasses[cls.id] ?? true;
 
               return (
@@ -1209,7 +1300,7 @@ export function UserManagement() {
                         variant="outline"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleOpenAdmissionWizard();
+                          handleOpenAdmissionWizard(cls.id);
                         }}
                         className="min-h-[44px] h-auto py-2 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700 whitespace-normal text-center leading-tight"
                       >
@@ -1247,7 +1338,7 @@ export function UserManagement() {
           )}
 
           {/* Unassigned Students Section (If Any) */}
-          {students.some((s) => !s.classId) && (
+          {visibleUnassignedStudents.length > 0 && (
             <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 rounded-2xl shadow-sm overflow-hidden">
               <div
                 onClick={() => toggleClassExpand('unassigned')}
@@ -1262,7 +1353,7 @@ export function UserManagement() {
                       Unassigned Students
                     </h2>
                     <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
-                      {students.filter((s) => !s.classId).length} students without an assigned class
+                      {visibleUnassignedStudents.length} students without an assigned class
                     </p>
                   </div>
                 </div>
@@ -1274,7 +1365,7 @@ export function UserManagement() {
               {expandedClasses['unassigned'] && (
                 <div className="p-2.5 sm:p-4">
                   <DataTable
-                    data={students.filter((s) => !s.classId)}
+                    data={visibleUnassignedStudents}
                     columns={studentColumns}
                     searchPlaceholder="Search unassigned students..."
                     exportFilename="unassigned_students"
@@ -1293,26 +1384,10 @@ export function UserManagement() {
         <DataTable
           data={filteredDirectoryUsers}
           columns={universalColumns}
-          searchPlaceholder="Search all users by name, RegNo, email, or school ID..."
-          searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          hideToolbar
           exportFilename="all_school_users"
           pageSize={12}
           onRowClick={(u) => setProfileDrawerUser(u)}
-          filters={[
-            {
-              key: 'role',
-              label: 'Role',
-              options: ROLES.map((r) => ({ label: r.charAt(0).toUpperCase() + r.slice(1), value: r })),
-            },
-            {
-              key: 'status',
-              label: 'Status',
-              options: [
-                { label: 'Active', value: 'active' },
-                { label: 'Inactive', value: 'inactive' },
-              ],
-            },
-          ]}
         />
       )}
 
@@ -1321,8 +1396,7 @@ export function UserManagement() {
         <DataTable
           data={filteredDirectoryUsers.filter((u) => u.role === 'teacher' && !u.isArchived)}
           columns={universalColumns}
-          searchPlaceholder="Search faculty members..."
-          searchKeys={['name', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          hideToolbar
           exportFilename="teaching_faculty"
           pageSize={10}
           onRowClick={(u) => setProfileDrawerUser(u)}
@@ -1334,8 +1408,7 @@ export function UserManagement() {
         <DataTable
           data={filteredDirectoryUsers.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived)}
           columns={universalColumns}
-          searchPlaceholder="Search administrative staff..."
-          searchKeys={['name', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          hideToolbar
           exportFilename="management_staff"
           pageSize={10}
           onRowClick={(u) => setProfileDrawerUser(u)}
@@ -1347,8 +1420,7 @@ export function UserManagement() {
         <DataTable
           data={filteredDirectoryUsers.filter((u) => u.role === 'parent' && !u.isArchived)}
           columns={universalColumns}
-          searchPlaceholder="Search parents & guardians..."
-          searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
+          hideToolbar
           exportFilename="parents_directory"
           pageSize={10}
           onRowClick={(u) => setProfileDrawerUser(u)}
@@ -1358,10 +1430,9 @@ export function UserManagement() {
       {/* ── TAB 6: SOFT-ARCHIVED USERS (RESTORE WITHOUT DATA LOSS) ── */}
       {activeTab === 'archived' && (
         <DataTable
-          data={archivedUsers}
+          data={filteredArchivedUsers}
           columns={universalColumns}
-          searchPlaceholder="Search archived users..."
-          searchKeys={['name', 'regNo', 'email', 'phone', 'schoolId', 'archiveReason']}
+          hideToolbar
           exportFilename="archived_users"
           pageSize={10}
           onRowClick={(u) => setProfileDrawerUser(u)}
@@ -1617,6 +1688,30 @@ export function UserManagement() {
                     value={formData.fatherCnic || ''}
                     onChange={(e) => setFormData({ ...formData, fatherCnic: e.target.value })}
                     className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Student B-Form / NADRA ID
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 38302-1234567-1"
+                    value={formData.bFormNumber || ''}
+                    onChange={(e) => setFormData({ ...formData, bFormNumber: e.target.value })}
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Residential Address
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Mohalla / Street / Tehsil"
+                    value={formData.address || ''}
+                    onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -1893,6 +1988,10 @@ export function UserManagement() {
             ? classes.find((c) => c.id === slipUser.classId)?.name
             : undefined
         }
+        onOpenSecurity={(target) => {
+          setSlipModalOpen(false);
+          setSecurityModalUser(target);
+        }}
       />
 
       <SchoolLeavingCertificateModal
@@ -1916,6 +2015,7 @@ export function UserManagement() {
         onClose={() => setIsAdmissionWizardOpen(false)}
         classes={classes}
         existingUsers={users}
+        defaultClassId={admissionDefaultClassId}
         onSuccess={() => fetchUsers()}
       />
 

@@ -1,6 +1,9 @@
 import { Link } from "react-router-dom";
 import { Mail, Phone, MapPin, Facebook, Youtube } from "lucide-react";
 import logo from "@/assets/logo-bls.jpeg";
+import { formatPkPhone } from "@/lib/phoneUtils";
+
+const SCHOOL_CONTACT_PHONE = formatPkPhone("+923426870929");
 
 export function Footer() {
   return (
@@ -18,13 +21,13 @@ export function Footer() {
             21ST CENTURY'S SKILLS
           </p>
           <div className="flex gap-4">
-            <a href="#" target="_blank" rel="noreferrer" className="w-8 h-8 rounded-lg bg-primary-foreground/10 flex items-center justify-center hover:bg-secondary hover:text-secondary-foreground transition-all group" title="Facebook">
+            <a href="#" target="_blank" rel="noreferrer" className="w-11 h-11 sm:w-9 sm:h-9 rounded-lg bg-primary-foreground/10 flex items-center justify-center hover:bg-secondary hover:text-secondary-foreground transition-all group" title="Facebook" aria-label="Facebook">
               <Facebook className="h-4 w-4" />
             </a>
-            <a href="#" target="_blank" rel="noreferrer" className="w-8 h-8 rounded-lg bg-primary-foreground/10 flex items-center justify-center hover:bg-secondary hover:text-secondary-foreground transition-all group" title="YouTube">
+            <a href="#" target="_blank" rel="noreferrer" className="w-11 h-11 sm:w-9 sm:h-9 rounded-lg bg-primary-foreground/10 flex items-center justify-center hover:bg-secondary hover:text-secondary-foreground transition-all group" title="YouTube" aria-label="YouTube">
               <Youtube className="h-4 w-4" />
             </a>
-            <a href="#" target="_blank" rel="noreferrer" className="w-8 h-8 rounded-lg bg-primary-foreground/10 flex items-center justify-center hover:bg-secondary hover:text-secondary-foreground transition-all group" title="TikTok">
+            <a href="#" target="_blank" rel="noreferrer" className="w-11 h-11 sm:w-9 sm:h-9 rounded-lg bg-primary-foreground/10 flex items-center justify-center hover:bg-secondary hover:text-secondary-foreground transition-all group" title="TikTok" aria-label="TikTok">
               <svg 
                 viewBox="0 0 24 24" 
                 fill="none" 
@@ -65,7 +68,7 @@ export function Footer() {
         <div>
           <h4 className="mb-3 font-['Playfair_Display'] text-sm font-semibold text-secondary">Contact</h4>
           <ul className="space-y-2 text-sm text-primary-foreground/70">
-            <li className="flex items-center gap-2"><Phone className="h-4 w-4" />+923426870929</li>
+            <li className="flex items-center gap-2"><Phone className="h-4 w-4 shrink-0" /><span>{SCHOOL_CONTACT_PHONE}</span></li>
             <li className="flex items-center gap-2"><Mail className="h-4 w-4" />BLS.SCHOOL@GMAIL.COM</li>
             <li className="flex items-center gap-2"><MapPin className="h-4 w-4" />CITY ESAKHEL, MIANWALI</li>
           </ul>

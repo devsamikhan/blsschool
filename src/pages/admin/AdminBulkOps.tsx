@@ -45,7 +45,7 @@ const BILLING_MONTHS = [
 ];
 
 export function AdminBulkOps() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const [classes, setClasses] = useState<Class[]>([]);
   const [students, setStudents] = useState<User[]>([]);
   const [allUsers, setAllUsers] = useState<User[]>([]);
@@ -81,9 +81,10 @@ export function AdminBulkOps() {
         getAllFeeRecords(),
       ]);
       setClasses(allClasses);
-      setAllUsers(allUsers);
+      const activeUsers = allUsers.filter((u) => !u.isArchived);
+      setAllUsers(activeUsers);
       setStudents(
-        allUsers.filter((u) => u.role === 'student' && u.status === 'active')
+        activeUsers.filter((u) => u.role === 'student' && u.status === 'active')
       );
       setFees(allFees);
     } catch {
@@ -166,7 +167,7 @@ export function AdminBulkOps() {
   );
 
   const buildPrintOpts = (singleCls?: Class): BulkChallanPrintOptions => {
-    const schoolName = localStorage.getItem('bls_school_name') || undefined;
+    const schoolName = activeTenant?.schoolName || localStorage.getItem('bls_school_name') || undefined;
     return {
       monthYear: monthYearLabel,
       dueDayOfMonth: singleCls?.dueDayOfMonth ?? dueDayOfMonth,

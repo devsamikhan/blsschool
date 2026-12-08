@@ -1,9 +1,10 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Card } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { AppModal } from '@/components/common/AppModal';
 import { toast } from 'sonner';
 import {
   BookOpen,
@@ -15,6 +16,11 @@ import {
   Filter,
   GraduationCap,
   RotateCcw,
+  Copy,
+  MessageCircle,
+  Phone,
+  FileDown,
+  ZoomIn,
 } from 'lucide-react';
 import { getAllClasses, getAllHomework, getAllUsers } from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
@@ -22,17 +28,18 @@ import { Class, Homework, User } from '../../types';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
 import { exportSubjectWiseDiaryPdf } from '../../lib/pdf/diaryPdfGenerator';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { extractHomeworkMedia, todayLocalYmd } from '@/lib/teacher/teacherScope';
 import { cn } from '@/lib/utils';
+
+const PARENT_SELECTED_CHILD_KEY = 'bls_parent_selected_child';
 
 function getEntryDateKey(entry: Homework): string {
   if (entry.diaryDate && entry.diaryDate.trim()) return entry.diaryDate.trim();
   if (entry.createdAt) {
     const parsed = new Date(entry.createdAt);
     if (!Number.isNaN(parsed.getTime())) {
-      const y = parsed.getFullYear();
-      const m = String(parsed.getMonth() + 1).padStart(2, '0');
-      const d = String(parsed.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
+      return todayLocalYmd(parsed);
     }
   }
   return '';
@@ -54,15 +61,28 @@ function formatDisplayDate(dateStr: string): string {
 }
 
 export function ParentDiary() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlStudentId = searchParams.get('studentId') || '';
+
   const [diaries, setDiaries] = useState<Homework[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [children, setChildren] = useState<User[]>([]);
   const [selectedChildId, setSelectedChildId] = useState<string>('');
-  const [selectedDate, setSelectedDate] = useState<string>('all');
+  const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  const helplineFormatted = useMemo(
+    () => formatPkPhone(activeTenant?.phone || '03000136840') || '+923000136840',
+    [activeTenant?.phone]
+  );
+  const helplineWaDigits = useMemo(
+    () => normalizeWaDigits(helplineFormatted) || '923000136840',
+    [helplineFormatted]
+  );
 
   const fetchData = useCallback(async () => {
     try {
@@ -77,9 +97,16 @@ export function ParentDiary() {
         (u) => u.role === 'student' && user?.studentIds?.includes(u.id)
       );
       setChildren(myKids);
-      setSelectedChildId((prev) =>
-        prev && myKids.some((k) => k.id === prev) ? prev : myKids[0]?.id || ''
-      );
+      setSelectedChildId((prev) => {
+        if (prev && myKids.some((k) => k.id === prev)) return prev;
+        if (urlStudentId && myKids.some((k) => k.id === urlStudentId)) return urlStudentId;
+        const stored =
+          typeof sessionStorage !== 'undefined'
+            ? sessionStorage.getItem(PARENT_SELECTED_CHILD_KEY) || ''
+            : '';
+        if (stored && myKids.some((k) => k.id === stored)) return stored;
+        return myKids[0]?.id || '';
+      });
 
       const childClassIds = new Set(myKids.map((k) => k.classId).filter(Boolean));
       const approvedEntries = allHw.filter(
@@ -96,7 +123,7 @@ export function ParentDiary() {
     } finally {
       setIsLoading(false);
     }
-  }, [user?.studentIds]);
+  }, [user?.studentIds, urlStudentId]);
 
   useEffect(() => {
     fetchData();
@@ -138,20 +165,34 @@ export function ParentDiary() {
     return Array.from(subjects).sort((a, b) => a.localeCompare(b));
   }, [childDiaries]);
 
-  // Reset invalid filters when switching child
+  // Default to latest date & reset invalid filters when switching child
   useEffect(() => {
-    if (selectedDate !== 'all' && !availableDates.includes(selectedDate)) {
-      setSelectedDate('all');
+    if (availableDates.length === 0) {
+      if (selectedDate !== 'all') setSelectedDate('all');
+    } else if (!selectedDate || (selectedDate !== 'all' && !availableDates.includes(selectedDate))) {
+      setSelectedDate(availableDates[0]);
     }
     if (selectedSubject !== 'all' && !availableSubjects.includes(selectedSubject)) {
       setSelectedSubject('all');
     }
   }, [selectedChildId, availableDates, availableSubjects, selectedDate, selectedSubject]);
 
+  const handleSelectChild = (childId: string) => {
+    setSelectedChildId(childId);
+    setSelectedDate('');
+    setSelectedSubject('all');
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(PARENT_SELECTED_CHILD_KEY, childId);
+    }
+    setSearchParams({ studentId: childId }, { replace: true });
+  };
+
   const filteredDiaries = useMemo(() => {
     return childDiaries
       .filter((entry) => {
-        if (selectedDate !== 'all' && getEntryDateKey(entry) !== selectedDate) return false;
+        if (selectedDate && selectedDate !== 'all' && getEntryDateKey(entry) !== selectedDate) {
+          return false;
+        }
         if (selectedSubject !== 'all' && (entry.subject || '').trim() !== selectedSubject) {
           return false;
         }
@@ -168,7 +209,35 @@ export function ParentDiary() {
     ? `${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ''}`
     : 'Unassigned';
 
-  const hasActiveFilter = selectedDate !== 'all' || selectedSubject !== 'all';
+  const latestDateKey = availableDates[0] || '';
+  const hasActiveFilter =
+    (latestDateKey ? selectedDate !== latestDateKey : selectedDate !== 'all') ||
+    selectedSubject !== 'all';
+
+  const handleCopyDiaryText = async () => {
+    if (filteredDiaries.length === 0) return;
+    const dateLabel =
+      selectedDate && selectedDate !== 'all'
+        ? formatDisplayDate(selectedDate)
+        : latestDateKey
+        ? formatDisplayDate(latestDateKey)
+        : 'All Dates';
+    const lines = [
+      `*BLS Home Diary — ${selectedChild?.name || 'Student'} (Class ${activeClassLabel})*`,
+      `Date: ${dateLabel}`,
+      '',
+      ...filteredDiaries.map((entry, idx) => {
+        const body = (entry.aiSummary?.trim() || entry.description || '').trim();
+        return `${idx + 1}. *${entry.subject}*: ${entry.title}${body ? `\n   ${body}` : ''}`;
+      }),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast.success('Diary text copied — ready to paste in WhatsApp!');
+    } catch {
+      toast.error('Could not copy diary text to clipboard.');
+    }
+  };
 
   const handleDownloadPdf = () => {
     if (filteredDiaries.length === 0) return;
@@ -179,9 +248,9 @@ export function ParentDiary() {
         studentName: selectedChild?.name || user?.name || 'Student',
         studentRegNo: selectedChild?.regNo || selectedChild?.schoolId || 'BLS',
         diaryDate:
-          selectedDate !== 'all'
+          selectedDate && selectedDate !== 'all'
             ? selectedDate
-            : filteredDiaries[0]?.diaryDate || new Date().toISOString().split('T')[0],
+            : filteredDiaries[0]?.diaryDate || todayLocalYmd(),
         entries: filteredDiaries,
       };
 
@@ -252,8 +321,22 @@ export function ParentDiary() {
               Your guardian account does not have an active linked student record yet. Please contact the school office or sign in using your child&apos;s App Registration ID (e.g. <span className="font-mono font-semibold">BLS-25-0001</span>) and PIN.
             </p>
           </div>
-          <div className="pt-2">
-            <Button asChild className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <a
+              href={`tel:${helplineFormatted}`}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+            >
+              <Phone className="h-3.5 w-3.5 text-indigo-600" /> Call Office ({helplineFormatted})
+            </a>
+            <a
+              href={`https://wa.me/${helplineWaDigits}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <MessageCircle className="h-3.5 w-3.5" /> WhatsApp Support
+            </a>
+            <Button asChild variant="outline" className="min-h-[44px] rounded-xl text-xs font-semibold">
               <Link to="/parent/dashboard">Back to Parent Dashboard</Link>
             </Button>
           </div>
@@ -265,52 +348,61 @@ export function ParentDiary() {
   return (
     <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500 pb-4 lg:pb-8">
       {children.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-2.5 shrink-0">
-            Children
-          </span>
-          {children.map((childItem) => {
-            const isActive = childItem.id === selectedChild?.id;
-            const childCls = classes.find((c) => c.id === childItem.classId);
-            const childClsLabel = childCls
-              ? `${childCls.name}${childCls.section ? ` (${childCls.section})` : ''}`
-              : 'Unassigned';
-            return (
-              <button
-                key={childItem.id}
-                type="button"
-                onClick={() => setSelectedChildId(childItem.id)}
-                className={cn(
-                  'min-h-[44px] max-w-full min-w-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
-                  isActive
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-                )}
-              >
-                <span className="truncate min-w-0">{childItem.name}</span>
-                <span
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2.5 shadow-xs space-y-2">
+          <div className="flex items-center justify-between px-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              My Children ({children.length})
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Tap to switch child
+            </span>
+          </div>
+          <div className="flex items-stretch gap-2 overflow-x-auto pb-1 scroll-touch snap-x">
+            {children.map((childItem) => {
+              const isActive = childItem.id === selectedChild?.id;
+              const childCls = classes.find((c) => c.id === childItem.classId);
+              const childClsLabel = childCls
+                ? `${childCls.name}${childCls.section ? ` (${childCls.section})` : ''}`
+                : 'Unassigned';
+              return (
+                <button
+                  key={childItem.id}
+                  type="button"
+                  onClick={() => handleSelectChild(childItem.id)}
                   className={cn(
-                    'text-[10px] font-semibold px-1.5 py-0.5 rounded-md truncate max-w-[120px] shrink-0',
+                    'snap-start min-h-[52px] min-w-[185px] sm:min-w-[200px] max-w-[250px] shrink-0 px-3 py-2 rounded-xl text-left transition-all flex flex-col justify-between gap-1 border',
                     isActive
-                      ? 'bg-white/20 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                      : 'bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                   )}
                 >
-                  {childClsLabel}
-                </span>
-                <span
-                  className={cn(
-                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md hidden sm:inline shrink-0',
-                    isActive
-                      ? 'bg-white/15 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                  )}
-                >
-                  {childItem.regNo || childItem.schoolId}
-                </span>
-              </button>
-            );
-          })}
+                  <span className="text-xs font-bold truncate w-full">{childItem.name}</span>
+                  <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+                    <span
+                      className={cn(
+                        'text-[10px] font-semibold px-1.5 py-0.5 rounded-md truncate',
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      )}
+                    >
+                      Class {childClsLabel}
+                    </span>
+                    <span
+                      className={cn(
+                        'text-[10px] font-mono px-1.5 py-0.5 rounded-md shrink-0',
+                        isActive
+                          ? 'bg-white/15 text-white'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      )}
+                    >
+                      {childItem.regNo || childItem.schoolId}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -342,30 +434,71 @@ export function ParentDiary() {
         </div>
 
         {filteredDiaries.length > 0 && (
-          <Button
-            type="button"
-            disabled={isDownloadingPdf}
-            onClick={handleDownloadPdf}
-            className="w-full sm:w-auto min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-2 shrink-0"
-          >
-            <Printer className="h-4 w-4" />
-            {isDownloadingPdf ? 'Generating PDF...' : 'Download Subject-Wise PDF'}
-          </Button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleCopyDiaryText}
+              className="w-full sm:w-auto min-h-[44px] h-11 px-4 rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-bold gap-2 shrink-0"
+            >
+              <Copy className="h-4 w-4" />
+              Copy / WhatsApp Text
+            </Button>
+            <Button
+              type="button"
+              disabled={isDownloadingPdf}
+              onClick={handleDownloadPdf}
+              className="w-full sm:w-auto min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-2 shrink-0"
+            >
+              <Printer className="h-4 w-4" />
+              {isDownloadingPdf ? 'Generating PDF...' : 'Download Subject-Wise PDF'}
+            </Button>
+          </div>
         )}
       </div>
 
       {/* Date & Subject Filters */}
       {childDiaries.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 shrink-0">
-            <Filter className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-            Filter Diary ({filteredDiaries.length} of {childDiaries.length})
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 shrink-0">
+              <Filter className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+              Filter Diary ({filteredDiaries.length} of {childDiaries.length})
+            </div>
+            {availableDates.length > 0 && (
+              <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(latestDateKey)}
+                  className={cn(
+                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    selectedDate === latestDateKey
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  )}
+                >
+                  Latest
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate('all')}
+                  className={cn(
+                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    selectedDate === 'all'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  )}
+                >
+                  All Dates
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto min-w-0">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto min-w-0">
             <select
               aria-label="Filter by diary date"
-              value={selectedDate}
+              value={selectedDate || 'all'}
               onChange={(e) => setSelectedDate(e.target.value)}
               className="w-full sm:w-auto min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
@@ -396,7 +529,7 @@ export function ParentDiary() {
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  setSelectedDate('all');
+                  setSelectedDate(latestDateKey || 'all');
                   setSelectedSubject('all');
                 }}
                 className="w-full sm:w-auto min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold gap-1.5 shrink-0"
@@ -409,13 +542,29 @@ export function ParentDiary() {
       )}
 
       {childDiaries.length === 0 ? (
-        <Card className="rounded-2xl border-dashed border-2 border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50">
+        <Card className="rounded-2xl border-dashed border-2 border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50 pb-6">
           <EmptyState
             topic="diary"
             icon={History}
             title="No Approved Diary Entries Yet"
             description={`Subject homeworks for Class ${activeClassLabel} will appear here once compiled and approved by the Principal.`}
           />
+          <div className="flex flex-wrap items-center justify-center gap-2.5 px-4">
+            <a
+              href={`tel:${helplineFormatted}`}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+            >
+              <Phone className="h-3.5 w-3.5 text-indigo-600" /> Call Office ({helplineFormatted})
+            </a>
+            <a
+              href={`https://wa.me/${helplineWaDigits}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <MessageCircle className="h-3.5 w-3.5" /> WhatsApp School Help
+            </a>
+          </div>
         </Card>
       ) : filteredDiaries.length === 0 ? (
         <Card className="rounded-2xl border-dashed border-2 border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50 p-8 text-center space-y-3">
@@ -434,20 +583,21 @@ export function ParentDiary() {
             }}
             className="min-h-[44px] rounded-xl text-xs font-semibold gap-1.5"
           >
-            <RotateCcw className="h-3.5 w-3.5" /> Clear Filters
+            <RotateCcw className="h-3.5 w-3.5" /> Show All Dates
           </Button>
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filteredDiaries.map((entry) => {
             const cls = classes.find((c) => c.id === entry.classId);
+            const { images, files } = extractHomeworkMedia(entry);
             return (
               <Card
                 key={entry.id}
                 className="p-4 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 hover:shadow-md transition-all bg-white dark:bg-slate-900 relative overflow-hidden group flex flex-col justify-between gap-4"
               >
-                <div className="min-w-0">
-                  <div className="flex justify-between items-start gap-2 mb-3.5 min-w-0">
+                <div className="min-w-0 space-y-3">
+                  <div className="flex justify-between items-start gap-2 min-w-0">
                     <span className="min-w-0 truncate px-3 py-1 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black uppercase tracking-widest rounded-lg">
                       {entry.subject}
                     </span>
@@ -457,7 +607,7 @@ export function ParentDiary() {
                     </div>
                   </div>
 
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug mb-3 break-words">
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug break-words">
                     {entry.title}
                   </h3>
 
@@ -466,6 +616,50 @@ export function ParentDiary() {
                       {entry.aiSummary?.trim() || entry.description}
                     </p>
                   </div>
+
+                  {(images.length > 0 || files.length > 0) && (
+                    <div className="space-y-2">
+                      {images.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {images.map((imgUrl, idx) => (
+                            <button
+                              key={`${entry.id}-img-${idx}`}
+                              type="button"
+                              onClick={() => setLightboxImage(imgUrl)}
+                              className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition-colors"
+                              aria-label="Zoom attached diary photo"
+                            >
+                              <img
+                                src={imgUrl}
+                                alt={`${entry.subject} diary attachment`}
+                                className="h-20 w-24 object-cover"
+                              />
+                              <span className="absolute bottom-1 right-1 p-1 rounded-md bg-slate-900/75 text-white">
+                                <ZoomIn className="h-3 w-3" />
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {files.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {files.map((file, idx) => (
+                            <a
+                              key={`${entry.id}-file-${idx}`}
+                              href={file.url}
+                              download={file.name}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold text-indigo-700 dark:text-indigo-300 border border-slate-200 dark:border-slate-700"
+                            >
+                              <FileDown className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate max-w-[160px]">{file.name}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-3.5 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 min-w-0">
@@ -483,6 +677,35 @@ export function ParentDiary() {
           })}
         </div>
       )}
+
+      {/* Tap-to-Zoom Photo Lightbox Modal */}
+      <AppModal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        title="Attached Diary Photo"
+        subtitle={selectedChild ? `${selectedChild.name} • Class ${activeClassLabel}` : undefined}
+        maxWidth="xl"
+      >
+        {lightboxImage && (
+          <div className="space-y-3">
+            <img
+              src={lightboxImage}
+              alt="Diary attachment full view"
+              className="w-full max-h-[70dvh] object-contain rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+            />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setLightboxImage(null)}
+                className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+              >
+                Close Preview
+              </Button>
+            </div>
+          </div>
+        )}
+      </AppModal>
     </div>
   );
 }

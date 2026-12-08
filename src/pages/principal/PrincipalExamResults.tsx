@@ -1,17 +1,35 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { User, Class, ExamResult } from '../../types';
-import { getAllUsers, getAllClasses, getAllExamResults, getExamResultsByStudent } from '../../lib/api';
-import { useEventListener } from '../../lib/events';
+import {
+  getAllUsers,
+  getAllClasses,
+  getAllExamResults,
+  getExamResultsByStudent,
+  createExamResult,
+  updateExamResult,
+  createParentNotification,
+} from '../../lib/api';
+import { EVENTS, dispatchCustomEvent, useEventListener } from '../../lib/events';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
-import { 
-  Award, FileText, ChevronLeft, Printer, Search, 
-  GraduationCap, BookOpen, CheckCircle2, AlertCircle, ArrowRight 
+import {
+  Award, FileText, ChevronLeft, Printer, Search,
+  GraduationCap, BookOpen, CheckCircle2, AlertCircle, ArrowRight,
+  Plus, Edit2, Lock, Unlock, FileDown, Trash2, Trophy, Share2,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { toast } from 'sonner';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
+import { formatPkPhone } from '@/lib/phoneUtils';
+import {
+  downloadA4ReportViaPythonOrPrint,
+  resolveCurrentPrintActor,
+  shareA4PdfViaWhatsApp,
+} from '@/lib/pdf/pythonPrintClient';
 
 interface StudentResultRow {
   id: string;
@@ -20,17 +38,103 @@ interface StudentResultRow {
   className: string;
   classId: string;
   status: string;
+  percentage: number | null;
+  classRank: string;
+  standing: ExamResult['standing'] | null;
+  subjectsCount: number;
   rawStudent: User;
 }
 
+interface SubjectMarkDraft {
+  subject: string;
+  obtainedMarks: string;
+  totalMarks: string;
+}
+
+const DEFAULT_SESSIONS = ['Mid Term 2026', 'Final Term 2026', 'Annual 2026'];
+const EXAM_LOCKS_STORAGE_KEY = 'bls_exam_term_locks';
+
+function calculateGrade(obtained: number, total: number): string {
+  if (total <= 0) return 'F';
+  const p = (obtained / total) * 100;
+  if (p >= 90) return 'A+';
+  if (p >= 80) return 'A';
+  if (p >= 70) return 'B';
+  if (p >= 60) return 'C';
+  if (p >= 50) return 'D';
+  return 'F';
+}
+
+function getStandingDisplay(standing: ExamResult['standing'] | null | undefined): {
+  label: 'PROMOTED' | 'REVIEW' | 'HOLD';
+  className: string;
+} | null {
+  if (!standing) return null;
+  if (standing === 'PROMOTED') {
+    return {
+      label: 'PROMOTED',
+      className:
+        'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  if (standing === 'PROBATION') {
+    return {
+      label: 'REVIEW',
+      className:
+        'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+    };
+  }
+  return {
+    label: 'HOLD',
+    className:
+      'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800',
+  };
+}
+
+function readLockedTerms(): Record<string, { lockedAt: string; lockedBy: string }> {
+  try {
+    const raw = localStorage.getItem(EXAM_LOCKS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function PrincipalExamResults() {
+  const { user } = useAuth();
   const [students, setStudents] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [allExamResults, setAllExamResults] = useState<ExamResult[]>([]);
   const [selectedStudent, setSelectedStudent] = useState<User | null>(null);
   const [studentResults, setStudentResults] = useState<ExamResult[]>([]);
+  const [selectedTerm, setSelectedTerm] = useState<string>('ALL');
   const [isLoading, setIsLoading] = useState(true);
   const [isRecordLoading, setIsRecordLoading] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  // Marks Entry Modal State
+  const [isMarksModalOpen, setIsMarksModalOpen] = useState(false);
+  const [marksStudentId, setMarksStudentId] = useState('');
+  const [marksSession, setMarksSession] = useState('Final Term 2026');
+  const [subjectDrafts, setSubjectDrafts] = useState<SubjectMarkDraft[]>([
+    { subject: 'English', obtainedMarks: '', totalMarks: '100' },
+  ]);
+  const [marksStanding, setMarksStanding] = useState<ExamResult['standing']>('PROMOTED');
+  const [marksRemarks, setMarksRemarks] = useState('');
+  const [isSavingMarks, setIsSavingMarks] = useState(false);
+
+  // Publish / Lock Term Modal State
+  const [lockedTerms, setLockedTerms] = useState<Record<string, { lockedAt: string; lockedBy: string }>>(
+    () => readLockedTerms()
+  );
+  const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
+  const [publishSession, setPublishSession] = useState('Final Term 2026');
+  const [publishClassId, setPublishClassId] = useState('ALL');
+  const [isPublishingTerm, setIsPublishingTerm] = useState(false);
+
+  const printActor = useMemo(() => resolveCurrentPrintActor(), []);
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -42,15 +146,16 @@ export function PrincipalExamResults() {
       ]);
       setStudents(
         u.filter(
-          (user) =>
-            user.role === 'student' &&
-            user.status !== 'inactive' &&
-            (!user.studentLifecycleStatus || user.studentLifecycleStatus === 'Active')
+          (usr) =>
+            usr.role === 'student' &&
+            !usr.isArchived &&
+            usr.status !== 'inactive' &&
+            (!usr.studentLifecycleStatus || usr.studentLifecycleStatus === 'Active')
         )
       );
       setClasses(c);
       setAllExamResults(r);
-    } catch (error) {
+    } catch {
       toast.error('Failed to load examination registry.');
     } finally {
       setIsLoading(false);
@@ -61,7 +166,35 @@ export function PrincipalExamResults() {
     fetchData();
   }, [fetchData]);
 
-  useEventListener('exam-results-change', fetchData);
+  useEventListener(EVENTS.EXAM_RESULT_CHANGE, fetchData);
+
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.includes('exam') || e.key.includes('bls_')) {
+        fetchData();
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [fetchData]);
+
+  const availableTerms = useMemo(() => {
+    const set = new Set<string>(DEFAULT_SESSIONS);
+    allExamResults.forEach((r) => {
+      if (r.session?.trim()) set.add(r.session.trim());
+    });
+    return Array.from(set);
+  }, [allExamResults]);
+
+  const activeTermFilter = useMemo(
+    () => (selectedTerm === 'ALL' ? null : selectedTerm.trim().toLowerCase()),
+    [selectedTerm]
+  );
+
+  const filteredExamResults = useMemo(() => {
+    if (!activeTermFilter) return allExamResults;
+    return allExamResults.filter((r) => (r.session || '').trim().toLowerCase() === activeTermFilter);
+  }, [allExamResults, activeTermFilter]);
 
   const handleSelectStudent = async (student: User) => {
     setSelectedStudent(student);
@@ -69,7 +202,7 @@ export function PrincipalExamResults() {
     try {
       const results = await getExamResultsByStudent(student.id);
       setStudentResults(results);
-    } catch (error) {
+    } catch {
       toast.error('Failed to fetch student examination transcript.');
       setStudentResults([]);
     } finally {
@@ -77,9 +210,81 @@ export function PrincipalExamResults() {
     }
   };
 
+  // Refresh selectedStudent transcript when allExamResults updates
+  useEffect(() => {
+    if (!selectedStudent) return;
+    setStudentResults(allExamResults.filter((r) => r.studentId === selectedStudent.id));
+  }, [allExamResults, selectedStudent]);
+
+  // Compute student percentage & class rank map from filteredExamResults
+  const studentMetricsMap = useMemo(() => {
+    const byStudent = new Map<
+      string,
+      { obtained: number; total: number; classId: string; standing: ExamResult['standing']; subjectsCount: number; savedRank?: string }
+    >();
+
+    filteredExamResults.forEach((res) => {
+      const exams = res.exams || [];
+      const resTotal = exams.reduce((s, ex) => s + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.totalMarks) : 0), 0);
+      const resObt = exams.reduce((s, ex) => s + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.obtainedMarks) || 0 : 0), 0);
+      const prev = byStudent.get(res.studentId) || {
+        obtained: 0,
+        total: 0,
+        classId: res.classId,
+        standing: res.standing,
+        subjectsCount: 0,
+        savedRank: res.rank,
+      };
+      byStudent.set(res.studentId, {
+        obtained: prev.obtained + resObt,
+        total: prev.total + resTotal,
+        classId: res.classId || prev.classId,
+        standing: res.standing || prev.standing,
+        subjectsCount: prev.subjectsCount + exams.length,
+        savedRank: res.rank && res.rank !== 'N/A' ? res.rank : prev.savedRank,
+      });
+    });
+
+    // Group by classId to assign live class rank
+    const byClass = new Map<string, Array<{ studentId: string; pct: number }>>();
+    byStudent.forEach((val, studentId) => {
+      if (val.total <= 0) return;
+      const pct = (val.obtained / val.total) * 100;
+      const arr = byClass.get(val.classId) || [];
+      arr.push({ studentId, pct });
+      byClass.set(val.classId, arr);
+    });
+
+    const rankMap = new Map<string, string>();
+    byClass.forEach((list) => {
+      list.sort((a, b) => b.pct - a.pct);
+      list.forEach((entry, idx) => {
+        rankMap.set(entry.studentId, `#${idx + 1}`);
+      });
+    });
+
+    const out = new Map<
+      string,
+      { percentage: number | null; classRank: string; standing: ExamResult['standing'] | null; subjectsCount: number }
+    >();
+    byStudent.forEach((val, studentId) => {
+      const pct = val.total > 0 ? Number(((val.obtained / val.total) * 100).toFixed(1)) : null;
+      const derivedStanding: ExamResult['standing'] | null =
+        val.standing || (pct !== null ? (pct >= 40 ? 'PROMOTED' : 'HELD') : null);
+      out.set(studentId, {
+        percentage: pct,
+        classRank: rankMap.get(studentId) || val.savedRank || '—',
+        standing: derivedStanding,
+        subjectsCount: val.subjectsCount,
+      });
+    });
+
+    return out;
+  }, [filteredExamResults]);
+
   const examKpis = useMemo(() => {
     const activeStudentIds = new Set(students.map((s) => s.id));
-    const activeResults = allExamResults.filter((res) => activeStudentIds.has(res.studentId));
+    const activeResults = filteredExamResults.filter((res) => activeStudentIds.has(res.studentId));
     if (activeResults.length === 0) {
       return { evaluatedCount: 0, averageScore: '0.0%', passRate: '0.0%', hasData: false };
     }
@@ -115,16 +320,21 @@ export function PrincipalExamResults() {
       passRate: `${passRate.toFixed(1)}%`,
       hasData: true,
     };
-  }, [allExamResults, students]);
+  }, [filteredExamResults, students]);
+
+  const visibleStudentResults = useMemo(() => {
+    if (!activeTermFilter) return studentResults;
+    return studentResults.filter((r) => (r.session || '').trim().toLowerCase() === activeTermFilter);
+  }, [studentResults, activeTermFilter]);
 
   const combinedExams = useMemo(() => {
-    return studentResults.flatMap((r) =>
+    return visibleStudentResults.flatMap((r) =>
       (r.exams || []).map((exam) => ({
         ...exam,
         session: r.session,
       }))
     );
-  }, [studentResults]);
+  }, [visibleStudentResults]);
 
   const reportDocRef = useMemo(() => {
     if (!selectedStudent) return '';
@@ -147,10 +357,333 @@ export function PrincipalExamResults() {
     return { total, obtained, percentage: percentage.toFixed(1) };
   };
 
+  const openMarksEditor = (student?: User) => {
+    const target = student || selectedStudent || students[0];
+    if (!target) {
+      toast.error('No active students available to record marks.');
+      return;
+    }
+    const defaultSession = selectedTerm !== 'ALL' ? selectedTerm : 'Final Term 2026';
+    setMarksStudentId(target.id);
+    setMarksSession(defaultSession);
+
+    const existing = allExamResults.find(
+      (r) => r.studentId === target.id && r.session.trim().toLowerCase() === defaultSession.toLowerCase()
+    );
+    if (existing && existing.exams && existing.exams.length > 0) {
+      setSubjectDrafts(
+        existing.exams.map((ex) => ({
+          subject: ex.subject,
+          obtainedMarks: String(ex.obtainedMarks),
+          totalMarks: String(ex.totalMarks),
+        }))
+      );
+      setMarksStanding(existing.standing || 'PROMOTED');
+      setMarksRemarks(existing.remarks || '');
+    } else {
+      const cls = classes.find((c) => c.id === target.classId);
+      const classSubjects = cls?.subjects?.filter(Boolean) || [];
+      const initialSubjects =
+        classSubjects.length > 0 ? classSubjects.slice(0, 5) : ['English', 'Urdu', 'Mathematics'];
+      setSubjectDrafts(
+        initialSubjects.map((sub) => ({ subject: sub, obtainedMarks: '', totalMarks: '100' }))
+      );
+      setMarksStanding('PROMOTED');
+      setMarksRemarks('');
+    }
+    setIsMarksModalOpen(true);
+  };
+
+  // Sync draft rows when changing student or session inside the modal
+  const handleModalStudentOrSessionChange = (nextStudentId: string, nextSession: string) => {
+    setMarksStudentId(nextStudentId);
+    setMarksSession(nextSession);
+    const existing = allExamResults.find(
+      (r) =>
+        r.studentId === nextStudentId &&
+        r.session.trim().toLowerCase() === nextSession.trim().toLowerCase()
+    );
+    if (existing && existing.exams && existing.exams.length > 0) {
+      setSubjectDrafts(
+        existing.exams.map((ex) => ({
+          subject: ex.subject,
+          obtainedMarks: String(ex.obtainedMarks),
+          totalMarks: String(ex.totalMarks),
+        }))
+      );
+      setMarksStanding(existing.standing || 'PROMOTED');
+      setMarksRemarks(existing.remarks || '');
+    }
+  };
+
+  const isSessionLocked = useCallback(
+    (sessionName: string, classId?: string) => {
+      const norm = sessionName.trim().toLowerCase();
+      if (lockedTerms[`${norm}::ALL`]) return true;
+      if (classId && lockedTerms[`${norm}::${classId}`]) return true;
+      return false;
+    },
+    [lockedTerms]
+  );
+
+  const handleSaveExamMarks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const stu = students.find((s) => s.id === marksStudentId);
+    if (!stu) {
+      toast.error('Please select a valid student.');
+      return;
+    }
+    const cleanSession = marksSession.trim();
+    if (!cleanSession) {
+      toast.error('Term / Session name is required.');
+      return;
+    }
+    if (isSessionLocked(cleanSession, stu.classId)) {
+      toast.error(`"${cleanSession}" is currently locked. Unlock the term first to modify marks.`);
+      return;
+    }
+
+    const validRows = subjectDrafts.filter((d) => d.subject.trim() && d.obtainedMarks.trim() !== '');
+    if (validRows.length === 0) {
+      toast.error('Enter obtained marks for at least one subject.');
+      return;
+    }
+
+    const formattedExams: ExamResult['exams'] = [];
+    for (const row of validRows) {
+      const obt = Number(row.obtainedMarks);
+      const tot = Number(row.totalMarks);
+      if (!Number.isFinite(tot) || tot <= 0) {
+        toast.error(`Total marks for ${row.subject} must be greater than 0.`);
+        return;
+      }
+      if (!Number.isFinite(obt) || obt < 0 || obt > tot) {
+        toast.error(`Obtained marks for ${row.subject} must be between 0 and ${tot}.`);
+        return;
+      }
+      formattedExams.push({
+        subject: row.subject.trim(),
+        totalMarks: tot,
+        obtainedMarks: obt,
+        grade: calculateGrade(obt, tot),
+      });
+    }
+
+    setIsSavingMarks(true);
+    try {
+      const existing = allExamResults.find(
+        (r) => r.studentId === stu.id && r.session.trim().toLowerCase() === cleanSession.toLowerCase()
+      );
+      if (existing) {
+        await updateExamResult(existing.id, {
+          classId: stu.classId || existing.classId,
+          session: cleanSession,
+          exams: formattedExams,
+          standing: marksStanding,
+          remarks: marksRemarks.trim() || existing.remarks || 'Evaluated by Principal Office',
+        });
+      } else {
+        await createExamResult({
+          studentId: stu.id,
+          classId: stu.classId || '',
+          session: cleanSession,
+          exams: formattedExams,
+          attendance: 95,
+          rank: 'N/A',
+          standing: marksStanding,
+          remarks: marksRemarks.trim() || 'Evaluated by Principal Office',
+          createdAt: new Date().toISOString(),
+        });
+      }
+      dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
+      toast.success(`Saved ${formattedExams.length} subject marks for ${stu.name} (${cleanSession}).`);
+      setIsMarksModalOpen(false);
+      await fetchData();
+    } catch {
+      toast.error('Failed to save exam marks.');
+    } finally {
+      setIsSavingMarks(false);
+    }
+  };
+
+  const handlePublishAndLockTerm = async () => {
+    const cleanSession = publishSession.trim();
+    if (!cleanSession) {
+      toast.error('Select a term/session to publish.');
+      return;
+    }
+    const norm = cleanSession.toLowerCase();
+    const lockKey = `${norm}::${publishClassId}`;
+
+    if (lockedTerms[lockKey]) {
+      const next = { ...lockedTerms };
+      delete next[lockKey];
+      localStorage.setItem(EXAM_LOCKS_STORAGE_KEY, JSON.stringify(next));
+      setLockedTerms(next);
+      toast.success(`Unlocked "${cleanSession}" results for editing.`);
+      setIsPublishModalOpen(false);
+      return;
+    }
+
+    const targetResults = allExamResults.filter((r) => {
+      if (r.session.trim().toLowerCase() !== norm) return false;
+      if (publishClassId !== 'ALL' && r.classId !== publishClassId) return false;
+      return true;
+    });
+
+    if (targetResults.length === 0) {
+      toast.error(`No exam marks recorded for "${cleanSession}" yet.`);
+      return;
+    }
+
+    setIsPublishingTerm(true);
+    try {
+      // Group by class to compute Class Ranks
+      const byClass = new Map<string, Array<{ res: ExamResult; pct: number }>>();
+      targetResults.forEach((res) => {
+        const tot = (res.exams || []).reduce((s, ex) => s + (Number(ex.totalMarks) || 0), 0);
+        const obt = (res.exams || []).reduce((s, ex) => s + (Number(ex.obtainedMarks) || 0), 0);
+        const pct = tot > 0 ? (obt / tot) * 100 : 0;
+        const arr = byClass.get(res.classId) || [];
+        arr.push({ res, pct });
+        byClass.set(res.classId, arr);
+      });
+
+      const updates: Promise<unknown>[] = [];
+      byClass.forEach((list) => {
+        list.sort((a, b) => b.pct - a.pct);
+        list.forEach(({ res, pct }, idx) => {
+          const rank = `#${idx + 1}`;
+          const standing: ExamResult['standing'] = res.standing || (pct >= 40 ? 'PROMOTED' : 'HELD');
+          updates.push(updateExamResult(res.id, { rank, standing }));
+          const stu = students.find((s) => s.id === res.studentId);
+          if (stu) {
+            const cls = classes.find((c) => c.id === res.classId);
+            updates.push(
+              createParentNotification({
+                studentId: stu.id,
+                studentName: stu.name,
+                studentRegNo: stu.regNo,
+                classId: res.classId,
+                className: cls ? `${cls.name} (${cls.section})` : undefined,
+                title: `${cleanSession} Result Published`,
+                message: `Official ${cleanSession} transcript published by Principal ${user?.name || ''}. Percentage: ${pct.toFixed(1)}% • Class Rank: ${rank} • Standing: ${standing === 'PROBATION' ? 'REVIEW' : standing}.`,
+                type: 'result',
+                senderName: user?.name || 'Principal',
+                senderRole: 'principal',
+                channel: 'push',
+                isRead: false,
+                createdAt: new Date().toISOString(),
+              })
+            );
+          }
+        });
+      });
+
+      await Promise.all(updates);
+      const next = {
+        ...lockedTerms,
+        [lockKey]: { lockedAt: new Date().toISOString(), lockedBy: user?.name || 'Principal' },
+      };
+      localStorage.setItem(EXAM_LOCKS_STORAGE_KEY, JSON.stringify(next));
+      setLockedTerms(next);
+      dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
+      toast.success(`Published & locked ${targetResults.length} student transcript(s) for ${cleanSession}!`);
+      setIsPublishModalOpen(false);
+      await fetchData();
+    } catch {
+      toast.error('Failed to publish term results.');
+    } finally {
+      setIsPublishingTerm(false);
+    }
+  };
+
+  const buildTranscriptPayload = () => {
+    if (!selectedStudent) return null;
+    const summaryStats = calculateTotal();
+    const schoolName =
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+      'BLS School System';
+    const cls = classes.find((c) => c.id === selectedStudent.classId);
+    const metrics = studentMetricsMap.get(selectedStudent.id);
+    const standingInfo = getStandingDisplay(metrics?.standing);
+
+    return {
+      title: 'Official Academic Transcript',
+      subtitle: `${selectedStudent.name} (UID: ${selectedStudent.schoolId || 'ID'}${cls ? ` • Class ${cls.name} (${cls.section})` : ''})`,
+      docRef: reportDocRef,
+      schoolName,
+      filename: `Transcript_${selectedStudent.name}_${selectedStudent.schoolId || selectedStudent.id}.pdf`,
+      printedBy: printActor.label,
+      printedByName: printActor.name,
+      printedByRole: printActor.roleLabel,
+      printedAt: new Date().toLocaleString('en-GB'),
+      summary: [
+        { label: 'Obtained Marks', value: summaryStats.obtained },
+        { label: 'Total Marks', value: summaryStats.total },
+        { label: 'Overall %', value: `${summaryStats.percentage}%` },
+        { label: 'Class Rank', value: metrics?.classRank || '—' },
+        ...(standingInfo ? [{ label: 'Standing', value: standingInfo.label }] : []),
+      ],
+      headers: ['Subject', 'Term / Session', 'Obtained', 'Total', 'Grade', 'Status'],
+      rows: combinedExams.map((ex) => {
+        const tot = Number(ex.totalMarks) || 0;
+        const obt = Number(ex.obtainedMarks) || 0;
+        const pass = tot > 0 && obt / tot >= 0.4;
+        return [
+          ex.subject,
+          ex.session || '—',
+          obt,
+          tot,
+          ex.grade || calculateGrade(obt, tot),
+          pass ? 'Passed' : 'Retake',
+        ];
+      }),
+    };
+  };
+
+  const handleDownloadTranscriptPdf = async () => {
+    const payload = buildTranscriptPayload();
+    if (!payload) return;
+    setIsDownloadingPdf(true);
+    try {
+      const ok = await downloadA4ReportViaPythonOrPrint(payload, () => {
+        toast.info('PDF engine unavailable — opening browser A4 Print Preview.');
+        window.print();
+      });
+      if (ok) toast.success('Official Transcript A4 PDF downloaded.');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleShareTranscriptWhatsApp = async () => {
+    if (!selectedStudent) return;
+    const payload = buildTranscriptPayload();
+    if (!payload) return;
+    setIsDownloadingPdf(true);
+    try {
+      const phone = formatPkPhone(selectedStudent.whatsappPhone || selectedStudent.phone || '');
+      const res = await shareA4PdfViaWhatsApp('report', payload, payload.filename, {
+        title: `Academic Transcript - ${selectedStudent.name}`,
+        text: `Official Academic Transcript for ${selectedStudent.name} (${selectedStudent.schoolId}). Overall: ${calculateTotal().percentage}%.`,
+        phone,
+      });
+      if (res.ok) {
+        toast.success('Transcript PDF ready for WhatsApp / Share!');
+      } else {
+        toast.error('Unable to share transcript PDF.');
+      }
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   // Table Data
   const tableData: StudentResultRow[] = useMemo(() => {
     return students.map((s) => {
       const cls = classes.find((c) => c.id === s.classId);
+      const m = studentMetricsMap.get(s.id);
       return {
         id: s.id,
         name: s.name,
@@ -158,10 +691,14 @@ export function PrincipalExamResults() {
         className: cls ? `Class ${cls.name} (${cls.section})` : 'Unassigned',
         classId: s.classId || '',
         status: s.status || 'active',
+        percentage: m?.percentage ?? null,
+        classRank: m?.classRank || '—',
+        standing: m?.standing ?? null,
+        subjectsCount: m?.subjectsCount ?? 0,
         rawStudent: s,
       };
     });
-  }, [students, classes]);
+  }, [students, classes, studentMetricsMap]);
 
   const classOptions = useMemo(() => {
     return classes.map((c) => ({
@@ -182,7 +719,7 @@ export function PrincipalExamResults() {
           </div>
           <div className="min-w-0">
             <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{row.name}</div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.schoolId}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 truncate">{row.schoolId}</div>
           </div>
         </div>
       ),
@@ -199,25 +736,64 @@ export function PrincipalExamResults() {
       ),
     },
     {
-      header: 'Status',
-      accessorKey: 'status',
+      header: 'Rank & Score',
+      accessorKey: 'percentage',
+      sortable: true,
       cell: (row) => (
-        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
-          {row.status}
-        </span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {row.percentage !== null ? (
+            <>
+              <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-mono">
+                {row.classRank}
+              </span>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                {row.percentage}%
+              </span>
+            </>
+          ) : (
+            <span className="text-[11px] text-slate-400 italic">No marks</span>
+          )}
+        </div>
       ),
+    },
+    {
+      header: 'Standing',
+      accessorKey: 'standing',
+      cell: (row) => {
+        const badge = getStandingDisplay(row.standing);
+        if (!badge) {
+          return (
+            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+              Pending
+            </span>
+          );
+        }
+        return (
+          <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border whitespace-nowrap', badge.className)}>
+            {badge.label}
+          </span>
+        );
+      },
     },
     {
       header: 'Actions',
       className: 'text-right',
       cell: (row) => (
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => openMarksEditor(row.rawStudent)}
+            className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Edit2 className="h-3.5 w-3.5 shrink-0" /> Marks
+          </Button>
           <Button
             size="sm"
             onClick={() => handleSelectStudent(row.rawStudent)}
             className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1.5 whitespace-nowrap"
           >
-            <Award className="h-3.5 w-3.5 shrink-0" /> View Transcript
+            <Award className="h-3.5 w-3.5 shrink-0" /> Transcript
           </Button>
         </div>
       ),
@@ -228,7 +804,7 @@ export function PrincipalExamResults() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -237,65 +813,113 @@ export function PrincipalExamResults() {
     );
   }
 
+  const selectedMetrics = selectedStudent ? studentMetricsMap.get(selectedStudent.id) : undefined;
+  const selectedStanding = getStandingDisplay(selectedMetrics?.standing);
+  const currentTermLocked = selectedTerm !== 'ALL' && isSessionLocked(selectedTerm);
+
   return (
     <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 print:hidden">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Examination Standings &amp; Transcripts
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Examination Standings &amp; Transcripts
+            </h1>
+            {currentTermLocked && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                <Lock className="h-3 w-3" /> {selectedTerm} Published &amp; Locked
+              </span>
+            )}
+          </div>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Review student grade results, subject performance cards, and official transcripts.
+            Enter or review subject marks, compute class ranks, publish term results, and export A4 PDF transcripts.
           </p>
         </div>
 
-        {selectedStudent && (
-          <Button
-            variant="outline"
-            onClick={() => setSelectedStudent(null)}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 w-full sm:w-auto"
+        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto">
+          <select
+            aria-label="Filter by Exam Term / Session"
+            value={selectedTerm}
+            onChange={(e) => setSelectedTerm(e.target.value)}
+            className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 flex-1 sm:flex-initial"
           >
-            <ChevronLeft className="h-4 w-4 shrink-0" /> Back to Student Roster
+            <option value="ALL">All Sessions / Terms</option>
+            {availableTerms.map((term) => (
+              <option key={term} value={term}>
+                {term} {isSessionLocked(term) ? ' (Locked)' : ''}
+              </option>
+            ))}
+          </select>
+
+          <Button
+            type="button"
+            onClick={() => openMarksEditor()}
+            className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5 flex-1 sm:flex-initial whitespace-normal text-center leading-tight"
+          >
+            <Plus className="h-4 w-4 shrink-0" /> Enter / Edit Marks
           </Button>
-        )}
+
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setPublishSession(selectedTerm !== 'ALL' ? selectedTerm : availableTerms[0] || 'Final Term 2026');
+              setPublishClassId('ALL');
+              setIsPublishModalOpen(true);
+            }}
+            className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 text-xs font-semibold flex items-center justify-center gap-1.5 flex-1 sm:flex-initial whitespace-normal text-center leading-tight"
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0" /> Publish / Lock Term
+          </Button>
+
+          {selectedStudent && (
+            <Button
+              variant="outline"
+              onClick={() => setSelectedStudent(null)}
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 w-full sm:w-auto"
+            >
+              <ChevronLeft className="h-4 w-4 shrink-0" /> Back to Roster
+            </Button>
+          )}
+        </div>
       </div>
 
       {!selectedStudent ? (
         <div className="space-y-6">
           {/* Metrics Row */}
-          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Candidates</p>
-              <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {examKpis.evaluatedCount} evaluated with exam records
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+              <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Candidates</p>
+              <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                {examKpis.evaluatedCount} evaluated
               </p>
             </div>
 
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Average Score</p>
-              <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+              <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Average Score</p>
+              <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
                 {examKpis.averageScore}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {examKpis.hasData ? `${examKpis.evaluatedCount} students evaluated` : 'No exam results recorded'}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                {examKpis.hasData ? `${examKpis.evaluatedCount} evaluated` : 'No exam records'}
               </p>
             </div>
 
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Class Sections</p>
-              <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{classes.length}</h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Evaluated classrooms</p>
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+              <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Class Sections</p>
+              <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{classes.length}</h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Evaluated classrooms</p>
             </div>
 
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pass Rate</p>
-              <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+              <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Pass Rate</p>
+              <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
                 {examKpis.passRate}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {examKpis.hasData ? 'Overall qualification (>= 40%)' : 'Awaiting exam submissions'}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                {examKpis.hasData ? 'Qualification (>= 40%)' : 'Awaiting marks'}
               </p>
             </div>
           </div>
@@ -315,6 +939,66 @@ export function PrincipalExamResults() {
                 options: classOptions,
               },
             ]}
+            mobileCardRender={(row) => {
+              const standingBadge = getStandingDisplay(row.standing);
+              return (
+                <div className="space-y-3 min-w-0">
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className="h-9 w-9 shrink-0 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+                        {(row.name || '?').charAt(0)}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{row.name}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                          {row.schoolId} • {row.className}
+                        </p>
+                      </div>
+                    </div>
+                    {standingBadge ? (
+                      <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0', standingBadge.className)}>
+                        {standingBadge.label}
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
+                        Pending
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                      <span className="text-[10px] font-semibold uppercase text-slate-500">Class Rank</span>
+                      <p className="font-bold font-mono text-indigo-600 dark:text-indigo-400 mt-0.5">{row.classRank}</p>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                      <span className="text-[10px] font-semibold uppercase text-slate-500">Overall Score</span>
+                      <p className="font-bold text-slate-900 dark:text-white mt-0.5">
+                        {row.percentage !== null ? `${row.percentage}%` : 'No marks'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openMarksEditor(row.rawStudent)}
+                      className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold justify-center"
+                    >
+                      <Edit2 className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Edit Marks
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => handleSelectStudent(row.rawStudent)}
+                      className="min-h-[44px] h-auto py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs justify-center"
+                    >
+                      <Award className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Transcript
+                    </Button>
+                  </div>
+                </div>
+              );
+            }}
           />
         </div>
       ) : (
@@ -328,31 +1012,45 @@ export function PrincipalExamResults() {
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Responsive Mobile Summary & Transcript Card (replaces A4 sheet on phones) */}
+              {/* Responsive Mobile Summary & Transcript Card (with Download A4 PDF + Print + WhatsApp Share) */}
               <div className="md:hidden print:hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
                       {selectedStudent.name}
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                      UID: {selectedStudent.schoolId || 'ID'}
+                      UID: {selectedStudent.schoolId || 'ID'} • Rank: {selectedMetrics?.classRank || '—'}
                     </p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
-                    {calculateTotal().percentage}% Overall
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {selectedStanding && (
+                      <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border', selectedStanding.className)}>
+                        {selectedStanding.label}
+                      </span>
+                    )}
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      {calculateTotal().percentage}%
+                    </span>
+                  </div>
                 </div>
 
                 {combinedExams.length === 0 ? (
-                  <div className="p-5 text-center rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+                  <div className="p-5 text-center rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
                     <AlertCircle className="h-8 w-8 text-amber-500 mx-auto" />
                     <h3 className="text-xs font-bold text-slate-900 dark:text-white">
                       No Examination Results Recorded
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      No verified subject marks have been entered for {selectedStudent.name} yet. Once teachers submit exam scores, the official transcript will appear here automatically.
+                      No verified subject marks have been entered for {selectedStudent.name} yet.
                     </p>
+                    <Button
+                      type="button"
+                      onClick={() => openMarksEditor(selectedStudent)}
+                      className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                    >
+                      <Plus className="h-4 w-4 mr-1.5" /> Enter Exam Marks
+                    </Button>
                   </div>
                 ) : (
                   <>
@@ -370,9 +1068,9 @@ export function PrincipalExamResults() {
                         </p>
                       </div>
                       <div className="py-2 px-1.5 sm:p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 min-w-0">
-                        <p className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-400 truncate">Subjects</p>
-                        <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
-                          {combinedExams.length}
+                        <p className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-400 truncate">Rank</p>
+                        <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 font-mono">
+                          {selectedMetrics?.classRank || '—'}
                         </p>
                       </div>
                     </div>
@@ -415,13 +1113,44 @@ export function PrincipalExamResults() {
                         );
                       })}
                     </div>
-                    <Button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="min-h-[44px] h-auto py-2.5 px-4 w-full rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2"
-                    >
-                      <Printer className="h-4 w-4 shrink-0" /> Print Official Transcript
-                    </Button>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isDownloadingPdf}
+                        onClick={() => void handleDownloadTranscriptPdf()}
+                        className="min-h-[44px] h-auto py-2.5 px-3 rounded-xl border-slate-300 dark:border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+                      >
+                        <FileDown className="h-4 w-4 shrink-0" />
+                        <span>{isDownloadingPdf ? 'Generating...' : 'Download A4 PDF'}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isDownloadingPdf}
+                        onClick={() => void handleShareTranscriptWhatsApp()}
+                        className="min-h-[44px] h-auto py-2.5 px-3 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-950/30 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+                      >
+                        <Share2 className="h-4 w-4 shrink-0" />
+                        <span>WhatsApp PDF</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => openMarksEditor(selectedStudent)}
+                        className="min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+                      >
+                        <Edit2 className="h-4 w-4 shrink-0" /> Edit Marks
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="min-h-[44px] h-auto py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+                      >
+                        <Printer className="h-4 w-4 shrink-0" /> Print Transcript
+                      </Button>
+                    </div>
                   </>
                 )}
               </div>
@@ -429,24 +1158,32 @@ export function PrincipalExamResults() {
               <div className="hidden md:block print:block">
                 <ReportTemplate
                   title="Official Academic Transcript"
-                  subtitle={`${selectedStudent.name} (School UID: ${selectedStudent.schoolId || 'ID'})`}
+                  subtitle={`${selectedStudent.name} (School UID: ${selectedStudent.schoolId || 'ID'}${selectedMetrics?.classRank ? ` • Class Rank: ${selectedMetrics.classRank}` : ''}${selectedStanding ? ` • Standing: ${selectedStanding.label}` : ''})`}
                   docRef={reportDocRef}
+                  reportData={buildTranscriptPayload() || undefined}
                 >
                   <div className="space-y-6 py-4 text-slate-900">
                     {combinedExams.length === 0 ? (
-                      <div className="p-6 sm:p-10 text-center rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="p-6 sm:p-10 text-center rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                         <AlertCircle className="h-10 w-10 text-amber-500 mx-auto" />
                         <h3 className="text-sm font-bold text-slate-900">
                           No Examination Results Recorded
                         </h3>
                         <p className="text-xs text-slate-600 max-w-md mx-auto">
-                          No verified subject marks have been entered for {selectedStudent.name} yet. Once teachers submit exam scores, the official transcript will appear here automatically.
+                          No verified subject marks have been entered for {selectedStudent.name} yet. Enter marks below or wait for teacher submissions.
                         </p>
+                        <Button
+                          type="button"
+                          onClick={() => openMarksEditor(selectedStudent)}
+                          className="print:hidden min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                        >
+                          <Plus className="h-4 w-4 mr-1.5" /> Enter Exam Marks
+                        </Button>
                       </div>
                     ) : (
                       <>
-                        {/* 3 Metric Badges */}
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+                        {/* 4 Metric Badges */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
                           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center">
                             <p className="text-xs font-semibold text-slate-600 uppercase tracking-wider">Obtained Marks</p>
                             <h3 className="text-2xl font-bold text-slate-900 mt-1">
@@ -469,6 +1206,15 @@ export function PrincipalExamResults() {
                               {calculateTotal().percentage}%
                             </h3>
                           </div>
+
+                          <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 text-center">
+                            <p className="text-xs font-semibold text-indigo-700 uppercase tracking-wider">
+                              Rank &amp; Standing
+                            </p>
+                            <h3 className="text-xl font-bold text-indigo-700 mt-1 font-mono">
+                              {selectedMetrics?.classRank || '—'} {selectedStanding ? `(${selectedStanding.label})` : ''}
+                            </h3>
+                          </div>
                         </div>
 
                         {/* Subject-Wise Table */}
@@ -479,6 +1225,7 @@ export function PrincipalExamResults() {
                                 <th className="px-3 sm:px-4 py-3 font-semibold whitespace-nowrap">Subject Title</th>
                                 <th className="px-3 sm:px-4 py-3 font-semibold text-center whitespace-nowrap">Obtained</th>
                                 <th className="px-3 sm:px-4 py-3 font-semibold text-center whitespace-nowrap">Total</th>
+                                <th className="px-3 sm:px-4 py-3 font-semibold text-center whitespace-nowrap">Grade</th>
                                 <th className="px-3 sm:px-4 py-3 font-semibold text-right whitespace-nowrap">Result Status</th>
                               </tr>
                             </thead>
@@ -499,6 +1246,9 @@ export function PrincipalExamResults() {
                                       {obtainedMarks}
                                     </td>
                                     <td className="px-3 sm:px-4 py-3 text-center text-slate-600 whitespace-nowrap">{totalMarks}</td>
+                                    <td className="px-3 sm:px-4 py-3 text-center font-bold text-slate-800 whitespace-nowrap">
+                                      {exam.grade || calculateGrade(obtainedMarks, totalMarks)}
+                                    </td>
                                     <td className="px-3 sm:px-4 py-3 text-right whitespace-nowrap">
                                       <span
                                         className={cn(
@@ -531,6 +1281,292 @@ export function PrincipalExamResults() {
           )}
         </div>
       )}
+
+      {/* Enter / Edit Exam Marks Modal */}
+      <AppModal
+        isOpen={isMarksModalOpen}
+        onClose={() => !isSavingMarks && setIsMarksModalOpen(false)}
+        title="Enter / Edit Student Exam Marks"
+        subtitle="Record subject-wise obtained & total marks, standing, and remarks."
+        maxWidth="lg"
+      >
+        <form onSubmit={handleSaveExamMarks} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Candidate Student *
+              </label>
+              <select
+                required
+                value={marksStudentId}
+                onChange={(e) => handleModalStudentOrSessionChange(e.target.value, marksSession)}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              >
+                {students.map((s) => {
+                  const cls = classes.find((c) => c.id === s.classId);
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.schoolId}) {cls ? `— ${cls.name} ${cls.section}` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Term / Session *
+              </label>
+              <input
+                required
+                list="principal-exam-sessions"
+                value={marksSession}
+                onChange={(e) => handleModalStudentOrSessionChange(marksStudentId, e.target.value)}
+                placeholder="e.g. Final Term 2026"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+              <datalist id="principal-exam-sessions">
+                {availableTerms.map((t) => (
+                  <option key={t} value={t} />
+                ))}
+              </datalist>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                Subject Marks
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setSubjectDrafts((prev) => [
+                    ...prev,
+                    { subject: BLS_OFFICIAL_SUBJECTS[0] || 'English', obtainedMarks: '', totalMarks: '100' },
+                  ])
+                }
+                className="min-h-[44px] h-auto py-1.5 px-3 rounded-xl text-xs font-semibold"
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" /> Add Subject
+              </Button>
+            </div>
+
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-1 custom-scrollbar">
+              {subjectDrafts.map((row, idx) => (
+                <div
+                  key={idx}
+                  className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700"
+                >
+                  <div className="col-span-12 sm:col-span-5">
+                    <input
+                      type="text"
+                      list="principal-subject-list"
+                      placeholder="Subject"
+                      value={row.subject}
+                      onChange={(e) =>
+                        setSubjectDrafts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, subject: e.target.value } : item))
+                        )
+                      }
+                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-semibold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="col-span-5 sm:col-span-3">
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Obtained"
+                      value={row.obtainedMarks}
+                      onChange={(e) =>
+                        setSubjectDrafts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, obtainedMarks: e.target.value } : item))
+                        )
+                      }
+                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="col-span-5 sm:col-span-3">
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="Total"
+                      value={row.totalMarks}
+                      onChange={(e) =>
+                        setSubjectDrafts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, totalMarks: e.target.value } : item))
+                        )
+                      }
+                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="col-span-2 sm:col-span-1 flex justify-end">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={subjectDrafts.length <= 1}
+                      onClick={() =>
+                        setSubjectDrafts((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      aria-label="Remove subject row"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              <datalist id="principal-subject-list">
+                {BLS_OFFICIAL_SUBJECTS.map((sub) => (
+                  <option key={sub} value={sub} />
+                ))}
+              </datalist>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Academic Standing
+              </label>
+              <select
+                value={marksStanding}
+                onChange={(e) => setMarksStanding(e.target.value as ExamResult['standing'])}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              >
+                <option value="PROMOTED">PROMOTED</option>
+                <option value="PROBATION">REVIEW (Probation)</option>
+                <option value="HELD">HOLD (Retain)</option>
+              </select>
+            </div>
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Principal Remarks
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Excellent progress"
+                value={marksRemarks}
+                onChange={(e) => setMarksRemarks(e.target.value)}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+          </div>
+
+          <div className="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isSavingMarks}
+              onClick={() => setIsMarksModalOpen(false)}
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={isSavingMarks}
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
+            >
+              {isSavingMarks ? 'Saving...' : 'Save Exam Marks'}
+            </Button>
+          </div>
+        </form>
+      </AppModal>
+
+      {/* Publish / Lock Term Results Modal */}
+      <AppModal
+        isOpen={isPublishModalOpen}
+        onClose={() => !isPublishingTerm && setIsPublishModalOpen(false)}
+        title="Publish & Lock Term Results"
+        subtitle="Compute official class ranks, notify parents, and lock term marks against edits."
+        maxWidth="md"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Term / Session
+              </label>
+              <select
+                value={publishSession}
+                onChange={(e) => setPublishSession(e.target.value)}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              >
+                {availableTerms.map((term) => (
+                  <option key={term} value={term}>
+                    {term}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Class Scope
+              </label>
+              <select
+                value={publishClassId}
+                onChange={(e) => setPublishClassId(e.target.value)}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              >
+                <option value="ALL">All Classes</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Class {c.name} ({c.section})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {lockedTerms[`${publishSession.trim().toLowerCase()}::${publishClassId}`] ? (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
+              This term scope is currently <strong>Published &amp; Locked</strong>. Unlocking allows Principal mark edits again.
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-800 dark:text-indigo-200">
+              Publishing will calculate class ranks (#1, #2...), push notifications to Parents, and lock marks for <strong>{publishSession}</strong>.
+            </div>
+          )}
+
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isPublishingTerm}
+              onClick={() => setIsPublishModalOpen(false)}
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isPublishingTerm}
+              onClick={handlePublishAndLockTerm}
+              className={cn(
+                'min-h-[44px] h-auto py-2 px-5 rounded-xl text-white text-xs font-semibold shadow-sm w-full sm:w-auto',
+                lockedTerms[`${publishSession.trim().toLowerCase()}::${publishClassId}`]
+                  ? 'bg-amber-600 hover:bg-amber-500'
+                  : 'bg-indigo-600 hover:bg-indigo-500'
+              )}
+            >
+              {isPublishingTerm ? (
+                'Publishing...'
+              ) : lockedTerms[`${publishSession.trim().toLowerCase()}::${publishClassId}`] ? (
+                <>
+                  <Unlock className="h-3.5 w-3.5 mr-1.5" /> Unlock Term
+                </>
+              ) : (
+                <>
+                  <Lock className="h-3.5 w-3.5 mr-1.5" /> Publish &amp; Lock Term
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
+      </AppModal>
     </div>
   );
 }

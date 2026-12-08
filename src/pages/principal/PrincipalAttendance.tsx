@@ -10,12 +10,14 @@ import {
   User,
 } from '../../types';
 import {
+  fetchAPI,
   getAllAttendance,
   getAllClasses,
   getAllUsers,
   getAllTeacherClasses,
   getAllParentNotifications,
   createParentNotification,
+  recordActivityLog,
 } from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
@@ -28,6 +30,7 @@ import { toast } from 'sonner';
 import {
   Calendar as CalendarIcon,
   Lock,
+  Unlock,
   Clock,
   CheckCircle2,
   XCircle,
@@ -97,6 +100,8 @@ export function PrincipalAttendance() {
   const [isBulkSending, setIsBulkSending] = useState(false);
   const [skipAlreadyNotified, setSkipAlreadyNotified] = useState(true);
   const [isBulkConfirmOpen, setIsBulkConfirmOpen] = useState(false);
+  const [isUnlockConfirmOpen, setIsUnlockConfirmOpen] = useState(false);
+  const [isUnlocking, setIsUnlocking] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -173,6 +178,7 @@ export function PrincipalAttendance() {
       users.filter(
         (u) =>
           u.role === 'student' &&
+          !u.isArchived &&
           u.status !== 'inactive' &&
           (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
       ),
@@ -230,13 +236,30 @@ export function PrincipalAttendance() {
       }
     });
 
+    const totalMarked = totalPresent + totalAbsent;
+    const rate = totalMarked > 0 ? Math.round((totalPresent / totalMarked) * 100) : 0;
+
     return {
       totalClasses: classes.length,
       submittedClasses,
       totalPresent,
       totalAbsent,
+      rate,
     };
   }, [classes, dateAttendanceByClass]);
+
+  // Repeated absence frequency across all loaded registers
+  const repeatAbsenceCountByStudent = useMemo(() => {
+    const counts = new Map<string, number>();
+    attendanceList.forEach((rec) => {
+      (rec.records || []).forEach((st) => {
+        if (st.status === 'absent') {
+          counts.set(st.studentId, (counts.get(st.studentId) || 0) + 1);
+        }
+      });
+    });
+    return counts;
+  }, [attendanceList]);
 
   const selectedClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) || null,
@@ -446,11 +469,40 @@ export function PrincipalAttendance() {
     }
   };
 
+  const handleUnlockRegister = async () => {
+    if (!selectedRecord || !selectedClass) return;
+    setIsUnlocking(true);
+    try {
+      await fetchAPI<AttendanceRecord>(`/attendance/${selectedRecord.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isLocked: false }),
+      });
+      await recordActivityLog({
+        action: `Unlocked attendance register for ${selectedClassLabel} (${selectedDate}) for teacher re-marking`,
+        user: user?.name || 'Principal',
+        role: 'principal',
+        type: 'system',
+        metadata: {
+          attendanceId: selectedRecord.id,
+          classId: selectedClass.id,
+          date: selectedDate,
+        },
+      }).catch(() => {});
+      toast.success(`Register unlocked for ${selectedClassLabel}. Teacher can now re-mark attendance.`);
+      setIsUnlockConfirmOpen(false);
+      await loadData();
+    } catch {
+      toast.error('Failed to unlock attendance register.');
+    } finally {
+      setIsUnlocking(false);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -495,7 +547,7 @@ export function PrincipalAttendance() {
       </div>
 
       {/* School-Wide Totals Banner */}
-      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Classes</p>
@@ -517,7 +569,7 @@ export function PrincipalAttendance() {
             <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
               {schoolTotals.submittedClasses} / {schoolTotals.totalClasses}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Locked registers</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Registers filed</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
             <Lock className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -527,12 +579,14 @@ export function PrincipalAttendance() {
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-normal sm:tracking-wider">
-              Total Present
+              Attendance Rate
             </p>
             <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-              {schoolTotals.totalPresent}
+              {schoolTotals.submittedClasses > 0 ? `${schoolTotals.rate}%` : '—'}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Marked present</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              {schoolTotals.totalPresent} present today
+            </p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
             <UserCheck className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -644,6 +698,7 @@ export function PrincipalAttendance() {
               {filteredAllAbsent.map((student) => {
                 const waDigits = formatWhatsAppDigits(student.waPhone || student.callPhone);
                 const sentLogs = getPrincipalSentLogsForStudent(student.studentId);
+                const repeatCount = repeatAbsenceCountByStudent.get(student.studentId) || 1;
 
                 return (
                   <div
@@ -659,9 +714,14 @@ export function PrincipalAttendance() {
                           <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
                             {student.classLabel}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                          <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300 max-w-full truncate">
                             {student.regDisplay}
                           </span>
+                          {repeatCount >= 2 && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[10px] font-bold">
+                              Repeat Absent ({repeatCount}x)
+                            </span>
+                          )}
                           {sentLogs.length > 0 && (
                             <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-semibold">
                               Principal Notified ({sentLogs.length})
@@ -694,7 +754,7 @@ export function PrincipalAttendance() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
+                    <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
                       <Button
                         type="button"
                         disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
@@ -736,7 +796,7 @@ export function PrincipalAttendance() {
                         variant="outline"
                         disabled={sendingKey === `push-${student.studentId}`}
                         onClick={() => handleSendPushNotice(student)}
-                        className="min-[340px]:col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
+                        className="min-[380px]:col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                       >
                         <Send className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                         {sendingKey === `push-${student.studentId}` ? 'Sending...' : 'Send Push Notice to Parent App'}
@@ -803,9 +863,15 @@ export function PrincipalAttendance() {
                     </div>
 
                     {isSubmitted ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
-                        <Lock className="h-3 w-3" /> Submitted
-                      </span>
+                      rec?.isLocked === false ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                          <Unlock className="h-3 w-3" /> Unlocked
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
+                          <Lock className="h-3 w-3" /> Submitted
+                        </span>
+                      )
                     ) : (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
                         <Clock className="h-3 w-3" /> Pending
@@ -861,9 +927,15 @@ export function PrincipalAttendance() {
                   {selectedClassLabel} — Detailed Register
                 </h2>
                 {selectedRecord ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                    <Lock className="h-3 w-3" /> Locked &amp; Submitted
-                  </span>
+                  selectedRecord.isLocked === false ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                      <Unlock className="h-3 w-3" /> Unlocked (Teacher Can Re-mark)
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      <Lock className="h-3 w-3" /> Locked &amp; Submitted
+                    </span>
+                  )
                 ) : (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
                     <Clock className="h-3 w-3" /> Pending Teacher Submission
@@ -882,13 +954,23 @@ export function PrincipalAttendance() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300">
                   Present: {selectedRecord ? presentStudents.length : 0}
                 </div>
                 <div className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
                   Absent: {selectedRecord ? absentStudents.length : 0}
                 </div>
+                {selectedRecord && selectedRecord.isLocked !== false && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setIsUnlockConfirmOpen(true)}
+                    className="min-h-[44px] h-auto py-2 px-3 rounded-xl border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-semibold gap-1.5"
+                  >
+                    <Unlock className="h-3.5 w-3.5 shrink-0" /> Unlock Register
+                  </Button>
+                )}
               </div>
               <Button
                 type="button"
@@ -995,6 +1077,7 @@ export function PrincipalAttendance() {
                       {absentStudents.map((student) => {
                         const waDigits = formatWhatsAppDigits(student.waPhone || student.callPhone);
                         const sentLogs = getPrincipalSentLogsForStudent(student.studentId);
+                        const repeatCount = repeatAbsenceCountByStudent.get(student.studentId) || 1;
 
                         return (
                           <div
@@ -1007,12 +1090,17 @@ export function PrincipalAttendance() {
                                   <span className="text-sm font-bold text-slate-900 dark:text-white break-words">
                                     {student.studentName}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                                  <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300 max-w-full truncate">
                                     {student.regDisplay}
                                   </span>
                                   <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
                                     ABSENT (A)
                                   </span>
+                                  {repeatCount >= 2 && (
+                                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[10px] font-bold">
+                                      Repeat Absent ({repeatCount}x)
+                                    </span>
+                                  )}
                                   {sentLogs.length > 0 && (
                                     <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-semibold">
                                       Principal Notified ({sentLogs.length})
@@ -1040,7 +1128,7 @@ export function PrincipalAttendance() {
                             </div>
 
                             {/* Action Controls */}
-                            <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
+                            <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
                               <Button
                                 type="button"
                                 disabled={!waDigits || sendingKey === `wa-${student.studentId}`}
@@ -1084,7 +1172,7 @@ export function PrincipalAttendance() {
                                 variant="outline"
                                 disabled={sendingKey === `push-${student.studentId}`}
                                 onClick={() => handleSendPushNotice(student)}
-                                className="min-[340px]:col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
+                                className="min-[380px]:col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
                               >
                                 <Send className="h-3.5 w-3.5 mr-1.5 shrink-0" />
                                 {sendingKey === `push-${student.studentId}`
@@ -1123,7 +1211,7 @@ export function PrincipalAttendance() {
                               <p className="font-semibold text-slate-900 dark:text-white truncate">
                                 {idx + 1}. {student.studentName}
                               </p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{reg}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{reg}</p>
                             </div>
                             <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 font-bold text-[10px] shrink-0">
                               P
@@ -1174,7 +1262,7 @@ export function PrincipalAttendance() {
             <p className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
               Message Template Preview
             </p>
-            <p className="leading-relaxed">{messageTemplate}</p>
+            <p className="leading-relaxed [overflow-wrap:anywhere]">{messageTemplate}</p>
           </div>
 
           <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -1196,6 +1284,39 @@ export function PrincipalAttendance() {
               {isBulkSending
                 ? 'Sending...'
                 : `Send Push (${bulkTargetStudents.length})`}
+            </Button>
+          </div>
+        </div>
+      </AppModal>
+      {/* Unlock Attendance Register Confirmation Modal */}
+      <AppModal
+        isOpen={isUnlockConfirmOpen}
+        onClose={() => !isUnlocking && setIsUnlockConfirmOpen(false)}
+        title="Unlock Attendance Register"
+        subtitle={`${selectedClassLabel} • ${selectedDate}`}
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+            Unlocking this register allows the assigned teacher to edit and re-submit attendance for <strong>{selectedClassLabel}</strong> on <strong>{selectedDate}</strong>.
+          </div>
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isUnlocking}
+              onClick={() => setIsUnlockConfirmOpen(false)}
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isUnlocking}
+              onClick={handleUnlockRegister}
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
+            >
+              {isUnlocking ? 'Unlocking...' : 'Confirm Unlock'}
             </Button>
           </div>
         </div>

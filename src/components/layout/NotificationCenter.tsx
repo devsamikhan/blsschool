@@ -63,8 +63,15 @@ export function NotificationCenter() {
     [storageKey]
   );
 
+  const supportsAlerts = Boolean(
+    user && ['admin', 'principal', 'accountant', 'parent'].includes(user.role)
+  );
+
   const fetchNotifications = useCallback(async () => {
-    if (!user) return;
+    if (!user || !supportsAlerts) {
+      setNotifications([]);
+      return;
+    }
 
     try {
       const isAdmin = user.role === 'admin' || user.role === 'principal';
@@ -137,13 +144,17 @@ export function NotificationCenter() {
     } catch (error) {
       console.error('Notification Engine Failure', error);
     }
-  }, [t, user]);
+  }, [supportsAlerts, t, user]);
 
   useEffect(() => {
+    if (!supportsAlerts) {
+      setNotifications([]);
+      return;
+    }
     fetchNotifications();
     const interval = setInterval(fetchNotifications, 60000);
     return () => clearInterval(interval);
-  }, [fetchNotifications]);
+  }, [fetchNotifications, supportsAlerts]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -206,9 +217,18 @@ export function NotificationCenter() {
       navigate('/parent/dashboard');
       return;
     }
-    if (n.type === 'inquiry') navigate('/principal/students');
+    if (n.type === 'inquiry') {
+      navigate(user?.role === 'admin' ? '/admin/users' : '/principal/students');
+      return;
+    }
     if (n.type === 'fee') {
-      navigate(user?.role === 'accountant' ? '/accountant/fees' : '/principal/reports');
+      if (user?.role === 'admin') {
+        navigate('/admin/accounting-erp?tab=fees');
+      } else if (user?.role === 'accountant') {
+        navigate('/accountant/fees');
+      } else {
+        navigate('/principal/reports');
+      }
     }
   };
 
@@ -294,7 +314,7 @@ export function NotificationCenter() {
                   }}
                   className={cn(
                     'p-4 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500',
-                    isRead && 'opacity-65'
+                    isRead ? 'bg-slate-50/70 dark:bg-slate-900/60' : 'bg-white dark:bg-slate-900'
                   )}
                 >
                   <div className="flex items-start gap-3.5">
@@ -315,7 +335,14 @@ export function NotificationCenter() {
                               aria-hidden="true"
                             />
                           )}
-                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate tracking-tight">
+                          <p
+                            className={cn(
+                              'text-sm truncate tracking-tight',
+                              isRead
+                                ? 'font-semibold text-slate-600 dark:text-slate-300'
+                                : 'font-bold text-slate-900 dark:text-white'
+                            )}
+                          >
                             {n.title}
                           </p>
                         </div>
@@ -323,7 +350,14 @@ export function NotificationCenter() {
                           {n.time}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 font-medium leading-relaxed">
+                      <p
+                        className={cn(
+                          'text-xs line-clamp-2 font-medium leading-relaxed',
+                          isRead
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : 'text-slate-600 dark:text-slate-300'
+                        )}
+                      >
                         {n.message}
                       </p>
                     </div>
@@ -352,6 +386,10 @@ export function NotificationCenter() {
     </>
   ) : null;
 
+  if (!supportsAlerts && notifications.length === 0) {
+    return null;
+  }
+
   return (
     <div className="relative">
       <Button
@@ -362,7 +400,7 @@ export function NotificationCenter() {
         aria-label={t('notifications') || 'Notifications'}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        className="relative h-10 w-9 sm:w-10 min-h-[44px] sm:min-w-[44px] rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0"
+        className="relative h-11 w-11 sm:h-9 sm:w-9 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0"
         onClick={() => setIsOpen((prev) => !prev)}
       >
         <Bell className="h-4 w-4" />

@@ -44,7 +44,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
 import {
   postJournalEntry,
   reverseJournalEntry,
@@ -87,14 +87,15 @@ function defaultNormalBalance(type: AccountType): NormalBalance {
 
 function formatMoney(amount: number, currency: string = 'PKR'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
+  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
   return `${currency} ${safe.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
 }
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayLocalYmd();
 }
 
 interface CoaFormState {
@@ -506,7 +507,51 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                         No accounts matching filter in this group.
                       </div>
                     ) : (
-                      <div className="overflow-x-auto">
+                      <>
+                      {/* Mobile Cards */}
+                      <div className="md:hidden divide-y">
+                        {items.map((acc) => {
+                          const balance = balanceByAccountId.get(acc.id) ?? 0;
+                          return (
+                            <div key={acc.id} className="p-3 space-y-2 text-xs">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-semibold">
+                                    <span className="font-mono text-muted-foreground mr-1.5">{acc.code}</span>
+                                    {acc.name}
+                                  </div>
+                                  {acc.description && (
+                                    <div className="text-[11px] text-muted-foreground mt-0.5">{acc.description}</div>
+                                  )}
+                                </div>
+                                <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0">
+                                  {formatMoney(balance, currency)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                <div className="flex items-center gap-1.5">
+                                  <Badge variant="secondary" className="capitalize text-[10px]">
+                                    {acc.normal_balance}
+                                  </Badge>
+                                  <Badge variant={acc.is_active ? 'default' : 'outline'} className="text-[10px]">
+                                    {acc.is_active ? 'Active' : 'Inactive'}
+                                  </Badge>
+                                </div>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-[44px] px-3 text-xs"
+                                  onClick={() => openEditCoaModal(acc)}
+                                >
+                                  <Edit2 className="h-3.5 w-3.5 mr-1" /> Edit
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="hidden md:block overflow-x-auto">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -549,7 +594,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                                     </Badge>
                                   </div>
                                 </TableCell>
-                                <TableCell className="text-right font-mono text-sm font-medium">
+                                <TableCell className="text-right font-mono text-sm font-medium tabular-nums whitespace-nowrap">
                                   {formatMoney(balance, currency)}
                                 </TableCell>
                                 <TableCell className="text-right">
@@ -568,6 +613,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                         </TableBody>
                       </Table>
                       </div>
+                      </>
                     )}
                   </CardContent>
                 </Card>
@@ -638,11 +684,11 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
 
           {accountLedger?.account && (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
                 <Card>
-                  <CardContent className="pt-4">
+                  <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Opening Balance</div>
-                    <div className="text-lg font-bold font-mono mt-1">
+                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 tabular-nums whitespace-nowrap">
                       {formatMoney(accountLedger.openingBalance, currency)}
                     </div>
                     <div className="text-xs text-muted-foreground mt-0.5 capitalize">
@@ -651,9 +697,9 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                   </CardContent>
                 </Card>
                 <Card>
-                  <CardContent className="pt-4">
+                  <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Period Debits</div>
-                    <div className="text-lg font-bold font-mono mt-1 text-sky-700">
+                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 text-sky-700 tabular-nums whitespace-nowrap">
                       {formatMoney(accountLedger.totalDebit, currency)}
                     </div>
                     <div className="text-xs text-muted-foreground mt-0.5">
@@ -662,20 +708,20 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                   </CardContent>
                 </Card>
                 <Card>
-                  <CardContent className="pt-4">
+                  <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Period Credits</div>
-                    <div className="text-lg font-bold font-mono mt-1 text-emerald-700">
+                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 text-emerald-700 tabular-nums whitespace-nowrap">
                       {formatMoney(accountLedger.totalCredit, currency)}
                     </div>
-                    <div className="text-xs text-muted-foreground mt-0.5">
+                    <div className="text-xs text-muted-foreground mt-0.5 truncate">
                       {accountLedger.account.code} {accountLedger.account.name}
                     </div>
                   </CardContent>
                 </Card>
                 <Card>
-                  <CardContent className="pt-4">
+                  <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Closing Balance</div>
-                    <div className="text-lg font-bold font-mono mt-1">
+                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 tabular-nums whitespace-nowrap">
                       {formatMoney(accountLedger.closingBalance, currency)}
                     </div>
                     <div className="text-xs text-muted-foreground mt-0.5 capitalize">
@@ -686,7 +732,60 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
               </div>
 
               <Card>
-                <CardContent className="p-0 overflow-x-auto">
+                <CardContent className="p-0">
+                  {/* Mobile Cards */}
+                  <div className="md:hidden divide-y text-xs">
+                    <div className="p-3 bg-muted/30 flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground font-medium">
+                        Opening ({ledgerFromDate || 'Inception'})
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                        {formatMoney(accountLedger.openingBalance, currency)}
+                      </span>
+                    </div>
+                    {accountLedger.entries.length === 0 ? (
+                      <div className="p-6 text-center text-muted-foreground">
+                        No posted transactions for this account in the selected date range.
+                      </div>
+                    ) : (
+                      accountLedger.entries.map((row, index) => (
+                        <div key={`${row.entry_id}-${index}`} className="p-3 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold">
+                              {row.entry_no} &bull; {row.entry_date}
+                            </span>
+                            {row.status === 'reversed' && (
+                              <Badge variant="outline" className="text-[10px] text-rose-700">
+                                Reversed
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="font-medium">{row.description}</div>
+                          <div className="grid grid-cols-3 gap-2 pt-1 border-t border-border/50 text-[11px] tabular-nums">
+                            <div>
+                              <span className="text-muted-foreground block">Debit</span>
+                              <span className="font-mono whitespace-nowrap">
+                                {row.debit > 0 ? formatMoney(row.debit, currency) : '—'}
+                              </span>
+                            </div>
+                            <div className="text-center">
+                              <span className="text-muted-foreground block">Credit</span>
+                              <span className="font-mono whitespace-nowrap">
+                                {row.credit > 0 ? formatMoney(row.credit, currency) : '—'}
+                              </span>
+                            </div>
+                            <div className="text-right">
+                              <span className="text-muted-foreground block">Balance</span>
+                              <span className="font-mono font-semibold whitespace-nowrap">
+                                {formatMoney(row.running_balance, currency)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="hidden md:block overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -704,7 +803,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                         <TableCell colSpan={6} className="text-xs font-medium text-muted-foreground">
                           Opening Balance brought forward ({ledgerFromDate || 'Inception'})
                         </TableCell>
-                        <TableCell className="text-right font-mono text-sm font-semibold">
+                        <TableCell className="text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap">
                           {formatMoney(accountLedger.openingBalance, currency)}
                         </TableCell>
                       </TableRow>
@@ -736,13 +835,13 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                               <div className="capitalize">{(row.source_type ?? '').replace(/_/g, ' ')}</div>
                               {row.reference && <div>Ref: {row.reference}</div>}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm">
+                            <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                               {row.debit > 0 ? formatMoney(row.debit, currency) : '—'}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm">
+                            <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">
                               {row.credit > 0 ? formatMoney(row.credit, currency) : '—'}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm font-semibold">
+                            <TableCell className="text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap">
                               {formatMoney(row.running_balance, currency)}
                             </TableCell>
                           </TableRow>
@@ -750,6 +849,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                       )}
                     </TableBody>
                   </Table>
+                  </div>
                 </CardContent>
               </Card>
             </>
@@ -777,7 +877,116 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
           </div>
 
           <Card>
-            <CardContent className="p-0 overflow-x-auto">
+            <CardContent className="p-0">
+              {/* Mobile Cards */}
+              <div className="md:hidden divide-y">
+                {sortedJournalEntries.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    No journal entries recorded yet.
+                  </div>
+                ) : (
+                  sortedJournalEntries.map((je) => {
+                    const entryLines = linesByEntryId.get(je.id) ?? [];
+                    const totalAmount = entryLines.reduce(
+                      (sum, l) => roundMoney(sum + sanitizeMoney(l.debit)),
+                      0
+                    );
+                    const isExpanded = Boolean(expandedJournalIds[je.id]);
+                    return (
+                      <div key={je.id} className="p-3 space-y-2 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-mono font-semibold">
+                              {je.entry_no} &bull; {je.entry_date}
+                            </div>
+                            <div className="font-medium text-sm mt-0.5">{je.description}</div>
+                            <div className="text-[11px] text-muted-foreground capitalize">
+                              {(je.source_type ?? '').replace(/_/g, ' ')}
+                              {je.reference ? ` • Ref: ${je.reference}` : ''}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 space-y-1">
+                            <div className="font-mono font-bold tabular-nums whitespace-nowrap">
+                              {formatMoney(totalAmount, currency)}
+                            </div>
+                            <Badge
+                              variant={je.status === 'posted' ? 'default' : 'outline'}
+                              className={
+                                je.status === 'posted'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                  : je.status === 'reversed'
+                                    ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                    : ''
+                              }
+                            >
+                              {je.status}
+                            </Badge>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-[44px] text-xs"
+                            onClick={() => toggleExpandJournal(je.id)}
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5 mr-1" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 mr-1" />
+                            )}
+                            {isExpanded ? 'Hide Lines' : `Lines (${entryLines.length})`}
+                          </Button>
+                          {je.status === 'posted' && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="min-h-[44px] text-xs"
+                              disabled={reversingId === je.id}
+                              onClick={() => {
+                                setReverseTarget(je);
+                                setReverseReason('Correction reversal');
+                              }}
+                            >
+                              <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                              Reverse
+                            </Button>
+                          )}
+                        </div>
+                        {isExpanded && (
+                          <div className="rounded-lg border bg-muted/20 p-2.5 space-y-1.5">
+                            {entryLines.map((line) => {
+                              const acc = accountMap.get(line.account_id);
+                              return (
+                                <div key={line.id} className="flex items-center justify-between gap-2 text-[11px] border-b last:border-b-0 pb-1 last:pb-0">
+                                  <div className="min-w-0">
+                                    <div className="font-medium truncate">
+                                      {acc ? `${acc.code} — ${acc.name}` : line.account_id}
+                                    </div>
+                                    {line.description && (
+                                      <div className="text-muted-foreground truncate">{line.description}</div>
+                                    )}
+                                  </div>
+                                  <div className="font-mono text-right shrink-0 tabular-nums whitespace-nowrap">
+                                    {line.debit > 0 ? (
+                                      <span className="text-sky-700">Dr {formatMoney(line.debit, currency)}</span>
+                                    ) : (
+                                      <span className="text-emerald-700">Cr {formatMoney(line.credit, currency)}</span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -847,7 +1056,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                                 {je.status}
                               </Badge>
                             </TableCell>
-                            <TableCell className="text-right font-mono text-sm font-medium">
+                            <TableCell className="text-right font-mono text-sm font-medium tabular-nums whitespace-nowrap">
                               {formatMoney(totalAmount, currency)}
                             </TableCell>
                             <TableCell
@@ -898,12 +1107,12 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                                             <TableCell className="text-xs text-muted-foreground">
                                               {line.description || '—'}
                                             </TableCell>
-                                            <TableCell className="text-right font-mono text-xs">
+                                            <TableCell className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                               {line.debit > 0
                                                 ? formatMoney(line.debit, currency)
                                                 : '—'}
                                             </TableCell>
-                                            <TableCell className="text-right font-mono text-xs">
+                                            <TableCell className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                               {line.credit > 0
                                                 ? formatMoney(line.credit, currency)
                                                 : '—'}
@@ -923,6 +1132,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                   )}
                 </TableBody>
               </Table>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
@@ -942,7 +1152,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveCoa} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="coa-code">Account Code</Label>
                 <Input
@@ -991,7 +1201,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="coa-normal">Normal Balance</Label>
                 <Select

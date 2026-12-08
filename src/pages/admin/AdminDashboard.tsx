@@ -5,7 +5,8 @@ import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { getAllUsers, getAllClasses, getAllFeeRecords } from '../../lib/api';
 import {
   Users, BookOpen, Plus, TrendingUp, Settings,
-  GraduationCap, Download, Package, ReceiptText
+  GraduationCap, Download, Package, ReceiptText,
+  Printer, ClipboardCheck, ArrowRight, AlertTriangle
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
@@ -16,18 +17,21 @@ import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { toast } from 'sonner';
-import { getTenantUsageMetrics } from '../../lib/saas/tenantManager';
+import { getTenantUsageMetrics, hasModuleEnabled } from '../../lib/saas/tenantManager';
+import { listApprovalRequests } from '../../lib/security/rbacEngine';
 
 const SENSITIVE_EXPORT_FIELDS = new Set([
   'password',
   'pin',
+  'pinHash',
   'parentAccessPassword',
   'passwordHash',
   'token',
+  'sessionRevokedBefore',
 ]);
 
 export function AdminDashboard() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const queryClient = useQueryClient();
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
@@ -119,13 +123,21 @@ export function AdminDashboard() {
     );
   }
 
-  const students = users.filter((u) => u.role === 'student');
-  const teachers = users.filter((u) => u.role === 'teacher');
-  const parents = users.filter((u) => u.role === 'parent');
-  const staff = users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role));
+  const activeUsers = users.filter((u) => !u.isArchived);
+  const students = activeUsers.filter((u) => u.role === 'student');
+  const teachers = activeUsers.filter((u) => u.role === 'teacher');
+  const parents = activeUsers.filter((u) => u.role === 'parent');
+  const staff = activeUsers.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role));
 
   const activeFees = fees.filter((f) => !f.isDeleted);
   const pendingFeesCount = activeFees.filter((f) => f.status !== 'paid').length;
+  const pendingFeesAmount = activeFees
+    .filter((f) => f.status !== 'paid')
+    .reduce((sum, f) => sum + Math.max(0, Number(f.balance ?? (Number(f.totalFee) || 0) - (Number(f.paid) || 0))), 0);
+
+  const pendingApprovalsCount = listApprovalRequests(user?.tenantId).filter(
+    (req) => req.status === 'pending'
+  ).length;
 
   const roleData = [
     { name: 'Students', value: students.length },
@@ -137,11 +149,11 @@ export function AdminDashboard() {
 
   const classData = classes.map((c) => ({
     name: `${c.name} (${c.section})`,
-    students: users.filter((u) => u.role === 'student' && u.classId === c.id).length,
+    students: activeUsers.filter((u) => u.role === 'student' && u.classId === c.id).length,
   }));
   const hasManyClasses = classData.length > 8;
 
-  const recentUsers = [...users]
+  const recentUsers = [...activeUsers]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 5);
 
@@ -172,6 +184,15 @@ export function AdminDashboard() {
               <span className="px-2.5 py-0.5 bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300 text-xs font-semibold rounded-md border border-violet-200 dark:border-violet-800">
                 {usageMetrics.tier.name} &bull; {usageMetrics.activeStudents}/{usageMetrics.tier.maxStudents} Students ({usageMetrics.studentUtilizationPct}%)
               </span>
+              {pendingApprovalsCount > 0 && (
+                <Link
+                  to="/admin/users?tab=approvals"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 text-xs font-bold rounded-md border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>{pendingApprovalsCount} Pending Approval{pendingApprovalsCount === 1 ? '' : 's'}</span>
+                </Link>
+              )}
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Administrative Executive Center
@@ -220,23 +241,57 @@ export function AdminDashboard() {
         </div>
       </div>
 
+      {/* Bottleneck Alert Banner for Pending Maker-Checker Approvals */}
+      {pendingApprovalsCount > 0 && (
+        <div className="rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100">
+                Pending Maker-Checker Approvals ({pendingApprovalsCount})
+              </h2>
+              <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                Staff-submitted credential or financial actions are waiting for administrative sign-off.
+              </p>
+            </div>
+          </div>
+          <Button
+            asChild
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
+          >
+            <Link to="/admin/users?tab=approvals" className="inline-flex items-center gap-1.5">
+              <span>Review Approvals Queue</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </Link>
+          </Button>
+        </div>
+      )}
+
       {/* Live Financial Pulse Overview */}
       <FinancialPulse />
 
-      {/* 4 Key Statistics Cards */}
+      {/* 4 Key Statistics Cards (Clickable CEO KPIs) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+        <Link
+          to="/admin/users"
+          className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-blue-300 dark:hover:border-blue-700 hover:shadow-md transition-all min-h-[44px] group"
+        >
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Enrolled Students</p>
-            <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
+            <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">{students.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active pupils</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold shrink-0">
             <GraduationCap className="h-5 w-5" />
           </div>
-        </div>
+        </Link>
 
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+        <Link
+          to="/admin/users"
+          className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-emerald-300 dark:hover:border-emerald-700 hover:shadow-md transition-all min-h-[44px] group"
+        >
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Teaching Faculty</p>
             <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{teachers.length}</h3>
@@ -245,9 +300,12 @@ export function AdminDashboard() {
           <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
             <Users className="h-5 w-5" />
           </div>
-        </div>
+        </Link>
 
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+        <Link
+          to="/admin/classes"
+          className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-amber-300 dark:hover:border-amber-700 hover:shadow-md transition-all min-h-[44px] group"
+        >
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Active Classrooms</p>
             <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
@@ -256,20 +314,23 @@ export function AdminDashboard() {
           <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
             <BookOpen className="h-5 w-5" />
           </div>
-        </div>
+        </Link>
 
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+        <Link
+          to="/admin/accounting-erp?tab=fees"
+          className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-md transition-all min-h-[44px] group"
+        >
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Fee Challans</p>
             <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{pendingFeesCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Of {activeFees.length} active invoices
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              Rs. {pendingFeesAmount.toLocaleString()} due &bull; {activeFees.length} invoices
             </p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
             <ReceiptText className="h-5 w-5" />
           </div>
-        </div>
+        </Link>
       </div>
 
       {/* Analytics Charts Grid */}
@@ -347,7 +408,7 @@ export function AdminDashboard() {
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Breakdown by account roles</p>
           </div>
 
-          {users.length === 0 ? (
+          {activeUsers.length === 0 ? (
             <EmptyState
               icon={Users}
               topic="users"
@@ -373,7 +434,7 @@ export function AdminDashboard() {
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                   <div className="text-center">
-                    <p className="text-2xl font-bold text-slate-900 dark:text-white">{users.length}</p>
+                    <p className="text-2xl font-bold text-slate-900 dark:text-white">{activeUsers.length}</p>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Total Users</p>
                   </div>
                 </div>
@@ -406,11 +467,13 @@ export function AdminDashboard() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
-              { title: 'User Management', desc: 'Class-wise student & staff rosters', href: '/admin/users', icon: Users, color: 'text-blue-600 bg-blue-50 dark:bg-blue-900/30 dark:text-blue-400' },
-              { title: 'Class Management', desc: 'Create and configure classrooms', href: '/admin/classes', icon: BookOpen, color: 'text-amber-600 bg-amber-50 dark:bg-amber-900/30 dark:text-amber-400' },
-              { title: 'Teacher Assignment', desc: 'Allocate faculty to classes', href: '/admin/teacher-assignment', icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400' },
-              { title: 'Asset Inventory', desc: 'Track school tools and equipment', href: '/admin/inventory', icon: Package, color: 'text-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 dark:text-indigo-400' },
-            ].map((tool, idx) => (
+              { title: 'User Management', desc: 'Class-wise student & staff rosters', href: '/admin/users', icon: Users, color: 'text-blue-600 bg-blue-50 dark:bg-blue-900/30 dark:text-blue-400', enabled: true },
+              { title: 'Class Management', desc: 'Create and configure classrooms', href: '/admin/classes', icon: BookOpen, color: 'text-amber-600 bg-amber-50 dark:bg-amber-900/30 dark:text-amber-400', enabled: true },
+              { title: 'Teacher Assignment', desc: 'Allocate faculty to classes', href: '/admin/teacher-assignment', icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-400', enabled: true },
+              { title: 'Bulk Ops', desc: '3-Part challans & WhatsApp broadcast', href: '/admin/bulk', icon: Printer, color: 'text-violet-600 bg-violet-50 dark:bg-violet-900/30 dark:text-violet-400', enabled: true },
+              { title: 'Fees & Accounting ERP', desc: 'Fee collection, ledger & payroll', href: '/admin/accounting-erp?tab=fees', icon: ReceiptText, color: 'text-cyan-600 bg-cyan-50 dark:bg-cyan-900/30 dark:text-cyan-400', enabled: hasModuleEnabled('fees', activeTenant) },
+              { title: 'Asset Inventory', desc: 'Track school tools and equipment', href: '/admin/inventory', icon: Package, color: 'text-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 dark:text-indigo-400', enabled: hasModuleEnabled('inventory', activeTenant) },
+            ].filter((tool) => tool.enabled).map((tool, idx) => (
               <Link
                 key={idx}
                 to={tool.href}

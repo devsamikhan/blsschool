@@ -20,6 +20,19 @@ import {
 import { dispatchCustomEvent, EVENTS } from './events';
 import { dummyUsers } from '../data/users';
 import { formatPkPhone } from './phoneUtils';
+import {
+  isAdvanceFeeRecord,
+  isContraTransfer,
+  isFeeOverdue,
+  roundMoney,
+  sanitizeMoney,
+  todayLocalYmd,
+} from './financeEngine';
+import {
+  fetchAccountingBundle,
+  postJournalEntry,
+  recordExpenseWithJournal,
+} from './accounting/erpService';
 import { hashCredentialSecret, verifyCredentialSecret } from './security/credentialCrypto';
 import { detectCurrentDeviceInfo, recordUserSessionLogin } from './security/rbacEngine';
 
@@ -316,7 +329,9 @@ function triggerAutoSyncEvent(resource: string) {
     'contactInquiries': EVENTS.INQUIRY_CHANGE,
     'news': EVENTS.NEWS_CHANGE,
     'inventory': EVENTS.INVENTORY_CHANGE || 'inventory-storage-change',
-    'teacherClasses': EVENTS.CLASS_CHANGE
+    'teacherClasses': EVENTS.CLASS_CHANGE,
+    'exam-results': 'exam-results-change',
+    'examResults': 'exam-results-change'
   };
   const eventToFire = eventMap[resource];
   if (eventToFire) {
@@ -545,7 +560,13 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     throw new Error('Cross-tenant tenantId mutation denied.');
   }
 
-  const allInBucket = reactiveStore.getCollection<User>('users', activeTenantId);
+  const lookupTenantId =
+    activeTenantId === SUPERADMIN_TENANT_ID && data.tenantId
+      ? data.tenantId === SUPERADMIN_TENANT_ID
+        ? SUPERADMIN_TENANT_ID
+        : normalizeTenantId(data.tenantId)
+      : activeTenantId;
+  const allInBucket = reactiveStore.getCollection<User>('users', lookupTenantId);
   const targetUser = allInBucket.find((u) => u.id === id);
   if (
     targetUser &&
@@ -559,9 +580,20 @@ export const updateUser = async (id: string, data: Partial<User>) => {
   const nextStatus = data.status ?? targetUser?.status ?? 'active';
   const wasActiveStudent = targetUser?.role === 'student' && targetUser?.status !== 'inactive';
   const wasActiveTeacher = targetUser?.role === 'teacher' && targetUser?.status !== 'inactive';
-  const targetTenantId = normalizeTenantId(targetUser?.tenantId || activeTenantId);
+  const rawTargetTenant =
+    targetUser?.tenantId ||
+    (activeTenantId === SUPERADMIN_TENANT_ID && data.tenantId ? data.tenantId : activeTenantId);
+  const targetTenantId =
+    rawTargetTenant === SUPERADMIN_TENANT_ID
+      ? SUPERADMIN_TENANT_ID
+      : normalizeTenantId(rawTargetTenant);
 
-  if (nextRole === 'student' && nextStatus !== 'inactive' && !wasActiveStudent) {
+  if (
+    targetTenantId !== SUPERADMIN_TENANT_ID &&
+    nextRole === 'student' &&
+    nextStatus !== 'inactive' &&
+    !wasActiveStudent
+  ) {
     const quota = runTenantQuotaCheck('students', targetTenantId);
     if (!quota.allowed) {
       throw new Error(
@@ -569,7 +601,12 @@ export const updateUser = async (id: string, data: Partial<User>) => {
       );
     }
   }
-  if (nextRole === 'teacher' && nextStatus !== 'inactive' && !wasActiveTeacher) {
+  if (
+    targetTenantId !== SUPERADMIN_TENANT_ID &&
+    nextRole === 'teacher' &&
+    nextStatus !== 'inactive' &&
+    !wasActiveTeacher
+  ) {
     const quota = runTenantQuotaCheck('teachers', targetTenantId);
     if (!quota.allowed) {
       throw new Error(
@@ -1408,7 +1445,293 @@ export const addPaymentToFeeRecord = async (
 export const softDeleteFeeRecord = (id: string) => updateFeeRecord(id, { isDeleted: true });
 export const restoreFeeRecord = (id: string) => updateFeeRecord(id, { isDeleted: false });
 export const getRevenueLeakage = (feeRecords: FeeRecord[]) => feeRecords.filter(f => !f.isDeleted).reduce((sum, f) => sum + (f.balance || 0), 0);
-export const getOverdueRecords = (feeRecords: FeeRecord[]) => feeRecords.filter(f => !f.isDeleted && (f.status === 'pending' || f.status === 'partial'));
+export const getOverdueRecords = (feeRecords: FeeRecord[], refYmd?: string) =>
+  feeRecords.filter((f) => isFeeOverdue(f, refYmd));
+
+function resolveOperationalFeeIncomeCode(fee: FeeRecord): string {
+  if (isAdvanceFeeRecord(fee)) return '2120';
+  if (fee.feeType === 'admission' || fee.feeType === 'exam') return '4200';
+  if (fee.feeType === 'other' || fee.feeType === 'transport') return '4300';
+  return '4100';
+}
+
+function resolveOperationalExpenseCode(category?: string): string {
+  switch ((category || '').toLowerCase()) {
+    case 'salary':
+    case 'teachers_pay':
+      return '5100';
+    case 'building_rent':
+      return '5200';
+    case 'electricity':
+    case 'water':
+      return '5300';
+    case 'maintenance':
+      return '5400';
+    case 'supplies':
+      return '5500';
+    case 'transport':
+      return '5600';
+    default:
+      return '5700';
+  }
+}
+
+/**
+ * Best-effort, idempotent bridge that posts an operational fee collection
+ * into the Double-Entry ERP General Ledger without throwing or disrupting UI/offline flows.
+ */
+export async function recordFeeCollectionToErp(params: {
+  tenantId?: string;
+  fee: FeeRecord;
+  amount: number;
+  method: 'cash' | 'bank' | 'online' | 'cheque' | 'advance';
+  receiptNo: string;
+  paymentDate?: string;
+  receivedBy?: string;
+  idempotencyKey?: string;
+}): Promise<boolean> {
+  const amt = roundMoney(sanitizeMoney(params.amount));
+  if (amt <= 0 || params.method === 'advance') return false;
+  try {
+    const tenantId = normalizeTenantId(params.tenantId || params.fee.tenantId || getActiveTenantId());
+    if (tenantId === SUPERADMIN_TENANT_ID) return false;
+    const bundle = await fetchAccountingBundle(tenantId);
+    const idempotencyKey =
+      params.idempotencyKey || `op-fee-${params.receiptNo || params.fee.id}-${params.fee.id}`;
+    if (bundle.journalEntries.some((je) => je.idempotency_key === idempotencyKey)) {
+      return false;
+    }
+
+    const debitCode = params.method === 'cash' ? '1110' : '1120';
+    const creditCode = resolveOperationalFeeIncomeCode(params.fee);
+    const debitAcc =
+      bundle.accounts.find((a) => a.code === debitCode && a.is_active) ||
+      bundle.accounts.find((a) => a.account_type === 'asset' && a.is_active);
+    const creditAcc =
+      bundle.accounts.find((a) => a.code === creditCode && a.is_active) ||
+      bundle.accounts.find((a) => a.account_type === 'income' && a.is_active);
+    if (!debitAcc || !creditAcc) return false;
+
+    const entryDate = (params.paymentDate || todayLocalYmd()).slice(0, 10);
+    await postJournalEntry(tenantId, {
+      entryDate,
+      sourceType: isAdvanceFeeRecord(params.fee) ? 'fee_advance' : 'fee_payment',
+      sourceId: params.fee.id,
+      description: `Fee Collection ${params.receiptNo} - ${params.fee.studentName} (${params.fee.month} ${params.fee.year})`,
+      reference: params.receiptNo,
+      createdBy: params.receivedBy || params.fee.recordedBy || 'Accountant',
+      idempotencyKey,
+      lines: [
+        {
+          account_id: debitAcc.id,
+          debit: amt,
+          credit: 0,
+          description: `${params.method.toUpperCase()} receipt ${params.receiptNo}`,
+          student_id: params.fee.studentId,
+        },
+        {
+          account_id: creditAcc.id,
+          debit: 0,
+          credit: amt,
+          description: `${params.fee.feeType} fee - ${params.fee.studentName}`,
+          student_id: params.fee.studentId,
+        },
+      ],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Best-effort, idempotent bridge that posts an operational expense (or contra transfer)
+ * into the Double-Entry ERP General Ledger without throwing.
+ */
+export async function recordExpenseToErp(params: {
+  tenantId?: string;
+  expense: Expense;
+  isAdmin?: boolean;
+}): Promise<boolean> {
+  const { expense } = params;
+  const amt = roundMoney(sanitizeMoney(expense?.amount));
+  if (!expense || expense.isDeleted || amt <= 0) return false;
+  try {
+    const tenantId = normalizeTenantId(params.tenantId || expense.tenantId || getActiveTenantId());
+    if (tenantId === SUPERADMIN_TENANT_ID) return false;
+    const bundle = await fetchAccountingBundle(tenantId);
+    const idempotencyKey = `op-exp-${expense.receiptNo || expense.id}`;
+    if (
+      bundle.journalEntries.some((je) => je.idempotency_key === idempotencyKey) ||
+      bundle.expenseEntries.some(
+        (ee) => ee.description && ee.description.includes(`[op:${expense.id}]`)
+      )
+    ) {
+      return false;
+    }
+
+    const isContra = Boolean(expense.isContra || isContraTransfer(expense.category));
+    const entryDate = (expense.date || todayLocalYmd()).slice(0, 10);
+
+    if (isContra) {
+      const cashAcc = bundle.accounts.find((a) => a.code === '1110');
+      const bankAcc = bundle.accounts.find((a) => a.code === '1120');
+      if (!cashAcc || !bankAcc) return false;
+      const catLower = (expense.category || '').toLowerCase();
+      const cashToBank =
+        expense.contraDirection === 'cash_to_bank' ||
+        catLower === 'bank_deposit' ||
+        catLower === 'bank deposit';
+      await postJournalEntry(tenantId, {
+        entryDate,
+        sourceType: 'bank_contra',
+        sourceId: expense.id,
+        description: expense.description || (cashToBank ? 'Cash Deposit to Bank' : 'Bank Withdrawal to Cash'),
+        reference: expense.receiptNo || '',
+        createdBy: expense.recordedBy || 'Accountant',
+        idempotencyKey,
+        lines: [
+          {
+            account_id: cashToBank ? bankAcc.id : cashAcc.id,
+            debit: amt,
+            credit: 0,
+            description: expense.description || 'Contra transfer in',
+          },
+          {
+            account_id: cashToBank ? cashAcc.id : bankAcc.id,
+            debit: 0,
+            credit: amt,
+            description: expense.description || 'Contra transfer out',
+          },
+        ],
+      });
+      return true;
+    }
+
+    const expCode = resolveOperationalExpenseCode(expense.category);
+    const expAcc =
+      bundle.accounts.find((a) => a.code === expCode && a.is_active) ||
+      bundle.accounts.find((a) => a.account_type === 'expense' && a.is_active);
+    if (!expAcc) return false;
+
+    const threshold = bundle.settings?.expense_approval_threshold ?? 25000;
+    const isPending =
+      expense.approvedBy === 'Pending Approval' || (amt > threshold && !params.isAdmin);
+    if (isPending) {
+      await recordExpenseWithJournal(tenantId, {
+        expenseDate: entryDate,
+        expenseAccountId: expAcc.id,
+        amount: amt,
+        paymentMethod: expense.paymentMethod === 'cash' ? 'cash' : 'bank',
+        title: `${expense.paidTo || expense.category}: ${expense.description}`.slice(0, 120),
+        description: `${expense.description} [op:${expense.id}]`,
+        createdBy: expense.recordedBy || 'Accountant',
+        isAdmin: false,
+      });
+      return true;
+    }
+
+    const creditCode = expense.paymentMethod === 'cash' ? '1110' : '1120';
+    const creditAcc =
+      bundle.accounts.find((a) => a.code === creditCode && a.is_active) ||
+      bundle.accounts.find((a) => a.account_type === 'asset' && a.is_active);
+    if (!creditAcc) return false;
+
+    await postJournalEntry(tenantId, {
+      entryDate,
+      sourceType: 'expense',
+      sourceId: expense.id,
+      description: `Expense ${expense.receiptNo || ''}: ${expense.description}`.trim(),
+      reference: expense.receiptNo || '',
+      createdBy: expense.recordedBy || 'Accountant',
+      idempotencyKey,
+      lines: [
+        {
+          account_id: expAcc.id,
+          debit: amt,
+          credit: 0,
+          description: `${expense.paidTo || 'Payee'} - ${expense.description}`,
+        },
+        {
+          account_id: creditAcc.id,
+          debit: 0,
+          credit: amt,
+          description: `Paid via ${expense.paymentMethod}`,
+        },
+      ],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Idempotently bridges all unsynced operational FeeRecords and Expenses into the ERP General Ledger.
+ */
+export async function syncOperationsToErpGl(
+  tenantIdParam?: string,
+  actorName: string = 'Accountant'
+): Promise<{ syncedFees: number; syncedExpenses: number; skipped: number }> {
+  const tenantId = normalizeTenantId(tenantIdParam || getActiveTenantId());
+  if (tenantId === SUPERADMIN_TENANT_ID) {
+    return { syncedFees: 0, syncedExpenses: 0, skipped: 0 };
+  }
+
+  const allFees = reactiveStore
+    .getCollection<FeeRecord>('feeRecords', tenantId)
+    .filter((f) => !f.isDeleted && assertTenantIsolation(f.tenantId, tenantId));
+  const allExpenses = reactiveStore
+    .getCollection<Expense>('expenses', tenantId)
+    .filter((e) => !e.isDeleted && assertTenantIsolation(e.tenantId, tenantId));
+
+  let syncedFees = 0;
+  let syncedExpenses = 0;
+  let skipped = 0;
+
+  for (const fee of allFees) {
+    if (fee.payments && fee.payments.length > 0) {
+      for (const p of fee.payments) {
+        if (p.method === 'advance' || sanitizeMoney(p.amount) <= 0) {
+          skipped += 1;
+          continue;
+        }
+        const ok = await recordFeeCollectionToErp({
+          tenantId,
+          fee,
+          amount: p.amount,
+          method: p.method,
+          receiptNo: p.receiptNo || fee.voucherNo || fee.id,
+          paymentDate: (p.date || fee.createdAt || todayLocalYmd()).slice(0, 10),
+          receivedBy: p.receivedBy || actorName,
+          idempotencyKey: `op-fee-${p.id}-${fee.id}`,
+        });
+        if (ok) syncedFees += 1;
+        else skipped += 1;
+      }
+    } else if (sanitizeMoney(fee.paid) > 0) {
+      const ok = await recordFeeCollectionToErp({
+        tenantId,
+        fee,
+        amount: fee.paid,
+        method: fee.paymentMode === 'bank' ? 'bank' : 'cash',
+        receiptNo: fee.voucherNo || fee.id,
+        paymentDate: (fee.createdAt || todayLocalYmd()).slice(0, 10),
+        receivedBy: fee.recordedBy || actorName,
+      });
+      if (ok) syncedFees += 1;
+      else skipped += 1;
+    }
+  }
+
+  for (const exp of allExpenses) {
+    const ok = await recordExpenseToErp({ tenantId, expense: exp, isAdmin: true });
+    if (ok) syncedExpenses += 1;
+    else skipped += 1;
+  }
+
+  return { syncedFees, syncedExpenses, skipped };
+}
 
 // Expenses & Contra Transfers API
 export const getAllExpenses = async () => {
@@ -1431,7 +1754,7 @@ export const recordContraTransfer = async (data: {
   const voucherNo = `BLS-TRN-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
   const isCashToBank = data.direction === 'cash_to_bank';
   return createExpense({
-    date: new Date().toISOString().split('T')[0],
+    date: todayLocalYmd(),
     category: isCashToBank ? 'bank_deposit' : 'cash_withdrawal',
     amount: data.amount,
     description: `${isCashToBank ? 'Cash Deposit to Bank' : 'Cash Withdrawal from Bank'}${data.remarks ? ` - ${data.remarks}` : ''}`,
@@ -1502,7 +1825,7 @@ export const bulkPromoteClassWithRollover = async (params: {
         totalFee: amt,
         paid: 0,
         balance: amt,
-        dueDate: new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0],
+        dueDate: todayLocalYmd(new Date(Date.now() + 15 * 86400000)),
         status: 'pending',
         month: new Date().toLocaleString('en-US', { month: 'long' }),
         year: String(new Date().getFullYear()),

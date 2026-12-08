@@ -13,9 +13,11 @@ import {
   TrendingDown,
   TrendingUp,
   UserPlus,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { getSupabaseClient } from '@/lib/supabase/client';
 import {
   approveExpenseEntry,
   completeBankReconciliation,
@@ -79,19 +81,21 @@ export interface CashBankVendorsPanelProps {
 }
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayLocalYmd();
 }
 
 function addDaysIso(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return todayLocalYmd(d);
 }
 
 function formatCurrency(amount: number, currency: string): string {
-  return `${currency} ${roundMoney(sanitizeMoney(amount)).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+  const safe = roundMoney(sanitizeMoney(amount));
+  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
+  return `${currency} ${safe.toLocaleString('en-US', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
 }
 
@@ -245,6 +249,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   const [expDescription, setExpDescription] = useState<string>('');
   const [submittingExpense, setSubmittingExpense] = useState<boolean>(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<(typeof safeExpenseEntries)[number] | null>(null);
+  const [rejectReason, setRejectReason] = useState<string>('');
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
 
   const pendingExpenses = useMemo(
     () => safeExpenseEntries.filter((e) => e.approval_status === 'pending'),
@@ -356,6 +363,82 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       toast.error(err instanceof Error ? err.message : 'Failed to approve expense.');
     } finally {
       setApprovingId(null);
+    }
+  };
+
+  const handleConfirmRejectExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    const reason = rejectReason.trim();
+    if (!reason) {
+      toast.error('Please enter a rejection reason.');
+      return;
+    }
+    setRejectingId(rejectTarget.id);
+    const nowIso = new Date().toISOString();
+    const updatedDesc = rejectTarget.description
+      ? `${rejectTarget.description} [Rejected: ${reason}]`
+      : `[Rejected: ${reason}]`;
+    try {
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { error } = await supabase
+          .from('expense_entries')
+          .update({
+            approval_status: 'rejected',
+            approved_by: resolvedCurrentUserId,
+            approved_at: nowIso,
+            description: updatedDesc,
+          })
+          .eq('id', rejectTarget.id)
+          .eq('tenant_id', resolvedTenantId);
+        if (error) throw new Error(error.message);
+      }
+
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const cacheKey = `bls_erp_cache_${resolvedTenantId}`;
+        const raw = window.localStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as ErpAccountingBundle;
+          parsed.expenseEntries = (parsed.expenseEntries || []).map((entry) =>
+            entry.id === rejectTarget.id
+              ? {
+                  ...entry,
+                  approval_status: 'rejected',
+                  approved_by: resolvedCurrentUserId,
+                  approved_at: nowIso,
+                  description: updatedDesc,
+                  updated_at: nowIso,
+                }
+              : entry
+          );
+          parsed.auditLogs = [
+            {
+              id: `aud-rej-${Date.now()}`,
+              tenant_id: resolvedTenantId,
+              user_id: resolvedCurrentUserId,
+              user_name: erp?.user?.name || resolvedCurrentUserId,
+              action: 'expense_rejected',
+              entity_type: 'expense_entry',
+              entity_id: rejectTarget.id,
+              old_values: { approval_status: rejectTarget.approval_status },
+              new_values: { approval_status: 'rejected', reason },
+              created_at: nowIso,
+            },
+            ...(parsed.auditLogs || []),
+          ];
+          window.localStorage.setItem(cacheKey, JSON.stringify(parsed));
+        }
+      }
+
+      toast.success(`Expense ${rejectTarget.expense_no} rejected.`);
+      setRejectTarget(null);
+      setRejectReason('');
+      await resolvedOnRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reject expense.');
+    } finally {
+      setRejectingId(null);
     }
   };
 
@@ -755,7 +838,61 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </Badge>
             </CardHeader>
             <CardContent>
-              <div className="rounded-md border overflow-x-auto">
+              {/* Mobile Pending Cards */}
+              <div className="md:hidden space-y-2.5">
+                {pendingExpenses.length === 0 ? (
+                  <p className="py-5 text-center text-xs text-muted-foreground">No expenses waiting for approval.</p>
+                ) : (
+                  pendingExpenses.map((exp) => (
+                    <div key={exp.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono text-[11px] text-muted-foreground block">
+                            {exp.expense_no} &bull; {exp.expense_date}
+                          </span>
+                          <p className="font-semibold text-sm">{exp.title}</p>
+                          <p className="text-[11px] text-muted-foreground capitalize">
+                            {accountMap.get(exp.expense_account_id) || exp.expense_account_id} &bull; {exp.payment_method}
+                          </p>
+                        </div>
+                        <span className="font-bold tabular-nums whitespace-nowrap">
+                          {formatCurrency(exp.amount, activeCurrency)}
+                        </span>
+                      </div>
+                      {canApproveExpenses ? (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            className="min-h-[44px] text-xs"
+                            disabled={approvingId === exp.id || rejectingId === exp.id}
+                            onClick={() => void handleApproveExpense(exp.id)}
+                          >
+                            <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                            {approvingId === exp.id ? 'Approving...' : 'Approve'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="min-h-[44px] text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                            disabled={approvingId === exp.id || rejectingId === exp.id}
+                            onClick={() => {
+                              setRejectTarget(exp);
+                              setRejectReason('');
+                            }}
+                          >
+                            <XCircle className="mr-1 h-3.5 w-3.5" />
+                            Reject
+                          </Button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground pt-1">Admin approval required</p>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block rounded-md border overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -785,20 +922,35 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             {accountMap.get(exp.expense_account_id) || exp.expense_account_id}
                           </TableCell>
                           <TableCell className="capitalize">{exp.payment_method}</TableCell>
-                          <TableCell className="text-right font-semibold">
+                          <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                             {formatCurrency(exp.amount, activeCurrency)}
                           </TableCell>
                           <TableCell className="text-right">
                             {canApproveExpenses ? (
-                              <Button
-                                size="sm"
-                                className="h-7 text-xs"
-                                disabled={approvingId === exp.id}
-                                onClick={() => void handleApproveExpense(exp.id)}
-                              >
-                                <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
-                                {approvingId === exp.id ? 'Approving...' : 'Approve'}
-                              </Button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
+                                  size="sm"
+                                  className="min-h-[32px] h-8 text-xs"
+                                  disabled={approvingId === exp.id || rejectingId === exp.id}
+                                  onClick={() => void handleApproveExpense(exp.id)}
+                                >
+                                  <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                                  {approvingId === exp.id ? 'Approving...' : 'Approve'}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="min-h-[32px] h-8 text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                                  disabled={approvingId === exp.id || rejectingId === exp.id}
+                                  onClick={() => {
+                                    setRejectTarget(exp);
+                                    setRejectReason('');
+                                  }}
+                                >
+                                  <XCircle className="mr-1 h-3.5 w-3.5" />
+                                  Reject
+                                </Button>
+                              </div>
                             ) : (
                               <span className="text-xs text-muted-foreground">Admin Required</span>
                             )}
@@ -820,7 +972,25 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <CardDescription>Donations, grants &amp; other receipts</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="rounded-md border overflow-x-auto">
+                <div className="md:hidden space-y-2">
+                  {safeIncomeEntries.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-muted-foreground">No other income entries recorded.</p>
+                  ) : (
+                    safeIncomeEntries.slice(0, 20).map((inc) => (
+                      <div key={inc.id} className="rounded-xl border p-3 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <span className="font-mono text-[11px] text-muted-foreground block">{inc.income_no} &bull; {inc.income_date}</span>
+                          <p className="font-medium truncate">{inc.payer_name}</p>
+                          <p className="text-[11px] text-muted-foreground truncate">{accountMap.get(inc.income_account_id) || inc.income_account_id}</p>
+                        </div>
+                        <span className="font-semibold text-emerald-600 tabular-nums whitespace-nowrap">
+                          {formatCurrency(inc.amount, activeCurrency)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="hidden md:block rounded-md border overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -847,7 +1017,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                               {accountMap.get(inc.income_account_id) || inc.income_account_id}
                             </TableCell>
                             <TableCell className="text-xs">{inc.payer_name}</TableCell>
-                            <TableCell className="text-right font-medium text-emerald-600">
+                            <TableCell className="text-right font-medium text-emerald-600 tabular-nums whitespace-nowrap">
                               {formatCurrency(inc.amount, activeCurrency)}
                             </TableCell>
                           </TableRow>
@@ -866,7 +1036,28 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <CardDescription>Recorded expenses by category</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="rounded-md border overflow-x-auto">
+                <div className="md:hidden space-y-2">
+                  {safeExpenseEntries.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-muted-foreground">No expenses recorded yet.</p>
+                  ) : (
+                    safeExpenseEntries.slice(0, 20).map((exp) => (
+                      <div key={exp.id} className="rounded-xl border p-3 space-y-1.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-mono text-[11px] text-muted-foreground block">{exp.expense_no} &bull; {exp.expense_date}</span>
+                            <p className="font-medium">{exp.title}</p>
+                            <p className="text-[11px] text-muted-foreground truncate">{accountMap.get(exp.expense_account_id) || exp.expense_account_id}</p>
+                          </div>
+                          <span className="font-semibold tabular-nums whitespace-nowrap">
+                            {formatCurrency(exp.amount, activeCurrency)}
+                          </span>
+                        </div>
+                        <div>{approvalBadge(exp.approval_status)}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="hidden md:block rounded-md border overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -894,7 +1085,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                               {accountMap.get(exp.expense_account_id) || exp.expense_account_id}
                             </TableCell>
                             <TableCell className="text-xs font-medium">{exp.title}</TableCell>
-                            <TableCell className="text-right font-medium">
+                            <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
                               {formatCurrency(exp.amount, activeCurrency)}
                             </TableCell>
                             <TableCell>{approvalBadge(exp.approval_status)}</TableCell>
@@ -943,7 +1134,52 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               <CardDescription>School bank accounts &amp; balances</CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="rounded-md border overflow-x-auto">
+              {/* Mobile Bank Accounts Cards */}
+              <div className="md:hidden space-y-2.5">
+                {safeBankAccounts.length === 0 ? (
+                  <p className="py-5 text-center text-xs text-muted-foreground">
+                    No bank accounts configured yet. Click &quot;Add Bank&quot; to get started.
+                  </p>
+                ) : (
+                  safeBankAccounts.map((bk) => (
+                    <div key={bk.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold">
+                            {bk.bank_name}{' '}
+                            {bk.is_default && (
+                              <Badge variant="secondary" className="ml-1 text-[10px]">
+                                Default
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-muted-foreground">{bk.account_name}</p>
+                          <p className="font-mono text-[11px] text-muted-foreground">
+                            {bk.account_number}
+                            {bk.iban ? ` (${bk.iban})` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className="text-[10px] text-muted-foreground block">Book Balance</span>
+                          <span className="font-bold tabular-nums whitespace-nowrap">
+                            {formatCurrency(computeBookBalanceForBank(bk.id), activeCurrency)}
+                          </span>
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="w-full min-h-[44px] text-xs"
+                        onClick={() => openReconModal(bk.id)}
+                      >
+                        <Scale className="mr-1.5 h-3.5 w-3.5" /> Reconcile
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block rounded-md border overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -978,17 +1214,17 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             {bk.account_number}
                             {bk.iban ? ` (${bk.iban})` : ''}
                           </TableCell>
-                          <TableCell className="text-right">
+                          <TableCell className="text-right tabular-nums whitespace-nowrap">
                             {formatCurrency(bk.opening_balance, activeCurrency)}
                           </TableCell>
-                          <TableCell className="text-right font-semibold">
+                          <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                             {formatCurrency(computeBookBalanceForBank(bk.id), activeCurrency)}
                           </TableCell>
                           <TableCell className="text-right">
                             <Button
                               size="sm"
                               variant="outline"
-                              className="h-7 text-xs"
+                              className="min-h-[32px] h-8 text-xs"
                               onClick={() => openReconModal(bk.id)}
                             >
                               Reconcile
@@ -1146,7 +1382,47 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               <CardDescription>Open and paid supplier bills</CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="rounded-md border overflow-x-auto">
+              {/* Mobile Vendor Bills Cards */}
+              <div className="md:hidden space-y-2.5">
+                {safeVendorBills.length === 0 ? (
+                  <p className="py-5 text-center text-xs text-muted-foreground">No vendor bills created yet.</p>
+                ) : (
+                  safeVendorBills.map((bill) => (
+                    <div key={bill.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-semibold block">{bill.bill_no}</span>
+                          <p className="font-medium">{vendorMap.get(bill.vendor_id) || bill.vendor_id}</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {bill.bill_date} &rarr; {bill.due_date}
+                          </p>
+                        </div>
+                        {billStatusBadge(bill.status)}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t tabular-nums">
+                        <span className="text-muted-foreground">
+                          Total: <strong className="text-foreground whitespace-nowrap">{formatCurrency(bill.total_amount, activeCurrency)}</strong>
+                        </span>
+                        <span className="font-bold text-rose-600 whitespace-nowrap">
+                          Bal: {formatCurrency(bill.balance_amount, activeCurrency)}
+                        </span>
+                      </div>
+                      {bill.balance_amount > 0 && bill.status !== 'cancelled' && (
+                        <Button
+                          size="sm"
+                          className="w-full min-h-[44px] text-xs"
+                          onClick={() => openPayBillModal(bill)}
+                        >
+                          <DollarSign className="mr-1 h-3.5 w-3.5" />
+                          Pay Bill
+                        </Button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block rounded-md border overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1180,10 +1456,10 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                           <TableCell className="text-xs">
                             {bill.bill_date} → {bill.due_date}
                           </TableCell>
-                          <TableCell className="text-right">
+                          <TableCell className="text-right tabular-nums whitespace-nowrap">
                             {formatCurrency(bill.total_amount, activeCurrency)}
                           </TableCell>
-                          <TableCell className="text-right font-semibold">
+                          <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                             {formatCurrency(bill.balance_amount, activeCurrency)}
                           </TableCell>
                           <TableCell>{billStatusBadge(bill.status)}</TableCell>
@@ -1191,7 +1467,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             {bill.balance_amount > 0 && bill.status !== 'cancelled' ? (
                               <Button
                                 size="sm"
-                                className="h-7 text-xs"
+                                className="min-h-[32px] h-8 text-xs"
                                 onClick={() => openPayBillModal(bill)}
                               >
                                 <DollarSign className="mr-1 h-3.5 w-3.5" />
@@ -1314,7 +1590,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleRecordIncome} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="inc-date">Date</Label>
                 <Input id="inc-date" type="date" value={incDate} onChange={(e) => setIncDate(e.target.value)} required />
@@ -1419,7 +1695,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleRecordExpense} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="exp-date">Date</Label>
                 <Input id="exp-date" type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} required />
@@ -1538,7 +1814,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             <DialogTitle>Add Bank Account</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateBank} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="bk-bank">Bank Name</Label>
                 <Input
@@ -1560,7 +1836,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="bk-num">Account Number</Label>
                 <Input
@@ -1575,7 +1851,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <Input id="bk-iban" value={bkIban} onChange={(e) => setBkIban(e.target.value)} />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="bk-coa">Linked COA Head</Label>
                 <Select value={bkCoaId || undefined} onValueChange={setBkCoaId}>
@@ -1635,7 +1911,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleContraSubmit} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="ct-dir">Transfer Direction</Label>
                 <Select
@@ -1667,7 +1943,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 </Select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="ct-date">Date</Label>
                 <Input id="ct-date" type="date" value={ctDate} onChange={(e) => setCtDate(e.target.value)} required />
@@ -1850,7 +2126,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             <DialogTitle>Register Vendor</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateVendor} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vn-name">Vendor Name</Label>
                 <Input id="vn-name" value={vnName} onChange={(e) => setVnName(e.target.value)} required />
@@ -1860,7 +2136,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <Input id="vn-cat" value={vnCategory} onChange={(e) => setVnCategory(e.target.value)} />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vn-phone">Phone</Label>
                 <Input id="vn-phone" value={vnPhone} onChange={(e) => setVnPhone(e.target.value)} />
@@ -1870,7 +2146,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <Input id="vn-email" type="email" value={vnEmail} onChange={(e) => setVnEmail(e.target.value)} />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vn-ntn">NTN / CNIC</Label>
                 <Input id="vn-ntn" value={vnNtn} onChange={(e) => setVnNtn(e.target.value)} />
@@ -1953,7 +2229,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="bl-amt">Total Amount ({activeCurrency})</Label>
                 <Input
@@ -1999,7 +2275,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handlePayBill} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vp-date">Payment Date</Label>
                 <Input id="vp-date" type="date" value={vpDate} onChange={(e) => setVpDate(e.target.value)} required />
@@ -2018,7 +2294,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vp-method">Payment Method</Label>
                 <Select value={vpMethod} onValueChange={(v) => setVpMethod(v as 'cash' | 'bank')}>
@@ -2059,6 +2335,43 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </Button>
               <Button type="submit" disabled={submittingPayBill}>
                 {submittingPayBill ? 'Paying...' : 'Post Vendor Payment'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Reject Pending Expense Modal */}
+      <Dialog open={Boolean(rejectTarget)} onOpenChange={(open) => !open && setRejectTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reject Expense — {rejectTarget?.expense_no}</DialogTitle>
+            <DialogDescription>
+              Provide a reason for rejecting {rejectTarget?.title} ({formatCurrency(rejectTarget?.amount ?? 0, activeCurrency)}).
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmRejectExpense} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="reject-reason">Rejection Reason *</Label>
+              <Input
+                id="reject-reason"
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="e.g. Missing vendor invoice / exceeds budget..."
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setRejectTarget(null)}
+                disabled={Boolean(rejectingId)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="destructive" disabled={Boolean(rejectingId)}>
+                {rejectingId ? 'Rejecting...' : 'Confirm Rejection'}
               </Button>
             </DialogFooter>
           </form>

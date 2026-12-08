@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   Class,
@@ -38,7 +38,6 @@ import {
   BellRing,
   Calendar,
   CheckCircle2,
-  Clock,
   AlertTriangle,
   BookOpen,
   Wallet,
@@ -53,6 +52,10 @@ import {
   XCircle,
   Megaphone,
   ExternalLink,
+  Phone,
+  MessageCircle,
+  FileDown,
+  ZoomIn,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
@@ -65,7 +68,11 @@ import {
   exportSubjectWiseDiaryPdf,
   isAndroidWebViewEnvironment,
 } from '../../lib/pdf/diaryPdfGenerator';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { extractHomeworkMedia, todayLocalYmd } from '@/lib/teacher/teacherScope';
 import { toast } from 'sonner';
+
+const PARENT_SELECTED_CHILD_KEY = 'bls_parent_selected_child';
 
 type ParentPopupKey = 'attendance' | 'absent' | 'fees' | 'diary' | 'results' | null;
 
@@ -125,7 +132,10 @@ interface ChildAttendanceLog {
 }
 
 export function ParentDashboard() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlStudentId = searchParams.get('studentId') || '';
 
   const [linkedChildren, setLinkedChildren] = useState<User[]>([]);
   const [allClassesList, setAllClassesList] = useState<Class[]>([]);
@@ -143,8 +153,28 @@ export function ParentDashboard() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [activePopup, setActivePopup] = useState<ParentPopupKey>(null);
+  const [popupDiaryShowAll, setPopupDiaryShowAll] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
+
+  const childrenSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const helplineFormatted = useMemo(
+    () => formatPkPhone(activeTenant?.phone || '03000136840') || '+923000136840',
+    [activeTenant?.phone]
+  );
+  const helplineWaDigits = useMemo(
+    () => normalizeWaDigits(helplineFormatted) || '923000136840',
+    [helplineFormatted]
+  );
+  const schoolDisplayName = useMemo(
+    () =>
+      activeTenant?.schoolName?.trim() ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')?.trim()) ||
+      'BLS School System',
+    [activeTenant?.schoolName]
+  );
 
   // Fee voucher modal state
   const [isVoucherOpen, setIsVoucherOpen] = useState(false);
@@ -356,16 +386,38 @@ export function ParentDashboard() {
     [user?.studentIds]
   );
 
-  // Initial load
+  // Initial load with persisted child selection (?studentId=... -> sessionStorage -> first linked child)
   useEffect(() => {
     if (user?.studentIds && user.studentIds.length > 0) {
-      const initialId = selectedStudentRef.current || user.studentIds[0];
+      const savedSessionChild =
+        typeof sessionStorage !== 'undefined'
+          ? sessionStorage.getItem(PARENT_SELECTED_CHILD_KEY) || ''
+          : '';
+      const validIds = new Set(user.studentIds);
+      const initialId =
+        (urlStudentId && validIds.has(urlStudentId) ? urlStudentId : '') ||
+        (selectedStudentRef.current && validIds.has(selectedStudentRef.current)
+          ? selectedStudentRef.current
+          : '') ||
+        (savedSessionChild && validIds.has(savedSessionChild) ? savedSessionChild : '') ||
+        user.studentIds[0];
+
       setSelectedStudentId(initialId);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(PARENT_SELECTED_CHILD_KEY, initialId);
+      }
       fetchData(initialId);
     } else {
       setIsLoading(false);
     }
-  }, [user, fetchData]);
+  }, [user, urlStudentId, fetchData]);
+
+  // Smoothly focus Children switcher/profile when visiting /parent/children
+  useEffect(() => {
+    if (!isLoading && location.pathname.endsWith('/children') && childrenSectionRef.current) {
+      childrenSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [isLoading, location.pathname]);
 
   // Real-time reactive event listeners
   const handleReactiveRefresh = useCallback(() => {
@@ -384,8 +436,13 @@ export function ParentDashboard() {
   useEventListener(EVENTS.USER_CHANGE, handleReactiveRefresh);
 
   const handleStudentSwitch = (id: string) => {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(PARENT_SELECTED_CHILD_KEY, id);
+    }
+    setSearchParams({ studentId: id }, { replace: true });
     if (id === selectedStudentId) return;
     setSelectedStudentId(id);
+    setPopupDiaryShowAll(false);
     fetchData(id, { silent: true });
   };
 
@@ -459,8 +516,12 @@ export function ParentDashboard() {
     const late = attendanceLogs.filter((l) => l.status === 'late').length;
     const leave = attendanceLogs.filter((l) => l.status === 'leave').length;
     const total = attendanceLogs.length;
-    const percent = total > 0 ? Math.round(((present + late) / total) * 100) : 100;
-    return { present, absent, late, leave, total, percent };
+    const percent = total > 0 ? Math.round(((present + late) / total) * 100) : null;
+    const todayStr = todayLocalYmd();
+    const todayLog = attendanceLogs.find((l) => l.date === todayStr) || null;
+    const todayStatus: 'present' | 'absent' | 'late' | 'leave' | 'pending' =
+      todayLog?.status || 'pending';
+    return { present, absent, late, leave, total, percent, todayStatus };
   }, [attendanceLogs]);
 
   const absentLogs = useMemo(
@@ -495,25 +556,46 @@ export function ParentDashboard() {
   const feeStats = useMemo(() => {
     const totalPaid = feeRecords.reduce((sum, f) => sum + (f.paid || 0), 0);
     const totalPending = feeRecords.reduce(
-      (sum, f) => sum + Math.max(0, (f.totalFee || 0) - (f.paid || 0)),
+      (sum, f) => sum + (f.balance ?? Math.max(0, (f.totalFee || 0) - (f.paid || 0))),
       0
     );
     return { totalPaid, totalPending, count: feeRecords.length };
   }, [feeRecords]);
 
-  const homeworkStats = useMemo(() => {
-    let submitted = 0;
-    let pending = 0;
-    childHomeworks.forEach((hw) => {
-      const sub = childSubmissions.find((s) => s.homeworkId === hw.id);
-      if (sub && (sub.status === 'checked' || sub.status === 'pending')) {
-        submitted++;
-      } else {
-        pending++;
+  const diarySummaryMeta = useMemo(() => {
+    const todayStr = todayLocalYmd();
+    const getEntryDate = (hw: Homework) => {
+      if (hw.diaryDate?.trim()) return hw.diaryDate.trim();
+      if (hw.createdAt) {
+        const parsed = new Date(hw.createdAt);
+        if (!Number.isNaN(parsed.getTime())) return todayLocalYmd(parsed);
       }
-    });
-    return { total: childHomeworks.length, submitted, pending };
-  }, [childHomeworks, childSubmissions]);
+      return '';
+    };
+
+    const datedEntries = childHomeworks.map((hw) => ({ hw, dateKey: getEntryDate(hw) }));
+    const sortedDates = Array.from(
+      new Set(datedEntries.map((x) => x.dateKey).filter(Boolean))
+    ).sort((a, b) => b.localeCompare(a));
+    const latestDate = sortedDates[0] || '';
+    const todayCount = datedEntries.filter((x) => x.dateKey === todayStr).length;
+    const latestDayEntries = latestDate
+      ? datedEntries.filter((x) => x.dateKey === latestDate).map((x) => x.hw)
+      : childHomeworks;
+
+    return {
+      total: childHomeworks.length,
+      todayCount,
+      latestDate,
+      latestDayEntries,
+      getEntryDate,
+    };
+  }, [childHomeworks]);
+
+  const popupDiaryEntries = useMemo(() => {
+    const base = popupDiaryShowAll ? childHomeworks : diarySummaryMeta.latestDayEntries;
+    return [...base].sort((a, b) => (a.subject || '').localeCompare(b.subject || ''));
+  }, [popupDiaryShowAll, childHomeworks, diarySummaryMeta.latestDayEntries]);
 
   const gradedFeedbackItems = useMemo(() => {
     return childSubmissions
@@ -585,14 +667,28 @@ export function ParentDashboard() {
                 : 'Linked Child Profile Unavailable'}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-              Please contact the BLS Esakhel school office to link your child&apos;s registration, or sign in directly using your child&apos;s App Registration ID (e.g. <span className="font-mono font-semibold">BLS-25-0001</span>) and PIN.
+              Please contact the {schoolDisplayName} office to link your child&apos;s registration, or sign in directly using your child&apos;s App Registration ID (e.g. <span className="font-mono font-semibold">BLS-25-0001</span>) and PIN.
             </p>
           </div>
           <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <a
+              href={`tel:${helplineFormatted}`}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+            >
+              <Phone className="h-3.5 w-3.5 text-indigo-600" /> Call Office ({helplineFormatted})
+            </a>
+            <a
+              href={`https://wa.me/${helplineWaDigits}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <MessageCircle className="h-3.5 w-3.5" /> WhatsApp Support
+            </a>
             <Button asChild variant="outline" className="min-h-[44px] rounded-xl text-xs font-semibold">
               <Link to="/parent/diary">Open Diary Hub</Link>
             </Button>
-            <Button asChild className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
+            <Button asChild variant="outline" className="min-h-[44px] rounded-xl text-xs font-semibold">
               <Link to="/settings">Account Settings</Link>
             </Button>
           </div>
@@ -622,76 +718,122 @@ export function ParentDashboard() {
       ? 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
       : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 
+  const todayBadgeStyles: Record<'present' | 'absent' | 'late' | 'leave' | 'pending', { label: string; cls: string }> = {
+    present: {
+      label: 'Today: Present',
+      cls: 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    },
+    absent: {
+      label: 'Today: Absent',
+      cls: 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
+    },
+    late: {
+      label: 'Today: Late',
+      cls: 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+    },
+    leave: {
+      label: 'Today: Leave',
+      cls: 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+    },
+    pending: {
+      label: 'Today: Pending',
+      cls: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+    },
+  };
+  const todayBadge = todayBadgeStyles[attendanceStats.todayStatus];
+
   return (
-    <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-3 duration-500">
-      {/* Multi-Child Minimalist Switcher Pill */}
+    <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-3 duration-500">
+      {/* Multi-Child Scrollable Compact Switcher */}
       {linkedChildren.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-2.5 shrink-0">
-            Children
-          </span>
-          {linkedChildren.map((childItem) => {
-            const isActive = childItem.id === selectedStudentId;
-            const childCls = allClassesList.find((c) => c.id === childItem.classId);
-            const childClsLabel = childCls
-              ? `${childCls.name}${childCls.section ? ` (${childCls.section})` : ''}`
-              : 'Unassigned';
-            const childUnreadCount = allChildrenNotifications.filter(
-              (n) => n.studentId === childItem.id && !n.isRead
-            ).length;
-            return (
-              <button
-                key={childItem.id}
-                type="button"
-                onClick={() => handleStudentSwitch(childItem.id)}
-                className={cn(
-                  'min-h-[44px] max-w-full min-w-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2',
-                  isActive
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-                )}
-              >
-                <span className="truncate min-w-0">{childItem.name}</span>
-                <span
+        <div
+          ref={childrenSectionRef}
+          className={cn(
+            'bg-white dark:bg-slate-900 border rounded-2xl p-2.5 shadow-xs space-y-2',
+            location.pathname.endsWith('/children')
+              ? 'border-emerald-400 dark:border-emerald-700 ring-2 ring-emerald-500/20'
+              : 'border-slate-200/80 dark:border-slate-800'
+          )}
+        >
+          <div className="flex items-center justify-between px-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              My Children ({linkedChildren.length})
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Tap to switch child
+            </span>
+          </div>
+          <div className="flex items-stretch gap-2 overflow-x-auto pb-1 scroll-touch snap-x">
+            {linkedChildren.map((childItem) => {
+              const isActive = childItem.id === selectedStudentId;
+              const childCls = allClassesList.find((c) => c.id === childItem.classId);
+              const childClsLabel = childCls
+                ? `${childCls.name}${childCls.section ? ` (${childCls.section})` : ''}`
+                : 'Unassigned';
+              const childUnreadCount = allChildrenNotifications.filter(
+                (n) => n.studentId === childItem.id && !n.isRead
+              ).length;
+              return (
+                <button
+                  key={childItem.id}
+                  type="button"
+                  onClick={() => handleStudentSwitch(childItem.id)}
                   className={cn(
-                    'text-[10px] font-semibold px-1.5 py-0.5 rounded-md truncate max-w-[120px] shrink-0',
+                    'snap-start min-h-[52px] min-w-[185px] sm:min-w-[200px] max-w-[250px] shrink-0 px-3 py-2 rounded-xl text-left transition-all flex flex-col justify-between gap-1 border',
                     isActive
-                      ? 'bg-white/20 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                      : 'bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                   )}
                 >
-                  {childClsLabel}
-                </span>
-                <span
-                  className={cn(
-                    'text-[10px] font-mono px-1.5 py-0.5 rounded-md hidden sm:inline shrink-0',
-                    isActive
-                      ? 'bg-white/15 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                  )}
-                >
-                  {childItem.regNo || childItem.schoolId}
-                </span>
-                {childUnreadCount > 0 && (
-                  <span
-                    className={cn(
-                      'shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold',
-                      isActive
-                        ? 'bg-rose-500 text-white'
-                        : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                  <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                    <span className="text-xs font-bold truncate min-w-0">{childItem.name}</span>
+                    {childUnreadCount > 0 && (
+                      <span
+                        className={cn(
+                          'shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                          isActive
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        )}
+                      >
+                        {childUnreadCount}
+                      </span>
                     )}
-                  >
-                    {childUnreadCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+                    <span
+                      className={cn(
+                        'text-[10px] font-semibold px-1.5 py-0.5 rounded-md truncate',
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      )}
+                    >
+                      Class {childClsLabel}
+                    </span>
+                    <span
+                      className={cn(
+                        'text-[10px] font-mono px-1.5 py-0.5 rounded-md shrink-0',
+                        isActive
+                          ? 'bg-white/15 text-white'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      )}
+                    >
+                      {childItem.regNo || childItem.schoolId}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
       {/* Serene Minimalist Hero Strip */}
-      <div className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br from-white via-emerald-50/40 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/20 p-4 sm:p-7 shadow-sm">
+      <div
+        ref={linkedChildren.length <= 1 ? childrenSectionRef : undefined}
+        className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br from-white via-emerald-50/40 to-indigo-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/20 p-4 sm:p-7 shadow-sm"
+      >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-center gap-4 sm:gap-5 min-w-0">
             <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-emerald-200/80 dark:border-emerald-800/60 shadow-sm shrink-0 bg-white dark:bg-slate-950">
@@ -786,6 +928,74 @@ export function ParentDashboard() {
         </button>
       )}
 
+      {/* Visible School Announcements & Circulars Strip */}
+      {parentAnnouncements.length > 0 && (
+        <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <Megaphone className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  School Announcements &amp; Circulars ({parentAnnouncements.length})
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Latest notices from Principal &amp; School Office
+                </p>
+              </div>
+            </div>
+            {parentAnnouncements.length > 2 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setActivePopup('absent')}
+                className="min-h-[36px] px-3 rounded-xl text-xs font-semibold"
+              >
+                View All ({parentAnnouncements.length})
+              </Button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {parentAnnouncements.slice(0, 2).map((ann) => {
+              const targetClsIds = (ann.targetClasses || []).filter((c) => c && c !== 'all');
+              const targetLabel =
+                targetClsIds.length === 0
+                  ? 'All Classes'
+                  : targetClsIds
+                      .map((cid) => {
+                        const found = allClassesList.find((c) => c.id === cid);
+                        return found ? `Class ${found.name}${found.section ? ` (${found.section})` : ''}` : cid;
+                      })
+                      .join(', ');
+              return (
+                <div
+                  key={ann.id}
+                  className="p-3.5 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/50 space-y-1.5 min-w-0"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white break-words">
+                      {ann.title}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 shrink-0">
+                      {targetLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2 break-words">
+                    {ann.message}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {ann.createdByName || 'School Office'} &bull; {new Date(ann.createdAt).toLocaleDateString()}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 5 Minimalist Illustrated Action Cards (Symmetrical 3 + 2 Bento Grid) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5">
         {/* 1. Attendance Summary */}
@@ -805,21 +1015,33 @@ export function ParentDashboard() {
             <ModuleSpotSvg topic="attendance" className="w-14 h-11 shrink-0" />
             <span
               className={cn(
-                'shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold border',
-                attendanceStats.percent >= 75
+                'shrink-0 max-w-[165px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold border',
+                attendanceStats.percent === null
+                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  : attendanceStats.percent >= 75
                   ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                   : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
               )}
             >
-              {attendanceStats.percent}% Rate
+              {attendanceStats.percent === null ? 'No Logs Yet (—%)' : `${attendanceStats.percent}% Rate`}
             </span>
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 space-y-1.5">
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
               <span className="truncate">Attendance Summary</span>
               <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-cyan-500 transition-all" />
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={cn(
+                  'inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border',
+                  todayBadge.cls
+                )}
+              >
+                {todayBadge.label}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
               {attendanceStats.present} Present &bull; {attendanceStats.absent} Absent &bull;{' '}
               {attendanceStats.late} Late
               {attendanceStats.leave > 0 ? ` • ${attendanceStats.leave} Leave` : ''}
@@ -913,10 +1135,14 @@ export function ParentDashboard() {
         <Card
           role="button"
           tabIndex={0}
-          onClick={() => setActivePopup('diary')}
+          onClick={() => {
+            setPopupDiaryShowAll(false);
+            setActivePopup('diary');
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
+              setPopupDiaryShowAll(false);
               setActivePopup('diary');
             }
           }}
@@ -925,7 +1151,9 @@ export function ParentDashboard() {
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="diary" className="w-14 h-11 shrink-0" />
             <span className="shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-              {homeworkStats.total} Tasks
+              {diarySummaryMeta.todayCount > 0
+                ? `${diarySummaryMeta.todayCount} Today`
+                : `${diarySummaryMeta.total} Entries`}
             </span>
           </div>
           <div className="min-w-0">
@@ -934,7 +1162,9 @@ export function ParentDashboard() {
               <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-amber-500 transition-all" />
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-              {homeworkStats.submitted} Submitted &bull; {homeworkStats.pending} Pending
+              {diarySummaryMeta.total > 0
+                ? `Latest: ${formatLocalDate(diarySummaryMeta.latestDate)} • ${diarySummaryMeta.total} approved`
+                : 'No approved classwork or homework entries yet'}
             </p>
           </div>
         </Card>
@@ -991,16 +1221,20 @@ export function ParentDashboard() {
                 Overall Attendance
               </span>
               <span className="text-2xl font-extrabold text-slate-900 dark:text-white">
-                {attendanceStats.percent}%
+                {attendanceStats.percent === null ? '—%' : `${attendanceStats.percent}%`}
               </span>
             </div>
             <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
               <div
                 className={cn(
                   'h-full rounded-full transition-all duration-500',
-                  attendanceStats.percent >= 75 ? 'bg-emerald-500' : 'bg-rose-500'
+                  attendanceStats.percent === null
+                    ? 'bg-slate-300 dark:bg-slate-600'
+                    : attendanceStats.percent >= 75
+                    ? 'bg-emerald-500'
+                    : 'bg-rose-500'
                 )}
-                style={{ width: `${attendanceStats.percent}%` }}
+                style={{ width: `${attendanceStats.percent ?? 0}%` }}
               />
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
@@ -1316,7 +1550,8 @@ export function ParentDashboard() {
             ) : (
               <div className="space-y-2.5">
                 {feeRecords.map((fee) => {
-                  const remaining = Math.max(0, (fee.totalFee || 0) - (fee.paid || 0));
+                  const remaining =
+                    fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0));
                   return (
                     <div
                       key={fee.id}
@@ -1399,11 +1634,14 @@ export function ParentDashboard() {
                 variant="outline"
                 className="min-h-[44px] px-3 rounded-xl text-xs font-semibold gap-1.5 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900"
               >
-                <Link to="/parent/diary" onClick={() => setActivePopup(null)}>
+                <Link
+                  to={`/parent/diary${student?.id ? `?studentId=${encodeURIComponent(student.id)}` : ''}`}
+                  onClick={() => setActivePopup(null)}
+                >
                   <ExternalLink className="h-3.5 w-3.5" /> Full Diary Hub
                 </Link>
               </Button>
-              {childHomeworks.length > 0 && (
+              {popupDiaryEntries.length > 0 && (
                 <Button
                   type="button"
                   size="sm"
@@ -1416,8 +1654,10 @@ export function ParentDashboard() {
                         studentName: student?.name || 'Student',
                         studentRegNo: childRegNo,
                         diaryDate:
-                          childHomeworks[0]?.diaryDate || new Date().toISOString().split('T')[0],
-                        entries: childHomeworks,
+                          popupDiaryEntries[0]?.diaryDate ||
+                          diarySummaryMeta.latestDate ||
+                          todayLocalYmd(),
+                        entries: popupDiaryEntries,
                       });
                       if (result.outcome === 'opened') {
                         toast.success('Opened Subject-Wise Diary PDF');
@@ -1444,79 +1684,157 @@ export function ParentDashboard() {
             </div>
           </div>
 
-          {childHomeworks.length === 0 ? (
+          {/* Latest Day vs All Dates Switcher */}
+          {childHomeworks.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setPopupDiaryShowAll(false)}
+                  className={cn(
+                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    !popupDiaryShowAll
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  )}
+                >
+                  Latest ({diarySummaryMeta.latestDate ? formatLocalDate(diarySummaryMeta.latestDate) : 'Recent'})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPopupDiaryShowAll(true)}
+                  className={cn(
+                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    popupDiaryShowAll
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  )}
+                >
+                  All Dates ({childHomeworks.length})
+                </button>
+              </div>
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Showing {popupDiaryEntries.length} {popupDiaryEntries.length === 1 ? 'subject' : 'subjects'}
+              </span>
+            </div>
+          )}
+
+          {popupDiaryEntries.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
               No homework or diary entries published for Class {classLabel} yet.
             </div>
           ) : (
-            [...childHomeworks]
-              .sort((a, b) => (a.subject || '').localeCompare(b.subject || ''))
-              .map((hw) => {
-                const sub = childSubmissions.find((s) => s.homeworkId === hw.id);
-                const isSubmitted = sub?.status === 'checked' || sub?.status === 'pending';
-                const todayStart = new Date();
-                todayStart.setHours(0, 0, 0, 0);
-                const dueLocal = parseLocalDate(hw.dueDate);
-                if (dueLocal) dueLocal.setHours(0, 0, 0, 0);
-                const isOverdue =
-                  !isSubmitted && Boolean(dueLocal && dueLocal.getTime() < todayStart.getTime());
-                const displayBody = hw.aiSummary?.trim() || hw.description;
+            popupDiaryEntries.map((hw) => {
+              const sub = childSubmissions.find((s) => s.homeworkId === hw.id);
+              const entryDateKey = diarySummaryMeta.getEntryDate(hw);
+              const isTodayEntry = entryDateKey === todayLocalYmd();
+              const displayBody = hw.aiSummary?.trim() || hw.description;
+              const { images, files } = extractHomeworkMedia(hw);
 
-                return (
-                  <div
-                    key={hw.id}
-                    className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 min-w-0"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0 max-w-full truncate">
-                          {hw.subject}
-                        </span>
-                        <h5 className="text-sm font-bold text-slate-900 dark:text-white min-w-0 break-words">
-                          {hw.title}
-                        </h5>
-                      </div>
-
-                      {sub?.status === 'checked' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 shrink-0">
-                          <CheckCircle2 className="h-3 w-3" /> Submitted &bull; {sub.marks ?? '-'}/
-                          {hw.totalMarks}
-                        </span>
-                      ) : sub?.status === 'pending' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 shrink-0">
-                          <CheckCircle2 className="h-3 w-3" /> Submitted
-                        </span>
-                      ) : sub?.status === 'returned' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 shrink-0">
-                          <AlertTriangle className="h-3 w-3" /> Revision Requested
-                        </span>
-                      ) : isOverdue ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 shrink-0">
-                          <Clock className="h-3 w-3" /> Pending (Overdue)
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 shrink-0">
-                          <Clock className="h-3 w-3" /> Pending
+              return (
+                <div
+                  key={hw.id}
+                  className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5 min-w-0"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0 max-w-full truncate">
+                        {hw.subject}
+                      </span>
+                      {entryDateKey && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                          {formatLocalDate(entryDateKey)}
                         </span>
                       )}
+                      <h5 className="text-sm font-bold text-slate-900 dark:text-white min-w-0 break-words">
+                        {hw.title}
+                      </h5>
                     </div>
 
-                    {displayBody && (
-                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line break-words">
-                        {displayBody}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-100 dark:border-slate-800 min-w-0">
-                      <span className="inline-flex items-center gap-1 min-w-0 break-words">
-                        <BookOpen className="h-3 w-3 shrink-0" /> {hw.teacherName}
-                        {hw.approvedBy ? ` • Verified by ${hw.approvedBy}` : ''}
+                    {sub?.status === 'checked' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 shrink-0">
+                        <CheckCircle2 className="h-3 w-3" /> Checked &bull; {sub.marks ?? '-'}/
+                        {hw.totalMarks}
                       </span>
-                      <span className="shrink-0">Due: {formatLocalDate(hw.dueDate)}</span>
-                    </div>
+                    ) : sub?.status === 'pending' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 shrink-0">
+                        <CheckCircle2 className="h-3 w-3" /> Submitted
+                      </span>
+                    ) : sub?.status === 'returned' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 shrink-0">
+                        <AlertTriangle className="h-3 w-3" /> Revision Requested
+                      </span>
+                    ) : isTodayEntry ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 shrink-0">
+                        <CheckCircle2 className="h-3 w-3" /> Approved &bull; Today
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 shrink-0">
+                        <BookOpen className="h-3 w-3" /> Classwork &amp; Homework
+                      </span>
+                    )}
                   </div>
-                );
-              })
+
+                  {displayBody && (
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line break-words">
+                      {displayBody}
+                    </p>
+                  )}
+
+                  {(images.length > 0 || files.length > 0) && (
+                    <div className="space-y-2 pt-1">
+                      {images.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {images.map((imgUrl, idx) => (
+                            <button
+                              key={`${hw.id}-img-${idx}`}
+                              type="button"
+                              onClick={() => setLightboxImage(imgUrl)}
+                              className="relative group rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition-colors"
+                              aria-label="Zoom attached diary photo"
+                            >
+                              <img
+                                src={imgUrl}
+                                alt={`${hw.subject} diary attachment`}
+                                className="h-20 w-24 sm:h-24 sm:w-28 object-cover"
+                              />
+                              <span className="absolute bottom-1 right-1 p-1 rounded-md bg-slate-900/75 text-white">
+                                <ZoomIn className="h-3 w-3" />
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {files.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {files.map((file, idx) => (
+                            <a
+                              key={`${hw.id}-file-${idx}`}
+                              href={file.url}
+                              download={file.name}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold text-indigo-700 dark:text-indigo-300 border border-slate-200 dark:border-slate-700"
+                            >
+                              <FileDown className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate max-w-[180px]">{file.name}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-100 dark:border-slate-800 min-w-0">
+                    <span className="inline-flex items-center gap-1 min-w-0 break-words">
+                      <BookOpen className="h-3 w-3 shrink-0" /> {hw.teacherName}
+                      {hw.approvedBy ? ` • Verified by ${hw.approvedBy}` : ''}
+                    </span>
+                    <span className="shrink-0">Due: {formatLocalDate(hw.dueDate)}</span>
+                  </div>
+                </div>
+              );
+            })
           )}
         </div>
       </AppModal>
@@ -1708,10 +2026,73 @@ export function ParentDashboard() {
         </div>
       </AppModal>
 
+      {/* School Office Helpline & WhatsApp Support Card */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            {schoolDisplayName} — Parent Helpline
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Need help with fee vouchers, attendance, or homework? Reach the school office directly at{' '}
+            <span className="font-mono font-semibold">{helplineFormatted}</span>.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <a
+            href={`tel:${helplineFormatted}`}
+            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5"
+          >
+            <Phone className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            Call Office
+          </a>
+          <a
+            href={`https://wa.me/${helplineWaDigits}?text=${encodeURIComponent(
+              `Assalam-o-Alaikum, I am the guardian of ${student?.name || 'a student'} (${childRegNo}, Class ${classLabel}).`
+            )}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs"
+          >
+            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+            WhatsApp Support
+          </a>
+        </div>
+      </div>
+
+      {/* Tap-to-Zoom Photo Lightbox Modal */}
+      <AppModal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        title="Attached Diary Photo"
+        subtitle={student?.name ? `${student.name} • Class ${classLabel}` : undefined}
+        maxWidth="xl"
+      >
+        {lightboxImage && (
+          <div className="space-y-3">
+            <img
+              src={lightboxImage}
+              alt="Diary attachment full view"
+              className="w-full max-h-[70dvh] object-contain rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+            />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setLightboxImage(null)}
+                className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+              >
+                Close Preview
+              </Button>
+            </div>
+          </div>
+        )}
+      </AppModal>
+
       <FeeVoucherModal
         isOpen={isVoucherOpen}
         onClose={() => setIsVoucherOpen(false)}
         fee={activeVoucher}
+        student={student}
       />
     </div>
   );

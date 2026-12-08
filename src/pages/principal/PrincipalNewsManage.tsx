@@ -4,10 +4,10 @@ import { NewsItem } from '@/types';
 import { getAllNews, createNews, updateNews, deleteNews } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { toast } from 'sonner';
-import { 
-  Newspaper, Plus, Trash2, Edit2, Image as ImageIcon, 
-  EyeOff, Eye, Send, Calendar, LayoutGrid, Table as TableIcon, 
-  Sparkles, Award, Megaphone, CheckCircle2, AlertTriangle 
+import {
+  Newspaper, Plus, Trash2, Edit2, Image as ImageIcon,
+  EyeOff, Eye, Send, Calendar, LayoutGrid, Table as TableIcon,
+  AlertTriangle, Upload, X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -69,8 +69,52 @@ export function PrincipalNewsManage() {
   const [imageUrl, setImageUrl] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCompressingImage, setIsCompressingImage] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const handleLocalImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please select a valid image file.');
+      return;
+    }
+    setIsCompressingImage(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('File read error'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('Image decode error'));
+          img.onload = () => {
+            const maxDim = 960;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(String(reader.result || ''));
+              return;
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', 0.8));
+          };
+          img.src = String(reader.result || '');
+        };
+        reader.readAsDataURL(file);
+      });
+      setImageUrl(dataUrl);
+      toast.success('Photo compressed and attached.');
+    } catch {
+      toast.error('Failed to process selected image.');
+    } finally {
+      setIsCompressingImage(false);
+      e.target.value = '';
+    }
+  };
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -286,7 +330,7 @@ export function PrincipalNewsManage() {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -353,35 +397,35 @@ export function PrincipalNewsManage() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Articles</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{news.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Published stories</p>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Articles</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{news.length}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Published stories</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Live on Portal</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Live on Portal</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {news.filter((n) => n.isActive).length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Publicly visible</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Publicly visible</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Campus Events</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Campus Events</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
             {news.filter((n) => n.category === 'event').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Events coverage</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Events coverage</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Academic News</p>
-          <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Academic News</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
             {news.filter((n) => n.category === 'academic').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Achievements & updates</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Achievements &amp; updates</p>
         </div>
       </div>
 
@@ -518,6 +562,82 @@ export function PrincipalNewsManage() {
           searchKeys={['title', 'content', 'author']}
           exportFilename="principal_school_news"
           pageSize={10}
+          mobileCardRender={(row) => {
+            const catConfig = CATEGORIES.find((c) => c.value === row.category) || CATEGORIES[0];
+            return (
+              <div className="space-y-3 min-w-0">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="h-12 w-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700 text-slate-500 overflow-hidden">
+                    <SafeNewsImage
+                      src={row.imageUrl}
+                      alt={row.title}
+                      className="w-full h-full object-cover"
+                      fallback={<Newspaper className="h-5 w-5" />}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                      <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border', catConfig.color)}>
+                        {catConfig.label}
+                      </span>
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border',
+                          row.isActive
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400'
+                        )}
+                      >
+                        {row.isActive ? 'Live' : 'Draft'}
+                      </span>
+                    </div>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2 [overflow-wrap:anywhere]">
+                      {row.title}
+                    </h4>
+                  </div>
+                </div>
+
+                <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 [overflow-wrap:anywhere]">
+                  {row.content}
+                </p>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {new Date(row.publishedAt).toLocaleDateString()}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleToggleVisibility(row)}
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 hover:text-emerald-600"
+                      aria-label={row.isActive ? `Hide ${row.title}` : `Publish ${row.title}`}
+                    >
+                      {row.isActive ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleOpenModal(row)}
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 hover:text-indigo-600"
+                      aria-label={`Edit ${row.title}`}
+                    >
+                      <Edit2 className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setDeleteTarget({ id: row.id, title: row.title })}
+                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 hover:text-rose-600"
+                      aria-label={`Delete ${row.title}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          }}
         />
       )}
 
@@ -563,15 +683,40 @@ export function PrincipalNewsManage() {
 
             <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Featured Image URL (Optional)
+                Featured Image URL or Upload Photo
               </label>
-              <input
-                type="text"
-                placeholder="https://images.unsplash.com/..."
-                value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="https://images.unsplash.com/... or upload local photo"
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  className="flex-1 min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                />
+                <label className="min-h-[44px] h-11 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0">
+                  <Upload className="h-3.5 w-3.5 shrink-0" />
+                  <span>{isCompressingImage ? '...' : 'Upload'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isCompressingImage}
+                    onChange={handleLocalImageUpload}
+                    className="hidden"
+                  />
+                </label>
+                {imageUrl.trim() && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setImageUrl('')}
+                    className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
+                    title="Remove Image"
+                    aria-label="Remove featured image"
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
 

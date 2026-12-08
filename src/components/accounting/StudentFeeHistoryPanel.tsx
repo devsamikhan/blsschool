@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchAPI } from '@/lib/api';
-import { convertNumberToWords, roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { convertNumberToWords, roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
 import {
   downloadA4ReportViaPythonOrPrint,
   downloadSmartA4Pdf,
@@ -93,23 +93,23 @@ interface InvoiceLineDraft {
 }
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayLocalYmd();
 }
 
 function addDaysIso(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return todayLocalYmd(d);
 }
 
 function currentMonthIso(): string {
-  return new Date().toISOString().slice(0, 7);
+  return todayLocalYmd().slice(0, 7);
 }
 
 function subtractMonthsIso(months: number): string {
   const d = new Date();
   d.setMonth(d.getMonth() - months);
-  return d.toISOString().slice(0, 10);
+  return todayLocalYmd(d);
 }
 
 function escapeHtml(text: string): string {
@@ -122,9 +122,11 @@ function escapeHtml(text: string): string {
 }
 
 function formatCurrency(amount: number, currency: string): string {
-  return `${currency} ${roundMoney(sanitizeMoney(amount)).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+  const safe = roundMoney(sanitizeMoney(amount));
+  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
+  return `${currency} ${safe.toLocaleString('en-US', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
 }
 
@@ -1035,7 +1037,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 type="button"
                 size="sm"
                 variant={rangePreset === preset.key ? 'default' : 'outline'}
-                className="h-7 text-xs"
+                className="min-h-[44px] md:min-h-[28px] md:h-7 text-xs"
                 onClick={() => setRangePreset(preset.key)}
               >
                 {preset.label}
@@ -1048,14 +1050,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   type="date"
                   value={customFromDate}
                   onChange={(e) => setCustomFromDate(e.target.value)}
-                  className="h-7 w-36 text-xs"
+                  className="min-h-[44px] md:min-h-[28px] md:h-7 w-36 text-xs"
                 />
                 <span className="text-xs text-muted-foreground">to</span>
                 <Input
                   type="date"
                   value={customToDate}
                   onChange={(e) => setCustomToDate(e.target.value)}
-                  className="h-7 w-36 text-xs"
+                  className="min-h-[44px] md:min-h-[28px] md:h-7 w-36 text-xs"
                 />
               </div>
             )}
@@ -1077,63 +1079,63 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       )}
 
       {/* 4 KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
+          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
+            <CardDescription className="flex items-center justify-between text-xs">
               <span>Total Invoiced</span>
-              <FileText className="h-4 w-4 text-muted-foreground" />
+              <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
             </CardDescription>
-            <CardTitle className="text-xl sm:text-2xl tabular-nums">
+            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl tabular-nums whitespace-nowrap">
               {formatCurrency(history?.summary?.total_invoiced ?? 0, activeCurrency)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
+          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
             All billed fees
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
+          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
+            <CardDescription className="flex items-center justify-between text-xs">
               <span>Total Paid</span>
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
             </CardDescription>
-            <CardTitle className="text-xl sm:text-2xl text-emerald-600 tabular-nums">
+            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-emerald-600 tabular-nums whitespace-nowrap">
               {formatCurrency(history?.summary?.total_paid ?? 0, activeCurrency)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
+          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
             Received payments
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
+          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
+            <CardDescription className="flex items-center justify-between text-xs">
               <span>Balance Due</span>
-              <AlertCircle className="h-4 w-4 text-amber-600" />
+              <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
             </CardDescription>
-            <CardTitle className="text-xl sm:text-2xl text-amber-600 tabular-nums">
+            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-amber-600 tabular-nums whitespace-nowrap">
               {formatCurrency(history?.summary?.outstanding_balance ?? 0, activeCurrency)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
+          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
             Unpaid invoices
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
+          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
+            <CardDescription className="flex items-center justify-between text-xs">
               <span>Advance Credit</span>
-              <Wallet className="h-4 w-4 text-blue-600" />
+              <Wallet className="h-4 w-4 text-blue-600 shrink-0" />
             </CardDescription>
-            <CardTitle className="text-xl sm:text-2xl text-blue-600 tabular-nums">
+            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-blue-600 tabular-nums whitespace-nowrap">
               {formatCurrency(history?.summary?.advance_credit ?? 0, activeCurrency)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
+          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
             Overpaid balance
           </CardContent>
         </Card>
@@ -1151,7 +1153,50 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <Badge variant="outline" className="w-fit">{sortedInvoices.length} invoices</Badge>
         </CardHeader>
         <CardContent>
-          <div className="rounded-md border overflow-x-auto">
+          {/* Mobile Cards */}
+          <div className="md:hidden print:hidden space-y-2.5">
+            {sortedInvoices.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg">
+                {!selectedStudent
+                  ? 'Select a student above to view fee invoices.'
+                  : loadingHistory
+                    ? 'Loading invoices...'
+                    : 'No fee invoices found for this period.'}
+              </div>
+            ) : (
+              sortedInvoices.map((inv) => (
+                <div key={inv.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold block">{inv.invoice_no}</span>
+                      <span className="text-muted-foreground">{inv.billing_month}</span>
+                    </div>
+                    {invoiceStatusBadge(inv.status)}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t text-[11px] tabular-nums">
+                    <div>
+                      <span className="text-muted-foreground block">Total</span>
+                      <span className="font-medium whitespace-nowrap">{formatCurrency(inv.total_amount, activeCurrency)}</span>
+                    </div>
+                    <div className="text-center">
+                      <span className="text-muted-foreground block">Paid</span>
+                      <span className="text-emerald-600 font-medium whitespace-nowrap">{formatCurrency(inv.paid_amount, activeCurrency)}</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-muted-foreground block">Balance</span>
+                      <span className="font-semibold whitespace-nowrap">{formatCurrency(inv.balance_amount, activeCurrency)}</span>
+                    </div>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-muted-foreground pt-1">
+                    <span>Issue: {inv.issue_date}</span>
+                    <span>Due: {inv.due_date}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden md:block print:block rounded-md border overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1183,13 +1228,13 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       <TableCell>{inv.billing_month}</TableCell>
                       <TableCell>{inv.issue_date}</TableCell>
                       <TableCell>{inv.due_date}</TableCell>
-                      <TableCell className="text-right font-medium">
+                      <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
                         {formatCurrency(inv.total_amount, activeCurrency)}
                       </TableCell>
-                      <TableCell className="text-right text-emerald-600">
+                      <TableCell className="text-right text-emerald-600 tabular-nums whitespace-nowrap">
                         {formatCurrency(inv.paid_amount, activeCurrency)}
                       </TableCell>
-                      <TableCell className="text-right font-semibold">
+                      <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                         {formatCurrency(inv.balance_amount, activeCurrency)}
                       </TableCell>
                       <TableCell>{invoiceStatusBadge(inv.status)}</TableCell>
@@ -1214,7 +1259,65 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <Badge variant="outline" className="w-fit">{sortedPayments.length} receipts</Badge>
         </CardHeader>
         <CardContent>
-          <div className="rounded-md border overflow-x-auto">
+          {/* Mobile Cards */}
+          <div className="md:hidden print:hidden space-y-2.5">
+            {sortedPayments.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg">
+                {!selectedStudent
+                  ? 'Select a student above to view payment receipts.'
+                  : loadingHistory
+                    ? 'Loading payments...'
+                    : 'No payments recorded for this period.'}
+              </div>
+            ) : (
+              sortedPayments.map((pmt) => (
+                <div key={pmt.id} className="rounded-xl border p-3 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold block">{pmt.receipt_no}</span>
+                      <span className="text-[11px] text-muted-foreground capitalize">
+                        {pmt.payment_date} &bull; {pmt.payment_method}
+                      </span>
+                    </div>
+                    <span className="font-bold text-emerald-600 tabular-nums whitespace-nowrap">
+                      {formatCurrency(pmt.amount, activeCurrency)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-2 border-t tabular-nums">
+                    <span className="text-emerald-700">Allocated: {formatCurrency(pmt.allocated_amount, activeCurrency)}</span>
+                    {pmt.unallocated_amount > 0 && (
+                      <span className="text-blue-600 font-medium">Advance: {formatCurrency(pmt.unallocated_amount, activeCurrency)}</span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Received By: {resolveReceivedByLabel(pmt.received_by)}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="min-h-[44px] text-xs"
+                      onClick={() => void openSinglePaymentReceiptPrint(pmt)}
+                    >
+                      <Printer className="mr-1.5 h-3.5 w-3.5" />
+                      Receipt
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="min-h-[44px] text-xs"
+                      onClick={() => openRefundModal(pmt)}
+                    >
+                      <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                      Refund
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden md:block print:block rounded-md border overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1244,17 +1347,17 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     <TableRow key={pmt.id}>
                       <TableCell className="font-mono text-xs font-medium">{pmt.receipt_no}</TableCell>
                       <TableCell>{pmt.payment_date}</TableCell>
-                      <TableCell className="text-right font-semibold">
+                      <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                         {formatCurrency(pmt.amount, activeCurrency)}
                       </TableCell>
                       <TableCell className="capitalize">{pmt.payment_method}</TableCell>
                       <TableCell className="text-xs">
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-emerald-700">
+                          <span className="text-emerald-700 tabular-nums whitespace-nowrap">
                             Allocated: {formatCurrency(pmt.allocated_amount, activeCurrency)}
                           </span>
                           {pmt.unallocated_amount > 0 && (
-                            <span className="text-blue-600 font-medium">
+                            <span className="text-blue-600 font-medium tabular-nums whitespace-nowrap">
                               Advance: {formatCurrency(pmt.unallocated_amount, activeCurrency)}
                             </span>
                           )}
@@ -1264,7 +1367,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                         {(pmt.allocations ?? []).length > 0 ? (
                           <div className="flex flex-wrap gap-1">
                             {(pmt.allocations ?? []).map((al) => (
-                              <Badge key={`${pmt.id}-${al.invoice_id}`} variant="secondary" className="font-mono text-[11px]">
+                              <Badge key={`${pmt.id}-${al.invoice_id}`} variant="secondary" className="font-mono text-[11px] tabular-nums whitespace-nowrap">
                                 {al.invoice_id
                                   ? invoiceNoById.get(al.invoice_id) || al.invoice_id.slice(0, 8)
                                   : 'N/A'}
@@ -1284,7 +1387,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="h-7 text-xs"
+                            className="min-h-[32px] h-8 text-xs"
                             onClick={() => void openSinglePaymentReceiptPrint(pmt)}
                           >
                             <Printer className="mr-1 h-3.5 w-3.5" />
@@ -1293,7 +1396,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="h-7 text-xs"
+                            className="min-h-[32px] h-8 text-xs"
                             onClick={() => openRefundModal(pmt)}
                           >
                             <RotateCcw className="mr-1 h-3.5 w-3.5" />

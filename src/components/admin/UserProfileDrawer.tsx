@@ -664,7 +664,7 @@ export function UserProfileDrawer({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+              <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                 {documentChecklistItems.map((doc) => (
                   <div
                     key={doc.key}
@@ -815,8 +815,8 @@ export function UserProfileDrawer({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-900 p-3">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-900 p-3 min-w-0">
                   <span className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300 block">
                     Attendance
                   </span>

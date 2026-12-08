@@ -83,6 +83,15 @@ function RequireModule({ module, children }: { module: SaaSModuleKey; children: 
   return children;
 }
 
+function RequireAnyModule({ modules, children }: { modules: SaaSModuleKey[]; children: JSX.Element }) {
+  const { user, activeTenant } = useAuth();
+  if (!modules.some((m) => hasModuleEnabled(m, activeTenant))) {
+    const fallback = user?.role ? `/${user.role}/dashboard` : '/login';
+    return <Navigate to={fallback} replace />;
+  }
+  return children;
+}
+
 function App() {
   useEffect(() => {
     reactiveStore.initSupabaseCloudSync();
@@ -196,8 +205,22 @@ function AppContent() {
           <Route path="settings" element={<AdminSettings />} />
           <Route path="logs" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="bulk" element={<AdminBulkOps />} />
-          <Route path="inventory" element={<Navigate to="/admin/accounting-erp?tab=inventory" replace />} />
-          <Route path="accounting-erp" element={<RequireModule module="fees"><AccountantErpHub /></RequireModule>} />
+          <Route
+            path="inventory"
+            element={
+              <RequireAnyModule modules={['fees', 'inventory']}>
+                <Navigate to="/admin/accounting-erp?tab=inventory" replace />
+              </RequireAnyModule>
+            }
+          />
+          <Route
+            path="accounting-erp"
+            element={
+              <RequireAnyModule modules={['fees', 'inventory']}>
+                <AccountantErpHub />
+              </RequireAnyModule>
+            }
+          />
         </Route>
 
         {/* Teacher Routes (Attendance & Class Diary only) */}
@@ -233,8 +256,22 @@ function AppContent() {
           <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
           <Route path="expenses" element={<RequireModule module="fees"><AccountantExpenses /></RequireModule>} />
           <Route path="reports" element={<RequireModule module="fees"><AccountantReports /></RequireModule>} />
-          <Route path="inventory" element={<Navigate to="/accountant/erp?tab=inventory" replace />} />
-          <Route path="erp" element={<RequireModule module="fees"><AccountantErpHub /></RequireModule>} />
+          <Route
+            path="inventory"
+            element={
+              <RequireAnyModule modules={['fees', 'inventory']}>
+                <Navigate to="/accountant/erp?tab=inventory" replace />
+              </RequireAnyModule>
+            }
+          />
+          <Route
+            path="erp"
+            element={
+              <RequireAnyModule modules={['fees', 'inventory']}>
+                <AccountantErpHub />
+              </RequireAnyModule>
+            }
+          />
         </Route>
 
         {/* Parent Routes */}

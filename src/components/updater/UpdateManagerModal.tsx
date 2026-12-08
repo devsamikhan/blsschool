@@ -176,7 +176,7 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 right-4 left-4 sm:left-auto sm:bottom-5 sm:right-5 z-50 sm:max-w-sm rounded-2xl border border-emerald-500/30 bg-slate-950/95 text-slate-50 p-4 shadow-2xl backdrop-blur-xl animate-in slide-in-from-bottom-4"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-5 right-4 left-4 sm:left-auto sm:right-5 z-50 sm:max-w-sm rounded-2xl border border-emerald-500/30 bg-slate-950/95 text-slate-50 p-4 shadow-2xl backdrop-blur-xl animate-in slide-in-from-bottom-4"
         >
           <div className="flex items-start gap-3">
             <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">

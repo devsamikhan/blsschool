@@ -155,6 +155,7 @@ export function SuperAdminDashboard() {
     const pendingInvoicesCount = invoices.filter(
       (inv) => inv.status === 'pending' || inv.status === 'overdue'
     ).length;
+    const overdueInvoicesCount = invoices.filter((inv) => inv.status === 'overdue').length;
 
     const totalAiCalls = tenants.reduce((sum, t) => sum + (Number(t.aiCallsThisMonth) || 0), 0);
     const totalAiQuota = tenants.reduce((sum, t) => {
@@ -182,6 +183,7 @@ export function SuperAdminDashboard() {
       estimatedPlanMrrPkr,
       paidInvoicesTotalPkr,
       pendingInvoicesCount,
+      overdueInvoicesCount,
       totalAiCalls,
       totalAiQuota,
       healthPct,
@@ -427,16 +429,25 @@ export function SuperAdminDashboard() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/60">
+            <Link
+              to="/superadmin/tenants?status=active"
+              className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/60 hover:underline"
+            >
               {metrics.activeCount} Active
-            </span>
-            <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border border-amber-200/70 dark:border-amber-800/60">
+            </Link>
+            <Link
+              to={metrics.graceCount > 0 ? '/superadmin/tenants?status=grace_period' : '/superadmin/tenants?status=trial'}
+              className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border border-amber-200/70 dark:border-amber-800/60 hover:underline"
+            >
               {metrics.trialCount + metrics.graceCount} Trial/Grace
-            </span>
+            </Link>
             {metrics.suspendedCount > 0 && (
-              <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400 border border-rose-200/70 dark:border-rose-800/60">
+              <Link
+                to="/superadmin/tenants?status=suspended"
+                className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400 border border-rose-200/70 dark:border-rose-800/60 hover:underline"
+              >
                 {metrics.suspendedCount} Suspended
-              </span>
+              </Link>
             )}
           </div>
         </div>
@@ -460,9 +471,12 @@ export function SuperAdminDashboard() {
             <span className="truncate">
               Collected: <strong className="text-slate-700 dark:text-slate-200">PKR {metrics.paidInvoicesTotalPkr.toLocaleString()}</strong>
             </span>
-            <span className="text-amber-600 dark:text-amber-400 font-semibold shrink-0">
+            <Link
+              to="/superadmin/plans?tab=invoices"
+              className="text-amber-600 dark:text-amber-400 font-semibold shrink-0 hover:underline"
+            >
               {metrics.pendingInvoicesCount} open inv.
-            </span>
+            </Link>
           </div>
         </div>
 
@@ -544,6 +558,57 @@ export function SuperAdminDashboard() {
       </div>
 
       {/* Analytics Charts Grid */}
+      {(metrics.suspendedCount > 0 || metrics.graceCount > 0 || metrics.overdueInvoicesCount > 0) && (
+        <div className="rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100">
+                Executive Attention Required
+              </h2>
+              <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                {[
+                  metrics.suspendedCount > 0 && `${metrics.suspendedCount} suspended campus(es)`,
+                  metrics.graceCount > 0 && `${metrics.graceCount} campus(es) in grace period`,
+                  metrics.overdueInvoicesCount > 0 && `${metrics.overdueInvoicesCount} overdue SaaS invoice(s)`,
+                ]
+                  .filter(Boolean)
+                  .join(' • ')}{' '}
+                require review.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {metrics.suspendedCount > 0 && (
+              <Link
+                to="/superadmin/tenants?status=suspended"
+                className="inline-flex items-center gap-1 min-h-[44px] px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors"
+              >
+                Suspended ({metrics.suspendedCount}) <ArrowUpRight className="h-3.5 w-3.5" />
+              </Link>
+            )}
+            {metrics.graceCount > 0 && (
+              <Link
+                to="/superadmin/tenants?status=grace_period"
+                className="inline-flex items-center gap-1 min-h-[44px] px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition-colors"
+              >
+                Grace Period ({metrics.graceCount}) <ArrowUpRight className="h-3.5 w-3.5" />
+              </Link>
+            )}
+            {metrics.overdueInvoicesCount > 0 && (
+              <Link
+                to="/superadmin/plans?tab=invoices&status=overdue"
+                className="inline-flex items-center gap-1 min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 text-xs font-bold transition-colors"
+              >
+                Overdue Invoices ({metrics.overdueInvoicesCount}) <ArrowUpRight className="h-3.5 w-3.5" />
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Schools by Plan Tier Bar Chart */}
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
@@ -761,7 +826,7 @@ export function SuperAdminDashboard() {
               </p>
             </div>
             <Link
-              to="/superadmin/plans"
+              to="/superadmin/plans?tab=invoices"
               className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline min-h-[44px] px-2 shrink-0"
             >
               Billing Ledger <ArrowUpRight className="h-3.5 w-3.5" />
@@ -778,7 +843,7 @@ export function SuperAdminDashboard() {
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => navigate('/superadmin/plans')}
+                  onClick={() => navigate('/superadmin/plans?tab=invoices')}
                   className="min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4"
                 >
                   Open Plans &amp; Billing
@@ -792,7 +857,7 @@ export function SuperAdminDashboard() {
                 return (
                   <Link
                     key={inv.id}
-                    to="/superadmin/plans"
+                    to="/superadmin/plans?tab=invoices"
                     className="flex items-center justify-between gap-3 py-3 min-h-[52px] hover:bg-slate-50 dark:hover:bg-slate-800/40 -mx-2 px-2 rounded-xl transition-colors"
                   >
                     <div className="min-w-0 flex-1">

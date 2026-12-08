@@ -294,7 +294,7 @@ export function BulkUserImportModal({
                 type="button"
                 onClick={() => setStatusFilter('all')}
                 className={cn(
-                  'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border transition-colors',
+                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border transition-colors',
                   statusFilter === 'all'
                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
@@ -306,7 +306,7 @@ export function BulkUserImportModal({
                 type="button"
                 onClick={() => setStatusFilter('valid')}
                 className={cn(
-                  'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'valid'
                     ? 'bg-emerald-600 text-white border-emerald-600'
                     : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -319,7 +319,7 @@ export function BulkUserImportModal({
                 type="button"
                 onClick={() => setStatusFilter('warning')}
                 className={cn(
-                  'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'warning'
                     ? 'bg-amber-600 text-white border-amber-600'
                     : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
@@ -332,7 +332,7 @@ export function BulkUserImportModal({
                 type="button"
                 onClick={() => setStatusFilter('error')}
                 className={cn(
-                  'min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'error'
                     ? 'bg-rose-600 text-white border-rose-600'
                     : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
@@ -349,10 +349,89 @@ export function BulkUserImportModal({
           </div>
         )}
 
-        {/* Interactive Preview Table */}
+        {/* Interactive Preview Cards (Mobile < md) & Table (Desktop md+) */}
         {validated.summary.total > 0 && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div className="max-h-64 overflow-auto">
+            {/* Mobile Stacked Preview Cards */}
+            <div className="md:hidden max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+              {visibleRows.map((row) => (
+                <div
+                  key={row.rowNumber}
+                  className={cn(
+                    'p-3 space-y-2 text-xs min-w-0',
+                    row.status === 'error' && 'bg-rose-50/40 dark:bg-rose-950/20',
+                    row.status === 'warning' && 'bg-amber-50/30 dark:bg-amber-950/10'
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono text-[10px] font-bold text-slate-400">
+                          #{row.rowNumber}
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-slate-100 break-words">
+                          {row.normalized.name || <span className="text-rose-500 italic">Missing</span>}
+                        </span>
+                      </div>
+                      {(row.normalized.fatherName || row.normalized.designation) && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                          {row.normalized.fatherName || row.normalized.designation}
+                        </div>
+                      )}
+                    </div>
+                    <span
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase',
+                        row.status === 'valid' &&
+                          'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
+                        row.status === 'warning' &&
+                          'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+                        row.status === 'error' &&
+                          'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                      )}
+                    >
+                      {row.status === 'valid' && <CheckCircle2 className="h-3 w-3" />}
+                      {row.status === 'warning' && <AlertTriangle className="h-3 w-3" />}
+                      {row.status === 'error' && <XCircle className="h-3 w-3" />}
+                      {row.status}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800/70">
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Role / Class</span>
+                      <span className="capitalize text-slate-700 dark:text-slate-300 font-medium break-words">
+                        {row.normalized.role}
+                        {row.normalized.classLabel ? ` • ${row.normalized.classLabel}` : ''}
+                      </span>
+                    </div>
+                    <div className="min-w-0 text-right">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Phone / WA</span>
+                      <span className="font-mono text-slate-700 dark:text-slate-300 break-all block">
+                        {row.normalized.phone || '—'}
+                      </span>
+                      {row.normalized.whatsappPhone &&
+                        row.normalized.whatsappPhone !== row.normalized.phone && (
+                          <span className="font-mono text-emerald-600 dark:text-emerald-400 break-all block">
+                            WA: {row.normalized.whatsappPhone}
+                          </span>
+                        )}
+                    </div>
+                  </div>
+
+                  {row.messages.length > 0 && (
+                    <ul className="text-[11px] text-slate-600 dark:text-slate-400 space-y-0.5 pt-1 border-t border-slate-100 dark:border-slate-800/70">
+                      {row.messages.map((msg, idx) => (
+                        <li key={idx} className="break-words">• {msg}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Preview Table */}
+            <div className="hidden md:block max-h-64 overflow-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase text-[10px] tracking-wider">
                   <tr>

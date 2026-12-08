@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { Class, TeacherClass, Homework } from '../../types';
+import { Class, Homework } from '../../types';
 import {
   getTeacherClasses,
   getAllClasses,
@@ -9,6 +9,11 @@ import {
   getAllAttendance,
 } from '../../lib/api';
 import {
+  AssignedTeacherClass,
+  resolveTeacherClassesAndActiveStudents,
+  todayLocalYmd,
+} from '../../lib/teacher/teacherScope';
+import {
   BookOpen,
   CheckCircle2,
   Clock,
@@ -16,6 +21,7 @@ import {
   Calendar,
   Lock,
   ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
@@ -27,7 +33,8 @@ import { toast } from 'sonner';
 export function TeacherDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [assignedClasses, setAssignedClasses] = useState<(Class & Partial<TeacherClass> & { studentCount?: number })[]>([]);
+  const [assignedClasses, setAssignedClasses] = useState<AssignedTeacherClass[]>([]);
+  const [usingAllClassesFallback, setUsingAllClassesFallback] = useState(false);
   const [diaries, setDiaries] = useState<Homework[]>([]);
   const [todayAttendanceIds, setTodayAttendanceIds] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(true);
@@ -37,7 +44,7 @@ export function TeacherDashboard() {
     if (!user) return;
     setIsLoading(true);
     try {
-      const todayStr = new Date().toLocaleDateString('en-CA');
+      const todayStr = todayLocalYmd();
       const [tClasses, allClasses, myDiaries, allUsers, allAtt] = await Promise.all([
         getTeacherClasses(user.id),
         getAllClasses(),
@@ -46,29 +53,19 @@ export function TeacherDashboard() {
         getAllAttendance(),
       ]);
 
-      let mappedClasses = tClasses
-        .map((tc) => {
-          const c = allClasses.find((cls) => cls.id === tc.classId);
-          const studentCount = allUsers.filter((u) => u.role === 'student' && u.classId === tc.classId).length;
-          return { ...c, ...tc, studentCount } as Class & Partial<TeacherClass> & { studentCount: number };
-        })
-        .filter((c) => c.name);
+      const { assignedClasses: resolvedClasses, usingAllClassesFallback: isFallback } =
+        resolveTeacherClassesAndActiveStudents(user, allClasses, tClasses, allUsers);
 
-      if (mappedClasses.length === 0 && allClasses.length > 0) {
-        mappedClasses = allClasses.map((cls) => ({
-          ...cls,
-          classId: cls.id,
-          subject: user.subjects?.[0] || 'General',
-          studentCount: allUsers.filter((u) => u.role === 'student' && u.classId === cls.id).length,
-        }));
-      }
-
+      const assignedIdSet = new Set(resolvedClasses.map((c) => c.classId));
       const markedToday = new Set(
-        allAtt.filter((a) => a.date === todayStr).map((a) => a.classId)
+        allAtt
+          .filter((a) => a.date === todayStr && assignedIdSet.has(a.classId))
+          .map((a) => a.classId)
       );
 
       setTodayAttendanceIds(markedToday);
-      setAssignedClasses(mappedClasses);
+      setAssignedClasses(resolvedClasses);
+      setUsingAllClassesFallback(isFallback);
       setDiaries(myDiaries);
     } catch {
       toast.error('Failed to sync teacher dashboard.');
@@ -92,7 +89,14 @@ export function TeacherDashboard() {
   );
 
   const pendingPrincipalCount = useMemo(
-    () => diaries.filter((d) => d.approvalStatus === 'pending_principal').length,
+    () =>
+      diaries.filter(
+        (d) => !d.publishedToParents && d.approvalStatus !== 'approved' && d.approvalStatus !== 'rejected'
+      ).length,
+    [diaries]
+  );
+  const rejectedCount = useMemo(
+    () => diaries.filter((d) => d.approvalStatus === 'rejected').length,
     [diaries]
   );
   const approvedCount = useMemo(
@@ -105,9 +109,10 @@ export function TeacherDashboard() {
   );
 
   const todayDiaryCountByClass = useMemo(() => {
-    const todayStr = new Date().toLocaleDateString('en-CA');
+    const todayStr = todayLocalYmd();
     const counts = new Map<string, number>();
     diaries.forEach((d) => {
+      if (d.approvalStatus === 'rejected') return;
       const entryDate = d.diaryDate || (d.createdAt ? d.createdAt.split('T')[0] : '');
       if (entryDate === todayStr && d.classId) {
         counts.set(d.classId, (counts.get(d.classId) || 0) + 1);
@@ -125,6 +130,10 @@ export function TeacherDashboard() {
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
         </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Skeleton className="h-80 rounded-2xl" />
+          <Skeleton className="lg:col-span-2 h-80 rounded-2xl" />
+        </div>
       </div>
     );
   }
@@ -140,8 +149,14 @@ export function TeacherDashboard() {
                 Faculty Portal
               </span>
               <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                {uniqueClasses.length} Assigned Classes
+                {uniqueClasses.length} {usingAllClassesFallback ? 'School Classes' : 'Assigned Classes'}
               </span>
+              {rejectedCount > 0 && (
+                <span className="px-2.5 py-0.5 bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 text-xs font-semibold rounded-md border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  {rejectedCount} Needs Revision
+                </span>
+              )}
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
               Teacher Classroom Hub
@@ -298,6 +313,9 @@ export function TeacherDashboard() {
             ) : (
               recentDiaries.map((hw) => {
                 const isApproved = hw.approvalStatus === 'approved' || hw.publishedToParents;
+                const isRejected = hw.approvalStatus === 'rejected';
+                const hwExtra = hw as Homework & { rejectionReason?: string; reviewNote?: string };
+                const rejectionReason = hwExtra.rejectionReason || hwExtra.reviewNote || '';
                 const formattedClassLabel = hw.className
                   ? hw.className.startsWith('Class ')
                     ? hw.className
@@ -306,7 +324,11 @@ export function TeacherDashboard() {
                 return (
                   <div
                     key={hw.id}
-                    className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex flex-col justify-between gap-2.5 min-w-0"
+                    className={
+                      isRejected
+                        ? 'p-4 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/70 flex flex-col justify-between gap-2.5 min-w-0'
+                        : 'p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex flex-col justify-between gap-2.5 min-w-0'
+                    }
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
@@ -317,14 +339,35 @@ export function TeacherDashboard() {
                           className={
                             isApproved
                               ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 shrink-0'
+                              : isRejected
+                              ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800 shrink-0'
                               : 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 shrink-0'
                           }
                         >
-                          {isApproved ? 'Sent to Parents' : 'Pending Principal'}
+                          {isApproved
+                            ? 'Sent to Parents'
+                            : isRejected
+                            ? 'Rejected / Needs Revision'
+                            : 'Pending Principal'}
                         </span>
                       </div>
                       <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1 break-words">{hw.title}</p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 break-words">{hw.aiSummary || hw.description}</p>
+                      {isRejected && (
+                        <div className="mt-2 p-2 rounded-lg bg-rose-100/70 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-rose-800 dark:text-rose-200 break-words">
+                            {rejectionReason
+                              ? `Note: ${rejectionReason}`
+                              : 'Returned by Principal — please edit and resubmit.'}
+                          </span>
+                          <Link
+                            to={`/teacher/diary?classId=${encodeURIComponent(hw.classId)}&editId=${encodeURIComponent(hw.id)}`}
+                            className="text-[11px] font-bold text-rose-700 dark:text-rose-300 underline shrink-0"
+                          >
+                            Revise &rarr;
+                          </Link>
+                        </div>
+                      )}
                     </div>
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="truncate">{formattedClassLabel}</span>

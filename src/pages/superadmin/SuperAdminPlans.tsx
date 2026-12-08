@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
   Layers,
   CreditCard,
@@ -59,6 +60,8 @@ const INVOICE_STATUS_TABS: Array<{ id: InvoiceFilterStatus; label: string }> = [
   { id: 'waived', label: 'Waived' },
 ];
 
+const VALID_INVOICE_STATUSES: InvoiceFilterStatus[] = ['all', 'pending', 'paid', 'overdue', 'waived'];
+
 const INVOICE_BADGE_MAP: Record<SaaSInvoice['status'], string> = {
   paid: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-800/60',
   pending: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-800/60',
@@ -76,9 +79,58 @@ function slugifyPlanId(input: string): string {
 
 export function SuperAdminPlans() {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<'plans' | 'invoices'>('plans');
-  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<InvoiceFilterStatus>('all');
+  const initialStatusParam = searchParams.get('status') as InvoiceFilterStatus | null;
+  const initialTabParam = searchParams.get('tab');
+
+  const [activeTab, setActiveTab] = useState<'plans' | 'invoices'>(() => {
+    if (initialTabParam === 'invoices') return 'invoices';
+    if (initialStatusParam && VALID_INVOICE_STATUSES.includes(initialStatusParam)) return 'invoices';
+    return 'plans';
+  });
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<InvoiceFilterStatus>(() =>
+    initialStatusParam && VALID_INVOICE_STATUSES.includes(initialStatusParam)
+      ? initialStatusParam
+      : 'all'
+  );
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    const statusParam = searchParams.get('status') as InvoiceFilterStatus | null;
+    if (tabParam === 'invoices' || tabParam === 'plans') {
+      setActiveTab(tabParam);
+    } else if (statusParam && VALID_INVOICE_STATUSES.includes(statusParam)) {
+      setActiveTab('invoices');
+    }
+    if (statusParam && VALID_INVOICE_STATUSES.includes(statusParam)) {
+      setInvoiceStatusFilter(statusParam);
+    }
+  }, [searchParams]);
+
+  const handleSelectTab = (tab: 'plans' | 'invoices') => {
+    setActiveTab(tab);
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'invoices') {
+      next.set('tab', 'invoices');
+    } else {
+      next.delete('tab');
+      next.delete('status');
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleSelectInvoiceStatus = (status: InvoiceFilterStatus) => {
+    setInvoiceStatusFilter(status);
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'invoices');
+    if (status === 'all') {
+      next.delete('status');
+    } else {
+      next.set('status', status);
+    }
+    setSearchParams(next, { replace: true });
+  };
   const [invoiceViewMode, setInvoiceViewMode] = useState<'cards' | 'table'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
   );
@@ -677,7 +729,7 @@ export function SuperAdminPlans() {
       <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:inline-flex gap-2 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <button
           type="button"
-          onClick={() => setActiveTab('plans')}
+          onClick={() => handleSelectTab('plans')}
           className={cn(
             'inline-flex items-center justify-center gap-2 min-h-[44px] h-auto px-4 py-2 rounded-xl text-xs font-bold transition-all',
             activeTab === 'plans'
@@ -690,7 +742,7 @@ export function SuperAdminPlans() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('invoices')}
+          onClick={() => handleSelectTab('invoices')}
           className={cn(
             'inline-flex items-center justify-center gap-2 min-h-[44px] h-auto px-4 py-2 rounded-xl text-xs font-bold transition-all',
             activeTab === 'invoices'
@@ -847,7 +899,7 @@ export function SuperAdminPlans() {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setInvoiceStatusFilter(tab.id)}
+                    onClick={() => handleSelectInvoiceStatus(tab.id)}
                     className={cn(
                       'inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all',
                       active

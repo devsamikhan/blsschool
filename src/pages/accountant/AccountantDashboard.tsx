@@ -1,9 +1,11 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { DailyClosing, FeeRecord, Expense } from '../../types';
+import { DailyClosing, FeeRecord, Expense, User } from '../../types';
 import {
   getAllFeeRecords,
   getAllExpenses,
+  getAllUsers,
   getOverdueRecords,
   getAllDailyClosings,
   saveDailyClosing,
@@ -14,6 +16,10 @@ import {
 import {
   computeDualWalletStats,
   calculateDailyClosingState,
+  isAdvanceFeeRecord,
+  sanitizeMoney,
+  todayLocalYmd,
+  buildWhatsAppReminderUrl,
 } from '../../lib/financeEngine';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
 import { EVENTS, useEventListener } from '../../lib/events';
@@ -33,11 +39,13 @@ import {
   Unlock,
   Bot,
   Download,
+  MessageCircle,
+  History,
+  Activity,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Link } from 'react-router-dom';
 import { cn } from '../../lib/utils';
-import { FinancialPulse } from '../../components/dashboard/FinancialPulse';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { AppModal } from '../../components/common/AppModal';
 import { toast } from 'sonner';
@@ -47,6 +55,7 @@ export function AccountantDashboard() {
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [closings, setClosings] = useState<DailyClosing[]>([]);
+  const [students, setStudents] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   // Contra Transfer Modal State
@@ -56,26 +65,29 @@ export function AccountantDashboard() {
   const [contraRemarks, setContraRemarks] = useState('');
   const [isSavingContra, setIsSavingContra] = useState(false);
 
-  // Daily Closing Confirmation Modal State
+  // Daily Closing Confirmation & History Modal State
   const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false);
+  const [isClosingHistoryOpen, setIsClosingHistoryOpen] = useState(false);
   const [isClosingDay, setIsClosingDay] = useState(false);
 
   // AI Pre-Closing Audit Output
   const [auditReport, setAuditReport] = useState<string | null>(null);
 
-  const todayStr = new Date().toLocaleDateString('en-CA');
+  const todayStr = todayLocalYmd();
 
   const fetchData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [f, e, c] = await Promise.all([
+      const [f, e, c, u] = await Promise.all([
         getAllFeeRecords(),
         getAllExpenses(),
         getAllDailyClosings(),
+        getAllUsers(),
       ]);
       setFees(f);
       setExpenses(e);
       setClosings(c);
+      setStudents(u.filter((usr) => usr.role === 'student'));
     } catch {
       toast.error('Failed to sync financial ledger.');
     } finally {
@@ -92,8 +104,40 @@ export function AccountantDashboard() {
   useEventListener(EVENTS.DAILY_CLOSING_CHANGE, fetchData);
 
   const wallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
-  const totalPending = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.balance) || 0), 0), [fees]);
-  const overdueAlerts = useMemo(() => getOverdueRecords(fees), [fees]);
+  const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
+  const totalProjected = useMemo(
+    () => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.totalFee), 0),
+    [billableFees]
+  );
+  const totalCollectedBillable = useMemo(
+    () => computeDualWalletStats(billableFees, []).totalIncome,
+    [billableFees]
+  );
+  const collectionRate = useMemo(
+    () => (totalProjected > 0 ? Math.min(100, (totalCollectedBillable / totalProjected) * 100) : 0),
+    [totalProjected, totalCollectedBillable]
+  );
+  const totalPending = useMemo(
+    () => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0),
+    [billableFees]
+  );
+  const overdueAlerts = useMemo(
+    () =>
+      getOverdueRecords(billableFees, todayStr).sort(
+        (a, b) => sanitizeMoney(b.balance) - sanitizeMoney(a.balance)
+      ),
+    [billableFees, todayStr]
+  );
+  const overdueArrearsTotal = useMemo(
+    () => overdueAlerts.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0),
+    [overdueAlerts]
+  );
+
+  const sortedClosings = useMemo(
+    () =>
+      [...closings].sort((a, b) => (b.dateString || '').localeCompare(a.dateString || '')),
+    [closings]
+  );
 
   const existingTodayClosing = useMemo(
     () => closings.find((c) => c.dateString === todayStr) || null,
@@ -160,6 +204,68 @@ export function AccountantDashboard() {
     }
   };
 
+  const exportClosingSnapshotNativeSafe = async (closingRecord: DailyClosing) => {
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      closing: closingRecord,
+      feesCount: fees.length,
+      expensesCount: expenses.length,
+    };
+    const jsonStr = JSON.stringify(snapshot, null, 2);
+    const filename = `BLS_Closing_Backup_${closingRecord.dateString}.json`;
+
+    const isCapacitorNative = (() => {
+      try {
+        return typeof Capacitor?.isNativePlatform === 'function' && Capacitor.isNativePlatform();
+      } catch {
+        return false;
+      }
+    })();
+
+    if (isCapacitorNative && typeof navigator !== 'undefined') {
+      const nav = navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+        share?: (data?: ShareData) => Promise<void>;
+      };
+      try {
+        const file =
+          typeof File !== 'undefined'
+            ? new File([jsonStr], filename, { type: 'application/json' })
+            : null;
+        if (file && typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
+          await nav.share({ title: filename, text: `BLS Daily Closing ${closingRecord.dateString}`, files: [file] });
+          return;
+        }
+        if (typeof nav.share === 'function') {
+          await nav.share({ title: filename, text: jsonStr });
+          return;
+        }
+      } catch {
+        // User cancelled or native share unsupported; fall through to clipboard/download
+      }
+      try {
+        await navigator.clipboard?.writeText(jsonStr);
+        toast.info('Backup JSON copied to clipboard.');
+      } catch {
+        // Ignore clipboard failure
+      }
+    }
+
+    if (typeof document !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+  };
+
   const handleConfirmCloseDay = async () => {
     if (!user) return;
     try {
@@ -178,20 +284,7 @@ export function AccountantDashboard() {
         type: 'finance',
       });
 
-      // Auto-download JSON backup snapshot (NET-05 pattern)
-      const snapshot = {
-        exportedAt: new Date().toISOString(),
-        closing: closedRecord,
-        feesCount: fees.length,
-        expensesCount: expenses.length,
-      };
-      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `BLS_Closing_Backup_${todayStr}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      await exportClosingSnapshotNativeSafe(closedRecord);
 
       setIsCloseConfirmOpen(false);
       toast.success('Daily business closed & backup snapshot saved!');
@@ -345,7 +438,7 @@ export function AccountantDashboard() {
             <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
               Cash Box Balance
             </p>
-            <h3 className="text-xl min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
+            <h3 className="text-lg min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
               Rs {wallet.cashBalance.toLocaleString()}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words tabular-nums">
@@ -362,7 +455,7 @@ export function AccountantDashboard() {
             <p className="text-xs font-semibold text-blue-700 dark:text-blue-400 uppercase tracking-wider">
               Bank Account Balance
             </p>
-            <h3 className="text-xl min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
+            <h3 className="text-lg min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
               Rs {wallet.bankBalance.toLocaleString()}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words tabular-nums">
@@ -375,41 +468,68 @@ export function AccountantDashboard() {
         </div>
       </div>
 
-      {/* 3-Card Summary Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      {/* Unified CEO Financial KPI Row (Deduplicated) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Collected</p>
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums whitespace-nowrap">
-              Rs {wallet.totalIncome.toLocaleString()}
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Projected Fees</p>
+            <h3 className="text-lg min-[380px]:text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums whitespace-nowrap">
+              Rs {totalProjected.toLocaleString()}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Gross fee receipts</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              Net Liquidity: Rs {wallet.netBalance.toLocaleString()}
+            </p>
           </div>
           <div className="h-10 w-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-            <CreditCard className="h-5 w-5" />
+            <Activity className="h-5 w-5" />
+          </div>
+        </div>
+
+        <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 dark:bg-slate-800/90 text-white border border-slate-800 dark:border-slate-700 shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-indigo-300 uppercase tracking-wider">Collected Fees</p>
+              <h3 className="text-lg min-[380px]:text-xl font-bold text-white mt-1 tabular-nums whitespace-nowrap">
+                Rs {totalCollectedBillable.toLocaleString()}
+              </h3>
+            </div>
+            <div className="h-10 w-10 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center shrink-0">
+              <CreditCard className="h-5 w-5" />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <div className="flex justify-between items-center text-[11px] font-medium">
+              <span className="text-indigo-200">Collection Rate</span>
+              <span className="text-white font-bold tabular-nums">{collectionRate.toFixed(0)}%</span>
+            </div>
+            <div className="h-1.5 bg-slate-800 dark:bg-slate-950 rounded-full overflow-hidden">
+              <div className="h-full bg-emerald-400 transition-all duration-700" style={{ width: `${Math.min(100, Math.max(0, collectionRate))}%` }} />
+            </div>
           </div>
         </div>
 
         <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenses</p>
-            <h3 className="text-xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums whitespace-nowrap">
+            <h3 className="text-lg min-[380px]:text-xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums whitespace-nowrap">
               Rs {wallet.totalExpense.toLocaleString()}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Payroll &amp; bills</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Payroll &amp; institutional bills</p>
           </div>
           <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
             <TrendingDown className="h-5 w-5" />
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 sm:col-span-2 lg:col-span-1">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-900/60 shadow-sm flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Arrears</p>
-            <h3 className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums whitespace-nowrap">
-              Rs {totalPending.toLocaleString()}
+            <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wider">True Overdue Arrears</p>
+            <h3 className="text-lg min-[380px]:text-xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums whitespace-nowrap">
+              Rs {overdueArrearsTotal.toLocaleString()}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">{overdueAlerts.length} unpaid alerts</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              {overdueAlerts.length} past-due &bull; All pending Rs {totalPending.toLocaleString()}
+            </p>
           </div>
           <div className="h-10 w-10 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
             <AlertCircle className="h-5 w-5" />
@@ -442,6 +562,14 @@ export function AccountantDashboard() {
           </div>
 
           <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsClosingHistoryOpen(true)}
+              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
+            >
+              <History className="h-4 w-4 text-slate-500 shrink-0" /> <span>Closing Logs ({closings.length})</span>
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -536,9 +664,6 @@ export function AccountantDashboard() {
         </div>
       </div>
 
-      {/* Live Financial Pulse Overview */}
-      <FinancialPulse />
-
       {/* Transactions Feed & Overdue Arrears Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
@@ -606,26 +731,67 @@ export function AccountantDashboard() {
               {overdueAlerts.length === 0 ? (
                 <div className="py-12 text-center text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex flex-col items-center justify-center gap-2">
                   <CheckCircle2 className="h-7 w-7" />
-                  <span>All fee accounts fully settled!</span>
+                  <span>All past-due fee accounts settled!</span>
                 </div>
               ) : (
-                overdueAlerts.slice(0, 6).map((record) => (
-                  <div
-                    key={record.id}
-                    className="p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{record.studentName}</p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{record.className}</p>
+                overdueAlerts.slice(0, 6).map((record) => {
+                  const stu = students.find((s) => s.id === record.studentId);
+                  const phone = stu?.whatsappPhone || stu?.phone || '';
+                  return (
+                    <div
+                      key={record.id}
+                      className="p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{record.studentName}</p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            {record.className} &bull; Due {record.dueDate}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-xs font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
+                            Rs {record.balance.toLocaleString()}
+                          </p>
+                          <span className="text-[9px] font-semibold uppercase text-rose-500 dark:text-rose-400">Overdue</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                        <Button
+                          asChild
+                          size="sm"
+                          className="flex-1 min-h-[44px] md:min-h-[32px] h-auto py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                        >
+                          <Link to={`/accountant/fees?collect=${encodeURIComponent(record.id)}`}>
+                            <CreditCard className="h-3.5 w-3.5 shrink-0" /> Collect
+                          </Link>
+                        </Button>
+                        {phone && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              window.open(
+                                buildWhatsAppReminderUrl(
+                                  phone,
+                                  record.studentName,
+                                  stu?.fatherName,
+                                  record.balance,
+                                  `${record.month} ${record.year}`
+                                ),
+                                '_blank'
+                              )
+                            }
+                            className="flex-1 min-h-[44px] md:min-h-[32px] h-auto py-1.5 px-2.5 rounded-lg border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5 shrink-0" /> Remind
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-xs font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
-                        Rs {record.balance.toLocaleString()}
-                      </p>
-                      <span className="text-[9px] font-semibold uppercase text-slate-500 dark:text-slate-400">Due</span>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -699,6 +865,92 @@ export function AccountantDashboard() {
               {isClosingDay ? 'Closing...' : 'Confirm & Backup'}
             </Button>
           </div>
+        </div>
+      </AppModal>
+
+      {/* Saved Daily Closing Logs Modal */}
+      <AppModal
+        isOpen={isClosingHistoryOpen}
+        onClose={() => setIsClosingHistoryOpen(false)}
+        title="Saved Daily Closing Logs"
+        subtitle="Verified daily cash & bank closing records with JSON backup export"
+        maxWidth="lg"
+      >
+        <div className="space-y-3">
+          {sortedClosings.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              No daily closing snapshots have been saved yet.
+            </div>
+          ) : (
+            <div className="max-h-[55dvh] overflow-y-auto space-y-2.5 pr-1">
+              {sortedClosings.map((closing) => {
+                const liveState = calculateDailyClosingState(
+                  closing.dateString,
+                  fees,
+                  expenses,
+                  closing
+                );
+                return (
+                  <div
+                    key={closing.id}
+                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-slate-900 dark:text-white">
+                          {closing.dateString}
+                        </span>
+                        <span
+                          className={cn(
+                            'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border',
+                            closing.isClosed
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                              : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                          )}
+                        >
+                          {closing.isClosed ? 'Closed' : 'Reopened'}
+                        </span>
+                        {liveState.tamperDetected && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border bg-rose-50 text-rose-700 border-rose-200">
+                            Ledger Modified Post-Close
+                          </span>
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void exportClosingSnapshotNativeSafe(closing)}
+                        className="min-h-[44px] md:min-h-[32px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Download className="h-3.5 w-3.5 shrink-0" /> Backup JSON
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 tabular-nums">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">Closing Cash:</span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                          Rs {Number(closing.closingCash || 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">Closing Bank:</span>
+                        <span className="font-bold text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                          Rs {Number(closing.closingBank || 0).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                    {closing.closedBy && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Signed by <strong className="text-slate-700 dark:text-slate-200">{closing.closedBy}</strong>
+                        {closing.closedAt ? ` • ${new Date(closing.closedAt).toLocaleString()}` : ''}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </AppModal>
 

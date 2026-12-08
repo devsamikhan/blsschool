@@ -3,9 +3,9 @@ import { User, TeacherClass, Class } from '../../types';
 import { getAllUsers, getAllTeacherClasses, getAllClasses } from '../../lib/api';
 import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
 import { EVENTS, useEventListener } from '../../lib/events';
-import { 
-  Users, Mail, Phone, BookOpen, Plus, LayoutGrid, 
-  Table as TableIcon, Edit2, Trash2, GraduationCap, CheckCircle2, AlertTriangle 
+import {
+  Users, Mail, Phone, BookOpen, Plus, LayoutGrid,
+  Table as TableIcon, Edit2, Trash2, CheckCircle2, AlertTriangle, KeyRound, Copy, Check,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
@@ -52,6 +52,7 @@ export function PrincipalTeachers() {
     subjects: string[];
     classId: string;
     password?: string;
+    pin?: string;
   }>({
     name: '',
     email: '',
@@ -60,7 +61,15 @@ export function PrincipalTeachers() {
     subjects: [],
     classId: '',
     password: '',
+    pin: '',
   });
+  const [teacherCreds, setTeacherCreds] = useState<{
+    name: string;
+    schoolId: string;
+    password: string;
+    pin?: string;
+  } | null>(null);
+  const [copiedTeacherCreds, setCopiedTeacherCreds] = useState(false);
 
   const fetchData = useCallback(async () => {
     try {
@@ -70,7 +79,7 @@ export function PrincipalTeachers() {
         getAllTeacherClasses(),
         getAllClasses(),
       ]);
-      setTeachers(u.filter((user) => user.role === 'teacher'));
+      setTeachers(u.filter((user) => user.role === 'teacher' && !user.isArchived));
       setAssignments(a);
       setClasses(c);
     } catch (error) {
@@ -103,7 +112,8 @@ export function PrincipalTeachers() {
       address: '',
       subjects: ['Mathematics'],
       classId: '',
-      password: 'welcome123',
+      password: '',
+      pin: '',
     });
     setIsModalOpen(true);
   };
@@ -122,6 +132,8 @@ export function PrincipalTeachers() {
       address: teacher.address || '',
       subjects: teacher.subjects || [],
       classId: existingClassId,
+      password: '',
+      pin: teacher.pin || '',
     });
     setIsModalOpen(true);
   };
@@ -131,7 +143,17 @@ export function PrincipalTeachers() {
     setIsSubmitting(true);
     try {
       const normalizedPhone = formatPkPhone(formData.phone);
+      const customPassword = formData.password?.trim();
+      const cleanPin = formData.pin?.trim() || undefined;
+
       if (editingTeacher) {
+        const existingAssignment = assignments.find(
+          (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === editingTeacher.id
+        );
+        const prevClassId =
+          editingTeacher.classId ||
+          (existingAssignment ? unwrapTeacherClassId(existingAssignment.classId, 'classId') : '');
+
         await updateUserWithRelations(editingTeacher.id, {
           name: formData.name,
           email: formData.email,
@@ -139,11 +161,14 @@ export function PrincipalTeachers() {
           address: formData.address,
           subjects: formData.subjects,
           newClassId: formData.classId,
-          oldClassId: editingTeacher.classId,
+          oldClassId: prevClassId,
+          ...(customPassword ? { password: customPassword } : {}),
+          ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
         });
         toast.success('Teacher record updated successfully.');
       } else {
-        await createUserWithRelations({
+        const assignedPassword = customPassword || 'welcome123';
+        const savedTeacher = await createUserWithRelations({
           name: formData.name,
           role: 'teacher',
           email: formData.email,
@@ -151,9 +176,17 @@ export function PrincipalTeachers() {
           address: formData.address,
           subjects: formData.subjects,
           classId: formData.classId || undefined,
-          password: formData.password || 'welcome123',
+          password: assignedPassword,
+          pin: cleanPin,
         });
         toast.success('New faculty teacher registered successfully.');
+        setCopiedTeacherCreds(false);
+        setTeacherCreds({
+          name: savedTeacher.name,
+          schoolId: savedTeacher.schoolId,
+          password: assignedPassword,
+          pin: cleanPin,
+        });
       }
       setIsModalOpen(false);
       fetchData();
@@ -320,7 +353,7 @@ export function PrincipalTeachers() {
     return (
       <div className="space-y-6 animate-pulse pb-12">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
@@ -388,7 +421,7 @@ export function PrincipalTeachers() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Faculty Teachers</p>
           <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
@@ -566,6 +599,76 @@ export function PrincipalTeachers() {
           searchKeys={['name', 'email', 'schoolId', 'phone']}
           exportFilename="principal_faculty_directory"
           pageSize={10}
+          mobileCardRender={(row) => (
+            <div className="space-y-3 min-w-0">
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="h-9 w-9 shrink-0 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800">
+                    {(row.name || '?').charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 dark:text-white text-sm truncate">{row.name}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{row.schoolId}</div>
+                  </div>
+                </div>
+                <span
+                  className={cn(
+                    'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border shrink-0',
+                    row.status === 'active'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                      : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                  )}
+                >
+                  {row.status}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500">Phone</span>
+                  <p className="font-mono font-semibold text-slate-900 dark:text-white truncate mt-0.5">{row.phone}</p>
+                </div>
+                <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500">Classes</span>
+                  <p className="font-semibold text-emerald-600 dark:text-emerald-400 truncate mt-0.5">
+                    {row.assignedCount} Class{row.assignedCount === 1 ? '' : 'es'}
+                  </p>
+                </div>
+              </div>
+
+              {row.subjects.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {row.subjects.slice(0, 4).map((sub, i) => (
+                    <span key={i} className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                      {sub}
+                    </span>
+                  ))}
+                  {row.subjects.length > 4 && (
+                    <span className="text-[10px] text-slate-500 self-center">+{row.subjects.length - 4}</span>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openEditModal(row.rawTeacher)}
+                  className="min-h-[44px] h-auto py-1.5 px-3 rounded-xl text-xs font-semibold justify-center"
+                >
+                  <Edit2 className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Edit
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setDeleteTarget({ id: row.id, name: row.name })}
+                  className="min-h-[44px] h-auto py-1.5 px-3 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 justify-center"
+                >
+                  <Trash2 className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Delete
+                </Button>
+              </div>
+            </div>
+          )}
         />
       )}
 
@@ -652,6 +755,34 @@ export function PrincipalTeachers() {
                 ))}
               </select>
             </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {editingTeacher ? 'New Password (Optional)' : 'Portal Password (Optional)'}
+              </label>
+              <input
+                type="text"
+                placeholder={editingTeacher ? 'Leave blank to keep current' : 'Default: welcome123'}
+                value={formData.password || ''}
+                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                4-Digit Quick PIN (Optional)
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="e.g. 1234"
+                value={formData.pin || ''}
+                onChange={(e) => setFormData({ ...formData, pin: e.target.value.replace(/\D/g, '') })}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
           </div>
 
           {/* Subject Checkboxes */}
@@ -700,6 +831,68 @@ export function PrincipalTeachers() {
             </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Teacher Credentials Confirmation Modal */}
+      <AppModal
+        isOpen={Boolean(teacherCreds)}
+        onClose={() => setTeacherCreds(null)}
+        title="Teacher Portal Credentials"
+        subtitle="Provide these credentials to the newly registered faculty member."
+        maxWidth="sm"
+      >
+        {teacherCreds && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2 text-xs">
+              <div className="flex items-center gap-2 font-bold text-emerald-800 dark:text-emerald-300">
+                <KeyRound className="h-4 w-4 shrink-0" /> {teacherCreds.name}
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
+                <div>
+                  <span className="text-slate-500 block font-sans">Faculty ID:</span>
+                  <strong className="text-slate-900 dark:text-white">{teacherCreds.schoolId}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block font-sans">Password:</span>
+                  <strong className="text-slate-900 dark:text-white">{teacherCreds.password}</strong>
+                </div>
+                {teacherCreds.pin && (
+                  <div>
+                    <span className="text-slate-500 block font-sans">Quick PIN:</span>
+                    <strong className="text-slate-900 dark:text-white">{teacherCreds.pin}</strong>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={async () => {
+                  const text = `BLS Teacher Credentials\nName: ${teacherCreds.name}\nSchool ID: ${teacherCreds.schoolId}\nPassword: ${teacherCreds.password}${teacherCreds.pin ? `\nPIN: ${teacherCreds.pin}` : ''}`;
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    setCopiedTeacherCreds(true);
+                    toast.success('Credentials copied.');
+                  } catch {
+                    toast.error('Failed to copy.');
+                  }
+                }}
+                className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
+              >
+                {copiedTeacherCreds ? <Check className="h-3.5 w-3.5 mr-1.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5 mr-1.5" />}
+                {copiedTeacherCreds ? 'Copied' : 'Copy'}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => setTeacherCreds(null)}
+                className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold w-full sm:w-auto"
+              >
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
       </AppModal>
 
       {/* Delete Teacher Confirmation Modal */}

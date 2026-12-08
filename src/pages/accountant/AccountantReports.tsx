@@ -5,9 +5,22 @@ import {
   exportToCSV,
 } from '@/lib/rustReports';
 import { getAllClasses, getAllFeeRecords, getAllUsers, getAllExpenses } from '@/lib/api';
-import { computeDualWalletStats } from '@/lib/financeEngine';
+import {
+  buildWhatsAppReminderUrl,
+  computeDualWalletStats,
+  isAdvanceFeeRecord,
+  sanitizeMoney,
+  todayLocalYmd,
+} from '@/lib/financeEngine';
 import { Class, Expense, FeeRecord, User } from '@/types';
 import { Button } from '@/components/ui/button';
+import { Link } from 'react-router-dom';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Printer,
   BarChart3,
@@ -25,6 +38,9 @@ import {
   X,
   CheckCircle2,
   FileDown,
+  MessageCircle,
+  CreditCard,
+  ChevronDown,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -47,6 +63,7 @@ export function AccountantReports() {
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [selectedClassId, setSelectedClassId] = useState<string>('__ALL__');
   const [defaulterSearch, setDefaulterSearch] = useState('');
+  const [mobileDefaulterPage, setMobileDefaulterPage] = useState(1);
 
   const printActor = useMemo(() => resolveCurrentPrintActor(), []);
   const printedTimestamp = new Date().toLocaleString('en-GB');
@@ -82,14 +99,15 @@ export function AccountantReports() {
   useEventListener(EVENTS.EXPENSE_CHANGE, loadReport);
 
   const dualWallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
+  const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
 
   const classRecoveryRows = useMemo(() => {
     return classes.map((cls) => {
-      const clsFees = fees.filter((f) => f.classId === cls.id);
-      const billed = clsFees.reduce((s, f) => s + (Number(f.totalFee) || 0), 0);
-      const collected = clsFees.reduce((s, f) => s + (Number(f.paid) || 0), 0);
-      const pending = clsFees.reduce((s, f) => s + (Number(f.balance) || 0), 0);
-      const rate = billed > 0 ? Math.round((collected / billed) * 100) : 0;
+      const clsFees = billableFees.filter((f) => f.classId === cls.id);
+      const billed = clsFees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0);
+      const collected = computeDualWalletStats(clsFees, []).totalIncome;
+      const pending = clsFees.reduce((s, f) => s + sanitizeMoney(f.balance), 0);
+      const rate = billed > 0 ? Math.min(100, Math.round((collected / billed) * 100)) : 0;
       return {
         classId: cls.id,
         className: `${cls.name}${cls.section ? ` (${cls.section})` : ''}`,
@@ -100,7 +118,7 @@ export function AccountantReports() {
         rate,
       };
     });
-  }, [classes, fees]);
+  }, [classes, billableFees]);
 
   const visibleClassRecoveryRows = useMemo(() => {
     if (selectedClassId === '__ALL__') return classRecoveryRows;
@@ -111,8 +129,10 @@ export function AccountantReports() {
     const byStudent = new Map<
       string,
       {
+        studentId: string;
         classId: string;
         studentName: string;
+        fatherName?: string;
         regNo: string;
         className: string;
         phone: string;
@@ -120,26 +140,28 @@ export function AccountantReports() {
         unpaidCount: number;
       }
     >();
-    for (const f of fees) {
-      if ((Number(f.balance) || 0) <= 0) continue;
+    for (const f of billableFees) {
+      if (sanitizeMoney(f.balance) <= 0) continue;
       const stu = students.find((s) => s.id === f.studentId);
       const rawPhone = stu?.whatsappPhone || stu?.phone || '';
       const normalizedPhone = formatPkPhone(rawPhone) || rawPhone || 'N/A';
       const current = byStudent.get(f.studentId) || {
+        studentId: f.studentId,
         classId: f.classId || stu?.classId || '',
         studentName: f.studentName,
+        fatherName: stu?.fatherName,
         regNo: stu?.regNo || stu?.schoolId || 'N/A',
         className: f.className,
         phone: normalizedPhone,
         dueAmount: 0,
         unpaidCount: 0,
       };
-      current.dueAmount += Number(f.balance) || 0;
+      current.dueAmount += sanitizeMoney(f.balance);
       current.unpaidCount += 1;
       byStudent.set(f.studentId, current);
     }
     return Array.from(byStudent.values()).sort((a, b) => b.dueAmount - a.dueAmount);
-  }, [fees, students]);
+  }, [billableFees, students]);
 
   const filteredDefaulters = useMemo(() => {
     const q = defaulterSearch.trim().toLowerCase();
@@ -157,6 +179,14 @@ export function AccountantReports() {
     });
   }, [defaultersList, defaulterSearch, selectedClassId]);
 
+  const mobileDefaulterPageSize = 15;
+  const mobileDefaulterTotalPages = Math.max(1, Math.ceil(filteredDefaulters.length / mobileDefaulterPageSize));
+  const safeMobileDefaulterPage = Math.min(mobileDefaulterPage, mobileDefaulterTotalPages);
+  const mobilePaginatedDefaulters = useMemo(() => {
+    const start = (safeMobileDefaulterPage - 1) * mobileDefaulterPageSize;
+    return filteredDefaulters.slice(start, start + mobileDefaulterPageSize);
+  }, [filteredDefaulters, safeMobileDefaulterPage]);
+
   const handleDownloadA4Pdf = async () => {
     setIsDownloadingPdf(true);
     try {
@@ -172,9 +202,9 @@ export function AccountantReports() {
         {
           title: 'Institutional Financial Audit & Recovery Report',
           subtitle: `Class-Wise Fee Recovery, Defaulters Master List & Dual-Wallet Reconciliation (${scopeLabel})`,
-          docRef: `FIN-AUDIT-${new Date().toISOString().slice(0, 10)}`,
+          docRef: `FIN-AUDIT-${todayLocalYmd()}`,
           schoolName,
-          filename: `BLS_Financial_Audit_${new Date().toISOString().slice(0, 10)}.pdf`,
+          filename: `BLS_Financial_Audit_${todayLocalYmd()}.pdf`,
           printedBy: printActor.label,
           printedByName: printActor.name,
           printedByRole: printActor.roleLabel,
@@ -247,7 +277,7 @@ export function AccountantReports() {
       ['Bank Balance (Net)', `Rs. ${dualWallet.bankBalance.toLocaleString()}`],
       ['Pure Expenses (Excl. Contra)', `Rs. ${dualWallet.totalExpense.toLocaleString()}`],
     ];
-    exportToCSV(`financial_audit_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    exportToCSV(`financial_audit_${todayLocalYmd()}.csv`, headers, rows);
     toast.success('Financial Audit CSV Exported');
   };
 
@@ -261,7 +291,7 @@ export function AccountantReports() {
       String(d.unpaidCount),
       String(d.dueAmount),
     ]);
-    exportToCSV(`defaulters_master_list_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    exportToCSV(`defaulters_master_list_${todayLocalYmd()}.csv`, headers, rows);
     toast.success('Defaulters Master List CSV Exported');
   };
 
@@ -303,7 +333,10 @@ export function AccountantReports() {
           <select
             aria-label="Filter report by class"
             value={selectedClassId}
-            onChange={(e) => setSelectedClassId(e.target.value)}
+            onChange={(e) => {
+              setSelectedClassId(e.target.value);
+              setMobileDefaulterPage(1);
+            }}
             className="col-span-2 sm:w-44 min-h-[44px] h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="__ALL__">All Classes</option>
@@ -328,11 +361,36 @@ export function AccountantReports() {
             <span>Refresh</span>
           </Button>
 
+          {/* Compact Export CSV Menu on < sm */}
+          <div className="sm:hidden">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  <span>Export CSV</span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem onClick={handleExportCSV} className="min-h-[40px] text-xs font-medium">
+                  <Download className="h-3.5 w-3.5 mr-2" /> Audit Summary CSV
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={handleExportDefaultersCSV} className="min-h-[40px] text-xs font-medium">
+                  <Download className="h-3.5 w-3.5 mr-2" /> Defaulters List CSV
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+
           <Button
             size="sm"
             variant="outline"
             onClick={handleExportCSV}
-            className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+            className="hidden sm:inline-flex min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <Download className="h-3.5 w-3.5 shrink-0" /> <span>Audit CSV</span>
           </Button>
@@ -341,7 +399,7 @@ export function AccountantReports() {
             size="sm"
             variant="outline"
             onClick={handleExportDefaultersCSV}
-            className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+            className="hidden sm:inline-flex min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <Download className="h-3.5 w-3.5 shrink-0" /> <span>Defaulters CSV</span>
           </Button>
@@ -354,7 +412,7 @@ export function AccountantReports() {
             className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-bold border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <FileDown className="h-3.5 w-3.5 shrink-0" />
-            <span>{isDownloadingPdf ? 'Generating PDF...' : 'Download A4 PDF'}</span>
+            <span>{isDownloadingPdf ? 'Generating...' : 'Download A4 PDF'}</span>
           </Button>
 
           <Button
@@ -552,7 +610,10 @@ export function AccountantReports() {
             <input
               type="text"
               value={defaulterSearch}
-              onChange={(e) => setDefaulterSearch(e.target.value)}
+              onChange={(e) => {
+                setDefaulterSearch(e.target.value);
+                setMobileDefaulterPage(1);
+              }}
               placeholder="Search student, RegNo, class, phone..."
               className="w-full min-h-[44px] pl-9 pr-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
@@ -560,7 +621,10 @@ export function AccountantReports() {
               <button
                 type="button"
                 data-compact="true"
-                onClick={() => setDefaulterSearch('')}
+                onClick={() => {
+                  setDefaulterSearch('');
+                  setMobileDefaulterPage(1);
+                }}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 title="Clear search"
                 aria-label="Clear defaulter search"
@@ -583,28 +647,91 @@ export function AccountantReports() {
               No defaulters match &ldquo;{defaulterSearch}&rdquo;.
             </div>
           ) : (
-            filteredDefaulters.map((d, i) => (
-              <div
-                key={`${d.regNo}-${i}`}
-                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2 text-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold text-slate-900 dark:text-white truncate">{d.studentName}</p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      <span className="font-mono">{d.regNo}</span> &bull; {d.className}
-                    </p>
+            <>
+              {mobilePaginatedDefaulters.map((d, i) => (
+                <div
+                  key={`${d.studentId}-${i}`}
+                  className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">{d.studentName}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        <span className="font-mono">{d.regNo}</span> &bull; {d.className}
+                      </p>
+                    </div>
+                    <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
+                      Rs {d.dueAmount.toLocaleString()}
+                    </span>
                   </div>
-                  <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
-                    Rs {d.dueAmount.toLocaleString()}
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
+                    <span className="font-mono truncate min-w-0 flex-1">{d.phone}</span>
+                    <span className="font-semibold shrink-0 tabular-nums whitespace-nowrap">{d.unpaidCount} Unpaid Challans</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <Button
+                      asChild
+                      size="sm"
+                      className={cn(
+                        'min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5',
+                        d.phone === 'N/A' && 'col-span-2'
+                      )}
+                    >
+                      <Link to={`/accountant/fees?student=${encodeURIComponent(d.studentId)}`}>
+                        <CreditCard className="h-4 w-4 shrink-0" /> Collect
+                      </Link>
+                    </Button>
+                    {d.phone !== 'N/A' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          window.open(
+                            buildWhatsAppReminderUrl(
+                              d.phone,
+                              d.studentName,
+                              d.fatherName,
+                              d.dueAmount,
+                              'Outstanding Dues'
+                            ),
+                            '_blank'
+                          )
+                        }
+                        className="min-h-[44px] rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <MessageCircle className="h-4 w-4 shrink-0" /> WhatsApp
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {filteredDefaulters.length > mobileDefaulterPageSize && (
+                <div className="flex items-center justify-between gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={safeMobileDefaulterPage <= 1}
+                    onClick={() => setMobileDefaulterPage(Math.max(1, safeMobileDefaulterPage - 1))}
+                    className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold"
+                  >
+                    Previous
+                  </Button>
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                    Page {safeMobileDefaulterPage} of {mobileDefaulterTotalPages}
                   </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={safeMobileDefaulterPage >= mobileDefaulterTotalPages}
+                    onClick={() => setMobileDefaulterPage(Math.min(mobileDefaulterTotalPages, safeMobileDefaulterPage + 1))}
+                    className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold"
+                  >
+                    Next
+                  </Button>
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
-                  <span className="font-mono truncate min-w-0 flex-1">{d.phone}</span>
-                  <span className="font-semibold shrink-0 tabular-nums whitespace-nowrap">{d.unpaidCount} Unpaid Challans</span>
-                </div>
-              </div>
-            ))
+              )}
+            </>
           )}
         </div>
 
@@ -619,11 +746,12 @@ export function AccountantReports() {
                 <th className="p-3.5">Contact</th>
                 <th className="p-3.5 text-right">Challans</th>
                 <th className="p-3.5 text-right">Balance Due (Rs)</th>
+                <th className="p-3.5 text-right print:hidden">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-slate-200">
               {filteredDefaulters.map((d, i) => (
-                <tr key={`${d.regNo}-${i}`} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 print:break-inside-avoid">
+                <tr key={`${d.studentId}-${i}`} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 print:break-inside-avoid">
                   <td className="p-3.5 font-mono text-slate-500 dark:text-slate-400 print:text-slate-600">{d.regNo}</td>
                   <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900">{d.studentName}</td>
                   <td className="p-3.5 text-slate-700 dark:text-slate-200 print:text-slate-700">{d.className}</td>
@@ -634,11 +762,47 @@ export function AccountantReports() {
                   <td className="p-3.5 text-right font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 tabular-nums whitespace-nowrap">
                     Rs {d.dueAmount.toLocaleString()}
                   </td>
+                  <td className="p-3.5 text-right print:hidden">
+                    <div className="inline-flex items-center gap-1.5">
+                      <Button
+                        asChild
+                        size="sm"
+                        className="min-h-[32px] h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                      >
+                        <Link to={`/accountant/fees?student=${encodeURIComponent(d.studentId)}`}>
+                          Collect
+                        </Link>
+                      </Button>
+                      {d.phone !== 'N/A' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          title="Send WhatsApp Reminder"
+                          onClick={() =>
+                            window.open(
+                              buildWhatsAppReminderUrl(
+                                d.phone,
+                                d.studentName,
+                                d.fatherName,
+                                d.dueAmount,
+                                'Outstanding Dues'
+                              ),
+                              '_blank'
+                            )
+                          }
+                          className="min-h-[32px] h-8 w-8 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                        >
+                          <MessageCircle className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </td>
                 </tr>
               ))}
               {defaultersList.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold">
+                  <td colSpan={7} className="p-8 text-center text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold">
                     <div className="flex flex-col items-center justify-center gap-1.5">
                       <CheckCircle2 className="h-6 w-6" />
                       <span>Zero defaulters — 100% fee clearance!</span>
@@ -647,7 +811,7 @@ export function AccountantReports() {
                 </tr>
               ) : filteredDefaulters.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
+                  <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
                     No defaulters match &ldquo;{defaulterSearch}&rdquo;.
                   </td>
                 </tr>

@@ -1,18 +1,23 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { 
-  getAllUsers, getAllClasses, getAllExamResults, getAllAttendance 
+import {
+  getAllUsers,
+  getAllClasses,
+  getAllExamResults,
+  getAllAttendance,
+  getAllHomework,
+  getAllFeeRecords,
 } from '../../lib/api';
-import { User, Class, ExamResult, AttendanceRecord } from '../../types';
+import { User, Class, ExamResult, AttendanceRecord, Homework, FeeRecord } from '../../types';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { AppModal } from '../../components/common/AppModal';
-import { 
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from 'recharts';
-import { 
-  Users, GraduationCap, Award, BookOpen, 
+import {
+  Users, GraduationCap, Award, BookOpen,
   TrendingUp, FileText, CheckCircle2, ArrowRight, ShieldCheck,
-  Calendar, Lock, Clock, XCircle, ChevronRight
+  Calendar, Lock, Clock, XCircle, ChevronRight, Megaphone, AlertTriangle, BookCheck,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
@@ -26,7 +31,7 @@ function AcademicChartTooltip({
   label,
 }: {
   active?: boolean;
-  payload?: Array<{ value?: number; payload?: { students?: number } }>;
+  payload?: Array<{ value?: number; payload?: { students?: number; evaluated?: number } }>;
   label?: string;
 }) {
   if (!active || !payload || payload.length === 0) return null;
@@ -37,6 +42,11 @@ function AcademicChartTooltip({
       <p className="text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
         Exam Avg: {item.value ?? 0}%
       </p>
+      {typeof item.payload?.evaluated === 'number' && (
+        <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+          {item.payload.evaluated} candidate{item.payload.evaluated === 1 ? '' : 's'} evaluated
+        </p>
+      )}
       {typeof item.payload?.students === 'number' && (
         <p className="text-slate-500 dark:text-slate-400 mt-0.5">
           {item.payload.students} enrolled student{item.payload.students === 1 ? '' : 's'}
@@ -53,26 +63,33 @@ export function PrincipalDashboard() {
   const [classes, setClasses] = useState<Class[]>([]);
   const [examResults, setExamResults] = useState<ExamResult[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
+  const [homeworks, setHomeworks] = useState<Homework[]>([]);
+  const [feeRecords, setFeeRecords] = useState<FeeRecord[]>([]);
+  const [selectedTerm, setSelectedTerm] = useState<string>('ALL');
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silent = false) => {
     try {
-      setIsLoading(true);
-      const [u, c, r, att] = await Promise.all([
-        getAllUsers(), 
-        getAllClasses(), 
+      if (!silent) setIsLoading(true);
+      const [u, c, r, att, hw, fees] = await Promise.all([
+        getAllUsers(),
+        getAllClasses(),
         getAllExamResults(),
         getAllAttendance(),
+        getAllHomework(),
+        getAllFeeRecords(),
       ]);
-      setUsers(u); 
-      setClasses(c); 
+      setUsers(u);
+      setClasses(c);
       setExamResults(r);
       setAttendanceRecords(att);
-    } catch (error) { 
-      console.error(error); 
-    } finally { 
-      setIsLoading(false); 
+      setHomeworks(hw);
+      setFeeRecords(fees);
+    } catch (error) {
+      console.error(error);
+    } finally {
+      setIsLoading(false);
     }
   }, []);
 
@@ -86,12 +103,34 @@ export function PrincipalDashboard() {
   }, []);
 
   useEffect(() => {
-    fetchData();
+    fetchData(false);
   }, [fetchData]);
 
   useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchAttendanceOnly);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.FEE_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.EXAM_RESULT_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.USER_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.CLASS_CHANGE, () => fetchData(true));
 
   const todayDate = useMemo(() => new Date().toLocaleDateString('en-CA'), []);
+
+  const activeStudents = useMemo(
+    () =>
+      users.filter(
+        (u) =>
+          u.role === 'student' &&
+          !u.isArchived &&
+          u.status !== 'inactive' &&
+          (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
+      ),
+    [users]
+  );
+
+  const activeTeachers = useMemo(
+    () => users.filter((u) => u.role === 'teacher' && !u.isArchived && u.status !== 'inactive'),
+    [users]
+  );
 
   const todayAttendanceSummary = useMemo(() => {
     const todayRecords = attendanceRecords.filter((a) => a.date === todayDate);
@@ -125,9 +164,11 @@ export function PrincipalDashboard() {
 
     const totalMarked = totalPresent + totalAbsent;
     const rate = totalMarked > 0 ? Math.round((totalPresent / totalMarked) * 100) : 0;
+    const unsubmittedCount = Math.max(0, classes.length - submittedCount);
 
     return {
       submittedCount,
+      unsubmittedCount,
       totalPresent,
       totalAbsent,
       rate,
@@ -135,8 +176,78 @@ export function PrincipalDashboard() {
     };
   }, [attendanceRecords, classes, todayDate]);
 
-  const studentsCount = useMemo(() => users.filter((u) => u.role === 'student').length, [users]);
-  const teachersCount = useMemo(() => users.filter((u) => u.role === 'teacher').length, [users]);
+  // Diaries Readiness for Today
+  const diariesSummary = useMemo(() => {
+    let approvedAndSentClasses = 0;
+    let pendingReviewClasses = 0;
+    let pendingEntries = 0;
+
+    classes.forEach((cls) => {
+      const entries = homeworks.filter((hw) => {
+        if (hw.classId !== cls.id || hw.approvalStatus === 'rejected') return false;
+        const hwDate =
+          hw.diaryDate ||
+          (hw.createdAt && !Number.isNaN(Date.parse(hw.createdAt))
+            ? new Date(hw.createdAt).toLocaleDateString('en-CA')
+            : hw.createdAt?.split('T')[0]);
+        return hwDate === todayDate;
+      });
+      if (entries.length === 0) return;
+      const unapproved = entries.filter(
+        (hw) => hw.approvalStatus !== 'approved' || !hw.publishedToParents
+      );
+      if (unapproved.length === 0) {
+        approvedAndSentClasses += 1;
+      } else {
+        pendingReviewClasses += 1;
+        pendingEntries += unapproved.length;
+      }
+    });
+
+    return {
+      approvedAndSentClasses,
+      pendingReviewClasses,
+      pendingEntries,
+      totalClasses: classes.length,
+    };
+  }, [classes, homeworks, todayDate]);
+
+  // Fee Defaulter Risk Summary
+  const feeRiskSummary = useMemo(() => {
+    const activeIds = new Set(activeStudents.map((s) => s.id));
+    const defaulterBalances = new Map<string, number>();
+    let totalBalance = 0;
+
+    feeRecords.forEach((f) => {
+      if (f.isDeleted) return;
+      const bal = Number(f.balance) || 0;
+      if (bal <= 0) return;
+      if (activeIds.size > 0 && !activeIds.has(f.studentId)) return;
+      totalBalance += bal;
+      defaulterBalances.set(f.studentId, (defaulterBalances.get(f.studentId) || 0) + bal);
+    });
+
+    return {
+      defaulterCount: defaulterBalances.size,
+      totalBalance,
+    };
+  }, [feeRecords, activeStudents]);
+
+  const studentsCount = activeStudents.length;
+  const teachersCount = activeTeachers.length;
+
+  const availableTerms = useMemo(() => {
+    const set = new Set<string>();
+    examResults.forEach((r) => {
+      if (r.session?.trim()) set.add(r.session.trim());
+    });
+    return Array.from(set);
+  }, [examResults]);
+
+  const termFilteredResults = useMemo(() => {
+    if (selectedTerm === 'ALL') return examResults;
+    return examResults.filter((r) => (r.session || '').trim() === selectedTerm);
+  }, [examResults, selectedTerm]);
 
   const getExamResultPercentage = useCallback((r: ExamResult): number | null => {
     const exams = r.exams || [];
@@ -146,39 +257,49 @@ export function PrincipalDashboard() {
     return (obtained / total) * 100;
   }, []);
 
-  // Class Academic Averages
-  const performanceData = useMemo(() => {
-    return classes.map((cls) => {
-      const clsPercentages = examResults
+  // Class Academic Averages (exclude classes without exam entries so they never appear as 0% failure)
+  const { performanceData, classesWithoutExamData } = useMemo(() => {
+    const chartRows: Array<{ name: string; score: number; students: number; evaluated: number }> = [];
+    const missingNames: string[] = [];
+
+    classes.forEach((cls) => {
+      const clsPercentages = termFilteredResults
         .filter((r) => r.classId === cls.id)
         .map(getExamResultPercentage)
         .filter((pct): pct is number => pct !== null);
-      const avg = clsPercentages.length > 0
-        ? Math.round(clsPercentages.reduce((s, pct) => s + pct, 0) / clsPercentages.length)
-        : 0;
-      return {
-        name: `${cls.name} (${cls.section})`,
-        score: avg,
-        students: users.filter((u) => u.role === 'student' && u.classId === cls.id).length,
-      };
+
+      const enrolledCount = activeStudents.filter((u) => u.classId === cls.id).length;
+      if (clsPercentages.length === 0) {
+        missingNames.push(`${cls.name} (${cls.section})`);
+      } else {
+        const avg = Math.round(clsPercentages.reduce((s, pct) => s + pct, 0) / clsPercentages.length);
+        chartRows.push({
+          name: `${cls.name} (${cls.section})`,
+          score: avg,
+          students: enrolledCount,
+          evaluated: clsPercentages.length,
+        });
+      }
     });
-  }, [classes, examResults, users, getExamResultPercentage]);
+
+    return { performanceData: chartRows, classesWithoutExamData: missingNames };
+  }, [classes, termFilteredResults, activeStudents, getExamResultPercentage]);
 
   // Overall School Average
   const schoolAverage = useMemo(() => {
-    const validPercentages = examResults
+    const validPercentages = termFilteredResults
       .map(getExamResultPercentage)
       .filter((pct): pct is number => pct !== null);
-    if (validPercentages.length === 0) return 0;
+    if (validPercentages.length === 0) return null;
     const totalPct = validPercentages.reduce((sum, pct) => sum + pct, 0);
     return Math.round(totalPct / validPercentages.length);
-  }, [examResults, getExamResultPercentage]);
+  }, [termFilteredResults, getExamResultPercentage]);
 
   if (isLoading) {
     return (
       <div className="space-y-6 animate-pulse pb-16">
         <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
@@ -205,18 +326,27 @@ export function PrincipalDashboard() {
               Principal Executive Desk
             </h1>
             <p className="text-slate-500 font-medium text-xs sm:text-sm">
-              Welcome, Principal <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Academic oversight, examination standings, and faculty directory.
+              Welcome, Principal <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Academic oversight, examination standings, and daily campus pulse.
             </p>
           </div>
 
           {/* Quick Actions Bar */}
-          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:flex lg:flex-wrap gap-2 w-full lg:w-auto shrink-0">
+          <div className="grid grid-cols-2 lg:flex lg:flex-wrap gap-2 w-full lg:w-auto shrink-0">
             <Button
               type="button"
               onClick={() => setIsAttendanceModalOpen(true)}
-              className="min-[380px]:col-span-2 lg:col-span-1 min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm w-full lg:w-auto justify-center whitespace-normal text-center leading-tight"
+              className="col-span-2 lg:col-span-1 min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm w-full lg:w-auto justify-center whitespace-normal text-center leading-tight"
             >
               <Calendar className="h-4 w-4 mr-1.5 shrink-0" /> Today&apos;s Attendance ({todayAttendanceSummary.submittedCount}/{classes.length})
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              className="min-h-[44px] h-auto py-2 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 w-full lg:w-auto justify-center whitespace-normal text-center leading-tight"
+            >
+              <Link to="/principal/announcements">
+                <Megaphone className="h-4 w-4 mr-1.5 shrink-0" /> Publish Announcement
+              </Link>
             </Button>
             <Button
               asChild
@@ -239,7 +369,7 @@ export function PrincipalDashboard() {
             <Button
               asChild
               variant="outline"
-              className="min-[380px]:col-span-2 lg:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 w-full lg:w-auto justify-center whitespace-normal text-center leading-tight"
+              className="col-span-2 lg:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 w-full lg:w-auto justify-center whitespace-normal text-center leading-tight"
             >
               <Link to="/principal/reports">
                 <FileText className="h-4 w-4 mr-1.5 text-slate-500 shrink-0" /> Academic Reports
@@ -250,12 +380,12 @@ export function PrincipalDashboard() {
       </div>
 
       {/* 4 Core Academic Metrics */}
-      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Enrollment</p>
             <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{studentsCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Enrolled students</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active scholars</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
             <GraduationCap className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -266,7 +396,7 @@ export function PrincipalDashboard() {
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Teaching Faculty</p>
             <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{teachersCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Academic teachers</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active teachers</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
             <Users className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -287,13 +417,108 @@ export function PrincipalDashboard() {
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">School Exam Avg</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{schoolAverage}%</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Overall performance</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+              {schoolAverage !== null ? `${schoolAverage}%` : '—'}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              {schoolAverage !== null ? 'Evaluated average' : 'No exam data yet'}
+            </p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
             <Award className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
+      </div>
+
+      {/* CEO Operational Pulse: Attendance Rate %, Diaries Readiness, Fee Defaulter Risk */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+        <button
+          type="button"
+          onClick={() => setIsAttendanceModalOpen(true)}
+          className="text-left p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 shadow-sm hover:shadow-md transition-all flex items-center justify-between gap-3 min-w-0 group"
+        >
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Today Attendance Rate
+              </span>
+              {todayAttendanceSummary.unsubmittedCount > 0 && classes.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                  {todayAttendanceSummary.unsubmittedCount} unsubmitted
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
+                {todayAttendanceSummary.submittedCount > 0 ? `${todayAttendanceSummary.rate}%` : 'Pending'}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                P: {todayAttendanceSummary.totalPresent} • A: {todayAttendanceSummary.totalAbsent}
+              </span>
+            </div>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <Calendar className="h-5 w-5" />
+          </div>
+        </button>
+
+        <Link
+          to="/principal/diaries"
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500/60 shadow-sm hover:shadow-md transition-all flex items-center justify-between gap-3 min-w-0 group"
+        >
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Diaries Readiness
+              </span>
+              {diariesSummary.pendingEntries > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                  {diariesSummary.pendingEntries} pending
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className="text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                {diariesSummary.approvedAndSentClasses} / {diariesSummary.totalClasses}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                Approved &amp; sent today
+              </span>
+            </div>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <BookCheck className="h-5 w-5" />
+          </div>
+        </Link>
+
+        <Link
+          to="/principal/reports"
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-500/60 shadow-sm hover:shadow-md transition-all flex items-center justify-between gap-3 min-w-0 group"
+        >
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Fee Defaulter Risk
+              </span>
+              {feeRiskSummary.defaulterCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                  Action Needed
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className="text-2xl font-extrabold text-rose-600 dark:text-rose-400">
+                {feeRiskSummary.defaulterCount}
+              </span>
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
+                Rs. {feeRiskSummary.totalBalance.toLocaleString()} balance
+              </span>
+            </div>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+        </Link>
       </div>
 
       {/* Interactive Today's Attendance Card */}
@@ -316,7 +541,7 @@ export function PrincipalDashboard() {
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              {todayAttendanceSummary.submittedCount} of {classes.length} classes submitted &bull; Click to inspect live attendance &amp; notify absent parents
+              {todayAttendanceSummary.submittedCount} of {classes.length} classes submitted • Click to inspect live attendance &amp; notify absent parents
             </p>
           </div>
         </div>
@@ -337,14 +562,33 @@ export function PrincipalDashboard() {
       </button>
 
       {/* Academic Performance Chart */}
-      <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6">
+      <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class-wise Academic Performance Index</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Average examination results score across each class</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Average examination results score for classes with recorded marks
+            </p>
           </div>
-          <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl shrink-0">
-            <TrendingUp className="h-4 w-4" />
+          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+            {availableTerms.length > 0 && (
+              <select
+                aria-label="Filter exam chart by term"
+                value={selectedTerm}
+                onChange={(e) => setSelectedTerm(e.target.value)}
+                className="min-h-[44px] h-11 flex-1 sm:flex-initial rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="ALL">All Exam Terms</option>
+                {availableTerms.map((term) => (
+                  <option key={term} value={term}>
+                    {term}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="p-2.5 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl shrink-0">
+              <TrendingUp className="h-4 w-4" />
+            </div>
           </div>
         </div>
 
@@ -352,41 +596,69 @@ export function PrincipalDashboard() {
           <EmptyState
             topic="exams"
             icon={TrendingUp}
-            title="No Class Performance Data"
-            description="Create classrooms and record term exam results to visualize class-wise averages."
+            title="No Exam Marks Recorded Yet"
+            description={
+              selectedTerm === 'ALL'
+                ? 'No classes have recorded examination scores yet. Enter or publish marks in Examination Standings to view class averages.'
+                : `No exam scores found for "${selectedTerm}". Switch terms or record marks in Examination Standings.`
+            }
+            action={
+              <Button
+                asChild
+                className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+              >
+                <Link to="/principal/exam-results">Open Examination Standings</Link>
+              </Button>
+            }
             className="py-8"
           />
         ) : (
-          <div className={cn('w-full', performanceData.length > 6 && 'overflow-x-auto scroll-touch pb-2')}>
-            <div
-              className="h-64 sm:h-72 w-full"
-              style={
-                performanceData.length > 6
-                  ? { minWidth: `${Math.max(460, performanceData.length * 64)}px` }
-                  : undefined
-              }
-            >
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={performanceData} margin={{ top: 10, right: 12, left: 0, bottom: 16 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-slate-200 dark:text-slate-800" />
-                  <XAxis
-                    dataKey="name"
-                    axisLine={false}
-                    tickLine={false}
-                    angle={-40}
-                    textAnchor="end"
-                    height={68}
-                    interval="preserveStartEnd"
-                    tickFormatter={(value: string) => (value.length > 13 ? `${value.slice(0, 12)}…` : value)}
-                    tick={{ fill: '#64748b', fontSize: 10 }}
-                  />
-                  <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} width={34} />
-                  <Tooltip content={<AcademicChartTooltip />} cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }} />
-                  <Bar dataKey="score" fill="#059669" radius={[6, 6, 0, 0]} maxBarSize={44} />
-                </BarChart>
-              </ResponsiveContainer>
+          <>
+            <div className={cn('w-full', performanceData.length > 6 && 'overflow-x-auto scroll-touch pb-2')}>
+              <div
+                className="h-64 sm:h-72 w-full"
+                style={
+                  performanceData.length > 6
+                    ? { minWidth: `${Math.max(460, performanceData.length * 64)}px` }
+                    : undefined
+                }
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={performanceData} margin={{ top: 10, right: 12, left: 0, bottom: 16 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-slate-200 dark:text-slate-800" />
+                    <XAxis
+                      dataKey="name"
+                      axisLine={false}
+                      tickLine={false}
+                      angle={-40}
+                      textAnchor="end"
+                      height={68}
+                      interval="preserveStartEnd"
+                      tickFormatter={(value: string) => (value.length > 13 ? `${value.slice(0, 12)}…` : value)}
+                      tick={{ fill: '#64748b', fontSize: 10 }}
+                    />
+                    <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} width={34} />
+                    <Tooltip content={<AcademicChartTooltip />} cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }} />
+                    <Bar dataKey="score" fill="#059669" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
-          </div>
+
+            {classesWithoutExamData.length > 0 && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="font-bold text-slate-700 dark:text-slate-200">No exam entries yet (excluded from avg):</span>
+                {classesWithoutExamData.map((name) => (
+                  <span
+                    key={name}
+                    className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-medium"
+                  >
+                    {name}
+                  </span>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -415,7 +687,7 @@ export function PrincipalDashboard() {
               />
             ) : (
               classes.slice(0, 5).map((cls) => {
-                const count = users.filter((u) => u.role === 'student' && u.classId === cls.id).length;
+                const count = activeStudents.filter((u) => u.classId === cls.id).length;
                 return (
                   <div
                     key={cls.id}

@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowUpDown,
   BookOpen,
   Building2,
   CheckCircle2,
@@ -15,7 +16,9 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+import { syncOperationsToErpGl } from '@/lib/api';
 import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -51,9 +54,10 @@ function isHubTabKey(value: string | null): value is HubTabKey {
 
 function formatMoney(value: number, currency: string): string {
   const safe = roundMoney(sanitizeMoney(value));
+  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
   return `${currency} ${safe.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
 }
 
@@ -61,6 +65,7 @@ export function AccountantErpHub() {
   const erp = useAccountingErp();
   const { bundle, statements, isLoading, refresh, fromDate, toDate } = erp;
   const [searchParams, setSearchParams] = useSearchParams();
+  const [isSyncingOps, setIsSyncingOps] = useState(false);
 
   const rawTab = searchParams.get('tab');
   const activeTab: HubTabKey = isHubTabKey(rawTab) ? rawTab : 'overview';
@@ -77,6 +82,25 @@ export function AccountantErpHub() {
 
   const currency = bundle?.settings?.base_currency || 'PKR';
   const currentUserId = erp.user?.schoolId || erp.user?.id || 'ADM001';
+
+  const handleSyncOpsToGl = async () => {
+    setIsSyncingOps(true);
+    try {
+      const res = await syncOperationsToErpGl(erp.tenantId, erp.user?.name || 'Accountant');
+      await refresh();
+      if (res.syncedFees + res.syncedExpenses === 0) {
+        toast.info('Operational fees & expenses are already in sync with the General Ledger.');
+      } else {
+        toast.success(
+          `Synced ${res.syncedFees} fee receipt(s) and ${res.syncedExpenses} expense(s) to General Ledger.`
+        );
+      }
+    } catch {
+      toast.error('Failed to sync operational vouchers to GL.');
+    } finally {
+      setIsSyncingOps(false);
+    }
+  };
 
   // Derive all KPI metrics strictly from `statements`
   const kpis = useMemo(() => {
@@ -197,27 +221,39 @@ export function AccountantErpHub() {
           </p>
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => refresh()}
-          disabled={isLoading}
-          className="self-start sm:self-auto min-h-[38px]"
-        >
-          <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', isLoading && 'animate-spin')} />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleSyncOpsToGl()}
+            disabled={isSyncingOps || isLoading}
+            className="min-h-[44px] sm:min-h-[38px] text-xs"
+          >
+            <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
+            {isSyncingOps ? 'Syncing...' : 'Sync Operations to GL'}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refresh()}
+            disabled={isLoading}
+            className="min-h-[44px] sm:min-h-[38px] text-xs"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', isLoading && 'animate-spin')} />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {/* Top KPI Bar (Strictly derived from `statements`) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 print:hidden">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
         <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3.5 sm:p-4">
+          <CardContent className="p-3 sm:p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">Total Income</span>
               <TrendingUp className="h-4 w-4 text-emerald-600 shrink-0" />
             </div>
-            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
               {formatMoney(kpis.totalIncome, currency)}
             </p>
             <p className="text-[11px] text-muted-foreground mt-0.5">Fees &amp; revenue</p>
@@ -225,12 +261,12 @@ export function AccountantErpHub() {
         </Card>
 
         <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3.5 sm:p-4">
+          <CardContent className="p-3 sm:p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">Total Expenses</span>
               <TrendingDown className="h-4 w-4 text-rose-600 shrink-0" />
             </div>
-            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
               {formatMoney(kpis.totalExpenses, currency)}
             </p>
             <p className="text-[11px] text-muted-foreground mt-0.5">Bills &amp; payroll</p>
@@ -238,7 +274,7 @@ export function AccountantErpHub() {
         </Card>
 
         <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3.5 sm:p-4">
+          <CardContent className="p-3 sm:p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">
                 {kpis.netSurplus >= 0 ? 'Net Surplus' : 'Net Deficit'}
@@ -249,7 +285,7 @@ export function AccountantErpHub() {
             </div>
             <p
               className={cn(
-                'text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 truncate',
+                'text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5',
                 kpis.netSurplus >= 0 ? 'text-emerald-600' : 'text-rose-600'
               )}
             >
@@ -261,12 +297,12 @@ export function AccountantErpHub() {
         </Card>
 
         <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3.5 sm:p-4">
+          <CardContent className="p-3 sm:p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">Cash &amp; Bank</span>
               <Landmark className="h-4 w-4 text-sky-600 shrink-0" />
             </div>
-            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
               {formatMoney(kpis.cashAndBank, currency)}
             </p>
             <p className="text-[11px] text-muted-foreground mt-0.5">Available funds</p>
@@ -274,12 +310,12 @@ export function AccountantErpHub() {
         </Card>
 
         <Card className="col-span-2 sm:col-span-1 border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3.5 sm:p-4">
+          <CardContent className="p-3 sm:p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">Unpaid Fees</span>
               <Users className="h-4 w-4 text-amber-600 shrink-0" />
             </div>
-            <p className="text-base sm:text-lg font-bold tracking-tight tabular-nums mt-1.5 text-slate-900 dark:text-white truncate">
+            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
               {formatMoney(kpis.studentReceivables, currency)}
             </p>
             <p className="text-[11px] text-muted-foreground mt-0.5">Fee receivables</p>
@@ -287,34 +323,40 @@ export function AccountantErpHub() {
         </Card>
       </div>
 
-      {/* Responsive Touch-Friendly Tab Strip */}
-      <nav
-        aria-label="Accounting sections"
-        className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-slate-200 dark:border-slate-800 print:hidden snap-x"
-      >
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              title={tab.subtitle}
-              aria-current={active ? 'page' : undefined}
-              onClick={() => handleTabChange(tab.key)}
-              className={cn(
-                'snap-start inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors touch-manipulation',
-                active
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
-              )}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Responsive Touch-Friendly Tab Strip with subtle mobile scroll indicator */}
+      <div className="relative print:hidden">
+        <nav
+          aria-label="Accounting sections"
+          className="flex items-center gap-1.5 overflow-x-auto pb-2 pr-6 border-b border-slate-200 dark:border-slate-800 snap-x scroll-smooth"
+        >
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                title={tab.subtitle}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => handleTabChange(tab.key)}
+                className={cn(
+                  'snap-start inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors touch-manipulation shrink-0',
+                  active
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 bottom-2 w-8 bg-gradient-to-l from-slate-50/95 dark:from-slate-950/95 to-transparent lg:hidden"
+        />
+      </div>
 
       {/* Active Tab Panel */}
       <div>

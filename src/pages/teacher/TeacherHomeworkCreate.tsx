@@ -6,13 +6,20 @@ import {
   getTeacherClasses,
   getAllClasses,
   createHomework,
+  updateHomework,
+  deleteHomework,
   getAllUsers,
   getAllHomework,
 } from '../../lib/api';
+import {
+  AssignedTeacherClass,
+  compressImageFileToDataUrl,
+  resolveTeacherClassesAndActiveStudents,
+  todayLocalYmd,
+} from '../../lib/teacher/teacherScope';
 import { EVENTS, useEventListener } from '../../lib/events';
 import {
   getConfiguredGeminiApiKey,
-  setConfiguredGeminiApiKey,
   summarizeHomeworkImageWithGemini,
 } from '../../lib/ai/geminiHomeworkSummarizer';
 import { incrementTenantAiUsage } from '../../lib/saas/tenantManager';
@@ -34,12 +41,15 @@ import {
   Sparkles,
   Users,
   Clock,
-  KeyRound,
   ChevronRight,
   Plus,
   LayoutDashboard,
   AlertCircle,
   Camera,
+  Pencil,
+  Trash2,
+  Copy,
+  RotateCcw,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
@@ -48,18 +58,17 @@ import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 const FALLBACK_SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
 
-const getLocalDateString = () => new Date().toLocaleDateString('en-CA');
-const getLocalTomorrowString = () => new Date(Date.now() + 86400000).toLocaleDateString('en-CA');
+const getLocalDateString = () => todayLocalYmd();
+const getLocalTomorrowString = () => todayLocalYmd(new Date(Date.now() + 86400000));
 
 export function TeacherHomeworkCreate() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlClassId = searchParams.get('classId') || '';
+  const urlEditId = searchParams.get('editId') || '';
 
-  const [assignedClasses, setAssignedClasses] = useState<
-    (Class & Partial<TeacherClass> & { studentCount?: number })[]
-  >([]);
+  const [assignedClasses, setAssignedClasses] = useState<AssignedTeacherClass[]>([]);
   const [todayHomeworks, setTodayHomeworks] = useState<Homework[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -69,10 +78,16 @@ export function TeacherHomeworkCreate() {
   const [diaryDate, setDiaryDate] = useState(getLocalDateString);
   const [subject, setSubject] = useState('');
   const [customSubject, setCustomSubject] = useState('');
+  const [showAllSchoolSubjects, setShowAllSchoolSubjects] = useState(false);
   const [title, setTitle] = useState('');
   const [dueDate, setDueDate] = useState(getLocalTomorrowString);
   const [description, setDescription] = useState('');
   const [totalMarksInput, setTotalMarksInput] = useState('10');
+
+  // Edit / Resubmit & Delete states
+  const [editingHomeworkId, setEditingHomeworkId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
 
   // Dual Upload: File attachment + Picture (with Gemini AI summary)
   const [fileAttachment, setFileAttachment] = useState('');
@@ -81,15 +96,13 @@ export function TeacherHomeworkCreate() {
   const [aiSummary, setAiSummary] = useState('');
   const [isSummarizing, setIsSummarizing] = useState(false);
 
-  // Optional runtime Gemini key configuration
-  const [showKeyInput, setShowKeyInput] = useState(false);
-  const [geminiKeyDraft, setGeminiKeyDraft] = useState(() => getConfiguredGeminiApiKey());
-  const [hasGeminiKey, setHasGeminiKey] = useState(() => Boolean(getConfiguredGeminiApiKey()));
+  const hasGeminiKey = Boolean(getConfiguredGeminiApiKey());
 
   // Post-submit choice modal
   const [postSubmitInfo, setPostSubmitInfo] = useState<{
     subject: string;
     className: string;
+    wasResubmitted?: boolean;
   } | null>(null);
 
   const loadData = useCallback(async () => {
@@ -102,47 +115,12 @@ export function TeacherHomeworkCreate() {
         getAllHomework(),
       ]);
 
-      let mapped = tClasses
-        .map((tc) => {
-          const cls = allClasses.find((c) => c.id === tc.classId);
-          const studentCount = allUsers.filter(
-            (u) => u.role === 'student' && u.classId === tc.classId
-          ).length;
-          return { ...cls, ...tc, studentCount } as Class &
-            Partial<TeacherClass> & { studentCount: number };
-        })
-        .filter((c) => c.name);
-
-      if (mapped.length === 0) {
-        if (user.classId) {
-          const cls = allClasses.find((c) => c.id === user.classId);
-          if (cls) {
-            const studentCount = allUsers.filter(
-              (u) => u.role === 'student' && u.classId === user.classId
-            ).length;
-            mapped = [
-              {
-                ...cls,
-                classId: cls.id,
-                subject: user.subjects?.[0] || 'General',
-                studentCount,
-              },
-            ];
-          }
-        } else {
-          mapped = allClasses.map((cls) => {
-            const studentCount = allUsers.filter(
-              (u) => u.role === 'student' && u.classId === cls.id
-            ).length;
-            return {
-              ...cls,
-              classId: cls.id,
-              subject: user.subjects?.[0] || 'General',
-              studentCount,
-            };
-          });
-        }
-      }
+      const { assignedClasses: mapped } = resolveTeacherClassesAndActiveStudents(
+        user,
+        allClasses,
+        tClasses,
+        allUsers
+      );
 
       setAssignedClasses(mapped);
       setTodayHomeworks(allHw);
@@ -176,37 +154,59 @@ export function TeacherHomeworkCreate() {
     [uniqueClasses, classId]
   );
 
-  const classSubjects = useMemo(() => {
+  const { prioritySubjects, allSchoolSubjects } = useMemo(() => {
     const configured = selectedClass?.subjects || [];
-    const fromAssigned = assignedClasses
-      .filter((c) => (c.classId || c.id) === classId && c.subject && c.subject !== 'All Subjects')
-      .map((c) => c.subject!);
+    const fromAssigned = selectedClass?.assignedSubjects || [];
     const fromUser = user?.subjects?.filter((s) => s && s !== 'All Subjects') || [];
 
-    const seenLower = new Set<string>();
-    const merged: string[] = [];
-    [...FALLBACK_SUBJECTS, ...configured, ...fromAssigned, ...fromUser].forEach((raw) => {
-      const clean = raw.trim();
-      if (!clean) return;
-      const lower = clean.toLowerCase();
-      if (!seenLower.has(lower)) {
-        seenLower.add(lower);
-        merged.push(clean);
-      }
-    });
-    return merged;
-  }, [assignedClasses, classId, selectedClass, user]);
+    const dedupe = (list: string[]) => {
+      const seenLower = new Set<string>();
+      const out: string[] = [];
+      list.forEach((raw) => {
+        const clean = raw.trim();
+        if (!clean) return;
+        const lower = clean.toLowerCase();
+        if (!seenLower.has(lower)) {
+          seenLower.add(lower);
+          out.push(clean);
+        }
+      });
+      return out;
+    };
+
+    const prioritized = dedupe([...fromAssigned, ...configured, ...fromUser]);
+    const full = dedupe([...prioritized, ...FALLBACK_SUBJECTS]);
+    return { prioritySubjects: prioritized, allSchoolSubjects: full };
+  }, [selectedClass, user]);
+
+  const classSubjects = useMemo(() => {
+    if (prioritySubjects.length === 0 || showAllSchoolSubjects) {
+      return allSchoolSubjects;
+    }
+    return prioritySubjects;
+  }, [prioritySubjects, allSchoolSubjects, showAllSchoolSubjects]);
 
   const loggedSubjectsToday = useMemo(() => {
     const logged = new Set<string>();
     if (!classId || !diaryDate) return logged;
     todayHomeworks.forEach((h) => {
+      if (h.approvalStatus === 'rejected') return;
       const entryDate = h.diaryDate || (h.createdAt ? h.createdAt.split('T')[0] : '');
       if (h.classId === classId && entryDate === diaryDate && h.subject) {
         logged.add(h.subject.trim().toLowerCase());
       }
     });
     return logged;
+  }, [todayHomeworks, classId, diaryDate]);
+
+  const classEntriesForDate = useMemo(() => {
+    if (!classId || !diaryDate) return [];
+    return todayHomeworks
+      .filter((h) => {
+        const entryDate = h.diaryDate || (h.createdAt ? h.createdAt.split('T')[0] : '');
+        return h.classId === classId && entryDate === diaryDate;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }, [todayHomeworks, classId, diaryDate]);
 
   useEffect(() => {
@@ -229,17 +229,92 @@ export function TeacherHomeworkCreate() {
     }
   }, [isLoading, classId, uniqueClasses, setSearchParams]);
 
-  const handleSelectClassCard = (targetClassId: string) => {
-    setClassId(targetClassId);
+  const resetDiaryComposerFields = useCallback(() => {
+    setEditingHomeworkId(null);
     setSubject('');
     setCustomSubject('');
+    setTitle('');
+    setDescription('');
+    setTotalMarksInput('10');
+    setFileAttachment('');
+    setImageDataUrl('');
+    setImageFileName('');
+    setAiSummary('');
+  }, []);
+
+  const startEditHomework = useCallback(
+    (hw: Homework) => {
+      setEditingHomeworkId(hw.id);
+      if (hw.classId) setClassId(hw.classId);
+      const entryDate = hw.diaryDate || (hw.createdAt ? hw.createdAt.split('T')[0] : getLocalDateString());
+      setDiaryDate(entryDate);
+
+      if (hw.dueDate) {
+        const ymdMatch = /^(\d{4}-\d{2}-\d{2})/.exec(hw.dueDate);
+        if (ymdMatch) {
+          setDueDate(ymdMatch[1]);
+        } else {
+          const parsed = new Date(hw.dueDate);
+          setDueDate(Number.isNaN(parsed.getTime()) ? getLocalTomorrowString() : todayLocalYmd(parsed));
+        }
+      }
+
+      const trimmedSub = (hw.subject || '').trim();
+      const matchedInList = allSchoolSubjects.find(
+        (s) => s.toLowerCase() === trimmedSub.toLowerCase()
+      );
+      if (matchedInList) {
+        setSubject(matchedInList);
+        setCustomSubject('');
+        if (!prioritySubjects.some((p) => p.toLowerCase() === trimmedSub.toLowerCase())) {
+          setShowAllSchoolSubjects(true);
+        }
+      } else if (trimmedSub) {
+        setSubject('__custom__');
+        setCustomSubject(trimmedSub);
+      }
+
+      setTitle(hw.title || '');
+      setDescription(hw.description || '');
+      setTotalMarksInput(String(hw.totalMarks || 10));
+      setAiSummary(hw.aiSummary || '');
+
+      const existingImg = hw.imageAttachments?.[0] || '';
+      setImageDataUrl(existingImg);
+      setImageFileName(existingImg ? 'Attached Photo' : '');
+
+      const nonImgDoc = (hw.attachments || []).find(
+        (att) => !existingImg || !att.includes(existingImg)
+      );
+      setFileAttachment(nonImgDoc || '');
+
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [allSchoolSubjects, prioritySubjects]
+  );
+
+  useEffect(() => {
+    if (!isLoading && urlEditId && todayHomeworks.length > 0 && editingHomeworkId !== urlEditId) {
+      const target = todayHomeworks.find((h) => h.id === urlEditId);
+      if (target && target.approvalStatus !== 'approved' && !target.publishedToParents) {
+        startEditHomework(target);
+      }
+    }
+  }, [isLoading, urlEditId, todayHomeworks, editingHomeworkId, startEditHomework]);
+
+  const handleSelectClassCard = (targetClassId: string) => {
+    setClassId(targetClassId);
+    resetDiaryComposerFields();
+    setShowAllSchoolSubjects(false);
     setSearchParams({ classId: targetClassId }, { replace: true });
   };
 
   const handleBackToClasses = () => {
     setClassId('');
-    setSubject('');
-    setCustomSubject('');
+    resetDiaryComposerFields();
+    setShowAllSchoolSubjects(false);
     setSearchParams({}, { replace: true });
   };
 
@@ -259,7 +334,6 @@ export function TeacherHomeworkCreate() {
   const runGeminiImageSummary = async (dataUrl: string, chosenSubject: string) => {
     const apiKey = getConfiguredGeminiApiKey();
     if (!apiKey) {
-      toast.info('Gemini API key is not configured. Enter your Gemini API key or write the text summary manually.');
       return;
     }
 
@@ -306,7 +380,7 @@ export function TeacherHomeworkCreate() {
     }
   };
 
-  const handlePictureUpload = (file: File) => {
+  const handlePictureUpload = async (file: File) => {
     if (!file.type.startsWith('image/')) {
       toast.error('Please upload an image file (PNG, JPG, WEBP) for picture summary.');
       return;
@@ -315,40 +389,60 @@ export function TeacherHomeworkCreate() {
       toast.error('Image exceeds the 8 MB size limit. Please choose a smaller photo.');
       return;
     }
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const dataUrl = String(reader.result || '');
-      setImageDataUrl(dataUrl);
+    try {
+      const compressedDataUrl = await compressImageFileToDataUrl(file, 1280, 0.72);
+      setImageDataUrl(compressedDataUrl);
       setImageFileName(file.name);
       const effectiveSubject =
         subject === '__custom__' ? customSubject.trim() || 'General' : subject || 'General';
-      await runGeminiImageSummary(dataUrl, effectiveSubject);
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSaveGeminiKey = () => {
-    setConfiguredGeminiApiKey(geminiKeyDraft);
-    setHasGeminiKey(Boolean(geminiKeyDraft.trim()));
-    setShowKeyInput(false);
-    toast.success('Gemini API Key saved.');
-    if (imageDataUrl && geminiKeyDraft.trim()) {
-      const effectiveSubject =
-        subject === '__custom__' ? customSubject.trim() || 'General' : subject || 'General';
-      runGeminiImageSummary(imageDataUrl, effectiveSubject);
+      if (hasGeminiKey) {
+        await runGeminiImageSummary(compressedDataUrl, effectiveSubject);
+      } else {
+        toast.success('Photo compressed & attached to Class Diary.');
+      }
+    } catch {
+      toast.error('Failed to process uploaded image.');
     }
   };
 
-  const resetDiaryComposerFields = () => {
-    setSubject('');
-    setCustomSubject('');
-    setTitle('');
-    setDescription('');
-    setTotalMarksInput('10');
-    setFileAttachment('');
-    setImageDataUrl('');
-    setImageFileName('');
-    setAiSummary('');
+  const handleDeleteEntry = async (id: string) => {
+    setIsDeletingId(id);
+    try {
+      await deleteHomework(id);
+      if (editingHomeworkId === id) {
+        resetDiaryComposerFields();
+      }
+      setConfirmDeleteId(null);
+      await loadData();
+      toast.success('Diary entry deleted.');
+    } catch {
+      toast.error('Failed to delete diary entry.');
+    } finally {
+      setIsDeletingId(null);
+    }
+  };
+
+  const handleCopyWhatsAppSummary = async () => {
+    if (classEntriesForDate.length === 0) return;
+    const classLabel = selectedClass
+      ? `Class ${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ''}`
+      : 'Class';
+    const lines = [
+      `*BLS Daily Class Diary — ${classLabel}*`,
+      `Date: ${diaryDate}`,
+      '',
+      ...classEntriesForDate.map((entry, idx) => {
+        const body = (entry.aiSummary || entry.description || '').trim();
+        return `${idx + 1}. *${entry.subject}*: ${entry.title}${body ? `\n   ${body}` : ''}`;
+      }),
+    ];
+    const summaryText = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      toast.success('WhatsApp-ready diary summary copied!');
+    } catch {
+      toast.error('Could not copy automatically. Please copy from your browser.');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -379,44 +473,69 @@ export function TeacherHomeworkCreate() {
     const combinedTextSummary =
       aiSummary.trim() || description.trim() || 'See attached worksheet/photo instructions.';
 
-    const allAttachments = [
-      ...(fileAttachment ? [fileAttachment] : []),
-      ...(imageDataUrl ? [`${imageFileName || 'diary-photo.jpg'}::${imageDataUrl}`] : []),
-    ];
+    // Store worksheet/doc in attachments and compressed photo in imageAttachments (no duplication)
+    const docAttachments = fileAttachment ? [fileAttachment] : [];
 
     const classLabel = selectedClass
       ? `${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ''}`
       : classId;
 
+    const wasEditing = Boolean(editingHomeworkId);
+
     try {
       setIsSubmitting(true);
-      await createHomework({
-        title: title.trim(),
-        subject: effectiveSubject,
-        description: description.trim() || combinedTextSummary,
-        classId,
-        className: classLabel,
-        dueDate: new Date(`${dueDate}T12:00:00`).toISOString(),
-        diaryDate,
-        createdBy: user.id,
-        teacherName: user.name,
-        attachments: allAttachments,
-        imageAttachments: imageDataUrl ? [imageDataUrl] : [],
-        aiSummary: combinedTextSummary,
-        approvalStatus: 'pending_principal',
-        publishedToParents: false,
-        totalMarks: parsedMarks,
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      });
+      if (editingHomeworkId) {
+        await updateHomework(editingHomeworkId, {
+          title: title.trim(),
+          subject: effectiveSubject,
+          description: description.trim() || combinedTextSummary,
+          classId,
+          className: classLabel,
+          dueDate: new Date(`${dueDate}T12:00:00`).toISOString(),
+          diaryDate,
+          attachments: docAttachments,
+          imageAttachments: imageDataUrl ? [imageDataUrl] : [],
+          aiSummary: combinedTextSummary,
+          approvalStatus: 'pending_principal',
+          publishedToParents: false,
+          totalMarks: parsedMarks,
+        });
+      } else {
+        await createHomework({
+          title: title.trim(),
+          subject: effectiveSubject,
+          description: description.trim() || combinedTextSummary,
+          classId,
+          className: classLabel,
+          dueDate: new Date(`${dueDate}T12:00:00`).toISOString(),
+          diaryDate,
+          createdBy: user.id,
+          teacherName: user.name,
+          attachments: docAttachments,
+          imageAttachments: imageDataUrl ? [imageDataUrl] : [],
+          aiSummary: combinedTextSummary,
+          approvalStatus: 'pending_principal',
+          publishedToParents: false,
+          totalMarks: parsedMarks,
+          status: 'active',
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      if (urlEditId) {
+        setSearchParams({ classId }, { replace: true });
+      }
       await loadData();
       toast.success(
-        'Class Diary submitted to Principal! Parents will receive it once the Principal approves all subjects for today.'
+        wasEditing
+          ? 'Class Diary revised and resubmitted to Principal!'
+          : 'Class Diary submitted to Principal! Parents will receive it once the Principal approves all subjects for today.'
       );
       resetDiaryComposerFields();
       setPostSubmitInfo({
         subject: effectiveSubject,
         className: `Class ${classLabel}`,
+        wasResubmitted: wasEditing,
       });
     } catch {
       toast.error('Failed to submit Class Diary.');
@@ -496,6 +615,13 @@ export function TeacherHomeworkCreate() {
                 const submittedForClassToday = todayHomeworks.filter(
                   (h) =>
                     h.classId === cid &&
+                    h.approvalStatus !== 'rejected' &&
+                    (h.diaryDate || h.createdAt?.split('T')[0]) === diaryDate
+                );
+                const rejectedForClassToday = todayHomeworks.filter(
+                  (h) =>
+                    h.classId === cid &&
+                    h.approvalStatus === 'rejected' &&
                     (h.diaryDate || h.createdAt?.split('T')[0]) === diaryDate
                 );
 
@@ -524,6 +650,11 @@ export function TeacherHomeworkCreate() {
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                           {submittedForClassToday.length} subject {submittedForClassToday.length === 1 ? 'entry' : 'entries'} logged today
                         </p>
+                        {rejectedForClassToday.length > 0 && (
+                          <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800">
+                            <RotateCcw className="h-3 w-3" /> {rejectedForClassToday.length} Needs Revision
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -539,29 +670,50 @@ export function TeacherHomeworkCreate() {
         </div>
       ) : (
         /* STEP 2: Selected Class Diary Composer */
-        <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800">
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800">
           <div className="px-4 sm:px-6 py-4 rounded-t-2xl border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/40">
             <div className="flex items-center gap-3 min-w-0">
               <BookOpen className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <div className="min-w-0">
-                <h2 className="font-bold text-slate-900 dark:text-white text-sm break-words">
-                  Class Diary for Class {selectedClass?.name}{' '}
-                  {selectedClass?.section ? `(${selectedClass.section})` : ''}
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-bold text-slate-900 dark:text-white text-sm break-words">
+                    {editingHomeworkId ? 'Revise & Resubmit Diary' : 'Class Diary'} for Class {selectedClass?.name}{' '}
+                    {selectedClass?.section ? `(${selectedClass.section})` : ''}
+                  </h2>
+                  {editingHomeworkId && (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                      Editing Entry
+                    </span>
+                  )}
+                </div>
                 <p className="text-slate-500 dark:text-slate-400 text-xs">
                   Submitted entries go to Principal for daily school-wide subject compilation.
                 </p>
               </div>
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleBackToClasses}
-              className="min-h-[44px] px-3 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-400 shrink-0"
-            >
-              Change Class
-            </Button>
+            <div className="flex items-center gap-2 shrink-0">
+              {editingHomeworkId && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={resetDiaryComposerFields}
+                  className="min-h-[44px] px-3 rounded-xl text-xs font-semibold text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700"
+                >
+                  Cancel Edit
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleBackToClasses}
+                className="min-h-[44px] px-3 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-400 shrink-0"
+              >
+                Change Class
+              </Button>
+            </div>
           </div>
 
           <form onSubmit={handleSubmit} className="p-4 sm:p-6 md:p-8 space-y-6">
@@ -574,11 +726,22 @@ export function TeacherHomeworkCreate() {
                     (Tap one subject to log for {diaryDate})
                   </span>
                 </label>
-                {!subject && (
-                  <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                    Selection required
-                  </span>
-                )}
+                <div className="flex items-center gap-2 flex-wrap">
+                  {prioritySubjects.length > 0 && allSchoolSubjects.length > prioritySubjects.length && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllSchoolSubjects((v) => !v)}
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline px-1.5 py-1"
+                    >
+                      {showAllSchoolSubjects ? 'Show assigned subjects only' : 'Show all school subjects'}
+                    </button>
+                  )}
+                  {!subject && (
+                    <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                      Selection required
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5">
@@ -735,72 +898,31 @@ export function TeacherHomeworkCreate() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5 min-w-0">
                     <ImageIcon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">Picture Upload (Gemini AI Summary)</span>
+                    <span className="truncate">Picture Upload (Auto-Compressed)</span>
                   </span>
-                  <div className="flex items-center gap-1 shrink-0">
+                  {imageDataUrl && (
                     <button
                       type="button"
-                      onClick={() => setShowKeyInput((v) => !v)}
-                      className="min-h-[44px] px-2.5 rounded-xl border border-indigo-200/80 dark:border-indigo-800 bg-white/80 dark:bg-slate-900/80 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 inline-flex items-center gap-1"
+                      onClick={() => {
+                        setImageDataUrl('');
+                        setImageFileName('');
+                        setAiSummary('');
+                      }}
+                      title="Remove photo & summary"
+                      aria-label="Remove photo & summary"
+                      className="text-rose-500 hover:text-rose-600 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                     >
-                      <KeyRound className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                      {hasGeminiKey ? 'Key Ready' : 'Setup Key'}
+                      <X className="h-4 w-4" />
                     </button>
-                    {imageDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setImageDataUrl('');
-                          setImageFileName('');
-                          setAiSummary('');
-                        }}
-                        title="Remove photo & summary"
-                        aria-label="Remove photo & summary"
-                        className="text-rose-500 hover:text-rose-600 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
 
-                {!hasGeminiKey && !showKeyInput && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-amber-800 dark:text-amber-200 flex items-center gap-1.5 min-w-0">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span className="break-words">Gemini API key missing for AI photo summary.</span>
+                {!hasGeminiKey && (
+                  <div className="p-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/70 flex items-center gap-2">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 break-words">
+                      AI photo summary unavailable — contact Admin. Photos still attach cleanly.
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowKeyInput(true)}
-                      className="min-h-[44px] px-3 rounded-lg text-[11px] font-bold text-amber-700 dark:text-amber-300 underline shrink-0"
-                    >
-                      Setup Key
-                    </button>
-                  </div>
-                )}
-
-                {showKeyInput && (
-                  <div className="bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3 space-y-2">
-                    <p className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
-                      Google Gemini API Key (Photo-to-Text Summary)
-                    </p>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="password"
-                        value={geminiKeyDraft}
-                        onChange={(e) => setGeminiKeyDraft(e.target.value)}
-                        placeholder="Paste AIza... Gemini API key"
-                        className="flex-1 min-w-0 min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400"
-                      />
-                      <Button
-                        type="button"
-                        onClick={handleSaveGeminiKey}
-                        className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
-                      >
-                        Save Key
-                      </Button>
-                    </div>
                   </div>
                 )}
 
@@ -839,21 +961,23 @@ export function TeacherHomeworkCreate() {
                       <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate min-w-0">
                         {imageFileName}
                       </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={isSummarizing}
-                        onClick={() => {
-                          const effSub =
-                            subject === '__custom__' ? customSubject || 'General' : subject || 'General';
-                          runGeminiImageSummary(imageDataUrl, effSub);
-                        }}
-                        className="min-h-[44px] sm:min-h-[36px] w-full sm:w-auto px-3 rounded-xl text-[11px] font-bold gap-1.5 shrink-0"
-                      >
-                        <Sparkles className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                        {isSummarizing ? 'Summarizing...' : 'Re-Summarize with Gemini'}
-                      </Button>
+                      {hasGeminiKey && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isSummarizing}
+                          onClick={() => {
+                            const effSub =
+                              subject === '__custom__' ? customSubject || 'General' : subject || 'General';
+                            runGeminiImageSummary(imageDataUrl, effSub);
+                          }}
+                          className="min-h-[44px] sm:min-h-[36px] w-full sm:w-auto px-3 rounded-xl text-[11px] font-bold gap-1.5 shrink-0"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                          {isSummarizing ? 'Summarizing...' : 'Re-Summarize with Gemini'}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -977,14 +1101,14 @@ export function TeacherHomeworkCreate() {
               </div>
             )}
 
-            <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:static z-30 -mx-4 sm:-mx-6 md:mx-0 px-4 sm:px-6 md:px-0 py-3 md:py-0 md:pt-4 bg-white/95 dark:bg-slate-900/95 md:bg-transparent backdrop-blur-md md:backdrop-blur-none border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] md:shadow-none flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 rounded-b-2xl">
+            <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:static z-20 -mx-4 sm:-mx-6 md:mx-0 px-4 sm:px-6 md:px-0 py-3 md:py-0 md:pt-4 bg-white/95 dark:bg-slate-900/95 md:bg-transparent backdrop-blur-md md:backdrop-blur-none border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] md:shadow-none flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 rounded-b-2xl">
               <Button
                 type="button"
                 variant="outline"
-                onClick={handleBackToClasses}
+                onClick={editingHomeworkId ? resetDiaryComposerFields : handleBackToClasses}
                 className="hidden sm:inline-flex min-h-[44px] sm:h-10 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
               >
-                Back to Classes
+                {editingHomeworkId ? 'Cancel Edit' : 'Back to Classes'}
               </Button>
               <Button
                 type="submit"
@@ -992,10 +1116,161 @@ export function TeacherHomeworkCreate() {
                 className="min-h-[44px] sm:h-10 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50 w-full sm:w-auto"
               >
                 <Send className="h-4 w-4 shrink-0" />
-                {isSubmitting ? 'Sending to Principal...' : 'Submit Class Diary to Principal'}
+                {isSubmitting
+                  ? 'Sending to Principal...'
+                  : editingHomeworkId
+                  ? 'Resubmit Diary to Principal'
+                  : 'Submit Class Diary to Principal'}
               </Button>
             </div>
           </form>
+        </div>
+
+          {/* Today's Submitted Diary Entries Panel */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Today&apos;s Submitted Diary Entries ({classEntriesForDate.length})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Entries for Class {selectedClass?.name} on {diaryDate}. Pending or returned entries can be edited or deleted.
+                </p>
+              </div>
+              {classEntriesForDate.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCopyWhatsAppSummary}
+                  className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold gap-1.5 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 shrink-0"
+                >
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
+                  Copy WhatsApp Summary
+                </Button>
+              )}
+            </div>
+
+            {classEntriesForDate.length === 0 ? (
+              <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                No diary entries logged yet for {diaryDate}. Select a subject above to submit your first entry.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {classEntriesForDate.map((entry) => {
+                  const isApproved = entry.approvalStatus === 'approved' || entry.publishedToParents;
+                  const isRejected = entry.approvalStatus === 'rejected';
+                  const entryExtra = entry as Homework & { rejectionReason?: string; reviewNote?: string };
+                  const rejectionNote = entryExtra.rejectionReason || entryExtra.reviewNote || '';
+                  const isBeingEdited = editingHomeworkId === entry.id;
+                  const isConfirmingDelete = confirmDeleteId === entry.id;
+
+                  return (
+                    <div
+                      key={entry.id}
+                      className={cn(
+                        'p-4 rounded-xl border space-y-2.5 min-w-0',
+                        isRejected
+                          ? 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800/80'
+                          : isBeingEdited
+                          ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700'
+                          : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800'
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                            {entry.subject}
+                          </span>
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded-md text-[10px] font-bold border',
+                              isApproved
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                                : isRejected
+                                ? 'bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
+                                : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                            )}
+                          >
+                            {isApproved
+                              ? 'Approved'
+                              : isRejected
+                              ? 'Needs Revision'
+                              : 'Pending Principal'}
+                          </span>
+                        </div>
+
+                        {!isApproved && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => startEditHomework(entry)}
+                              className="min-h-[44px] sm:min-h-[36px] px-3 rounded-xl text-xs font-semibold gap-1"
+                            >
+                              <Pencil className="h-3.5 w-3.5 shrink-0" />
+                              {isRejected ? 'Edit & Resubmit' : 'Edit'}
+                            </Button>
+                            {isConfirmingDelete ? (
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={isDeletingId === entry.id}
+                                  onClick={() => handleDeleteEntry(entry.id)}
+                                  className="min-h-[44px] sm:min-h-[36px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+                                >
+                                  {isDeletingId === entry.id ? 'Deleting...' : 'Confirm'}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="min-h-[44px] sm:min-h-[36px] px-2.5 rounded-xl text-xs"
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setConfirmDeleteId(entry.id)}
+                                aria-label={`Delete ${entry.subject} diary entry`}
+                                className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] p-0 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white break-words">
+                          {entry.title}
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-line break-words">
+                          {entry.aiSummary || entry.description}
+                        </p>
+                      </div>
+
+                      {isRejected && (
+                        <div className="p-2.5 rounded-lg bg-rose-100/70 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] font-medium text-rose-800 dark:text-rose-200 break-words">
+                          {rejectionNote
+                            ? `Principal Revision Note: ${rejectionNote}`
+                            : 'Returned by Principal for revision. Update the details above and click Resubmit.'}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

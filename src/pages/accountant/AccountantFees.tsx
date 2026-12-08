@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Class, FeeRecord, User, Payment } from '../../types';
 import {
   getAllFeeRecordsWithDeleted,
@@ -11,6 +12,7 @@ import {
   updateUser,
   recordActivityLog,
   createParentNotification,
+  recordFeeCollectionToErp,
 } from '../../lib/api';
 import {
   downloadSmartBulk3PartChallanPdf,
@@ -20,14 +22,20 @@ import {
   calculateDiscountedFee,
   calculateMultiMonthArrears,
   calculateStudentAdvanceWallet,
+  computeDualWalletStats,
   computeLateFineSuggestion,
   recalculateFeeWithDiscountAndFine,
   getDueDateForMonth,
   groupStudentsByFamily,
   buildWhatsAppReminderUrl,
   generateAtomicVoucherNo,
+  isAdvanceFeeRecord,
+  isFeeOverdue,
+  sanitizeMoney,
+  todayLocalYmd,
   DISCOUNT_POLICIES,
 } from '../../lib/financeEngine';
+import { exportToCSV } from '@/lib/rustReports';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
@@ -48,6 +56,7 @@ import {
   AlertTriangle,
   Search,
   X,
+  Download,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
@@ -146,10 +155,14 @@ export function AccountantFees() {
   });
   const [agentAuditNote, setAgentAuditNote] = useState<string | null>(null);
 
-  // Mobile card list search / filter / pagination state
+  // Mobile card list search / filter / sort / pagination state
+  const [searchParams, setSearchParams] = useSearchParams();
   const [mobileSearch, setMobileSearch] = useState('');
   const [mobileStatusFilter, setMobileStatusFilter] = useState<string>('all');
+  const [mobileClassFilter, setMobileClassFilter] = useState<string>('all');
+  const [mobileSortBy, setMobileSortBy] = useState<'date_desc' | 'student_asc' | 'balance_desc' | 'total_desc'>('date_desc');
   const [mobilePage, setMobilePage] = useState(1);
+  const handledDeepLinkRef = useRef<string | null>(null);
 
   const fees = useMemo(() => allFeesRaw.filter((f) => !f.isDeleted), [allFeesRaw]);
   const deletedFees = useMemo(() => allFeesRaw.filter((f) => f.isDeleted), [allFeesRaw]);
@@ -423,7 +436,7 @@ export function AccountantFees() {
           totalFee: advanceExcess,
           paid: advanceExcess,
           balance: 0,
-          dueDate: new Date().toLocaleDateString('en-CA'),
+          dueDate: todayLocalYmd(),
           status: 'paid',
           month: 'Advance Credit',
           year: String(new Date().getFullYear()),
@@ -470,7 +483,7 @@ export function AccountantFees() {
             totalFee: unconsumedAdvance,
             paid: unconsumedAdvance,
             balance: 0,
-            dueDate: new Date().toLocaleDateString('en-CA'),
+            dueDate: todayLocalYmd(),
             status: 'paid',
             month: 'Advance Credit',
             year: String(new Date().getFullYear()),
@@ -501,14 +514,48 @@ export function AccountantFees() {
             ? 'advance'
             : paymentMethod;
 
+      const prevPolicy = selectedFee.concessionType || 'None';
+      const discountOverrideNote =
+        selectedFee.feeType === 'monthly' && selectedDiscountPolicy !== prevPolicy
+          ? ` [Discount Override: ${prevPolicy} -> ${selectedDiscountPolicy}]`
+          : '';
+
       await recordActivityLog({
         action: `Collected Rs. ${totalSettledDisplay.toLocaleString()} (${methodLabel.toUpperCase()}) from ${selectedFee.studentName} [${receiptNo}]${
           appliedAdvance > 0 ? ` (Advance Credit Applied: Rs. ${appliedAdvance.toLocaleString()})` : ''
-        }${advanceExcess > 0 ? ` (+Rs. ${advanceExcess} Advance Credit)` : ''}`,
+        }${advanceExcess > 0 ? ` (+Rs. ${advanceExcess} Advance Credit)` : ''}${discountOverrideNote}`,
         user: user?.name || 'Accountant',
         role: user?.role || 'accountant',
         type: 'finance',
       });
+
+      if (cashOrBankApplied > 0) {
+        void recordFeeCollectionToErp({
+          fee: updatedFee,
+          amount: cashOrBankApplied,
+          method: paymentMethod,
+          receiptNo,
+          paymentDate: todayLocalYmd(),
+          receivedBy: user?.name || 'Accountant',
+          idempotencyKey: `op-fee-${receiptNo}-${selectedFee.id}`,
+        });
+      }
+      if (advanceExcess > 0) {
+        void recordFeeCollectionToErp({
+          fee: {
+            ...selectedFee,
+            month: 'Advance Credit',
+            voucherNo: `${receiptNo}-ADV`,
+            description: `Advance Wallet Credit from overpayment on ${receiptNo}`,
+          },
+          amount: advanceExcess,
+          method: paymentMethod,
+          receiptNo: `${receiptNo}-ADV`,
+          paymentDate: todayLocalYmd(),
+          receivedBy: user?.name || 'Accountant',
+          idempotencyKey: `op-fee-adv-${receiptNo}-${selectedFee.id}`,
+        });
+      }
 
       const stuObj = students.find((s) => s.id === selectedFee.studentId);
       await createParentNotification({
@@ -836,7 +883,7 @@ export function AccountantFees() {
             totalFee: rowExcess,
             paid: rowExcess,
             balance: 0,
-            dueDate: new Date().toLocaleDateString('en-CA'),
+            dueDate: todayLocalYmd(),
             status: 'paid',
             month: 'Advance Credit',
             year: String(new Date().getFullYear()),
@@ -855,6 +902,18 @@ export function AccountantFees() {
             recordedBy: user?.name || 'Accountant',
             description: `Advance Wallet Credit from family overpayment on ${bundleVoucher}`,
             createdAt: nowIso,
+          });
+        }
+
+        if (appliedToRow > 0) {
+          void recordFeeCollectionToErp({
+            fee: row.fee,
+            amount: appliedToRow,
+            method: familyPaymentMethod,
+            receiptNo: bundleVoucher,
+            paymentDate: todayLocalYmd(),
+            receivedBy: user?.name || 'Accountant',
+            idempotencyKey: `op-fam-${bundleVoucher}-${row.fee.id}`,
           });
         }
 
@@ -944,7 +1003,7 @@ export function AccountantFees() {
           totalFee: slcAmt,
           paid: slcAmt,
           balance: 0,
-          dueDate: new Date().toLocaleDateString('en-CA'),
+          dueDate: todayLocalYmd(),
           status: 'paid',
           month: 'Exit Clearance / SLC',
           year: String(new Date().getFullYear()),
@@ -1037,28 +1096,58 @@ export function AccountantFees() {
     }
   };
 
-  const totalInvoiced = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.totalFee) || 0), 0), [fees]);
-  const totalCollected = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.paid) || 0), 0), [fees]);
-  const totalPending = useMemo(() => fees.reduce((sum, f) => sum + (Number(f.balance) || 0), 0), [fees]);
-  const recoveryRate = totalInvoiced > 0 ? Math.round((totalCollected / totalInvoiced) * 100) : 0;
+  const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
+  const totalInvoiced = useMemo(() => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.totalFee), 0), [billableFees]);
+  const totalCollected = useMemo(() => computeDualWalletStats(billableFees, []).totalIncome, [billableFees]);
+  const totalPending = useMemo(() => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0), [billableFees]);
+  const recoveryRate = totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : 0;
 
   const displayedList = showTrash ? deletedFees : fees;
 
   const tableData: FeeTableRow[] = useMemo(() => {
+    const todayYmd = todayLocalYmd();
     return displayedList.map((f) => {
-      const isOverdue = f.status !== 'paid' && Boolean(f.dueDate) && new Date(f.dueDate) < new Date();
+      const overdue = isFeeOverdue(f, todayYmd);
       return {
         ...f,
-        isOverdue,
-        status: isOverdue ? 'overdue' : f.status,
+        isOverdue: overdue,
+        status: overdue ? 'overdue' : f.status,
       };
     });
   }, [displayedList]);
 
+  useEffect(() => {
+    if (isLoading || fees.length === 0) return;
+    const collectId = searchParams.get('collect');
+    const studentId = searchParams.get('student');
+    const key = collectId ? `collect:${collectId}` : studentId ? `student:${studentId}` : null;
+    if (!key || handledDeepLinkRef.current === key) return;
+    handledDeepLinkRef.current = key;
+
+    if (collectId) {
+      const target = fees.find((f) => f.id === collectId && f.status !== 'paid');
+      if (target) {
+        openPaymentModal(target);
+      }
+    } else if (studentId) {
+      const stu = students.find((s) => s.id === studentId);
+      const firstUnpaid = fees.find((f) => f.studentId === studentId && f.status !== 'paid' && f.balance > 0);
+      if (stu) setMobileSearch(stu.name);
+      if (firstUnpaid) openPaymentModal(firstUnpaid);
+    }
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('collect');
+    next.delete('student');
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading, fees, students, searchParams]);
+
   const mobileFilteredFees = useMemo(() => {
     const q = mobileSearch.trim().toLowerCase();
-    return tableData.filter((row) => {
+    const filtered = tableData.filter((row) => {
       if (mobileStatusFilter !== 'all' && row.status !== mobileStatusFilter) return false;
+      if (mobileClassFilter !== 'all' && row.classId !== mobileClassFilter) return false;
       if (!q) return true;
       return (
         row.studentName.toLowerCase().includes(q) ||
@@ -1069,7 +1158,41 @@ export function AccountantFees() {
         (row.voucherNo || '').toLowerCase().includes(q)
       );
     });
-  }, [tableData, mobileSearch, mobileStatusFilter]);
+
+    return [...filtered].sort((a, b) => {
+      if (mobileSortBy === 'student_asc') {
+        return a.studentName.localeCompare(b.studentName);
+      }
+      if (mobileSortBy === 'balance_desc') {
+        return (Number(b.balance) || 0) - (Number(a.balance) || 0);
+      }
+      if (mobileSortBy === 'total_desc') {
+        return (Number(b.totalFee) || 0) - (Number(a.totalFee) || 0);
+      }
+      return new Date(b.createdAt || b.dueDate || 0).getTime() - new Date(a.createdAt || a.dueDate || 0).getTime();
+    });
+  }, [tableData, mobileSearch, mobileStatusFilter, mobileClassFilter, mobileSortBy]);
+
+  const handleMobileExportCsv = () => {
+    if (mobileFilteredFees.length === 0) {
+      toast.error('No fee records available to export.');
+      return;
+    }
+    const headers = ['Voucher', 'Student', 'Class', 'Fee Type', 'Period', 'Total (Rs)', 'Paid (Rs)', 'Balance (Rs)', 'Status'];
+    const rows = mobileFilteredFees.map((r) => [
+      r.voucherNo || r.id,
+      r.studentName,
+      r.className,
+      r.feeType,
+      `${r.month} ${r.year}`,
+      String(r.totalFee || 0),
+      String(r.paid || 0),
+      String(r.balance || 0),
+      r.isOverdue ? 'overdue' : r.status,
+    ]);
+    exportToCSV(`${showTrash ? 'accountant_fees_trash' : 'accountant_fees_ledger'}_${todayLocalYmd()}.csv`, headers, rows);
+    toast.success('Fee ledger CSV exported.');
+  };
 
   const mobilePageSize = 10;
   const mobileTotalPages = Math.max(1, Math.ceil(mobileFilteredFees.length / mobilePageSize));
@@ -1411,21 +1534,63 @@ export function AccountantFees() {
               </button>
             )}
           </div>
-          <select
-            aria-label="Filter fee status"
-            value={mobileStatusFilter}
-            onChange={(e) => {
-              setMobileStatusFilter(e.target.value);
-              setMobilePage(1);
-            }}
-            className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          >
-            <option value="all">Status: All ({tableData.length})</option>
-            <option value="paid">Paid</option>
-            <option value="partial">Partial Payment</option>
-            <option value="pending">Pending</option>
-            <option value="overdue">Overdue</option>
-          </select>
+          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-2">
+            <select
+              aria-label="Filter fee status"
+              value={mobileStatusFilter}
+              onChange={(e) => {
+                setMobileStatusFilter(e.target.value);
+                setMobilePage(1);
+              }}
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="all">Status: All ({tableData.length})</option>
+              <option value="paid">Paid</option>
+              <option value="partial">Partial Payment</option>
+              <option value="pending">Pending</option>
+              <option value="overdue">Overdue</option>
+            </select>
+            <select
+              aria-label="Filter fee class"
+              value={mobileClassFilter}
+              onChange={(e) => {
+                setMobileClassFilter(e.target.value);
+                setMobilePage(1);
+              }}
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="all">Class: All</option>
+              {classes.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {cls.name}{cls.section ? ` (${cls.section})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              aria-label="Sort fee records"
+              value={mobileSortBy}
+              onChange={(e) => {
+                setMobileSortBy(e.target.value as 'date_desc' | 'student_asc' | 'balance_desc' | 'total_desc');
+                setMobilePage(1);
+              }}
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="date_desc">Sort: Latest</option>
+              <option value="student_asc">Sort: Student A–Z</option>
+              <option value="balance_desc">Sort: Highest Due</option>
+              <option value="total_desc">Sort: Highest Total</option>
+            </select>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleMobileExportCsv}
+              className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+            >
+              <Download className="h-4 w-4 shrink-0" /> Export CSV
+            </Button>
+          </div>
         </div>
 
         {mobilePaginatedFees.length === 0 ? (
@@ -1478,8 +1643,8 @@ export function AccountantFees() {
                         {row.month} {row.year}
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
-                      <div className="min-w-0">
+                    <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                      <div className="min-w-0 flex items-center justify-between min-[380px]:block gap-2">
                         <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                           Total
                         </span>
@@ -1487,7 +1652,7 @@ export function AccountantFees() {
                           Rs {Number(row.totalFee || 0).toLocaleString()}
                         </span>
                       </div>
-                      <div className="min-w-0 text-center">
+                      <div className="min-w-0 flex items-center justify-between min-[380px]:block min-[380px]:text-center gap-2">
                         <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                           Paid
                         </span>
@@ -1495,7 +1660,7 @@ export function AccountantFees() {
                           Rs {Number(row.paid || 0).toLocaleString()}
                         </span>
                       </div>
-                      <div className="min-w-0 text-right">
+                      <div className="min-w-0 flex items-center justify-between min-[380px]:block min-[380px]:text-right gap-2">
                         <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                           Balance
                         </span>
@@ -1630,6 +1795,14 @@ export function AccountantFees() {
                 { label: 'Pending', value: 'pending' },
                 { label: 'Overdue', value: 'overdue' },
               ],
+            },
+            {
+              key: 'classId',
+              label: 'Class',
+              options: classes.map((c) => ({
+                label: `${c.name}${c.section ? ` (${c.section})` : ''}`,
+                value: c.id,
+              })),
             },
           ]}
         />

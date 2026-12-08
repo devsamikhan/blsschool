@@ -229,7 +229,7 @@ export function WhatsAppBulkBroadcast({
       <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-3 text-xs text-amber-900 dark:text-amber-200">
         <Info className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
         <span>
-          WhatsApp Web policy ke mutabiq silent background bulk send sirf paid Meta WhatsApp Business API se hota hai. Yahan <strong>1-Click Broadcast Queue</strong> har parent ka personalized WhatsApp chat 3.5s interval par open karta hai (popup allow rakhein) — ya aap <strong>Copy All Numbers</strong> karke phone ke WhatsApp Broadcast List mein paste kar sakte hain.
+          Per WhatsApp Web policy, silent background bulk messaging is only available through the paid Meta WhatsApp Business API. Here, the <strong>1-Click Broadcast Queue</strong> opens each parent&apos;s personalized WhatsApp chat at 3.5-second intervals (please allow browser pop-ups), or click <strong>Copy Numbers</strong> to paste into a WhatsApp Broadcast List on your phone.
         </span>
       </div>
 
@@ -245,7 +245,7 @@ export function WhatsAppBulkBroadcast({
                   key={tpl.label}
                   type="button"
                   onClick={() => setMessageText(tpl.text)}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                  className="min-h-[44px] sm:min-h-[32px] px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
                 >
                   {tpl.label}
                 </button>
@@ -269,7 +269,7 @@ export function WhatsAppBulkBroadcast({
                 setCurrentIndex(0);
                 setIsAutoQueueRunning(false);
               }}
-              className="min-h-[42px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              className="min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
             >
               <option value="all">All Classes &amp; Parents ({students.length} students)</option>
               {classes.map((c) => (
@@ -287,7 +287,7 @@ export function WhatsAppBulkBroadcast({
                   if (currentIndex >= recipients.length) setCurrentIndex(0);
                   setIsAutoQueueRunning(true);
                 }}
-                className="min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-2"
+                className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-2"
               >
                 <Play className="h-4 w-4" />
                 <span>
@@ -301,7 +301,7 @@ export function WhatsAppBulkBroadcast({
                 type="button"
                 variant="destructive"
                 onClick={() => setIsAutoQueueRunning(false)}
-                className="min-h-[42px] rounded-xl text-xs font-bold gap-2"
+                className="min-h-[44px] rounded-xl text-xs font-bold gap-2"
               >
                 <Pause className="h-4 w-4" />
                 <span>Pause Queue ({currentIndex}/{recipients.length})</span>
@@ -313,7 +313,7 @@ export function WhatsAppBulkBroadcast({
               variant="outline"
               onClick={handleCopyAllNumbers}
               disabled={recipients.length === 0}
-              className="min-h-[42px] rounded-xl text-xs font-semibold gap-1.5"
+              className="min-h-[44px] rounded-xl text-xs font-semibold gap-1.5"
             >
               <Copy className="h-3.5 w-3.5" /> <span>Copy Numbers</span>
             </Button>
@@ -327,7 +327,7 @@ export function WhatsAppBulkBroadcast({
                   setCurrentIndex(0);
                   setIsAutoQueueRunning(false);
                 }}
-                className="min-h-[42px] rounded-xl text-xs font-semibold gap-1"
+                className="min-h-[44px] rounded-xl text-xs font-semibold gap-1"
               >
                 <RotateCcw className="h-3.5 w-3.5" /> Reset
               </Button>
@@ -363,7 +363,7 @@ export function WhatsAppBulkBroadcast({
                     size="sm"
                     variant={sentKeys[rec.key] ? 'secondary' : 'outline'}
                     onClick={() => openRecipientWhatsApp(rec)}
-                    className="h-8 px-2.5 text-[11px] font-semibold shrink-0 gap-1"
+                    className="min-h-[44px] h-auto py-2 px-3 text-[11px] font-semibold shrink-0 gap-1"
                   >
                     {sentKeys[rec.key] ? (
                       <>

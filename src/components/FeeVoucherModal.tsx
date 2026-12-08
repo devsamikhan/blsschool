@@ -1,11 +1,12 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useContext } from 'react';
 import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
-import { FileDown, FileText, Printer, Receipt, Share2 } from 'lucide-react';
+import { FileDown, FileText, MessageCircle, Printer, Receipt, Share2 } from 'lucide-react';
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
 import { AppModal } from './common/AppModal';
+import { AuthContext } from '@/contexts/AuthContext/AuthContext';
 import { toast } from 'sonner';
 import {
   downloadSmartA4Pdf,
@@ -15,7 +16,7 @@ import {
   shareA4PdfViaWhatsApp,
 } from '@/lib/pdf/pythonPrintClient';
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
-import { formatPkPhone } from '@/lib/phoneUtils';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 
 interface FeeVoucherModalProps {
   isOpen: boolean;
@@ -34,8 +35,27 @@ function escapeHtml(text: string): string {
 }
 
 export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherModalProps) {
+  const authCtx = useContext(AuthContext);
+  const activeTenant = authCtx?.activeTenant || null;
   const [printMode, setPrintMode] = useState<'challan3' | 'a4receipt' | 'thermal'>('challan3');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  const schoolDisplayName = useMemo(
+    () =>
+      activeTenant?.schoolName?.trim() ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')?.trim()) ||
+      'BLS School System',
+    [activeTenant?.schoolName]
+  );
+
+  const accountsPhoneFormatted = useMemo(
+    () => formatPkPhone(activeTenant?.phone || '03000136840') || '+923000136840',
+    [activeTenant?.phone]
+  );
+  const accountsWaDigits = useMemo(
+    () => normalizeWaDigits(accountsPhoneFormatted) || '923000136840',
+    [accountsPhoneFormatted]
+  );
 
   const allUsers = useMemo(
     () => (isOpen ? reactiveStore.getCollection<User>('users') : []),
@@ -92,7 +112,10 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       : Math.max(0, (Number(fee.totalFee) || 0) + concessionDisplay - appliedLateFine)
     : 0;
   const standardLateFine = appliedLateFine > 0 ? appliedLateFine : 300;
-  const printableAmount = fee ? (fee.balance > 0 ? fee.balance : fee.totalFee) : 0;
+  const computedBalance = fee
+    ? fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0))
+    : 0;
+  const printableAmount = fee ? (computedBalance > 0 ? computedBalance : fee.totalFee) : 0;
   const payableByDueDate = Math.max(0, printableAmount - appliedLateFine);
   const payableAfterDueDate = payableByDueDate + standardLateFine;
   const isAlreadyOverdue = fee
@@ -101,7 +124,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       (Boolean(fee.dueDate) && new Date(fee.dueDate) < new Date())
     : false;
   const primaryPayableAmount = fee
-    ? fee.balance > 0
+    ? computedBalance > 0
       ? isAlreadyOverdue
         ? printableAmount
         : payableByDueDate
@@ -368,9 +391,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const buildVoucherPdfConfig = () => {
     if (!fee) return null;
     const endpoint = printMode === 'challan3' ? ('challan' as const) : ('receipt' as const);
-    const schoolName =
-      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
-      'BLS School System';
+    const schoolName = schoolDisplayName;
     const voucherNo = fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`;
     const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const filename = `BLS_${endpoint}_${safeSlug}_${voucherNo.replace(/[^a-zA-Z0-9_-]+/g, '')}.pdf`;
@@ -397,7 +418,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       standardLateFine,
       totalFee: fee.totalFee,
       paid: fee.paid || 0,
-      balance: fee.balance,
+      balance: computedBalance,
       primaryPayableAmount,
       payableAfterDueDate,
       amountInWords,
@@ -491,7 +512,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             <img src="/assets/logo.png" className="w-full h-full object-contain brightness-0 invert" alt="Logo" />
           </div>
           <div className="min-w-0">
-            <h4 className="text-base sm:text-xl font-black text-slate-900 tracking-tighter leading-none break-words">BLS School System</h4>
+            <h4 className="text-base sm:text-xl font-black text-slate-900 tracking-tighter leading-none break-words">{schoolDisplayName}</h4>
             <p className="text-[9px] text-slate-500 font-bold uppercase tracking-[0.12em] sm:tracking-[0.2em] mt-1 break-words">
               {printMode === 'a4receipt' ? 'Official Fee Payment Receipt (A4)' : 'Official 3-Part Institutional Challan'}
             </p>
@@ -553,7 +574,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         <div className="h-px bg-slate-200 mt-2" />
         <div className="flex justify-between items-baseline gap-2 text-base sm:text-lg font-black text-slate-950 pt-1 uppercase">
           <span className="min-w-0 break-words">
-            {fee.balance > 0
+            {computedBalance > 0
               ? isAlreadyOverdue
                 ? 'Payable Now (Overdue)'
                 : 'Payable By Due Date'
@@ -561,7 +582,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           </span>
           <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {primaryPayableAmount.toLocaleString()}</span>
         </div>
-        {fee.balance > 0 && appliedLateFine === 0 && (
+        {computedBalance > 0 && appliedLateFine === 0 && (
           <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-rose-600 uppercase">
             <span className="min-w-0 break-words">Payable After Due Date (Incl. Rs {standardLateFine} Fine)</span>
             <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {payableAfterDueDate.toLocaleString()}</span>
@@ -618,7 +639,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const ThermalSlip = () => (
     <div className="thermal-slip p-3.5 sm:p-5 bg-white text-slate-950 border border-slate-300 rounded-xl w-full max-w-xs mx-auto font-mono text-xs space-y-3 min-w-0">
       <div className="text-center border-b border-dashed border-slate-400 pb-3 break-words">
-        <h4 className="font-bold text-sm uppercase">BLS School System</h4>
+        <h4 className="font-bold text-sm uppercase">{schoolDisplayName}</h4>
         <p className="text-[10px]">80mm Thermal Payment Receipt</p>
         <p className="text-[10px] mt-1 break-all">
           Voucher: {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
@@ -683,7 +704,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </div>
         <div className="flex justify-between items-baseline gap-2 font-bold">
           <span className="min-w-0 break-words">Balance Due:</span>
-          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {fee.balance.toLocaleString()}</span>
+          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {computedBalance.toLocaleString()}</span>
         </div>
       </div>
       {paymentsList.length > 0 && (
@@ -761,8 +782,8 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           </div>
         </div>
 
-        {/* Print Preview Tray */}
-        <div className="bg-slate-100 dark:bg-slate-950/60 p-2 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 sm:max-h-[65dvh] sm:overflow-y-auto scroll-touch custom-scrollbar min-w-0">
+        {/* Print Preview Tray (Constrained on mobile so action bar stays immediately visible) */}
+        <div className="bg-slate-100 dark:bg-slate-950/60 p-2 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[50dvh] sm:max-h-[60dvh] overflow-y-auto scroll-touch custom-scrollbar min-w-0">
           <div id="fee-voucher-print-area" className="flex flex-col gap-0 min-w-0">
             {printMode === 'challan3' ? (
               <div className="challan3-grid grid grid-cols-1 gap-3">
@@ -778,49 +799,68 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           </div>
         </div>
 
-        {/* Footer Actions */}
-        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 sm:gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 no-print">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={isDownloadingPdf}
-            onClick={() => void handlePythonA4Pdf()}
-            className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100"
-          >
-            <FileDown className="h-4 w-4 shrink-0" />
-            <span>{isDownloadingPdf ? 'Saving A4 PDF...' : 'Save & Open PDF'}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={isDownloadingPdf}
-            onClick={() => void handleSharePdfWhatsApp()}
-            className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
-          >
-            <Share2 className="h-4 w-4 shrink-0" />
-            <span>WhatsApp / Share PDF</span>
-          </Button>
-          <Button
-            onClick={handlePrint}
-            className="w-full sm:flex-1 sm:min-w-[200px] min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-sm whitespace-normal text-center leading-tight"
-          >
-            <Printer className="h-4 w-4 shrink-0" />
-            <span>
-              Print{' '}
-              {printMode === 'challan3'
-                ? '3-Part Challan (A4 Landscape)'
-                : printMode === 'a4receipt'
-                  ? 'Official Receipt (A4 Portrait)'
-                  : '80mm Thermal Slip'}
+        {/* Sticky Footer Actions */}
+        <div className="sticky bottom-0 z-10 -mx-3.5 sm:-mx-6 px-3.5 sm:px-6 pt-3 pb-1 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 space-y-2.5 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+            <span className="truncate">
+              Accounts Helpline: <strong className="font-mono">{accountsPhoneFormatted}</strong>
             </span>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={onClose}
-            className="w-full sm:w-auto px-6 min-h-[44px] h-11 rounded-xl font-semibold text-xs border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
-          >
-            Close
-          </Button>
+            <a
+              href={`https://wa.me/${accountsWaDigits}?text=${encodeURIComponent(
+                `Assalam-o-Alaikum, I need help regarding fee challan ${fee.voucherNo || fee.id.substring(0, 8).toUpperCase()} for ${fee.studentName} (${regNoLabel}) — ${fee.month} ${fee.year} (Balance: Rs ${computedBalance.toLocaleString()}).`
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0"
+            >
+              <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+              WhatsApp Accounts Help
+            </a>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:gap-2.5">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDownloadingPdf}
+              onClick={() => void handleSharePdfWhatsApp()}
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3.5 rounded-xl font-bold text-xs uppercase tracking-wider border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+            >
+              <Share2 className="h-4 w-4 shrink-0" />
+              <span>WhatsApp / Share PDF</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDownloadingPdf}
+              onClick={() => void handlePythonA4Pdf()}
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3.5 rounded-xl font-bold text-xs uppercase tracking-wider border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100"
+            >
+              <FileDown className="h-4 w-4 shrink-0" />
+              <span>{isDownloadingPdf ? 'Saving A4 PDF...' : 'Save & Open PDF'}</span>
+            </Button>
+            <Button
+              onClick={handlePrint}
+              className="w-full sm:flex-1 sm:min-w-[180px] min-h-[44px] h-auto py-2 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider shadow-sm whitespace-normal text-center leading-tight"
+            >
+              <Printer className="h-4 w-4 shrink-0" />
+              <span>
+                Print{' '}
+                {printMode === 'challan3'
+                  ? '3-Part Challan'
+                  : printMode === 'a4receipt'
+                    ? 'A4 Receipt'
+                    : '80mm Slip'}
+              </span>
+            </Button>
+            <Button
+              variant="outline"
+              onClick={onClose}
+              className="hidden sm:inline-flex px-5 min-h-[44px] h-11 rounded-xl font-semibold text-xs border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+            >
+              Close
+            </Button>
+          </div>
         </div>
       </div>
     </AppModal>

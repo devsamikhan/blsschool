@@ -56,6 +56,7 @@ export interface StudentAdmissionModalProps {
   onClose: () => void;
   classes: Class[];
   existingUsers?: User[];
+  defaultClassId?: string;
   onSuccess?: (result: AdmitStudentResult) => void;
   recordedBy?: string;
   recordedByRole?: string;
@@ -103,6 +104,7 @@ export function StudentAdmissionModal({
   onClose,
   classes,
   existingUsers = [],
+  defaultClassId,
   onSuccess,
   recordedBy,
   recordedByRole,
@@ -177,7 +179,8 @@ export function StudentAdmissionModal({
   );
 
   const resetForm = () => {
-    const initialClass = classes[0];
+    const initialClass =
+      (defaultClassId ? classes.find((c) => c.id === defaultClassId) : undefined) || classes[0];
     setStep(1);
     setStep1Touched(false);
     setCompletedResult(null);
@@ -231,10 +234,15 @@ export function StudentAdmissionModal({
   }, [isOpen]);
 
   useEffect(() => {
-    if (isOpen && !classId && classes.length > 0) {
+    if (isOpen && defaultClassId) {
+      const target = classes.find((c) => c.id === defaultClassId);
+      if (target && classId !== target.id) {
+        setClassId(target.id);
+      }
+    } else if (isOpen && !classId && classes.length > 0) {
       setClassId(classes[0].id);
     }
-  }, [isOpen, classId, classes]);
+  }, [isOpen, defaultClassId, classId, classes]);
 
   useEffect(() => {
     if (isOpen && !isRegNoCustom) {
@@ -772,40 +780,40 @@ Welcome to the BLS School Community!`;
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 flex-1 w-full text-xs">
-                <div>
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-3 flex-1 w-full text-xs min-w-0">
+                <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">Student RegNo</span>
-                  <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                  <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400 break-all block">
                     {completedResult.student.regNo || completedResult.regNo}
                   </span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">Class</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
+                  <span className="font-bold text-slate-900 dark:text-white break-words block">
                     {selectedClass ? `${selectedClass.name} (${selectedClass.section})` : 'Assigned'}
                   </span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">Father / Guardian</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
+                  <span className="font-bold text-slate-900 dark:text-white break-words block">
                     {completedResult.student.fatherName || '—'}
                   </span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">Call Number</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  <span className="font-mono font-bold text-slate-900 dark:text-white break-all block">
                     {completedResult.student.phone || '—'}
                   </span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">WhatsApp Number</span>
-                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 break-all block">
                     {completedResult.student.whatsappPhone || completedResult.student.phone || '—'}
                   </span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">Net Monthly Fee</span>
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400 break-all block">
                     Rs.{' '}
                     {calculateDiscountedFee(
                       completedResult.student.monthlyFee || 0,
@@ -829,16 +837,16 @@ Welcome to the BLS School Community!`;
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
-                    <div>
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs min-w-0">
+                    <div className="min-w-0">
                       <span className="text-slate-500 dark:text-slate-400">Login ID (Student RegNo): </span>
-                      <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                      <span className="font-mono font-extrabold text-slate-900 dark:text-white break-all">
                         {completedResult.student.regNo || completedResult.regNo}
                       </span>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-slate-500 dark:text-slate-400">App-Generated Password: </span>
-                      <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800">
+                      <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800 break-all inline-block">
                         {completedResult.parentAccessPassword ||
                           completedResult.student.parentAccessPassword ||
                           '—'}

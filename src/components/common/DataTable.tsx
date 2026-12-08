@@ -28,6 +28,7 @@ interface DataTableProps<T> {
   actionButton?: React.ReactNode;
   emptyState?: React.ReactNode;
   mobileCardRender?: (row: T) => React.ReactNode;
+  hideToolbar?: boolean;
 }
 
 export function DataTable<T extends object>({
@@ -42,6 +43,7 @@ export function DataTable<T extends object>({
   actionButton,
   emptyState,
   mobileCardRender,
+  hideToolbar = false,
 }: DataTableProps<T>) {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeFilters, setActiveFilters] = useState<Record<string, string>>({});
@@ -158,6 +160,7 @@ export function DataTable<T extends object>({
   return (
     <div className="w-full min-w-0 space-y-4">
       {/* Search, Filters, and Export Toolbar */}
+      {!hideToolbar && (
       <div className="flex flex-col md:flex-row md:flex-wrap justify-between items-stretch md:items-center gap-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
         <div className="flex flex-col sm:flex-row sm:flex-wrap flex-1 items-stretch sm:items-center gap-2.5 sm:gap-3 min-w-0">
           {/* Search Input */}
@@ -216,6 +219,7 @@ export function DataTable<T extends object>({
           )}
         </div>
       </div>
+      )}
 
       {/* Table / Responsive Mobile Cards Container */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden min-w-0">

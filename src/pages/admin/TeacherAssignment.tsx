@@ -42,8 +42,9 @@ export function TeacherAssignment() {
     setIsLoading(true);
     try {
       const [u, c, a] = await Promise.all([getAllUsers(), getAllClasses(), getAllTeacherClasses()]);
-      setAllUsers(u);
-      setTeachers(u.filter((user) => user.role === 'teacher'));
+      const activeUsers = u.filter((user) => !user.isArchived);
+      setAllUsers(activeUsers);
+      setTeachers(activeUsers.filter((user) => user.role === 'teacher'));
       setClasses(c);
       setAssignments(a);
     } catch {
@@ -330,11 +331,17 @@ export function TeacherAssignment() {
 
                   <div className="max-h-52 overflow-y-auto custom-scrollbar rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 bg-slate-50/30 dark:bg-slate-800/20">
                     {classes.map((cls) => {
-                      const alreadyAssigned = assignments.some(
-                        (a) => a.teacherId === selectedTeacherId && a.classId === cls.id && a.subject === selectedSubject
-                      );
+                      const alreadyAssigned = assignments.some((a: any) => {
+                        const rawTeacherId = typeof a.teacherId === 'object' ? a.teacherId?.teacherId : a.teacherId;
+                        const rawClassId = typeof a.classId === 'object' ? a.classId?.classId : a.classId;
+                        return (
+                          rawTeacherId === selectedTeacherId &&
+                          rawClassId === cls.id &&
+                          a.subject === selectedSubject
+                        );
+                      });
                       const isChecked = selectedClassIds.includes(cls.id);
-                      const studentCount = allUsers.filter((u) => u.role === 'student' && u.classId === cls.id).length;
+                      const studentCount = allUsers.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
 
                       return (
                         <label

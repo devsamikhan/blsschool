@@ -1,8 +1,10 @@
-import { useEffect } from 'react';
-import { NavLink } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { NavLink, useNavigate } from 'react-router-dom';
+import { useTheme } from 'next-themes';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
 import { hasModuleEnabled } from '@/lib/saas/tenantManager';
+import { CURRENT_APP_VERSION } from '../../lib/updater/updateService';
 import { cn } from '../../lib/utils';
 import type { SaaSModuleKey } from '@/types';
 import {
@@ -24,6 +26,11 @@ import {
   Layers,
   Rocket,
   X,
+  LogOut,
+  Moon,
+  Sun,
+  ChevronLeft,
+  ChevronRight,
   LucideIcon,
 } from 'lucide-react';
 
@@ -37,27 +44,43 @@ interface NavItem {
   href: string;
   icon: LucideIcon;
   moduleKey?: SaaSModuleKey;
+  moduleKeys?: SaaSModuleKey[];
 }
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
-  const { user, activeTenant } = useAuth();
+  const { user, activeTenant, logout } = useAuth();
   const { dir } = useLanguage();
+  const { theme, resolvedTheme, setTheme } = useTheme();
+  const navigate = useNavigate();
+  const [isCollapsed, setIsCollapsed] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isOpen, setIsOpen]);
 
   if (!user) return null;
 
   const role = user.role;
   const isRtl = dir === 'rtl';
+  const currentTheme = resolvedTheme || theme || 'light';
+
+  const handleMobileLogout = () => {
+    setIsOpen(false);
+    logout();
+    navigate('/login');
+  };
 
   const navigation: Record<string, NavItem[]> = {
     superadmin: [
@@ -73,7 +96,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Manage Classes', href: '/admin/classes', icon: BookOpen },
       { name: 'Teacher Assignment', href: '/admin/teacher-assignment', icon: UserPlus },
       { name: 'Bulk Operations', href: '/admin/bulk', icon: Upload },
-      { name: 'Accounting & Inventory', href: '/admin/accounting-erp', icon: BookOpen, moduleKey: 'fees' },
+      { name: 'Accounting & Inventory', href: '/admin/accounting-erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
       { name: 'School & DB Settings', href: '/admin/settings', icon: Settings },
     ],
     teacher: [
@@ -97,10 +120,10 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     ],
     accountant: [
       { name: 'Dashboard', href: '/accountant/dashboard', icon: LayoutDashboard },
-      { name: 'Accounting & Inventory', href: '/accountant/erp', icon: BookOpen, moduleKey: 'fees' },
+      { name: 'Accounting & Inventory', href: '/accountant/erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
       { name: 'Fee Collection', href: '/accountant/fees', icon: CreditCard, moduleKey: 'fees' },
-      { name: 'Expense Registry', href: '/accountant/expenses', icon: DollarSign },
-      { name: 'Financial Reports', href: '/accountant/reports', icon: PieChart },
+      { name: 'Expense Registry', href: '/accountant/expenses', icon: DollarSign, moduleKey: 'fees' },
+      { name: 'Financial Reports', href: '/accountant/reports', icon: PieChart, moduleKey: 'fees' },
       { name: 'Settings', href: '/settings', icon: Settings },
     ],
     parent: [
@@ -112,12 +135,23 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   };
 
   const currentNav = (navigation[role] || []).filter((item) => {
-    if (role === 'superadmin' || !item.moduleKey) return true;
-    return hasModuleEnabled(item.moduleKey);
+    if (role === 'superadmin') return true;
+    if (item.moduleKeys?.length) {
+      return item.moduleKeys.some((key) => hasModuleEnabled(key, activeTenant));
+    }
+    if (!item.moduleKey) return true;
+    return hasModuleEnabled(item.moduleKey, activeTenant);
   });
 
   const schoolName = activeTenant?.schoolName || 'BLS Esakhel';
   const schoolCode = activeTenant?.schoolCode;
+  const CollapseIcon = isRtl
+    ? isCollapsed
+      ? ChevronLeft
+      : ChevronRight
+    : isCollapsed
+      ? ChevronRight
+      : ChevronLeft;
 
   return (
     <>
@@ -131,7 +165,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       <aside
         aria-label="Sidebar Navigation"
         className={cn(
-          'fixed inset-y-0 z-50 w-72 max-w-[85vw] transform transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 shrink-0 pt-safe pb-safe print:hidden',
+          'fixed inset-y-0 z-50 w-72 max-w-[85vw] transform transition-all duration-300 ease-in-out lg:static lg:translate-x-0 shrink-0 pt-safe pb-safe print:hidden',
+          isCollapsed ? 'lg:w-20' : 'lg:w-72',
           isRtl
             ? cn('right-0 border-l border-slate-900 pr-safe', isOpen ? 'translate-x-0' : 'translate-x-full')
             : cn('left-0 border-r border-slate-900 pl-safe', isOpen ? 'translate-x-0' : '-translate-x-full'),
@@ -139,13 +174,13 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
         )}
       >
         <div className="relative h-full flex flex-col z-10">
-          <div className="p-4 sm:p-6 pb-3 sm:pb-4">
-            <div className="flex items-center justify-between gap-3 mb-4">
+          <div className={cn('p-4 sm:p-6 pb-3 sm:pb-4', isCollapsed && 'lg:px-3')}>
+            <div className={cn('flex items-center justify-between gap-2 mb-4', isCollapsed && 'lg:flex-col lg:gap-3')}>
               <div className="flex items-center gap-3 min-w-0 cursor-default">
                 <div className="p-2 bg-emerald-500 rounded-xl shadow-sm shrink-0">
                   <img src="/assets/logo.png" alt="BLS" className="h-6 w-6 object-contain" />
                 </div>
-                <div className="min-w-0">
+                <div className={cn('min-w-0', isCollapsed && 'lg:hidden')}>
                   <p className="text-white font-extrabold text-sm sm:text-base tracking-tight leading-snug uppercase truncate" title={schoolName}>
                     {schoolName}
                   </p>
@@ -159,22 +194,34 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 data-compact="true"
                 onClick={() => setIsOpen(false)}
                 aria-label="Close navigation menu"
-                className="lg:hidden h-10 w-10 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                className="lg:hidden h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <X className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                data-compact="true"
+                onClick={() => setIsCollapsed((prev) => !prev)}
+                aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                className="hidden lg:inline-flex h-9 w-9 rounded-xl items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                <CollapseIcon className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          <nav className="flex-1 overflow-y-auto px-4 py-2 space-y-1 scroll-touch">
+          <nav className={cn('flex-1 overflow-y-auto px-4 py-2 space-y-1 scroll-touch', isCollapsed && 'lg:px-2.5')}>
             {currentNav.map((item) => (
               <NavLink
                 key={item.href}
                 to={item.href}
+                title={item.name}
                 onClick={() => setIsOpen(false)}
                 className={({ isActive }) =>
                   cn(
                     'flex items-center gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl transition-all duration-200 group relative focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500',
+                    isCollapsed && 'lg:justify-center lg:px-0',
                     isActive
                       ? 'bg-white/10 text-white font-semibold'
                       : 'text-slate-400 hover:bg-white/5 hover:text-white font-medium'
@@ -187,7 +234,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                       'h-[18px] w-[18px] shrink-0 transition-colors',
                       isActive ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'
                     )} />
-                    <span className="text-xs tracking-wider uppercase truncate">
+                    <span className={cn('text-xs tracking-wider uppercase truncate', isCollapsed && 'lg:hidden')}>
                       {item.name}
                     </span>
                     {isActive && (
@@ -204,13 +251,39 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
             ))}
           </nav>
 
-          <div className="p-4 mt-auto border-t border-slate-900">
-            <div className="flex items-center justify-between px-2 py-1">
+          {/* Mobile (<640px) Theme & Logout Controls */}
+          <div className="sm:hidden px-4 py-2.5 border-t border-slate-900 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setTheme(currentTheme === 'dark' ? 'light' : 'dark')}
+              className="min-h-[44px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+            >
+              {currentTheme === 'dark' ? (
+                <Sun className="h-4 w-4 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="h-4 w-4 text-indigo-300 shrink-0" />
+              )}
+              <span className="truncate">{currentTheme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleMobileLogout}
+              className="min-h-[44px] px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+            >
+              <LogOut className="h-4 w-4 shrink-0" />
+              <span className="truncate">Sign Out</span>
+            </button>
+          </div>
+
+          <div className={cn('p-4 mt-auto border-t border-slate-900', isCollapsed && 'lg:px-2')}>
+            <div className={cn('flex items-center justify-between px-2 py-1', isCollapsed && 'lg:flex-col lg:gap-1 lg:px-0')}>
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider truncate">{user.role}</span>
+                <span className={cn('text-xs font-semibold text-slate-400 uppercase tracking-wider truncate', isCollapsed && 'lg:hidden')}>
+                  {user.role}
+                </span>
               </div>
-              <span className="text-[10px] font-mono text-slate-400 shrink-0">v2.1</span>
+              <span className="text-[10px] font-mono text-slate-400 shrink-0">v{CURRENT_APP_VERSION}</span>
             </div>
           </div>
         </div>

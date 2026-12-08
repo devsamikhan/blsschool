@@ -10,6 +10,7 @@
 
 import { reactiveStore } from '@/lib/reactiveStore';
 import { getSupabaseClient } from '@/lib/supabase/client';
+import { formatPkPhone } from '@/lib/phoneUtils';
 import {
   DEFAULT_SCHOOL_CODE,
   DEFAULT_TENANT_ID,
@@ -179,7 +180,7 @@ export function getDefaultTenantRecord(tenantId: string = DEFAULT_TENANT_ID): Sa
         ? 'BLS School System (Esakhel Campus)'
         : `Campus (${normalized})`,
     address: normalized === DEFAULT_TENANT_ID ? 'Esakhel, District Mianwali' : '',
-    phone: normalized === DEFAULT_TENANT_ID ? '+92 300 0000000' : '',
+    phone: normalized === DEFAULT_TENANT_ID ? '+923000000000' : '',
     email: normalized === DEFAULT_TENANT_ID ? 'admin@blsschool.edu.pk' : '',
     academicYear: '2026-2027',
     planId: 'ai_enterprise',
@@ -621,7 +622,7 @@ function tenantFromRow(row: Record<string, any>): SaaSTenant {
     schoolCode: String(row.school_code ?? row.schoolCode ?? row.id),
     schoolName: String(row.school_name ?? row.schoolName ?? ''),
     address: row.address || '',
-    phone: row.phone || '',
+    phone: formatPkPhone(row.phone),
     email: row.email || '',
     logoUrl: row.logo_url ?? row.logoUrl ?? '',
     academicYear: String(row.academic_year ?? row.academicYear ?? '2026-2027'),
@@ -648,7 +649,7 @@ function tenantToRow(tenant: Partial<SaaSTenant> & { id: string }): Record<strin
     school_code: tenant.schoolCode || tenant.id.toUpperCase(),
     school_name: tenant.schoolName || '',
     address: tenant.address || '',
-    phone: tenant.phone || '',
+    phone: formatPkPhone(tenant.phone),
     email: tenant.email || '',
     logo_url: tenant.logoUrl || '',
     academic_year: tenant.academicYear || '2026-2027',
@@ -823,6 +824,7 @@ export async function upsertSaasTenant(
   const full: SaaSTenant = {
     ...base,
     ...tenant,
+    phone: tenant.phone !== undefined ? formatPkPhone(tenant.phone) : formatPkPhone(base.phone),
     id: normalizedId,
     updatedAt: nowIso,
     createdAt: existing?.createdAt || tenant.createdAt || nowIso,
@@ -1096,7 +1098,7 @@ export async function onboardNewSchool(
       schoolCode: cleanCode,
       schoolName: input.schoolName.trim(),
       address: input.address?.trim() || '',
-      phone: input.phone?.trim() || '',
+      phone: formatPkPhone(input.phone),
       email: input.adminEmail.trim(),
       academicYear: input.academicYear?.trim() || '2026-2027',
       planId: selectedPlan.id,
@@ -1118,7 +1120,7 @@ export async function onboardNewSchool(
     schoolId: 'ADM001',
     password: input.adminPassword,
     email: input.adminEmail.trim(),
-    phone: input.phone?.trim() || '',
+    phone: formatPkPhone(input.phone),
     address: input.address?.trim() || input.schoolName.trim(),
     classId: '',
     studentIds: [],

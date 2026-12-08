@@ -69,6 +69,63 @@ export function roundMoney(val: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+/**
+ * Formats a Date into local calendar YYYY-MM-DD (never UTC toISOString().slice(0,10)),
+ * preventing premature midnight/05:00 AM PKT date rollover bugs.
+ */
+export function todayLocalYmd(date: Date = new Date()): string {
+  const safe = Number.isNaN(date.getTime()) ? new Date() : date;
+  const y = safe.getFullYear();
+  const m = String(safe.getMonth() + 1).padStart(2, '0');
+  const d = String(safe.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Identifies synthetic Advance Wallet Credit holding records so they are not
+ * double-counted in totalInvoiced / totalCollected fee recovery metrics.
+ */
+export function isAdvanceFeeRecord(fee: Partial<FeeRecord> | null | undefined): boolean {
+  if (!fee) return false;
+  const monthLower = (fee.month || '').trim().toLowerCase();
+  const descLower = (fee.description || '').trim().toLowerCase();
+  const voucherUpper = (fee.voucherNo || '').trim().toUpperCase();
+  return (
+    monthLower.includes('advance') ||
+    voucherUpper.startsWith('BLS-ADV') ||
+    descLower.includes('advance wallet credit')
+  );
+}
+
+/**
+ * Returns true strictly when a non-deleted, unpaid/partial fee record has positive
+ * balance and its due date (local YYYY-MM-DD) is strictly earlier than refYmd.
+ */
+export function isFeeOverdue(
+  fee: Partial<FeeRecord> | null | undefined,
+  refYmd: string = todayLocalYmd()
+): boolean {
+  if (!fee || fee.isDeleted) return false;
+  if (fee.status === 'paid') return false;
+  if (sanitizeMoney(fee.balance) <= 0) return false;
+  const dueYmd = (fee.dueDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueYmd)) return false;
+  return dueYmd < refYmd;
+}
+
+/**
+ * Returns actual cash/bank collected on a fee record, excluding internal 'advance' credit transfers.
+ */
+export function getNonAdvancePaidAmount(fee: FeeRecord): number {
+  if (!fee || fee.isDeleted) return 0;
+  if (fee.payments && fee.payments.length > 0) {
+    return roundMoney(
+      fee.payments.reduce((sum, p) => (p.method === 'advance' ? sum : sum + sanitizeMoney(p.amount)), 0)
+    );
+  }
+  return roundMoney(sanitizeMoney(fee.paid));
+}
+
 function parseLocalDate(dateStr?: string): Date | null {
   if (!dateStr) return null;
   const trimmed = dateStr.trim();

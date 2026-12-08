@@ -60,7 +60,12 @@ export function PrincipalDiaries() {
   const [editingSummaryDraft, setEditingSummaryDraft] = useState('');
   const [isSavingSummary, setIsSavingSummary] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<Homework | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
   const [isRejecting, setIsRejecting] = useState(false);
+
+  // Partial Publish Confirmation & Image Lightbox
+  const [partialPublishTarget, setPartialPublishTarget] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; caption: string } | null>(null);
 
   // Compiled Diary Preview Modal
   const [previewClassId, setPreviewClassId] = useState<string | null>(null);
@@ -93,20 +98,28 @@ export function PrincipalDiaries() {
   useEventListener(EVENTS.CLASS_CHANGE, fetchData);
   useEventListener(EVENTS.USER_CHANGE, fetchData);
 
+  const unwrapTcId = useCallback((val: unknown, key: 'classId' | 'teacherId'): string => {
+    if (typeof val === 'object' && val !== null) {
+      const obj = val as Record<string, unknown>;
+      return String(obj[key] ?? obj.id ?? '');
+    }
+    return typeof val === 'string' ? val : '';
+  }, []);
+
   const getRequiredSubjectsForClass = useCallback(
     (cls: Class): string[] => {
       if (cls.subjects && cls.subjects.length > 0) {
         return cls.subjects;
       }
       const assignedSubs = teacherClasses
-        .filter((tc) => tc.classId === cls.id && tc.subject && tc.subject !== 'All Subjects')
+        .filter((tc) => unwrapTcId(tc.classId, 'classId') === cls.id && tc.subject && tc.subject !== 'All Subjects')
         .map((tc) => tc.subject);
       if (assignedSubs.length > 0) {
         return Array.from(new Set(assignedSubs));
       }
       return DEFAULT_REQUIRED_SUBJECTS;
     },
-    [teacherClasses]
+    [teacherClasses, unwrapTcId]
   );
 
   const classPipelines = useMemo(() => {
@@ -236,12 +249,17 @@ export function PrincipalDiaries() {
     }
   };
 
-  const handlePublishClassDiary = async (pipeline: (typeof classPipelines)[number]) => {
+  const handlePublishClassDiary = async (
+    pipeline: (typeof classPipelines)[number],
+    options?: { allowPartial?: boolean }
+  ) => {
     if (!user) return;
-    if (!pipeline.allSubjectsCollected) {
-      toast.error(
-        `Cannot submit yet! Missing subjects for Class ${pipeline.cls.name}: ${pipeline.missingSubjects.join(', ')}`
-      );
+    if (pipeline.activeEntries.length === 0) {
+      toast.error(`No active subject homework entries available for Class ${pipeline.cls.name}.`);
+      return;
+    }
+    if (!pipeline.allSubjectsCollected && !options?.allowPartial) {
+      setPartialPublishTarget(pipeline.cls.id);
       return;
     }
 
@@ -260,9 +278,14 @@ export function PrincipalDiaries() {
         )
       );
 
-      // Push live text diary alert to every parent of this class
+      // Push live text diary alert to every active, non-archived student's parent in this class
       const classStudents = users.filter(
-        (u) => u.role === 'student' && u.classId === pipeline.cls.id
+        (u) =>
+          u.role === 'student' &&
+          u.classId === pipeline.cls.id &&
+          u.status === 'active' &&
+          !u.isArchived &&
+          (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
       );
       const classLabel = `${pipeline.cls.name}${
         pipeline.cls.section ? ` (${pipeline.cls.section})` : ''
@@ -276,7 +299,7 @@ export function PrincipalDiaries() {
             classId: pipeline.cls.id,
             className: classLabel,
             title: `Daily Home Diary Published (${selectedDate})`,
-            message: `Principal ${user.name} approved & compiled all ${pipeline.activeEntries.length} subjects for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
+            message: `Principal ${user.name} approved & compiled ${pipeline.activeEntries.length} subject(s) for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
             type: 'homework',
             senderName: user.name,
             senderRole: 'principal',
@@ -290,6 +313,7 @@ export function PrincipalDiaries() {
       toast.success(
         `Daily Home Diary for Class ${classLabel} compiled in text & sent to ${classStudents.length} Parents!`
       );
+      setPartialPublishTarget(null);
       fetchData();
     } catch {
       toast.error('Failed to publish compiled daily diary.');
@@ -342,12 +366,24 @@ export function PrincipalDiaries() {
     if (!rejectTarget) return;
     setIsRejecting(true);
     try {
+      const reasonNote = rejectionReason.trim();
+      const baseDesc = (rejectTarget.description || '').replace(/\n*\[Principal Revision Note\]:.*$/s, '').trim();
+      const updatedDescription = reasonNote
+        ? `${baseDesc ? `${baseDesc}\n\n` : ''}[Principal Revision Note]: ${reasonNote}`
+        : rejectTarget.description;
+      const baseSummary = (rejectTarget.aiSummary || '').replace(/^\[Returned by Principal:[^\]]*\]\s*/i, '').trim();
+      const updatedSummary = reasonNote
+        ? `[Returned by Principal: ${reasonNote}] ${baseSummary}`.trim()
+        : rejectTarget.aiSummary;
+
       await updateHomework(rejectTarget.id, {
         approvalStatus: 'rejected',
         publishedToParents: false,
+        ...(reasonNote ? { description: updatedDescription, aiSummary: updatedSummary } : {}),
       });
       toast.success(`${rejectTarget.subject} returned to ${rejectTarget.teacherName} for revision.`);
       setRejectTarget(null);
+      setRejectionReason('');
       fetchData();
     } catch {
       toast.error('Failed to return homework entry to teacher.');
@@ -446,33 +482,33 @@ export function PrincipalDiaries() {
       </div>
 
       {/* School-wide KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-500">Classes Complete</p>
-            <h3 className="text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500">Classes Complete</p>
+            <h3 className="text-xl sm:text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
               {schoolWideSummary.readyClasses} / {schoolWideSummary.totalClasses}
             </h3>
           </div>
-          <BookOpen className="h-7 w-7 text-indigo-500/70 shrink-0" />
+          <BookOpen className="h-6 w-6 sm:h-7 sm:w-7 text-indigo-500/70 shrink-0" />
         </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-500">Published to Parents</p>
-            <h3 className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500">Published to Parents</p>
+            <h3 className="text-xl sm:text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
               {schoolWideSummary.publishedClasses} Classes
             </h3>
           </div>
-          <ShieldCheck className="h-7 w-7 text-emerald-500/70 shrink-0" />
+          <ShieldCheck className="h-6 w-6 sm:h-7 sm:w-7 text-emerald-500/70 shrink-0" />
         </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="col-span-2 sm:col-span-1 p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-500">Total Subject Submissions</p>
-            <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500">Total Subject Submissions</p>
+            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
               {classPipelines.reduce((sum, p) => sum + p.entries.length, 0)}
             </h3>
           </div>
-          <Sparkles className="h-7 w-7 text-amber-500/70 shrink-0" />
+          <Sparkles className="h-6 w-6 sm:h-7 sm:w-7 text-amber-500/70 shrink-0" />
         </div>
       </div>
 
@@ -661,11 +697,37 @@ export function PrincipalDiaries() {
                                 <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line break-words">
                                   {hw.aiSummary?.trim() || hw.description}
                                 </p>
+
+                                {hw.imageAttachments && hw.imageAttachments.length > 0 && (
+                                  <div className="flex flex-wrap gap-2 pt-1">
+                                    {hw.imageAttachments.map((imgSrc, imgIdx) => (
+                                      <button
+                                        key={imgIdx}
+                                        type="button"
+                                        onClick={() =>
+                                          setLightboxImage({
+                                            src: imgSrc,
+                                            caption: `${hw.subject} — ${hw.title} (${hw.teacherName})`,
+                                          })
+                                        }
+                                        className="group relative h-14 w-14 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:ring-2 hover:ring-indigo-500 transition-all shrink-0"
+                                        title="Tap to zoom attachment"
+                                      >
+                                        <img
+                                          src={imgSrc}
+                                          alt={`${hw.subject} photo ${imgIdx + 1}`}
+                                          className="h-full w-full object-cover group-hover:scale-105 transition-transform"
+                                        />
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
                                 <div
                                   className={cn(
                                     'pt-1 gap-2',
                                     hw.approvalStatus !== 'rejected'
-                                      ? 'grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center'
+                                      ? 'grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap sm:items-center'
                                       : 'flex flex-wrap items-center'
                                   )}
                                 >
@@ -686,7 +748,10 @@ export function PrincipalDiaries() {
                                     <Button
                                       type="button"
                                       variant="outline"
-                                      onClick={() => setRejectTarget(hw)}
+                                      onClick={() => {
+                                        setRejectionReason('');
+                                        setRejectTarget(hw);
+                                      }}
                                       className="min-h-[44px] h-auto py-2 px-2.5 sm:px-3 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-900/60 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 justify-center whitespace-normal text-center leading-tight"
                                     >
                                       <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Return to Teacher
@@ -734,7 +799,7 @@ export function PrincipalDiaries() {
                   <Button
                     type="button"
                     disabled={
-                      !pipeline.allSubjectsCollected ||
+                      pipeline.activeEntries.length === 0 ||
                       pipeline.allPublished ||
                       isPublishingId === cls.id
                     }
@@ -745,6 +810,8 @@ export function PrincipalDiaries() {
                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                         : pipeline.allSubjectsCollected
                         ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : pipeline.activeEntries.length > 0
+                        ? 'bg-amber-600 hover:bg-amber-500 text-white'
                         : 'bg-slate-200 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
                     )}
                   >
@@ -752,9 +819,13 @@ export function PrincipalDiaries() {
                       <>
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> Approved &amp; Sent
                       </>
+                    ) : pipeline.activeEntries.length === 0 ? (
+                      <>
+                        <Lock className="h-3.5 w-3.5 shrink-0" /> Awaiting Submissions
+                      </>
                     ) : !pipeline.allSubjectsCollected ? (
                       <>
-                        <Lock className="h-3.5 w-3.5 shrink-0" /> Collect All Subjects First
+                        <Send className="h-3.5 w-3.5 shrink-0" /> Publish Available Subjects ({pipeline.activeEntries.length})
                       </>
                     ) : isPublishingId === cls.id ? (
                       'Publishing...'
@@ -852,8 +923,20 @@ export function PrincipalDiaries() {
       >
         <div className="space-y-4">
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed break-words">
-            Returning <strong className="text-slate-900 dark:text-white">{rejectTarget?.subject} — {rejectTarget?.title}</strong> will mark it as returned and lock parent publishing until a revised submission is received.
+            Returning <strong className="text-slate-900 dark:text-white">{rejectTarget?.subject} — {rejectTarget?.title}</strong> will mark it as returned and notify the teacher to revise.
           </p>
+          <div>
+            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Revision Reason / Note (Optional)
+            </label>
+            <textarea
+              rows={3}
+              placeholder="e.g. Please attach clearer page numbers or add exercise questions."
+              value={rejectionReason}
+              onChange={(e) => setRejectionReason(e.target.value)}
+              className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-2.5 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-rose-500"
+            />
+          </div>
           <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
@@ -874,6 +957,84 @@ export function PrincipalDiaries() {
             </Button>
           </div>
         </div>
+      </AppModal>
+
+      {/* Partial Publish Confirmation Modal */}
+      {(() => {
+        const partialPipeline = classPipelines.find((p) => p.cls.id === partialPublishTarget) || null;
+        return (
+          <AppModal
+            isOpen={Boolean(partialPipeline)}
+            onClose={() => !isPublishingId && setPartialPublishTarget(null)}
+            title="Publish Available Subjects?"
+            subtitle={partialPipeline ? `Class ${partialPipeline.cls.name} (${partialPipeline.cls.section || 'A'})` : undefined}
+            maxWidth="md"
+          >
+            {partialPipeline && (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 space-y-1.5">
+                  <p className="font-bold">
+                    {partialPipeline.missingSubjects.length} template subject(s) have not been submitted yet:
+                  </p>
+                  <p className="break-words">{partialPipeline.missingSubjects.join(', ')}</p>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Do you want to approve and send the <strong>{partialPipeline.activeEntries.length}</strong> submitted subject(s) to Parents now?
+                </p>
+                <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={Boolean(isPublishingId)}
+                    onClick={() => setPartialPublishTarget(null)}
+                    className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center"
+                  >
+                    Wait for Missing
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={Boolean(isPublishingId)}
+                    onClick={() => handlePublishClassDiary(partialPipeline, { allowPartial: true })}
+                    className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold justify-center"
+                  >
+                    {isPublishingId ? 'Publishing...' : `Publish ${partialPipeline.activeEntries.length} Subjects`}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </AppModal>
+        );
+      })()}
+
+      {/* Image Attachment Lightbox Modal */}
+      <AppModal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        title="Homework Photo Attachment"
+        subtitle={lightboxImage?.caption}
+        maxWidth="lg"
+      >
+        {lightboxImage && (
+          <div className="space-y-4">
+            <div className="rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center max-h-[65vh]">
+              <img
+                src={lightboxImage.src}
+                alt={lightboxImage.caption}
+                className="max-h-[65vh] w-auto object-contain"
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setLightboxImage(null)}
+                className="min-h-[44px] h-auto py-2 px-5 rounded-xl text-xs font-semibold"
+              >
+                Close Preview
+              </Button>
+            </div>
+          </div>
+        )}
       </AppModal>
     </div>
   );

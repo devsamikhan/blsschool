@@ -1,14 +1,14 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Announcement, Class, UserRole } from '../../types';
-import { 
-  getAllAnnouncements, createAnnouncement, deleteAnnouncement, getAllClasses 
+import {
+  getAllAnnouncements, createAnnouncement, updateAnnouncement, deleteAnnouncement, getAllClasses,
 } from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
-import { 
-  Megaphone, Plus, Trash2, Calendar, AlertTriangle, 
-  Users, ShieldCheck, CheckCircle2, Search, Bell, Sparkles, Filter, X 
+import {
+  Megaphone, Plus, Trash2, Calendar, AlertTriangle,
+  Users, Search, X, Edit2, Power,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
@@ -33,12 +33,15 @@ export function PrincipalAnnouncements() {
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingAnnouncement, setEditingAnnouncement] = useState<Announcement | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
   const [type, setType] = useState<'general' | 'event' | 'exam' | 'urgent'>('general');
   const [targetRoles, setTargetRoles] = useState<string[]>(['all']);
   const [targetClasses, setTargetClasses] = useState<string[]>([]);
+  const [expiresAtDate, setExpiresAtDate] = useState('');
+  const [isActiveFlag, setIsActiveFlag] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -68,13 +71,45 @@ export function PrincipalAnnouncements() {
 
   useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, fetchData);
 
+  const defaultExpiryDate = () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
   const openCreateModal = () => {
+    setEditingAnnouncement(null);
     setTitle('');
     setMessage('');
     setType('general');
     setTargetRoles(['all']);
     setTargetClasses([]);
+    setExpiresAtDate(defaultExpiryDate());
+    setIsActiveFlag(true);
     setIsModalOpen(true);
+  };
+
+  const openEditModal = (ann: Announcement) => {
+    setEditingAnnouncement(ann);
+    setTitle(ann.title);
+    setMessage(ann.message);
+    setType((ann.type === 'holiday' ? 'general' : ann.type) || 'general');
+    const cleanRoles = (ann.targetRoles || ['all']).filter((r) => r !== 'student');
+    setTargetRoles(cleanRoles.length > 0 ? cleanRoles : ['all']);
+    setTargetClasses(ann.targetClasses || []);
+    setExpiresAtDate(
+      ann.expiresAt && !Number.isNaN(Date.parse(ann.expiresAt))
+        ? new Date(ann.expiresAt).toISOString().slice(0, 10)
+        : defaultExpiryDate()
+    );
+    setIsActiveFlag(ann.isActive !== false);
+    setIsModalOpen(true);
+  };
+
+  const handleToggleActive = async (ann: Announcement) => {
+    try {
+      await updateAnnouncement(ann.id, { isActive: ann.isActive === false });
+      toast.success(ann.isActive === false ? 'Announcement activated.' : 'Announcement deactivated.');
+      fetchData();
+    } catch {
+      toast.error('Failed to update announcement status.');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -86,29 +121,46 @@ export function PrincipalAnnouncements() {
       return;
     }
 
+    const resolvedExpiryIso = expiresAtDate
+      ? new Date(`${expiresAtDate}T23:59:59`).toISOString()
+      : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
     try {
       setIsSubmitting(true);
-      const newAnnouncement: Omit<Announcement, 'id'> = {
-        title,
-        message,
-        type,
-        priority: type === 'urgent' ? 'high' : 'normal',
-        targetRoles: targetRoles,
-        targetClasses: targetClasses,
-        createdBy: user.id,
-        createdByName: user.name,
-        createdByRole: user.role,
-        isActive: true,
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-      };
-
-      await createAnnouncement(newAnnouncement);
-      toast.success('Official announcement published successfully.');
+      if (editingAnnouncement) {
+        await updateAnnouncement(editingAnnouncement.id, {
+          title: title.trim(),
+          message: message.trim(),
+          type,
+          priority: type === 'urgent' ? 'high' : 'normal',
+          targetRoles,
+          targetClasses,
+          isActive: isActiveFlag,
+          expiresAt: resolvedExpiryIso,
+        });
+        toast.success('Official announcement updated successfully.');
+      } else {
+        const newAnnouncement: Omit<Announcement, 'id'> = {
+          title: title.trim(),
+          message: message.trim(),
+          type,
+          priority: type === 'urgent' ? 'high' : 'normal',
+          targetRoles,
+          targetClasses,
+          createdBy: user.id,
+          createdByName: user.name,
+          createdByRole: user.role,
+          isActive: isActiveFlag,
+          createdAt: new Date().toISOString(),
+          expiresAt: resolvedExpiryIso,
+        };
+        await createAnnouncement(newAnnouncement);
+        toast.success('Official announcement published successfully.');
+      }
       setIsModalOpen(false);
       fetchData();
     } catch (error) {
-      toast.error('Failed to publish announcement.');
+      toast.error('Failed to save announcement.');
     } finally {
       setIsSubmitting(false);
     }
@@ -160,6 +212,16 @@ export function PrincipalAnnouncements() {
     });
   }, [announcements, search, filterType]);
 
+  const activeBulletinsCount = useMemo(() => {
+    const now = Date.now();
+    return announcements.filter((a) => {
+      if (a.isActive === false) return false;
+      if (!a.expiresAt) return true;
+      const exp = Date.parse(a.expiresAt);
+      return Number.isNaN(exp) || exp >= now;
+    }).length;
+  }, [announcements]);
+
   const urgentCount = useMemo(() => announcements.filter((a) => a.type === 'urgent').length, [announcements]);
 
   return (
@@ -184,33 +246,33 @@ export function PrincipalAnnouncements() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Bulletins</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{announcements.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Published notices</p>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Bulletins</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{activeBulletinsCount}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Live non-expired notices</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Urgent Alerts</p>
-          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">High priority notices</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Urgent Alerts</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">High priority notices</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Events Scheduled</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Events Scheduled</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {announcements.filter((a) => a.type === 'event').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">School activities</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">School activities</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Academic Exams</p>
-          <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Academic Exams</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
             {announcements.filter((a) => a.type === 'exam').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Exam schedules</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Exam schedules</p>
         </div>
       </div>
 
@@ -335,32 +397,74 @@ export function PrincipalAnnouncements() {
                         <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0', typeConfig.color)}>
                           {typeConfig.label}
                         </span>
+                        {ann.isActive === false ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700 shrink-0">
+                            Inactive
+                          </span>
+                        ) : ann.expiresAt && !Number.isNaN(Date.parse(ann.expiresAt)) && Date.parse(ann.expiresAt) < Date.now() ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 shrink-0">
+                            Expired
+                          </span>
+                        ) : null}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                         <span className="font-medium text-slate-600 dark:text-slate-300">
                           {ann.createdByName || 'Principal Office'}
                         </span>
-                        <span>&bull;</span>
+                        <span>•</span>
                         <span className="flex items-center gap-1">
                           <Calendar className="h-3 w-3 shrink-0" />
                           {new Date(ann.createdAt).toLocaleDateString()}
                         </span>
+                        {ann.expiresAt && !Number.isNaN(Date.parse(ann.expiresAt)) && (
+                          <>
+                            <span>•</span>
+                            <span>Expires: {new Date(ann.expiresAt).toLocaleDateString()}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
 
                   {isMine && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setDeleteTarget({ id: ann.id, title: ann.title })}
-                      className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
-                      title="Delete Announcement"
-                      aria-label={`Delete announcement ${ann.title}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => handleToggleActive(ann)}
+                        className={cn(
+                          'min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl shrink-0',
+                          ann.isActive === false
+                            ? 'text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                            : 'text-emerald-600 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                        )}
+                        title={ann.isActive === false ? 'Activate Notice' : 'Deactivate Notice'}
+                        aria-label={ann.isActive === false ? `Activate ${ann.title}` : `Deactivate ${ann.title}`}
+                      >
+                        <Power className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => openEditModal(ann)}
+                        className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                        title="Edit Announcement"
+                        aria-label={`Edit announcement ${ann.title}`}
+                      >
+                        <Edit2 className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDeleteTarget({ id: ann.id, title: ann.title })}
+                        className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
+                        title="Delete Announcement"
+                        aria-label={`Delete announcement ${ann.title}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
                   )}
                 </div>
 
@@ -392,11 +496,11 @@ export function PrincipalAnnouncements() {
         </div>
       )}
 
-      {/* Create Announcement Modal */}
+      {/* Create / Edit Announcement Modal */}
       <AppModal
         isOpen={isModalOpen}
         onClose={() => !isSubmitting && setIsModalOpen(false)}
-        title="Publish Official Announcement"
+        title={editingAnnouncement ? 'Edit Official Announcement' : 'Publish Official Announcement'}
         subtitle="Broadcast a school notice, event alert, or urgent message."
         maxWidth="lg"
       >
@@ -416,7 +520,7 @@ export function PrincipalAnnouncements() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="sm:col-span-2">
+            <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Notice Category *
               </label>
@@ -432,12 +536,25 @@ export function PrincipalAnnouncements() {
               </select>
             </div>
 
+            <div>
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Expiry Date *
+              </label>
+              <input
+                required
+                type="date"
+                value={expiresAtDate}
+                onChange={(e) => setExpiresAtDate(e.target.value)}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
             <div className="sm:col-span-2">
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Target Roles
               </label>
               <div className="flex flex-wrap gap-1.5 pt-1">
-                {['all', 'teacher', 'student', 'parent', 'admin'].map((role) => {
+                {['all', 'teacher', 'parent', 'admin'].map((role) => {
                   const isSelected = targetRoles.includes(role);
                   return (
                     <button
@@ -503,6 +620,16 @@ export function PrincipalAnnouncements() {
             />
           </div>
 
+          <label className="inline-flex items-center gap-2.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isActiveFlag}
+              onChange={(e) => setIsActiveFlag(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+            />
+            <span>Active notice (visible to target audience)</span>
+          </label>
+
           <div className="pt-4 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
@@ -519,7 +646,7 @@ export function PrincipalAnnouncements() {
               className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 w-full sm:w-auto"
             >
               <Megaphone className="h-4 w-4 shrink-0" />
-              {isSubmitting ? 'Publishing...' : 'Publish Announcement'}
+              {isSubmitting ? 'Saving...' : editingAnnouncement ? 'Update Announcement' : 'Publish Announcement'}
             </Button>
           </div>
         </form>

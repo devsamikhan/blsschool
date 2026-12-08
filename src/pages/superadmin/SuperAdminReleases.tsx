@@ -569,7 +569,7 @@ export function SuperAdminReleases() {
 
                   {/* Download URL & SHA-256 */}
                   <div className="space-y-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 p-3 border border-slate-100 dark:border-slate-800 text-xs">
-                    <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-1 min-[420px]:gap-2 min-w-0">
                       <span className="text-[10px] font-bold uppercase text-slate-400 shrink-0">
                         Download URL
                       </span>
@@ -585,7 +585,7 @@ export function SuperAdminReleases() {
                     </div>
 
                     {rel.sha256 && (
-                      <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-1 min-[420px]:gap-2 min-w-0">
                         <span className="text-[10px] font-bold uppercase text-slate-400 shrink-0">
                           SHA-256
                         </span>
