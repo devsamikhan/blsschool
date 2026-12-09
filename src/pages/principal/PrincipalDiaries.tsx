@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Class, Homework, TeacherClass, User } from '../../types';
 import {
@@ -28,6 +29,9 @@ import {
   RotateCcw,
   Copy,
   Check,
+  EyeOff,
+  Eye,
+  X,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
@@ -42,11 +46,28 @@ const getLocalDateStr = () => new Date().toLocaleDateString('en-CA');
 
 export function PrincipalDiaries() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const classIdFilter = searchParams.get('classId') || 'ALL';
+  const setClassIdFilter = useCallback(
+    (val: string) => {
+      const next = new URLSearchParams(searchParams);
+      if (val === 'ALL') {
+        next.delete('classId');
+      } else {
+        next.set('classId', val);
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
   const [classes, setClasses] = useState<Class[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [teacherClasses, setTeacherClasses] = useState<TeacherClass[]>([]);
   const [homeworks, setHomeworks] = useState<Homework[]>([]);
   const [selectedDate, setSelectedDate] = useState(() => getLocalDateStr());
+  const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'waiting' | 'published'>('all');
+  const [hideApproved, setHideApproved] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isPublishingId, setIsPublishingId] = useState<string | null>(null);
   const [isPublishingAll, setIsPublishingAll] = useState(false);
@@ -208,16 +229,35 @@ export function PrincipalDiaries() {
   const schoolWideSummary = useMemo(() => {
     const activePipelines = classPipelines.filter((p) => p.requiredSubjects.length > 0);
     const readyClasses = activePipelines.filter((p) => p.allSubjectsCollected).length;
+    const readyToPublishPipelines = activePipelines.filter(
+      (p) => p.allSubjectsCollected && !p.allPublished
+    );
+    const waitingCount = activePipelines.filter(
+      (p) => !p.allSubjectsCollected && !p.allPublished
+    ).length;
     const publishedClasses = activePipelines.filter((p) => p.allPublished).length;
     const allClassesReady =
       activePipelines.length > 0 && activePipelines.every((p) => p.allSubjectsCollected);
     return {
       totalClasses: activePipelines.length,
       readyClasses,
+      readyToPublishPipelines,
+      readyToPublishCount: readyToPublishPipelines.length,
+      waitingCount,
       publishedClasses,
       allClassesReady,
     };
   }, [classPipelines]);
+
+  const filteredPipelines = useMemo(() => {
+    return classPipelines.filter((p) => {
+      if (classIdFilter !== 'ALL' && p.cls.id !== classIdFilter) return false;
+      if (statusFilter === 'ready') return p.allSubjectsCollected && !p.allPublished;
+      if (statusFilter === 'waiting') return !p.allSubjectsCollected && !p.allPublished;
+      if (statusFilter === 'published') return p.allPublished;
+      return true;
+    });
+  }, [classPipelines, classIdFilter, statusFilter]);
 
   const handleOpenSubjectsEditor = (cls: Class) => {
     setEditingClass(cls);
@@ -322,20 +362,18 @@ export function PrincipalDiaries() {
     }
   };
 
-  const handlePublishWholeSchool = async () => {
-    if (!schoolWideSummary.allClassesReady) {
-      toast.error(
-        'Whole school submission is locked until all classes have collected every subject.'
-      );
+  const handlePublishAllReadyClasses = async () => {
+    const readyList = schoolWideSummary.readyToPublishPipelines;
+    if (readyList.length === 0) {
+      toast.info('No completed classes are waiting to be published right now.');
       return;
     }
     setIsPublishingAll(true);
     try {
-      for (const p of classPipelines) {
-        if (!p.allPublished && p.allSubjectsCollected) {
-          await handlePublishClassDiary(p);
-        }
+      for (const p of readyList) {
+        await handlePublishClassDiary(p);
       }
+      toast.success(`Published ${readyList.length} ready class diar${readyList.length === 1 ? 'y' : 'ies'} to Parents!`);
     } finally {
       setIsPublishingAll(false);
     }
@@ -422,8 +460,8 @@ export function PrincipalDiaries() {
   return (
     <div className="space-y-6 pb-16 min-w-0">
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div className="min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
               Principal Daily Gatekeeper
@@ -440,7 +478,7 @@ export function PrincipalDiaries() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
+        <div className="flex flex-wrap items-center gap-3 w-full xl:w-auto shrink-0">
           <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto min-w-0">
             <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
             <input
@@ -453,29 +491,29 @@ export function PrincipalDiaries() {
 
           <Button
             type="button"
-            disabled={!schoolWideSummary.allClassesReady || isPublishingAll}
-            onClick={handlePublishWholeSchool}
+            disabled={schoolWideSummary.readyToPublishCount === 0 || isPublishingAll}
+            onClick={handlePublishAllReadyClasses}
             className={cn(
-              'min-h-[44px] h-auto py-2.5 px-4 w-full sm:w-auto rounded-xl text-xs font-bold gap-2 justify-center text-center whitespace-normal',
-              schoolWideSummary.allClassesReady
-                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              'min-h-[44px] h-auto py-2.5 px-4 w-full sm:w-auto rounded-xl text-xs font-bold gap-2 justify-center text-center whitespace-normal tabular-nums',
+              schoolWideSummary.readyToPublishCount > 0
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                 : 'bg-slate-200 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
             )}
             title={
-              schoolWideSummary.allClassesReady
-                ? 'Approve & publish all classes to Parents'
-                : 'Locked until all classes submit every required subject'
+              schoolWideSummary.readyToPublishCount > 0
+                ? `Publish ${schoolWideSummary.readyToPublishCount} completed class(es) to Parents`
+                : 'No completed unpublished classes ready yet'
             }
           >
-            {schoolWideSummary.allClassesReady ? (
+            {schoolWideSummary.readyToPublishCount > 0 ? (
               <Send className="h-4 w-4 shrink-0" />
             ) : (
               <Lock className="h-4 w-4 shrink-0" />
             )}
             <span>
               {isPublishingAll
-                ? 'Publishing All...'
-                : `Publish All School Diaries (${schoolWideSummary.readyClasses}/${schoolWideSummary.totalClasses})`}
+                ? 'Publishing Ready...'
+                : `Publish All Ready Classes (${schoolWideSummary.readyToPublishCount})`}
             </span>
           </Button>
         </div>
@@ -486,7 +524,7 @@ export function PrincipalDiaries() {
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold text-slate-500">Classes Complete</p>
-            <h3 className="text-xl sm:text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
+            <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-indigo-600 dark:text-indigo-400">
               {schoolWideSummary.readyClasses} / {schoolWideSummary.totalClasses}
             </h3>
           </div>
@@ -495,7 +533,7 @@ export function PrincipalDiaries() {
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold text-slate-500">Published to Parents</p>
-            <h3 className="text-xl sm:text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
+            <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400">
               {schoolWideSummary.publishedClasses} Classes
             </h3>
           </div>
@@ -504,11 +542,84 @@ export function PrincipalDiaries() {
         <div className="col-span-2 sm:col-span-1 p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold text-slate-500">Total Subject Submissions</p>
-            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
+            <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white">
               {classPipelines.reduce((sum, p) => sum + p.entries.length, 0)}
             </h3>
           </div>
           <Sparkles className="h-6 w-6 sm:h-7 sm:w-7 text-amber-500/70 shrink-0" />
+        </div>
+      </div>
+
+      {/* Filter Chips, Class Selector & Hide Approved Toggle */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto scroll-touch pb-1 lg:pb-0">
+          {[
+            { id: 'all' as const, label: `All (${classPipelines.length})` },
+            { id: 'ready' as const, label: `Ready to Publish (${schoolWideSummary.readyToPublishCount})` },
+            { id: 'waiting' as const, label: `Waiting (${schoolWideSummary.waitingCount})` },
+            { id: 'published' as const, label: `Published (${schoolWideSummary.publishedClasses})` },
+          ].map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              aria-pressed={statusFilter === chip.id}
+              onClick={() => setStatusFilter(chip.id)}
+              className={cn(
+                'shrink-0 px-3 min-h-[44px] sm:min-h-[38px] h-auto py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap tabular-nums',
+                statusFilter === chip.id
+                  ? chip.id === 'ready'
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-700 shadow-xs'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-700 shadow-xs'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300'
+              )}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <select
+            aria-label="Filter diaries by classroom"
+            value={classIdFilter}
+            onChange={(e) => setClassIdFilter(e.target.value)}
+            className="min-h-[44px] sm:min-h-[38px] h-11 sm:h-9 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200 flex-1 sm:flex-initial"
+          >
+            <option value="ALL">All Classrooms</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>
+                Class {c.name} {c.section ? `(${c.section})` : ''}
+              </option>
+            ))}
+          </select>
+
+          {classIdFilter !== 'ALL' && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setClassIdFilter('ALL')}
+              className="min-h-[44px] sm:min-h-[38px] h-auto px-2.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300"
+              title="Clear class filter"
+            >
+              <X className="h-3.5 w-3.5 mr-1" /> Clear
+            </Button>
+          )}
+
+          <button
+            type="button"
+            aria-pressed={hideApproved}
+            onClick={() => setHideApproved((prev) => !prev)}
+            className={cn(
+              'min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-all whitespace-nowrap',
+              hideApproved
+                ? 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700'
+                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300'
+            )}
+          >
+            {hideApproved ? <Eye className="h-3.5 w-3.5 shrink-0" /> : <EyeOff className="h-3.5 w-3.5 shrink-0" />}
+            <span>{hideApproved ? 'Showing Pending Only' : 'Hide Approved'}</span>
+          </button>
         </div>
       </div>
 
@@ -522,10 +633,41 @@ export function PrincipalDiaries() {
             description="Create classes first so Teachers can submit daily subject homework."
           />
         </div>
+      ) : filteredPipelines.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+          <EmptyState
+            topic="homework"
+            icon={BookOpen}
+            title="No Class Diaries Match Filter"
+            description="No classrooms match the selected diary status or class filter for this date."
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setClassIdFilter('ALL');
+                }}
+                className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+              >
+                Reset Filters
+              </Button>
+            }
+          />
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
-          {classPipelines.map((pipeline) => {
+          {filteredPipelines.map((pipeline) => {
             const { cls } = pipeline;
+            const sortedEntries = [...pipeline.entries].sort((a, b) => {
+              const rank = (hw: Homework) =>
+                hw.approvalStatus === 'approved' ? 2 : hw.approvalStatus === 'rejected' ? 1 : 0;
+              return rank(a) - rank(b);
+            });
+            const visibleEntries = hideApproved
+              ? sortedEntries.filter((hw) => hw.approvalStatus !== 'approved')
+              : sortedEntries;
+            const hiddenApprovedCount = sortedEntries.length - visibleEntries.length;
             return (
               <div
                 key={cls.id}
@@ -611,7 +753,21 @@ export function PrincipalDiaries() {
                   {/* Text Entries Preview */}
                   {pipeline.entries.length > 0 ? (
                     <div className="space-y-2.5 max-h-[420px] sm:max-h-80 overflow-y-auto pr-1 custom-scrollbar">
-                      {pipeline.entries.map((hw) => {
+                      {hiddenApprovedCount > 0 && (
+                        <div className="px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/50 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+                          <span>
+                            {hiddenApprovedCount} approved entr{hiddenApprovedCount === 1 ? 'y' : 'ies'} collapsed
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setHideApproved(false)}
+                            className="font-bold underline hover:no-underline"
+                          >
+                            Show all
+                          </button>
+                        </div>
+                      )}
+                      {visibleEntries.map((hw) => {
                         const isExtra = pipeline.extraEntries.some((ex) => ex.id === hw.id);
                         const isEditing = editingHwId === hw.id;
                         const statusBadge =

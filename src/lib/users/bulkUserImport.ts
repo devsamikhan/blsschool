@@ -1,7 +1,15 @@
 import { Class, StudentLifecycleStatus, User, UserRole } from '@/types';
 import { formatPkPhone, isValidPkPhone } from '@/lib/phoneUtils';
-import { createUserWithRelations, generateNextRegNo } from '@/lib/DataManager';
+import {
+  allocateNextRegNoFromIndex,
+  allocateNextSchoolIdFromIndex,
+  buildUserIdentifierIndex,
+  createUserWithRelations,
+} from '@/lib/DataManager';
+import { reactiveStore } from '@/lib/reactiveStore';
 import { checkTenantQuota, getActiveTenantId, normalizeTenantId } from '@/lib/saas/tenantManager';
+import { hashCredentialSecretsBatch } from '@/lib/security/credentialCrypto';
+import { getActiveAuthenticatedUser, hasUserPermission } from '@/lib/security/rbacEngine';
 import { recordActivityLog } from '@/lib/api';
 
 export type BulkImportTemplateMode = 'student' | 'staff';
@@ -95,6 +103,7 @@ export interface ValidateBulkUserRowsParams {
   existingUsers: User[];
   classes: Class[];
   defaultRole?: Exclude<UserRole, 'superadmin' | 'admin'>;
+  actorRole?: string;
 }
 
 export interface ValidateBulkUserRowsResult {
@@ -128,6 +137,17 @@ const ALLOWED_IMPORT_ROLES: ReadonlySet<UserRole> = new Set([
   'principal',
   'accountant',
   'parent',
+]);
+
+const PRIVILEGED_STAFF_IMPORT_ROLES: ReadonlySet<UserRole> = new Set([
+  'principal',
+  'accountant',
+]);
+
+const BULK_IMPORT_ALLOWED_ACTORS: ReadonlySet<UserRole> = new Set([
+  'superadmin',
+  'admin',
+  'principal',
 ]);
 
 const HEADER_ALIASES: Record<string, BulkCanonicalField> = {
@@ -488,7 +508,11 @@ export function validateBulkUserRows({
   existingUsers,
   classes,
   defaultRole,
+  actorRole,
 }: ValidateBulkUserRowsParams): ValidateBulkUserRowsResult {
+  const activeUser = getActiveAuthenticatedUser();
+  const callerRoleLower = (activeUser?.role || actorRole || '').trim().toLowerCase();
+
   const existingRegIds = new Set<string>();
   const existingEmails = new Set<string>();
 
@@ -528,6 +552,18 @@ export function validateBulkUserRows({
       );
     } else {
       resolvedRole = rawRoleLower as UserRole;
+    }
+
+    if (
+      errors.length === 0 &&
+      PRIVILEGED_STAFF_IMPORT_ROLES.has(resolvedRole) &&
+      callerRoleLower &&
+      callerRoleLower !== 'admin' &&
+      callerRoleLower !== 'superadmin'
+    ) {
+      errors.push(
+        `Role "${resolvedRole}" can only be bulk-imported by an Admin or SuperAdmin.`
+      );
     }
 
     // Class mapping
@@ -782,8 +818,9 @@ function escapeCsvCell(value: string): string {
 }
 
 /**
- * Executes sequential bulk user creation via `createUserWithRelations`,
- * enforcing SaaS student/teacher quotas and recording a campus activity log entry.
+ * Executes bulk user creation via `createUserWithRelations` with an upfront O(N)
+ * `UserIdentifierIndex`, upfront quota enforcement, strict actor RBAC checks, and
+ * chunked parallel PBKDF2 password hashing.
  */
 export async function executeBulkUserImport({
   validRows,
@@ -793,47 +830,139 @@ export async function executeBulkUserImport({
   actorRole,
   tenantId,
 }: ExecuteBulkUserImportParams): Promise<ExecuteBulkUserImportResult> {
+  const activeUser = getActiveAuthenticatedUser();
+  let effectiveActorRole: UserRole;
+  let effectiveActorName = actorName;
+
+  if (activeUser) {
+    if (activeUser.isArchived || activeUser.status === 'inactive') {
+      throw new Error('Permission denied: active user account is inactive or archived.');
+    }
+    if (
+      !BULK_IMPORT_ALLOWED_ACTORS.has(activeUser.role) ||
+      !hasUserPermission(activeUser, 'users.create')
+    ) {
+      throw new Error(
+        `Permission denied: role "${activeUser.role}" is not authorized to bulk-import users.`
+      );
+    }
+    effectiveActorRole = activeUser.role;
+    effectiveActorName = activeUser.name || actorName;
+  } else {
+    const normalizedActorRole = (actorRole || '').trim().toLowerCase() as UserRole;
+    if (!BULK_IMPORT_ALLOWED_ACTORS.has(normalizedActorRole)) {
+      throw new Error(
+        `Permission denied: invalid or unauthorized actorRole "${actorRole}" for bulk user import.`
+      );
+    }
+    effectiveActorRole = normalizedActorRole;
+  }
+
   const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
   const importableRows = validRows.filter((row) => row.canImport && row.status !== 'error');
 
   const created: User[] = [];
   const failed: Array<{ rowNumber: number; name: string; error: string }> = [];
-  const workingUsers: User[] = [...existingUsers];
+
+  // Single O(N) upfront index across store users + passed existingUsers
+  const storeUsers = reactiveStore.getCollection<User>('users', targetTenantId);
+  const mergedMap = new Map<string, User>();
+  const extraUsers: User[] = [];
+  for (const u of [...storeUsers, ...existingUsers]) {
+    if (u.id) {
+      mergedMap.set(u.id, u);
+    } else {
+      extraUsers.push(u);
+    }
+  }
+  const userIndex = buildUserIdentifierIndex([...mergedMap.values(), ...extraUsers], targetTenantId);
+  const classById = new Map<string, Class>(classes.map((c) => [c.id, c]));
 
   const studentQuota = checkTenantQuota('students', targetTenantId);
   const teacherQuota = checkTenantQuota('teachers', targetTenantId);
-  let createdStudents = 0;
-  let createdTeachers = 0;
+  let reservedStudents = 0;
+  let reservedTeachers = 0;
 
+  const eligibleRows: ValidatedBulkUserRow[] = [];
   for (const row of importableRows) {
     const { normalized } = row;
+    if (normalized.role === 'admin' || normalized.role === 'superadmin') {
+      failed.push({
+        rowNumber: row.rowNumber,
+        name: normalized.name || `Row ${row.rowNumber}`,
+        error: `Role "${normalized.role}" is restricted and cannot be bulk-imported.`,
+      });
+      continue;
+    }
+    if (
+      PRIVILEGED_STAFF_IMPORT_ROLES.has(normalized.role) &&
+      effectiveActorRole !== 'admin' &&
+      effectiveActorRole !== 'superadmin'
+    ) {
+      failed.push({
+        rowNumber: row.rowNumber,
+        name: normalized.name || `Row ${row.rowNumber}`,
+        error: `Role "${normalized.role}" can only be bulk-imported by an Admin or SuperAdmin.`,
+      });
+      continue;
+    }
+    if (normalized.role === 'student') {
+      if (!studentQuota.allowed || studentQuota.current + reservedStudents >= studentQuota.max) {
+        failed.push({
+          rowNumber: row.rowNumber,
+          name: normalized.name || `Row ${row.rowNumber}`,
+          error: `Campus student quota reached (${studentQuota.current + reservedStudents}/${studentQuota.max}).`,
+        });
+        continue;
+      }
+      reservedStudents += 1;
+    } else if (normalized.role === 'teacher') {
+      if (!teacherQuota.allowed || teacherQuota.current + reservedTeachers >= teacherQuota.max) {
+        failed.push({
+          rowNumber: row.rowNumber,
+          name: normalized.name || `Row ${row.rowNumber}`,
+          error: `Campus teacher quota reached (${teacherQuota.current + reservedTeachers}/${teacherQuota.max}).`,
+        });
+        continue;
+      }
+      reservedTeachers += 1;
+    }
+    eligibleRows.push(row);
+  }
+
+  const passwordHashes = await hashCredentialSecretsBatch(
+    eligibleRows.map((row) => row.normalized.password || 'welcome123'),
+    25
+  );
+  const passwordUpdatedAt = new Date().toISOString();
+  const refDate = new Date();
+
+  for (let i = 0; i < eligibleRows.length; i += 1) {
+    const row = eligibleRows[i];
+    const { normalized } = row;
     try {
+      const cls = normalized.classId ? classById.get(normalized.classId) : undefined;
+      const classLabelForReg = cls ? `${cls.name} ${cls.section || ''}`.trim() : undefined;
+
+      let resolvedRegNo: string | undefined;
       if (normalized.role === 'student') {
-        if (!studentQuota.allowed || studentQuota.current + createdStudents >= studentQuota.max) {
-          throw new Error(
-            `Campus student quota reached (${studentQuota.current + createdStudents}/${studentQuota.max}).`
-          );
-        }
-      } else if (normalized.role === 'teacher') {
-        if (!teacherQuota.allowed || teacherQuota.current + createdTeachers >= teacherQuota.max) {
-          throw new Error(
-            `Campus teacher quota reached (${teacherQuota.current + createdTeachers}/${teacherQuota.max}).`
-          );
+        if (normalized.regNo) {
+          resolvedRegNo = normalized.regNo;
+          userIndex.usedIds.add(resolvedRegNo.toUpperCase());
+        } else {
+          resolvedRegNo = allocateNextRegNoFromIndex(userIndex, classLabelForReg, refDate);
         }
       }
 
-      const cls = classes.find((c) => c.id === normalized.classId);
-      const classLabelForReg = cls ? `${cls.name} ${cls.section || ''}`.trim() : undefined;
-      const resolvedRegNo =
-        normalized.role === 'student'
-          ? normalized.regNo ||
-            generateNextRegNo(workingUsers, classLabelForReg, new Date(), targetTenantId)
-          : undefined;
+      const allocatedSchoolId = allocateNextSchoolIdFromIndex(userIndex, normalized.role);
 
       const saved = await createUserWithRelations({
         name: normalized.name,
         role: normalized.role,
-        password: normalized.password,
+        schoolId: allocatedSchoolId,
+        passwordHash: passwordHashes[i],
+        passwordUpdatedAt,
+        skipUserScan: true,
         classId: normalized.classId || undefined,
         email: normalized.email || undefined,
         phone: normalized.phone || undefined,
@@ -853,9 +982,6 @@ export async function executeBulkUserImport({
       });
 
       created.push(saved);
-      workingUsers.push(saved);
-      if (normalized.role === 'student') createdStudents += 1;
-      if (normalized.role === 'teacher') createdTeachers += 1;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to create user record.';
       failed.push({
@@ -869,8 +995,8 @@ export async function executeBulkUserImport({
   try {
     await recordActivityLog({
       action: `Bulk User Import: Created ${created.length} user(s)${failed.length > 0 ? `, ${failed.length} failed` : ''}`,
-      user: actorName || 'System Admin',
-      role: actorRole || 'admin',
+      user: effectiveActorName || 'System Admin',
+      role: effectiveActorRole,
       type: 'user_management',
       tenantId: targetTenantId,
       metadata: {

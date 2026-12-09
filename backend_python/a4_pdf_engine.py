@@ -44,7 +44,19 @@ CHALLAN_COPIES: Tuple[Tuple[str, str, str], ...] = (
 )
 
 _FONT_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-_DEFAULT_LOGO_PATH = Path(__file__).resolve().parent.parent / "public" / "assets" / "logo.png"
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_ALLOWED_LOGO_DIRS: Tuple[Path, ...] = (
+    (_PROJECT_ROOT / "public" / "assets").resolve(),
+    (_PROJECT_ROOT / "assets").resolve(),
+)
+_ALLOWED_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_DEFAULT_LOGO_PATH = (_PROJECT_ROOT / "public" / "assets" / "logo.png").resolve()
+
+MAX_PDF_ITEMS: int = 60
+MAX_AVATAR_BYTES: int = 2 * 1024 * 1024  # 2 MB decoded
+MAX_AVATAR_DIM: int = 4096
+MAX_AVATAR_PIXELS: int = 4096 * 4096
+Image.MAX_IMAGE_PIXELS = 25_000_000
 
 
 @lru_cache(maxsize=64)
@@ -290,6 +302,70 @@ def _draw_dashed_hline(
         x += dash + gap
 
 
+def _resolve_safe_logo_path(logo_path: Optional[str]) -> Optional[Path]:
+    """Resolve logoPath strictly inside allowlisted project assets directories."""
+    if not logo_path:
+        if _DEFAULT_LOGO_PATH.is_file() and any(
+            _DEFAULT_LOGO_PATH.is_relative_to(d) for d in _ALLOWED_LOGO_DIRS
+        ):
+            return _DEFAULT_LOGO_PATH
+        return None
+
+    raw = str(logo_path).strip()
+    if not raw or "\x00" in raw:
+        return None
+    if raw.lower().startswith(("http://", "https://", "data:", "file://")):
+        return None
+
+    candidates: List[Path] = []
+    p = Path(raw)
+    if p.is_absolute():
+        candidates.append(p)
+    else:
+        cleaned = raw.lstrip("/\\")
+        candidates.append(_PROJECT_ROOT / cleaned)
+        candidates.append(_PROJECT_ROOT / "public" / cleaned)
+        candidates.append(_PROJECT_ROOT / "public" / "assets" / cleaned)
+
+    for cand in candidates:
+        try:
+            resolved = cand.resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if (
+            resolved.is_file()
+            and resolved.suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS
+            and any(resolved.is_relative_to(d) for d in _ALLOWED_LOGO_DIRS)
+        ):
+            return resolved
+    return None
+
+
+@lru_cache(maxsize=32)
+def _get_cached_white_logo(resolved_path_str: str, target_size: int) -> Optional[Image.Image]:
+    """Pre-render and cache white-masked school logo emblem for dark badge headers."""
+    try:
+        with Image.open(resolved_path_str) as raw_logo:
+            if (
+                raw_logo.width <= 0
+                or raw_logo.height <= 0
+                or raw_logo.width > MAX_AVATAR_DIM
+                or raw_logo.height > MAX_AVATAR_DIM
+                or (raw_logo.width * raw_logo.height) > MAX_AVATAR_PIXELS
+            ):
+                return None
+            logo = raw_logo.convert("RGBA")
+            logo.thumbnail((target_size, target_size), Image.Resampling.LANCZOS)
+            _, _, _, alpha = logo.split()
+            white_channel = Image.new("L", logo.size, 255)
+            return Image.merge(
+                "RGBA",
+                (white_channel, white_channel, white_channel, alpha),
+            )
+    except Exception:
+        return None
+
+
 def _paste_school_logo(
     canvas: Image.Image,
     draw: ImageDraw.ImageDraw,
@@ -301,31 +377,16 @@ def _paste_school_logo(
 ) -> None:
     """Paste school logo inside a clean rounded badge, or draw crisp geometric crest."""
     draw.rounded_rectangle([x, y, x + size, y + size], radius=10, fill=accent)
-    candidate = Path(logo_path) if logo_path else _DEFAULT_LOGO_PATH
-    if candidate.exists():
-        try:
-            with Image.open(candidate) as raw_logo:
-                logo = raw_logo.convert("RGBA")
-                pad = max(4, size // 8)
-                target = max(12, size - pad * 2)
-                logo.thumbnail((target, target), Image.Resampling.LANCZOS)
-                # Recolor dark/transparent raster to crisp white emblem on dark badge
-                r, g, b, a = logo.split()
-                white_logo = Image.merge(
-                    "RGBA",
-                    (
-                        Image.new("L", logo.size, 255),
-                        Image.new("L", logo.size, 255),
-                        Image.new("L", logo.size, 255),
-                        a,
-                    ),
-                )
-                ox = x + (size - logo.width) // 2
-                oy = y + (size - logo.height) // 2
-                canvas.paste(white_logo, (ox, oy), white_logo)
-                return
-        except Exception:
-            pass
+    candidate = _resolve_safe_logo_path(logo_path)
+    if candidate is not None:
+        pad = max(4, size // 8)
+        target = max(12, size - pad * 2)
+        white_logo = _get_cached_white_logo(str(candidate), target)
+        if white_logo is not None:
+            ox = x + (size - white_logo.width) // 2
+            oy = y + (size - white_logo.height) // 2
+            canvas.paste(white_logo, (ox, oy), white_logo)
+            return
 
     # Fallback geometric monogram crest
     crest_font = _load_font(max(12, size // 2), bold=True)
@@ -337,7 +398,7 @@ def _paste_school_logo(
 def _pages_to_pdf_bytes(pages: Sequence[Image.Image]) -> bytes:
     if not pages:
         raise ValueError("At least one page is required to build a PDF")
-    rgb_pages = [p.convert("RGB") for p in pages]
+    rgb_pages = [p if p.mode == "RGB" else p.convert("RGB") for p in pages]
     buf = io.BytesIO()
     rgb_pages[0].save(
         buf,
@@ -978,6 +1039,8 @@ def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
     data = payload if isinstance(payload, dict) else {}
     raw_challans = data.get("challans")
     if isinstance(raw_challans, list) and len(raw_challans) > 0:
+        if len(raw_challans) > MAX_PDF_ITEMS:
+            raise ValueError(f"Batch size exceeds maximum limit of {MAX_PDF_ITEMS} challans.")
         parent_defaults = {
             k: v for k, v in data.items() if k != "challans" and v is not None
         }
@@ -1131,6 +1194,8 @@ def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
     y += 26
 
     line_items = data.get("items") if isinstance(data.get("items"), list) and data.get("items") else None
+    if line_items and len(line_items) > MAX_PDF_ITEMS:
+        raise ValueError(f"Receipt exceeds maximum limit of {MAX_PDF_ITEMS} line items.")
     if line_items:
         rows: List[Tuple[str, str, str, str]] = []
         for idx_i, item in enumerate(line_items, start=1):
@@ -1513,6 +1578,8 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
             kpis.append({"label": _safe_str(k), "value": _safe_str(v), "sub": "", "accent": "#0D47A1"})
 
     sections = _normalize_report_sections(data)
+    if len(sections) > MAX_PDF_ITEMS:
+        raise ValueError(f"Report exceeds maximum limit of {MAX_PDF_ITEMS} sections.")
 
     # Fonts
     f_school = _load_font(26, bold=True)
@@ -1572,8 +1639,14 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
         d.line([(x0, y), (x1, y)], fill=SLATE_300, width=2)
         return page, d, y + 18
 
-    current_page, draw, y = new_page(is_first=True)
-    pages.append(current_page)
+    def add_page(is_first: bool) -> Tuple[Image.Image, ImageDraw.ImageDraw, int]:
+        if len(pages) >= MAX_PDF_ITEMS:
+            raise ValueError(f"Report exceeds maximum limit of {MAX_PDF_ITEMS} pages.")
+        p, d_ctx, next_y = new_page(is_first=is_first)
+        pages.append(p)
+        return p, d_ctx, next_y
+
+    current_page, draw, y = add_page(is_first=True)
 
     # Render KPI Summary Boxes on Page 1
     if kpis:
@@ -1636,8 +1709,7 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
 
         # Ensure enough space for section title + header + at least 1 row
         if y + 32 + 40 + base_row_h > footer_y_limit:
-            current_page, draw, y = new_page(is_first=False)
-            pages.append(current_page)
+            current_page, draw, y = add_page(is_first=False)
 
         draw.text((x0, y), _truncate_text(draw, sec_title.upper(), f_sec_title, inner_w), fill="#0D47A1", font=f_sec_title)
         y += 28
@@ -1663,8 +1735,7 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
 
             if y + this_row_h > footer_y_limit:
                 draw.line([(x0, y), (x1, y)], fill=SLATE_300, width=1)
-                current_page, draw, y = new_page(is_first=False)
-                pages.append(current_page)
+                current_page, draw, y = add_page(is_first=False)
                 draw.text((x0, y), _truncate_text(draw, f"{sec_title.upper()} (CONT.)", f_sec_title, inner_w), fill="#0D47A1", font=f_sec_title)
                 y += 28
                 y = draw_table_header(draw, specs, y, th_font)
@@ -1705,8 +1776,7 @@ def generate_a4_report_pdf(payload: Dict[str, Any]) -> bytes:
         if sec_summary:
             y += 12
             if y + 54 > footer_y_limit:
-                current_page, draw, y = new_page(is_first=False)
-                pages.append(current_page)
+                current_page, draw, y = add_page(is_first=False)
             y = _draw_section_summary_pills(draw, sec_summary, x0, x1, y, f_pill_lbl, f_pill_val)
 
         y += 22
@@ -1761,29 +1831,48 @@ def _initials_from_name(name: str) -> str:
     return f"{parts[0][0]}{parts[-1][0]}".upper()
 
 
+_DATA_URI_IMAGE_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp);base64$", re.IGNORECASE
+)
+
+
 def _decode_avatar_image(raw_src: Any, size: Tuple[int, int]) -> Optional[Image.Image]:
     src = _safe_str(raw_src, "")
-    if not src:
+    if not src or not src.startswith("data:image/"):
+        return None
+    header, sep, b64_data = src.partition(",")
+    if not sep or not b64_data or not _DATA_URI_IMAGE_RE.match(header.strip()):
+        return None
+    if len(b64_data) > (MAX_AVATAR_BYTES * 4 // 3) + 16:
         return None
     try:
-        if src.startswith("data:image/"):
-            header, _, b64_data = src.partition(",")
-            if "svg" in header.lower() or ";base64" not in header.lower() or not b64_data:
+        raw_bytes = base64.b64decode(b64_data, validate=True)
+        if len(raw_bytes) > MAX_AVATAR_BYTES:
+            return None
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            if img.format not in ("PNG", "JPEG", "WEBP"):
                 return None
-            raw_bytes = base64.b64decode(b64_data, validate=False)
-            with Image.open(io.BytesIO(raw_bytes)) as img:
-                rgb = img.convert("RGB")
-                return ImageOps.fit(rgb, size, method=Image.Resampling.LANCZOS)
-        # Safe local file path support only (avoid network calls)
-        if not src.startswith(("http://", "https://")) and len(src) < 260:
-            candidate = Path(src)
-            if candidate.is_file():
-                with Image.open(candidate) as img:
-                    rgb = img.convert("RGB")
-                    return ImageOps.fit(rgb, size, method=Image.Resampling.LANCZOS)
+            w_px, h_px = img.size
+            if (
+                w_px <= 0
+                or h_px <= 0
+                or w_px > MAX_AVATAR_DIM
+                or h_px > MAX_AVATAR_DIM
+                or (w_px * h_px) > MAX_AVATAR_PIXELS
+            ):
+                return None
+            rgb = img.convert("RGB")
+            return ImageOps.fit(rgb, size, method=Image.Resampling.LANCZOS)
     except Exception:
         return None
-    return None
+
+
+@lru_cache(maxsize=16)
+def _get_rounded_avatar_mask(w: int, h: int, radius: int = 10) -> Image.Image:
+    mask = Image.new("L", (w, h), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    mask_draw.rounded_rectangle([0, 0, w - 1, h - 1], radius=radius, fill=255)
+    return mask
 
 
 def _paste_rounded_avatar(
@@ -1800,9 +1889,7 @@ def _paste_rounded_avatar(
 ) -> None:
     if avatar_img is not None:
         try:
-            mask = Image.new("L", (w, h), 0)
-            mask_draw = ImageDraw.Draw(mask)
-            mask_draw.rounded_rectangle([0, 0, w - 1, h - 1], radius=10, fill=255)
+            mask = _get_rounded_avatar_mask(w, h, 10)
             canvas.paste(avatar_img, (x, y), mask)
             draw.rounded_rectangle([x, y, x + w, y + h], radius=10, outline=accent_hex, width=2)
             return
@@ -1883,6 +1970,8 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
     if not raw_cards and isinstance(data.get("users"), list):
         raw_cards = data["users"]
     cards: List[Dict[str, Any]] = [c for c in raw_cards if isinstance(c, dict)]
+    if len(cards) > MAX_PDF_ITEMS:
+        raise ValueError(f"ID cards batch exceeds maximum limit of {MAX_PDF_ITEMS} cards.")
 
     # Exact CR80 ISO/IEC 7810 ID-1 proportions (85.6mm x 53.98mm -> 506 x 319 px @ 150 DPI)
     cols = 2

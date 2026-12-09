@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Class, Homework, TeacherClass } from '../../types';
@@ -58,6 +58,25 @@ import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 const FALLBACK_SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
 
+const DIARY_QUICK_TEMPLATES: { label: string; text: string }[] = [
+  {
+    label: 'Reading + Written CW/HW',
+    text: 'Read Chapter/Page ___ carefully. Complete Q___–Q___ neatly in homework notebook.',
+  },
+  {
+    label: 'Revision & Test Prep',
+    text: 'Revise Chapter/Unit ___ thoroughly for upcoming class test.',
+  },
+  {
+    label: 'Worksheet Practice',
+    text: 'Complete the attached worksheet and submit it in the next class.',
+  },
+  {
+    label: 'Memorization / Recitation',
+    text: 'Learn and memorize ___ by heart for oral recitation tomorrow.',
+  },
+];
+
 const getLocalDateString = () => todayLocalYmd();
 const getLocalTomorrowString = () => todayLocalYmd(new Date(Date.now() + 86400000));
 
@@ -88,6 +107,12 @@ export function TeacherHomeworkCreate() {
   const [editingHomeworkId, setEditingHomeworkId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
+  const [isScheduleExpanded, setIsScheduleExpanded] = useState(false);
+
+  const hasAutoSkippedRef = useRef(false);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const picInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
 
   // Dual Upload: File attachment + Picture (with Gemini AI summary)
   const [fileAttachment, setFileAttachment] = useState('');
@@ -214,6 +239,22 @@ export function TeacherHomeworkCreate() {
       setClassId(urlClassId);
     }
   }, [urlClassId]);
+
+  useEffect(() => {
+    if (
+      !isLoading &&
+      !urlClassId &&
+      !urlEditId &&
+      !classId &&
+      !hasAutoSkippedRef.current &&
+      uniqueClasses.length === 1
+    ) {
+      hasAutoSkippedRef.current = true;
+      const onlyId = uniqueClasses[0].classId || uniqueClasses[0].id;
+      setClassId(onlyId);
+      setSearchParams({ classId: onlyId }, { replace: true });
+    }
+  }, [isLoading, urlClassId, urlEditId, classId, uniqueClasses, setSearchParams]);
 
   useEffect(() => {
     if (
@@ -546,7 +587,7 @@ export function TeacherHomeworkCreate() {
 
   if (isLoading) {
     return (
-      <div className="max-w-4xl mx-auto space-y-6 animate-pulse pb-28 lg:pb-8">
+      <div className="max-w-4xl mx-auto space-y-6 animate-pulse pb-16 lg:pb-8">
         <Skeleton className="h-24 w-full rounded-2xl" />
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
@@ -558,7 +599,7 @@ export function TeacherHomeworkCreate() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 pb-28 lg:pb-8">
+    <div className="max-w-4xl mx-auto space-y-6 pb-16 lg:pb-8">
       {/* Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
@@ -822,65 +863,138 @@ export function TeacherHomeworkCreate() {
               />
             </div>
 
-            {/* Diary Date + Due Date + Marks */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
-              <div className="min-w-0">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" /> Diary Date *
-                </label>
-                <input
-                  required
-                  type="date"
-                  value={diaryDate}
-                  onChange={(e) => setDiaryDate(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 sm:px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-              <div className="min-w-0">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" /> Due Date *
-                </label>
-                <input
-                  required
-                  type="date"
-                  value={dueDate}
-                  min={diaryDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 sm:px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-              <div className="col-span-2 sm:col-span-1 min-w-0">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
-                  <Award className="w-3.5 h-3.5 text-slate-400 shrink-0" /> Total Marks
-                </label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={200}
-                  value={totalMarksInput}
-                  onChange={(e) => setTotalMarksInput(e.target.value)}
-                  onBlur={() => {
-                    const parsed = parseInt(totalMarksInput, 10);
-                    if (!Number.isFinite(parsed) || parsed < 1) {
-                      setTotalMarksInput('10');
-                    } else if (parsed > 200) {
-                      setTotalMarksInput('200');
-                    } else {
-                      setTotalMarksInput(String(parsed));
-                    }
-                  }}
-                  placeholder="10"
-                  className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
+            {/* Diary Date + Collapsible Due Date & Marks */}
+            <div className="space-y-3">
+              {!isScheduleExpanded ? (
+                <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2.5 sm:gap-4 items-end">
+                  <div className="min-w-0">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" /> Diary Date *
+                    </label>
+                    <input
+                      required
+                      type="date"
+                      value={diaryDate}
+                      onChange={(e) => setDiaryDate(e.target.value)}
+                      className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 sm:px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Schedule &amp; Marks
+                    </span>
+                    <button
+                      type="button"
+                      aria-expanded={false}
+                      onClick={() => setIsScheduleExpanded(true)}
+                      className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/80 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 border border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-700 px-3 py-2 flex items-center justify-between gap-2 text-left transition-all active:scale-[0.99]"
+                    >
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        Due: <span className="font-mono">{dueDate}</span> &bull; {totalMarksInput || '10'} Marks
+                      </span>
+                      <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
+                        Edit Schedule
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-indigo-500" /> Diary Schedule &amp; Marks
+                    </span>
+                    <button
+                      type="button"
+                      aria-expanded={true}
+                      onClick={() => setIsScheduleExpanded(false)}
+                      className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline px-2 py-1"
+                    >
+                      Collapse
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
+                    <div className="min-w-0">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" /> Diary Date *
+                      </label>
+                      <input
+                        required
+                        type="date"
+                        value={diaryDate}
+                        onChange={(e) => setDiaryDate(e.target.value)}
+                        className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 sm:px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" /> Due Date *
+                      </label>
+                      <input
+                        required
+                        type="date"
+                        value={dueDate}
+                        min={diaryDate}
+                        onChange={(e) => setDueDate(e.target.value)}
+                        className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 sm:px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div className="min-[420px]:col-span-2 sm:col-span-1 min-w-0">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
+                        <Award className="w-3.5 h-3.5 text-slate-400 shrink-0" /> Total Marks
+                      </label>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={200}
+                        value={totalMarksInput}
+                        onChange={(e) => setTotalMarksInput(e.target.value)}
+                        onBlur={() => {
+                          const parsed = parseInt(totalMarksInput, 10);
+                          if (!Number.isFinite(parsed) || parsed < 1) {
+                            setTotalMarksInput('10');
+                          } else if (parsed > 200) {
+                            setTotalMarksInput('200');
+                          } else {
+                            setTotalMarksInput(String(parsed));
+                          }
+                        }}
+                        placeholder="10"
+                        className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Details */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-slate-400" /> Class Diary Details *
-              </label>
+            {/* Details + Quick Diary Templates */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-slate-400" /> Class Diary Details *
+                </label>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  1-tap starter templates
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scroll-touch">
+                {DIARY_QUICK_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() => {
+                      setDescription((prev) =>
+                        prev.trim() ? `${prev.trim()}\n${tpl.text}` : tpl.text
+                      );
+                    }}
+                    className="min-h-[36px] shrink-0 px-3 py-1.5 rounded-full bg-indigo-50/80 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 transition-all active:scale-[0.98]"
+                  >
+                    + {tpl.label}
+                  </button>
+                ))}
+              </div>
               <textarea
                 required={!aiSummary.trim()}
                 rows={4}
@@ -927,6 +1041,7 @@ export function TeacherHomeworkCreate() {
                 )}
 
                 <input
+                  ref={cameraInputRef}
                   id="hw-camera-input"
                   type="file"
                   accept="image/*"
@@ -939,6 +1054,7 @@ export function TeacherHomeworkCreate() {
                   }}
                 />
                 <input
+                  ref={picInputRef}
                   id="hw-pic-input"
                   type="file"
                   accept="image/*"
@@ -985,7 +1101,7 @@ export function TeacherHomeworkCreate() {
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
-                        onClick={() => document.getElementById('hw-camera-input')?.click()}
+                        onClick={() => cameraInputRef.current?.click()}
                         className="min-h-[88px] py-4 px-2.5 border-2 border-dashed border-indigo-300 dark:border-indigo-700 bg-white/70 dark:bg-slate-900/50 rounded-xl text-center hover:border-indigo-500 transition-colors flex flex-col items-center justify-center gap-1.5"
                       >
                         <Camera className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -995,7 +1111,7 @@ export function TeacherHomeworkCreate() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => document.getElementById('hw-pic-input')?.click()}
+                        onClick={() => picInputRef.current?.click()}
                         className="min-h-[88px] py-4 px-2.5 border-2 border-dashed border-indigo-200 dark:border-indigo-800 bg-white/70 dark:bg-slate-900/50 rounded-xl text-center hover:border-indigo-400 transition-colors flex flex-col items-center justify-center gap-1.5"
                       >
                         <ImageIcon className="h-5 w-5 text-indigo-500 shrink-0" />
@@ -1032,6 +1148,7 @@ export function TeacherHomeworkCreate() {
                 </div>
 
                 <input
+                  ref={docInputRef}
                   id="hw-doc-input"
                   type="file"
                   accept=".pdf,.doc,.docx,.txt,image/*"
@@ -1045,7 +1162,7 @@ export function TeacherHomeworkCreate() {
 
                 <button
                   type="button"
-                  onClick={() => document.getElementById('hw-doc-input')?.click()}
+                  onClick={() => docInputRef.current?.click()}
                   className="w-full min-h-[112px] py-6 px-3 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl text-center hover:border-emerald-400 transition-colors"
                 >
                   <FileUp className="h-6 w-6 mx-auto text-slate-400 mb-1" />
@@ -1101,12 +1218,15 @@ export function TeacherHomeworkCreate() {
               </div>
             )}
 
-            <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:static z-20 -mx-4 sm:-mx-6 md:mx-0 px-4 sm:px-6 md:px-0 py-3 md:py-0 md:pt-4 bg-white/95 dark:bg-slate-900/95 md:bg-transparent backdrop-blur-md md:backdrop-blur-none border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] md:shadow-none flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 rounded-b-2xl">
+            <div className="sticky bottom-[calc(3.5625rem+env(safe-area-inset-bottom,0px))] lg:static z-20 -mx-4 sm:-mx-6 md:mx-0 px-4 sm:px-6 md:px-0 py-3 md:py-0 md:pt-4 bg-white/95 dark:bg-slate-900/95 md:bg-transparent backdrop-blur-md md:backdrop-blur-none border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] md:shadow-none flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 rounded-b-2xl">
               <Button
                 type="button"
                 variant="outline"
                 onClick={editingHomeworkId ? resetDiaryComposerFields : handleBackToClasses}
-                className="hidden sm:inline-flex min-h-[44px] sm:h-10 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
+                className={cn(
+                  'min-h-[44px] sm:h-10 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto',
+                  editingHomeworkId ? 'inline-flex' : 'hidden sm:inline-flex'
+                )}
               >
                 {editingHomeworkId ? 'Cancel Edit' : 'Back to Classes'}
               </Button>

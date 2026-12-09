@@ -7,23 +7,26 @@ import {
   getAllAttendance,
   getAllHomework,
   getAllFeeRecords,
+  getAllTeacherClasses,
 } from '../../lib/api';
-import { User, Class, ExamResult, AttendanceRecord, Homework, FeeRecord } from '../../types';
+import { User, Class, ExamResult, AttendanceRecord, Homework, FeeRecord, TeacherClass } from '../../types';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { AppModal } from '../../components/common/AppModal';
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Cell,
 } from 'recharts';
 import {
   Users, GraduationCap, Award, BookOpen,
   TrendingUp, FileText, CheckCircle2, ArrowRight, ShieldCheck,
   Calendar, Lock, Clock, XCircle, ChevronRight, Megaphone, AlertTriangle, BookCheck,
+  MessageCircle, UserX,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 
 function AcademicChartTooltip({
   active,
@@ -65,6 +68,7 @@ export function PrincipalDashboard() {
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [homeworks, setHomeworks] = useState<Homework[]>([]);
   const [feeRecords, setFeeRecords] = useState<FeeRecord[]>([]);
+  const [teacherClasses, setTeacherClasses] = useState<TeacherClass[]>([]);
   const [selectedTerm, setSelectedTerm] = useState<string>('ALL');
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -72,13 +76,14 @@ export function PrincipalDashboard() {
   const fetchData = useCallback(async (silent = false) => {
     try {
       if (!silent) setIsLoading(true);
-      const [u, c, r, att, hw, fees] = await Promise.all([
+      const [u, c, r, att, hw, fees, tcs] = await Promise.all([
         getAllUsers(),
         getAllClasses(),
         getAllExamResults(),
         getAllAttendance(),
         getAllHomework(),
         getAllFeeRecords(),
+        getAllTeacherClasses(),
       ]);
       setUsers(u);
       setClasses(c);
@@ -86,6 +91,7 @@ export function PrincipalDashboard() {
       setAttendanceRecords(att);
       setHomeworks(hw);
       setFeeRecords(fees);
+      setTeacherClasses(tcs);
     } catch (error) {
       console.error(error);
     } finally {
@@ -180,6 +186,7 @@ export function PrincipalDashboard() {
   const diariesSummary = useMemo(() => {
     let approvedAndSentClasses = 0;
     let pendingReviewClasses = 0;
+    let missingDiaryClasses = 0;
     let pendingEntries = 0;
 
     classes.forEach((cls) => {
@@ -192,7 +199,10 @@ export function PrincipalDashboard() {
             : hw.createdAt?.split('T')[0]);
         return hwDate === todayDate;
       });
-      if (entries.length === 0) return;
+      if (entries.length === 0) {
+        missingDiaryClasses += 1;
+        return;
+      }
       const unapproved = entries.filter(
         (hw) => hw.approvalStatus !== 'approved' || !hw.publishedToParents
       );
@@ -207,10 +217,81 @@ export function PrincipalDashboard() {
     return {
       approvedAndSentClasses,
       pendingReviewClasses,
+      missingDiaryClasses,
+      unreadyClasses: Math.max(0, classes.length - approvedAndSentClasses),
       pendingEntries,
       totalClasses: classes.length,
     };
   }, [classes, homeworks, todayDate]);
+
+  // Attention Required Today: Unsubmitted Attendance (with teacher & WA), Pending Diaries, Repeat Absences (>= 3)
+  const attentionFlags = useMemo(() => {
+    const unwrapId = (val: unknown, key: 'classId' | 'teacherId'): string => {
+      if (typeof val === 'object' && val !== null) {
+        const obj = val as Record<string, unknown>;
+        return String(obj[key] ?? obj.id ?? '');
+      }
+      return typeof val === 'string' ? val : '';
+    };
+
+    const unsubmittedClasses = todayAttendanceSummary.classRows
+      .filter((row) => !row.rec)
+      .map(({ cls }) => {
+        const assignedTeacherIds = new Set<string>();
+        teacherClasses.forEach((tc) => {
+          if (unwrapId(tc.classId, 'classId') === cls.id) {
+            const tid = unwrapId(tc.teacherId, 'teacherId');
+            if (tid) assignedTeacherIds.add(tid);
+          }
+        });
+        activeTeachers.forEach((t) => {
+          if (t.classId === cls.id) assignedTeacherIds.add(t.id);
+        });
+        const matchedTeachers = activeTeachers.filter((t) => assignedTeacherIds.has(t.id));
+        const primaryTeacher = matchedTeachers[0] || null;
+        const teacherName =
+          matchedTeachers.length > 0
+            ? matchedTeachers.map((t) => t.name).join(', ')
+            : 'Unassigned';
+        const rawPhone = primaryTeacher
+          ? formatPkPhone(primaryTeacher.whatsappPhone || primaryTeacher.phone || '')
+          : '';
+        const waDigits = normalizeWaDigits(rawPhone);
+        return {
+          cls,
+          teacherName,
+          waDigits,
+        };
+      });
+
+    const activeStudentIds = new Set(activeStudents.map((s) => s.id));
+    const absenceCounts = new Map<string, number>();
+    attendanceRecords.forEach((rec) => {
+      (rec.records || []).forEach((st) => {
+        if (st.status === 'absent' && activeStudentIds.has(st.studentId)) {
+          absenceCounts.set(st.studentId, (absenceCounts.get(st.studentId) || 0) + 1);
+        }
+      });
+    });
+
+    const repeatAbsentees = activeStudents
+      .filter((s) => (absenceCounts.get(s.id) || 0) >= 3)
+      .map((s) => ({
+        student: s,
+        absences: absenceCounts.get(s.id) || 0,
+      }))
+      .sort((a, b) => b.absences - a.absences);
+
+    return {
+      unsubmittedClasses,
+      repeatAbsentees,
+      pendingDiaryClasses: diariesSummary.unreadyClasses,
+      hasAnyFlag:
+        unsubmittedClasses.length > 0 ||
+        diariesSummary.unreadyClasses > 0 ||
+        repeatAbsentees.length > 0,
+    };
+  }, [todayAttendanceSummary.classRows, teacherClasses, activeTeachers, activeStudents, attendanceRecords, diariesSummary.unreadyClasses]);
 
   // Fee Defaulter Risk Summary
   const feeRiskSummary = useMemo(() => {
@@ -312,8 +393,8 @@ export function PrincipalDashboard() {
     <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
-        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-          <div className="space-y-1 min-w-0">
+        <div className="flex flex-col gap-4">
+          <div className="space-y-1 min-w-0 w-full">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
                 Academic Leadership
@@ -331,7 +412,7 @@ export function PrincipalDashboard() {
           </div>
 
           {/* Quick Actions Bar */}
-          <div className="grid grid-cols-2 lg:flex lg:flex-wrap gap-2 w-full lg:w-auto shrink-0">
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full">
             <Button
               type="button"
               onClick={() => setIsAttendanceModalOpen(true)}
@@ -384,7 +465,7 @@ export function PrincipalDashboard() {
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Enrollment</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{studentsCount}</h3>
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{studentsCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active scholars</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
@@ -395,7 +476,7 @@ export function PrincipalDashboard() {
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Teaching Faculty</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{teachersCount}</h3>
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{teachersCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active teachers</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
@@ -406,7 +487,7 @@ export function PrincipalDashboard() {
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Active Classrooms</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Class sections</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
@@ -417,7 +498,7 @@ export function PrincipalDashboard() {
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">School Exam Avg</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
               {schoolAverage !== null ? `${schoolAverage}%` : '—'}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
@@ -432,134 +513,303 @@ export function PrincipalDashboard() {
 
       {/* CEO Operational Pulse: Attendance Rate %, Diaries Readiness, Fee Defaulter Risk */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
-        <button
-          type="button"
-          onClick={() => setIsAttendanceModalOpen(true)}
-          className="text-left p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 shadow-sm hover:shadow-md transition-all flex items-center justify-between gap-3 min-w-0 group"
-        >
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Today Attendance Rate
-              </span>
-              {todayAttendanceSummary.unsubmittedCount > 0 && classes.length > 0 && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                  {todayAttendanceSummary.unsubmittedCount} unsubmitted
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-3 min-w-0">
+          <div className="flex items-center justify-between gap-3 min-w-0">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Today Attendance Rate
                 </span>
-              )}
+                {todayAttendanceSummary.unsubmittedCount > 0 && classes.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                    {todayAttendanceSummary.unsubmittedCount} unsubmitted
+                  </span>
+                )}
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {todayAttendanceSummary.submittedCount > 0 ? `${todayAttendanceSummary.rate}%` : 'Pending'}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                  P: {todayAttendanceSummary.totalPresent} • A: {todayAttendanceSummary.totalAbsent}
+                </span>
+              </div>
             </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
-                {todayAttendanceSummary.submittedCount > 0 ? `${todayAttendanceSummary.rate}%` : 'Pending'}
-              </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                P: {todayAttendanceSummary.totalPresent} • A: {todayAttendanceSummary.totalAbsent}
-              </span>
+            <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Calendar className="h-5 w-5" />
             </div>
           </div>
-          <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <Calendar className="h-5 w-5" />
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setIsAttendanceModalOpen(true)}
+              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+            >
+              Inspect Registers <ArrowRight className="h-3 w-3" />
+            </button>
+            <Link
+              to={todayAttendanceSummary.unsubmittedCount > 0 ? '/principal/attendance?filter=unsubmitted' : '/principal/attendance'}
+              className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1"
+            >
+              {todayAttendanceSummary.unsubmittedCount > 0 ? 'Nudge Unsubmitted' : 'Attendance Hub'} <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
-        </button>
+        </div>
 
-        <Link
-          to="/principal/diaries"
-          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500/60 shadow-sm hover:shadow-md transition-all flex items-center justify-between gap-3 min-w-0 group"
-        >
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Diaries Readiness
-              </span>
-              {diariesSummary.pendingEntries > 0 && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                  {diariesSummary.pendingEntries} pending
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-3 min-w-0">
+          <div className="flex items-center justify-between gap-3 min-w-0">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Diaries Readiness
                 </span>
-              )}
+                {diariesSummary.pendingEntries > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                    {diariesSummary.pendingEntries} pending
+                  </span>
+                )}
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-extrabold tabular-nums text-indigo-600 dark:text-indigo-400">
+                  {diariesSummary.approvedAndSentClasses} / {diariesSummary.totalClasses}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  Approved &amp; sent today
+                </span>
+              </div>
             </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
-                {diariesSummary.approvedAndSentClasses} / {diariesSummary.totalClasses}
-              </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                Approved &amp; sent today
-              </span>
+            <div className="h-10 w-10 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <BookCheck className="h-5 w-5" />
             </div>
           </div>
-          <div className="h-10 w-10 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-            <BookCheck className="h-5 w-5" />
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <Link
+              to="/principal/diaries"
+              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+            >
+              Review &amp; Publish <ArrowRight className="h-3 w-3" />
+            </Link>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+              {diariesSummary.pendingReviewClasses} in review
+            </span>
           </div>
-        </Link>
+        </div>
 
-        <Link
-          to="/principal/reports"
-          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-500/60 shadow-sm hover:shadow-md transition-all flex items-center justify-between gap-3 min-w-0 group"
-        >
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Fee Defaulter Risk
-              </span>
-              {feeRiskSummary.defaulterCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
-                  Action Needed
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-3 min-w-0">
+          <div className="flex items-center justify-between gap-3 min-w-0">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Fee Defaulter Risk
                 </span>
-              )}
+                {feeRiskSummary.defaulterCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                    Action Needed
+                  </span>
+                )}
+              </div>
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <span className="text-2xl font-extrabold tabular-nums text-rose-600 dark:text-rose-400">
+                  {feeRiskSummary.defaulterCount}
+                </span>
+                <span className="text-xs font-semibold tabular-nums text-slate-600 dark:text-slate-300 truncate">
+                  Rs. {feeRiskSummary.totalBalance.toLocaleString()} balance
+                </span>
+              </div>
             </div>
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <span className="text-2xl font-extrabold text-rose-600 dark:text-rose-400">
-                {feeRiskSummary.defaulterCount}
-              </span>
-              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
-                Rs. {feeRiskSummary.totalBalance.toLocaleString()} balance
-              </span>
+            <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <AlertTriangle className="h-5 w-5" />
             </div>
           </div>
-          <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-            <AlertTriangle className="h-5 w-5" />
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <Link
+              to="/principal/reports"
+              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+            >
+              Executive Reports <ArrowRight className="h-3 w-3" />
+            </Link>
+            <Link
+              to="/principal/students"
+              className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 inline-flex items-center gap-1"
+            >
+              Student Roster <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
-        </Link>
+        </div>
       </div>
 
-      {/* Interactive Today's Attendance Card */}
-      <button
-        type="button"
-        onClick={() => setIsAttendanceModalOpen(true)}
-        className="w-full text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 shadow-sm hover:shadow-md transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 group"
+      {/* Attention Required Today Red-Flag Strip */}
+      <div
+        className={cn(
+          'rounded-2xl border p-4 sm:p-5 shadow-sm space-y-3',
+          attentionFlags.hasAnyFlag
+            ? 'bg-rose-50/50 dark:bg-rose-950/15 border-rose-200 dark:border-rose-900/60'
+            : 'bg-emerald-50/50 dark:bg-emerald-950/15 border-emerald-200 dark:border-emerald-900/60'
+        )}
       >
-        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-          <div className="h-12 w-12 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center border border-emerald-100 dark:border-emerald-800 shrink-0">
-            <Calendar className="h-6 w-6" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {attentionFlags.hasAnyFlag ? (
+              <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            )}
+            <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+              Attention Required Today
+            </h2>
+            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              ({todayDate})
+            </span>
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-                Today&apos;s Attendance
-              </h3>
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                {todayDate}
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {todayAttendanceSummary.submittedCount} of {classes.length} classes submitted • Click to inspect live attendance &amp; notify absent parents
-            </p>
-          </div>
+          {!attentionFlags.hasAnyFlag && (
+            <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              All attendance submitted, diaries sent &amp; zero repeat-absence alerts.
+            </span>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-between md:justify-end">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold border border-emerald-200 dark:border-emerald-800">
-              Present: {todayAttendanceSummary.totalPresent}
-            </span>
-            <span className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-bold border border-rose-200 dark:border-rose-800">
-              Absent: {todayAttendanceSummary.totalAbsent}
-            </span>
+        {attentionFlags.hasAnyFlag && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            {/* Flag 1: Unsubmitted Attendance Classes */}
+            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-200/80 dark:border-rose-900/50 space-y-2.5 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" /> Unsubmitted Attendance
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                  {attentionFlags.unsubmittedClasses.length}
+                </span>
+              </div>
+
+              {attentionFlags.unsubmittedClasses.length === 0 ? (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  All class registers submitted today.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1 custom-scrollbar">
+                  {attentionFlags.unsubmittedClasses.slice(0, 4).map(({ cls, teacherName, waDigits }) => {
+                    const nudgeMsg = `Assalam-o-Alaikum ${teacherName}, please submit today's (${todayDate}) attendance register for Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''} on the BLS portal. — Principal Office`;
+                    return (
+                      <div
+                        key={cls.id}
+                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 text-[11px] min-w-0"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold text-slate-900 dark:text-white truncate">
+                            Grade {cls.name} {cls.section ? `(${cls.section})` : ''}
+                          </p>
+                          <p className="text-slate-500 dark:text-slate-400 truncate">
+                            {teacherName}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {waDigits && (
+                            <a
+                              href={`https://wa.me/${waDigits}?text=${encodeURIComponent(nudgeMsg)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[32px] px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1"
+                              title={`WhatsApp nudge to ${teacherName}`}
+                            >
+                              <MessageCircle className="h-3 w-3 shrink-0" /> Nudge
+                            </a>
+                          )}
+                          <Link
+                            to={`/principal/attendance?classId=${encodeURIComponent(cls.id)}`}
+                            className="min-h-[32px] px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 font-semibold inline-flex items-center"
+                          >
+                            Open
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {attentionFlags.unsubmittedClasses.length > 4 && (
+                    <Link
+                      to="/principal/attendance?filter=unsubmitted"
+                      className="block text-center text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline pt-1"
+                    >
+                      +{attentionFlags.unsubmittedClasses.length - 4} more unsubmitted classes →
+                    </Link>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Flag 2: Pending Diary Classes */}
+            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-200/80 dark:border-rose-900/50 flex flex-col justify-between gap-2.5 min-w-0">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <BookCheck className="h-3.5 w-3.5 text-indigo-600 shrink-0" /> Pending Diary Classes
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                    {attentionFlags.pendingDiaryClasses}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {attentionFlags.pendingDiaryClasses === 0
+                    ? 'All class diaries approved & published to parents today.'
+                    : `${diariesSummary.pendingReviewClasses} class(es) awaiting Principal approval and ${diariesSummary.missingDiaryClasses} class(es) with no submissions yet.`}
+                </p>
+              </div>
+              <Button
+                asChild
+                variant="outline"
+                className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 w-full justify-center"
+              >
+                <Link to="/principal/diaries">
+                  Open Diary Gatekeeper <ArrowRight className="h-3.5 w-3.5 ml-1.5 shrink-0" />
+                </Link>
+              </Button>
+            </div>
+
+            {/* Flag 3: Repeat Absent Students (>= 3 recent absences) */}
+            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-200/80 dark:border-rose-900/50 flex flex-col justify-between gap-2.5 min-w-0">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <UserX className="h-3.5 w-3.5 text-rose-600 shrink-0" /> Repeat Absent Alert (&ge; 3x)
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                    {attentionFlags.repeatAbsentees.length}
+                  </span>
+                </div>
+                {attentionFlags.repeatAbsentees.length === 0 ? (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                    No active students with 3+ recorded absences.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {attentionFlags.repeatAbsentees.slice(0, 3).map(({ student, absences }) => (
+                      <span
+                        key={student.id}
+                        className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-700 dark:text-rose-300 truncate max-w-full"
+                      >
+                        {student.name} ({absences}x)
+                      </span>
+                    ))}
+                    {attentionFlags.repeatAbsentees.length > 3 && (
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 self-center">
+                        +{attentionFlags.repeatAbsentees.length - 3} more
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <Button
+                asChild
+                variant="outline"
+                className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 w-full justify-center"
+              >
+                <Link to="/principal/attendance?tab=all_absent">
+                  Review Absentees &amp; Notify <ArrowRight className="h-3.5 w-3.5 ml-1.5 shrink-0" />
+                </Link>
+              </Button>
+            </div>
           </div>
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-600 dark:text-emerald-400 group-hover:translate-x-0.5 transition-transform">
-            Open Overview <ArrowRight className="h-4 w-4" />
-          </span>
-        </div>
-      </button>
+        )}
+      </div>
 
       {/* Academic Performance Chart */}
       <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
@@ -639,10 +889,41 @@ export function PrincipalDashboard() {
                     />
                     <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} width={34} />
                     <Tooltip content={<AcademicChartTooltip />} cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }} />
-                    <Bar dataKey="score" fill="#059669" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                    <ReferenceLine
+                      y={40}
+                      stroke="#f59e0b"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: 'Pass 40%',
+                        position: 'insideTopRight',
+                        fill: '#d97706',
+                        fontSize: 10,
+                        fontWeight: 700,
+                      }}
+                    />
+                    <Bar dataKey="score" radius={[6, 6, 0, 0]} maxBarSize={44}>
+                      {performanceData.map((entry) => (
+                        <Cell
+                          key={entry.name}
+                          fill={entry.score < 40 ? '#e11d48' : entry.score < 50 ? '#f59e0b' : '#059669'}
+                        />
+                      ))}
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs bg-emerald-600 inline-block" /> &ge; 50% Healthy
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs bg-amber-500 inline-block" /> 40–49% Watchlist
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs bg-rose-600 inline-block" /> &lt; 40% Below Pass Threshold
+              </span>
             </div>
 
             {classesWithoutExamData.length > 0 && (
@@ -762,7 +1043,7 @@ export function PrincipalDashboard() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
             <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 min-w-0">
               <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 uppercase">Submitted</p>
-              <p className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">
+              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
                 {todayAttendanceSummary.submittedCount} / {classes.length}
               </p>
             </div>
@@ -770,7 +1051,7 @@ export function PrincipalDashboard() {
               <p className="text-[10px] sm:text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase">
                 Total Present
               </p>
-              <p className="text-lg sm:text-xl font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5">
+              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300 mt-0.5">
                 {todayAttendanceSummary.totalPresent}
               </p>
             </div>
@@ -778,7 +1059,7 @@ export function PrincipalDashboard() {
               <p className="text-[10px] sm:text-[11px] font-semibold text-rose-600 dark:text-rose-400 uppercase">
                 Total Absent
               </p>
-              <p className="text-lg sm:text-xl font-extrabold text-rose-700 dark:text-rose-300 mt-0.5">
+              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-rose-700 dark:text-rose-300 mt-0.5">
                 {todayAttendanceSummary.totalAbsent}
               </p>
             </div>
@@ -786,7 +1067,7 @@ export function PrincipalDashboard() {
               <p className="text-[10px] sm:text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 uppercase">
                 Attendance Rate
               </p>
-              <p className="text-lg sm:text-xl font-extrabold text-indigo-700 dark:text-indigo-300 mt-0.5">
+              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
                 {todayAttendanceSummary.rate}%
               </p>
             </div>

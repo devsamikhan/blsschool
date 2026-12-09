@@ -105,6 +105,8 @@ DECLARE
   v_entry_id text := 'je-' || replace(gen_random_uuid()::text, '-', '');
   v_entry_no text;
   v_period_id text;
+  v_period_status text;
+  v_fy_status text;
   v_total_debit numeric(19,4) := 0;
   v_total_credit numeric(19,4) := 0;
   v_line jsonb;
@@ -133,11 +135,21 @@ BEGIN
     RAISE EXCEPTION 'A double-entry journal requires at least 2 lines.';
   END IF;
 
-  SELECT id INTO v_period_id
-  FROM public.accounting_periods
-  WHERE tenant_id = p_tenant_id
-    AND p_entry_date BETWEEN start_date AND end_date
+  SELECT ap.id, ap.status, fy.status
+  INTO v_period_id, v_period_status, v_fy_status
+  FROM public.accounting_periods ap
+  LEFT JOIN public.fiscal_years fy ON fy.id = ap.fiscal_year_id
+  WHERE ap.tenant_id = p_tenant_id
+    AND p_entry_date BETWEEN ap.start_date AND ap.end_date
   LIMIT 1;
+
+  IF v_fy_status = 'closed' THEN
+    RAISE EXCEPTION 'Fiscal year is closed for entry date %.', p_entry_date;
+  END IF;
+
+  IF v_period_status = 'closed' THEN
+    RAISE EXCEPTION 'Accounting period is closed for entry date %.', p_entry_date;
+  END IF;
 
   v_entry_no := 'JRN-' || to_char(p_entry_date, 'YYYYMM') || '-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 6));
 
@@ -534,6 +546,7 @@ DECLARE
   v_accounts jsonb;
   v_income numeric(19,4) := 0;
   v_expense numeric(19,4) := 0;
+  v_prior_surplus numeric(19,4) := 0;
   v_assets numeric(19,4) := 0;
   v_liabilities numeric(19,4) := 0;
   v_equity numeric(19,4) := 0;
@@ -542,16 +555,20 @@ DECLARE
 BEGIN
   WITH agg AS (
     SELECT
-      c.id, c.code, c.name, c.account_type, c.normal_balance,
+      c.id, c.code, c.name, c.account_type, c.normal_balance, c.is_active,
       coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date BETWEEN p_from_date AND p_to_date THEN jl.debit ELSE 0 END), 0) AS period_debit,
       coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date BETWEEN p_from_date AND p_to_date THEN jl.credit ELSE 0 END), 0) AS period_credit,
       coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date <= p_to_date THEN jl.debit ELSE 0 END), 0) AS cum_debit,
-      coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date <= p_to_date THEN jl.credit ELSE 0 END), 0) AS cum_credit
+      coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date <= p_to_date THEN jl.credit ELSE 0 END), 0) AS cum_credit,
+      coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date < p_from_date THEN (jl.credit - jl.debit) ELSE 0 END), 0) AS prior_net
     FROM public.chart_of_accounts c
     LEFT JOIN public.journal_lines jl ON jl.account_id = c.id AND jl.tenant_id = p_tenant_id
     LEFT JOIN public.journal_entries je ON je.id = jl.journal_entry_id AND je.tenant_id = p_tenant_id
-    WHERE c.tenant_id = p_tenant_id AND c.is_active = true
-    GROUP BY c.id, c.code, c.name, c.account_type, c.normal_balance
+    WHERE c.tenant_id = p_tenant_id
+    GROUP BY c.id, c.code, c.name, c.account_type, c.normal_balance, c.is_active
+    HAVING c.is_active = true
+       OR coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date <= p_to_date THEN jl.debit ELSE 0 END), 0) <> 0
+       OR coalesce(sum(CASE WHEN je.status IN ('posted', 'reversed') AND je.entry_date <= p_to_date THEN jl.credit ELSE 0 END), 0) <> 0
   )
   SELECT
     coalesce(jsonb_agg(
@@ -565,12 +582,13 @@ BEGIN
     ), '[]'::jsonb),
     coalesce(sum(CASE WHEN account_type = 'income' THEN (period_credit - period_debit) ELSE 0 END), 0),
     coalesce(sum(CASE WHEN account_type = 'expense' THEN (period_debit - period_credit) ELSE 0 END), 0),
+    coalesce(sum(CASE WHEN account_type IN ('income', 'expense') THEN prior_net ELSE 0 END), 0),
     coalesce(sum(CASE WHEN account_type = 'asset' THEN (cum_debit - cum_credit) ELSE 0 END), 0),
     coalesce(sum(CASE WHEN account_type = 'liability' THEN (cum_credit - cum_debit) ELSE 0 END), 0),
     coalesce(sum(CASE WHEN account_type = 'equity' THEN (cum_credit - cum_debit) ELSE 0 END), 0),
     coalesce(sum(cum_debit), 0),
     coalesce(sum(cum_credit), 0)
-  INTO v_accounts, v_income, v_expense, v_assets, v_liabilities, v_equity, v_tb_debit, v_tb_credit
+  INTO v_accounts, v_income, v_expense, v_prior_surplus, v_assets, v_liabilities, v_equity, v_tb_debit, v_tb_credit
   FROM agg;
 
   RETURN jsonb_build_object(
@@ -583,8 +601,8 @@ BEGIN
     'balance_sheet', jsonb_build_object(
       'total_assets', v_assets,
       'total_liabilities', v_liabilities,
-      'total_equity_and_surplus', v_equity + (v_income - v_expense),
-      'is_balanced', v_assets = (v_liabilities + v_equity + (v_income - v_expense))
+      'total_equity_and_surplus', v_equity + v_prior_surplus + (v_income - v_expense),
+      'is_balanced', v_assets = (v_liabilities + v_equity + v_prior_surplus + (v_income - v_expense))
     )
   );
 END;

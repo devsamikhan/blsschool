@@ -339,7 +339,15 @@ export function computeFinancialStatementsFromLedger(
   }
 
   const activeAccounts = accounts
-    .filter((a) => a.is_active !== false)
+    .filter((a) => {
+      if (a.is_active !== false) return true;
+      return (
+        (cumDebitMap.get(a.id) ?? 0) !== 0 ||
+        (cumCreditMap.get(a.id) ?? 0) !== 0 ||
+        (periodDebitMap.get(a.id) ?? 0) !== 0 ||
+        (periodCreditMap.get(a.id) ?? 0) !== 0
+      );
+    })
     .slice()
     .sort((a, b) => a.code.localeCompare(b.code));
 

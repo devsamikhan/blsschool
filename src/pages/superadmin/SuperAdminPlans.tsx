@@ -18,6 +18,8 @@ import {
   RefreshCw,
   LayoutGrid,
   Table as TableIcon,
+  Search,
+  Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -39,15 +41,15 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { cn } from '@/lib/utils';
 import type { SaaSInvoice, SaaSModuleKey, SaaSPlan } from '@/types';
 
-const MODULE_OPTIONS: Array<{ key: SaaSModuleKey; label: string }> = [
-  { key: 'fees', label: 'Fee Challans & Ledger' },
-  { key: 'diaries', label: 'Daily Class Diaries' },
-  { key: 'attendance', label: 'Attendance Register' },
-  { key: 'inventory', label: 'Campus Inventory' },
-  { key: 'p2p_mesh', label: 'LAN P2P Mesh Sync' },
-  { key: 'cloud_sync', label: 'Cloud Postgres Sync' },
-  { key: 'ai_agents', label: 'AI Governance Agents' },
-  { key: 'pro_print', label: 'Pro 3-Part Print Engine' },
+const MODULE_OPTIONS: Array<{ key: SaaSModuleKey; label: string; shortLabel: string }> = [
+  { key: 'fees', label: 'Fee Challans & Ledger', shortLabel: 'Fees' },
+  { key: 'diaries', label: 'Daily Class Diaries', shortLabel: 'Diaries' },
+  { key: 'attendance', label: 'Attendance Register', shortLabel: 'Attendance' },
+  { key: 'inventory', label: 'Campus Inventory', shortLabel: 'Inventory' },
+  { key: 'p2p_mesh', label: 'LAN P2P Mesh Sync', shortLabel: 'LAN Mesh' },
+  { key: 'cloud_sync', label: 'Cloud Postgres Sync', shortLabel: 'Cloud Sync' },
+  { key: 'ai_agents', label: 'AI Governance Agents', shortLabel: 'AI Agents' },
+  { key: 'pro_print', label: 'Pro 3-Part Print Engine', shortLabel: 'Pro Print' },
 ];
 
 type InvoiceFilterStatus = 'all' | SaaSInvoice['status'];
@@ -134,6 +136,18 @@ export function SuperAdminPlans() {
   const [invoiceViewMode, setInvoiceViewMode] = useState<'cards' | 'table'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
   );
+  const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
+
+  // Batch Monthly Invoice Generation Modal
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [batchPeriod, setBatchPeriod] = useState(() => new Date().toISOString().slice(0, 7));
+  const [isGeneratingBatch, setIsGeneratingBatch] = useState(false);
+
+  // Confirm Waive / Status Override Modal
+  const [confirmOverrideTarget, setConfirmOverrideTarget] = useState<{
+    invoice: SaaSInvoice;
+    nextStatus: SaaSInvoice['status'];
+  } | null>(null);
 
   // Plan Create / Edit Modal
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
@@ -238,9 +252,124 @@ export function SuperAdminPlans() {
   }, [invoices]);
 
   const filteredInvoices = useMemo(() => {
-    if (invoiceStatusFilter === 'all') return invoices;
-    return invoices.filter((inv) => inv.status === invoiceStatusFilter);
-  }, [invoices, invoiceStatusFilter]);
+    const q = invoiceSearchQuery.trim().toLowerCase();
+    return invoices.filter((inv) => {
+      if (invoiceStatusFilter !== 'all' && inv.status !== invoiceStatusFilter) {
+        return false;
+      }
+      if (q) {
+        const tInfo = tenantMap.get(inv.tenantId);
+        const pName = planNameMap.get(inv.planId) || inv.planId;
+        const match =
+          (tInfo?.schoolName || '').toLowerCase().includes(q) ||
+          (tInfo?.schoolCode || '').toLowerCase().includes(q) ||
+          inv.tenantId.toLowerCase().includes(q) ||
+          pName.toLowerCase().includes(q) ||
+          (inv.billingPeriod || '').toLowerCase().includes(q) ||
+          (inv.referenceNo || '').toLowerCase().includes(q) ||
+          inv.status.toLowerCase().includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [invoices, invoiceStatusFilter, invoiceSearchQuery, tenantMap, planNameMap]);
+
+  // Pre-open Create Invoice modal if navigated with ?createFor=<tenantId>
+  useEffect(() => {
+    const createFor = searchParams.get('createFor');
+    if (createFor && tenants.length > 0) {
+      const matchedTenant = tenants.find((t) => t.id === createFor);
+      if (matchedTenant) {
+        const matchedPlan = effectivePlans.find((p) => p.id === matchedTenant.planId);
+        setActiveTab('invoices');
+        setInvTenantId(matchedTenant.id);
+        setInvPlanId(matchedTenant.planId);
+        setInvAmountPkr(String(matchedPlan?.monthlyPricePkr ?? 4500));
+        setInvBillingPeriod(new Date().toISOString().slice(0, 7));
+        const due = new Date();
+        due.setDate(due.getDate() + 14);
+        setInvDueDate(due.toISOString().slice(0, 10));
+        setInvStatus('pending');
+        setInvPaymentMethod('');
+        setInvReferenceNo('');
+        setInvNotes('');
+        setIsInvoiceModalOpen(true);
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete('createFor');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, tenants, effectivePlans]);
+
+  const batchPreview = useMemo(() => {
+    const period = batchPeriod.trim();
+    const activeCampuses = tenants.filter((t) => t.status === 'active');
+    const alreadyBilledIds = new Set(
+      invoices
+        .filter((inv) => (inv.billingPeriod || '').trim() === period)
+        .map((inv) => inv.tenantId)
+    );
+    const toBill = activeCampuses.filter((t) => !alreadyBilledIds.has(t.id));
+    const skippedCount = activeCampuses.length - toBill.length;
+    const totalEstimatedPkr = toBill.reduce((sum, t) => {
+      const plan = effectivePlans.find((p) => p.id === t.planId);
+      return sum + (Number(plan?.monthlyPricePkr) || 0);
+    }, 0);
+    return {
+      activeCount: activeCampuses.length,
+      toBill,
+      skippedCount,
+      totalEstimatedPkr,
+    };
+  }, [tenants, invoices, batchPeriod, effectivePlans]);
+
+  const handleBatchGenerateInvoices = async () => {
+    const period = batchPeriod.trim();
+    if (!/^\d{4}-\d{2}$/.test(period)) {
+      toast.error('Please enter a valid billing period in YYYY-MM format.');
+      return;
+    }
+    if (batchPreview.toBill.length === 0) {
+      toast.info(`All active campuses already have an invoice for ${period}.`);
+      setIsBatchModalOpen(false);
+      return;
+    }
+
+    setIsGeneratingBatch(true);
+    try {
+      const due = new Date();
+      due.setDate(due.getDate() + 14);
+      const dueDate = due.toISOString().slice(0, 10);
+
+      let createdCount = 0;
+      for (const tenant of batchPreview.toBill) {
+        const plan = effectivePlans.find((p) => p.id === tenant.planId);
+        const amountPkr = Number(plan?.monthlyPricePkr) || 0;
+        await createSaasInvoice({
+          tenantId: tenant.id,
+          planId: tenant.planId,
+          billingPeriod: period,
+          amountPkr,
+          status: 'pending',
+          dueDate,
+          paidAt: null,
+          paymentMethod: '',
+          referenceNo: '',
+          notes: `Auto-generated monthly invoice for ${period}`,
+        });
+        createdCount += 1;
+      }
+      await queryClient.invalidateQueries({ queryKey: ['saas-invoices'] });
+      toast.success(
+        `Generated ${createdCount} invoice(s) for ${period}${batchPreview.skippedCount > 0 ? ` (${batchPreview.skippedCount} already billed skipped)` : ''}.`
+      );
+      setIsBatchModalOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate monthly invoices.');
+    } finally {
+      setIsGeneratingBatch(false);
+    }
+  };
 
   const openCreatePlanModal = () => {
     setEditingPlanId(null);
@@ -388,13 +517,26 @@ export function SuperAdminPlans() {
   const handleQuickInvoiceStatus = async (
     invoice: SaaSInvoice,
     nextStatus: SaaSInvoice['status'],
-    meta?: { paymentMethod?: string; referenceNo?: string; notes?: string }
+    meta?: { paymentMethod?: string; referenceNo?: string; notes?: string },
+    skipUndo?: boolean
   ) => {
+    const previousStatus = invoice.status;
     setUpdatingInvoiceId(invoice.id);
     try {
       await updateSaasInvoiceStatus(invoice.id, nextStatus, meta);
       await queryClient.invalidateQueries({ queryKey: ['saas-invoices'] });
-      toast.success(`Invoice marked as ${nextStatus.toUpperCase()}.`);
+      if (!skipUndo && (nextStatus === 'waived' || nextStatus === 'overdue') && previousStatus !== nextStatus) {
+        toast.success(`Invoice marked as ${nextStatus.toUpperCase()}.`, {
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              void handleQuickInvoiceStatus(invoice, previousStatus, undefined, true);
+            },
+          },
+        });
+      } else {
+        toast.success(`Invoice marked as ${nextStatus.toUpperCase()}.`);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update invoice status.');
     } finally {
@@ -504,7 +646,7 @@ export function SuperAdminPlans() {
               variant="outline"
               onClick={(e) => {
                 e.stopPropagation();
-                void handleQuickInvoiceStatus(row, 'overdue');
+                setConfirmOverrideTarget({ invoice: row, nextStatus: 'overdue' });
               }}
               disabled={updatingInvoiceId === row.id}
               className="min-h-[44px] h-auto py-2 px-2.5 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400"
@@ -518,7 +660,7 @@ export function SuperAdminPlans() {
               variant="outline"
               onClick={(e) => {
                 e.stopPropagation();
-                void handleQuickInvoiceStatus(row, 'waived');
+                setConfirmOverrideTarget({ invoice: row, nextStatus: 'waived' });
               }}
               disabled={updatingInvoiceId === row.id}
               className="min-h-[44px] h-auto py-2 px-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
@@ -599,7 +741,7 @@ export function SuperAdminPlans() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => handleQuickInvoiceStatus(inv, 'overdue')}
+              onClick={() => setConfirmOverrideTarget({ invoice: inv, nextStatus: 'overdue' })}
               disabled={updatingInvoiceId === inv.id || inv.status === 'overdue'}
               className="min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 px-2"
             >
@@ -609,7 +751,7 @@ export function SuperAdminPlans() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => handleQuickInvoiceStatus(inv, 'waived')}
+              onClick={() => setConfirmOverrideTarget({ invoice: inv, nextStatus: 'waived' })}
               disabled={updatingInvoiceId === inv.id || inv.status === 'waived'}
               className="min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 px-2"
             >
@@ -770,9 +912,6 @@ export function SuperAdminPlans() {
                 <div className="space-y-3 min-w-0">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="text-[11px] font-mono font-bold uppercase text-indigo-600 dark:text-indigo-400">
-                        {plan.id}
-                      </span>
                       <h3 className="text-lg font-extrabold text-slate-900 dark:text-white truncate">
                         {plan.name}
                       </h3>
@@ -849,25 +988,19 @@ export function SuperAdminPlans() {
                   </div>
 
                   {/* Modules summary */}
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {MODULE_OPTIONS.map((mod) => {
-                      const on = plan.defaultModules?.[mod.key] !== false;
-                      return (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {MODULE_OPTIONS.filter((mod) => plan.defaultModules?.[mod.key] !== false).map(
+                      (mod) => (
                         <span
                           key={mod.key}
-                          className={cn(
-                            'px-2 py-0.5 rounded-md text-[10px] font-semibold border',
-                            on
-                              ? 'bg-indigo-50/70 text-indigo-700 border-indigo-200/70 dark:bg-indigo-500/10 dark:text-indigo-300 dark:border-indigo-800/60'
-                              : 'bg-slate-100 text-slate-400 border-slate-200 dark:bg-slate-800/40 dark:text-slate-500 dark:border-slate-800 line-through'
-                          )}
+                          className="px-2 py-0.5 rounded-md text-[11px] font-semibold border bg-indigo-50/70 text-indigo-700 border-indigo-200/70 dark:bg-indigo-500/10 dark:text-indigo-300 dark:border-indigo-800/60"
                         >
-                          {mod.key}
+                          {mod.shortLabel}
                         </span>
-                      );
-                    })}
-                    <span className="text-[10px] font-semibold text-slate-400 self-center ml-auto">
-                      {enabledModulesCount}/8
+                      )
+                    )}
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 ml-auto">
+                      {enabledModulesCount}/8 modules
                     </span>
                   </div>
                 </div>
@@ -890,8 +1023,80 @@ export function SuperAdminPlans() {
       {/* TAB 2: INVOICES LEDGER */}
       {activeTab === 'invoices' && (
         <div className="space-y-4">
-          {/* Status Filter & View Bar */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
+          {/* Search + Status Filter + Batch Actions & View Bar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between">
+              <div className="relative flex-1 min-w-0">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={invoiceSearchQuery}
+                  onChange={(e) => setInvoiceSearchQuery(e.target.value)}
+                  placeholder="Search by school name, code, period (YYYY-MM), or ref..."
+                  aria-label="Search invoices by school"
+                  className="w-full min-h-[44px] h-11 pl-10 pr-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="month"
+                    aria-label="Batch billing month"
+                    value={batchPeriod}
+                    onChange={(e) => setBatchPeriod(e.target.value)}
+                    className="min-h-[44px] h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setIsBatchModalOpen(true)}
+                    className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+                    Generate Monthly Invoices (All Active Campuses)
+                  </Button>
+                </div>
+
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceViewMode('cards')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
+                      invoiceViewMode === 'cards'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    )}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    Cards
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceViewMode('table')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
+                      invoiceViewMode === 'table'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    )}
+                  >
+                    <TableIcon className="h-3.5 w-3.5" />
+                    Table
+                  </button>
+                </div>
+                <Button
+                  type="button"
+                  onClick={openCreateInvoiceModal}
+                  className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                >
+                  <Plus className="h-4 w-4 mr-1 shrink-0" />
+                  New Invoice
+                </Button>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               {INVOICE_STATUS_TABS.map((tab) => {
                 const active = invoiceStatusFilter === tab.id;
@@ -921,45 +1126,6 @@ export function SuperAdminPlans() {
                   </button>
                 );
               })}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between md:justify-end gap-2 self-start md:self-auto w-full md:w-auto">
-              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => setInvoiceViewMode('cards')}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
-                    invoiceViewMode === 'cards'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
-                  )}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  Cards
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInvoiceViewMode('table')}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
-                    invoiceViewMode === 'table'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
-                  )}
-                >
-                  <TableIcon className="h-3.5 w-3.5" />
-                  Table
-                </button>
-              </div>
-              <Button
-                type="button"
-                onClick={openCreateInvoiceModal}
-                className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
-              >
-                <Plus className="h-4 w-4 mr-1 shrink-0" />
-                New Invoice
-              </Button>
             </div>
           </div>
 
@@ -991,8 +1157,7 @@ export function SuperAdminPlans() {
             <DataTable
               data={filteredInvoices}
               columns={invoiceColumns}
-              searchKeys={['tenantId', 'planId', 'billingPeriod', 'referenceNo', 'status']}
-              searchPlaceholder="Search invoices by school, period, or ref..."
+              hideToolbar
               exportFilename="bls_saas_invoices"
               pageSize={10}
               mobileCardRender={(row) => renderInvoiceCard(row)}
@@ -1450,6 +1615,127 @@ export function SuperAdminPlans() {
               </Button>
             </div>
           </form>
+        )}
+      </AppModal>
+
+      {/* Batch Generate Monthly Invoices Modal */}
+      <AppModal
+        isOpen={isBatchModalOpen}
+        onClose={() => !isGeneratingBatch && setIsBatchModalOpen(false)}
+        title="Generate Monthly Invoices (All Active Campuses)"
+        subtitle="Automatically bill active campuses for the selected month while skipping campuses already billed."
+        maxWidth="md"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="form-label" htmlFor="batch-billing-period">
+              Billing Period (YYYY-MM)
+            </label>
+            <input
+              id="batch-billing-period"
+              type="month"
+              value={batchPeriod}
+              onChange={(e) => setBatchPeriod(e.target.value)}
+              className="form-input"
+            />
+          </div>
+
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2 text-xs tabular-nums">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500 dark:text-slate-400">Active Campuses</span>
+              <span className="font-bold text-slate-900 dark:text-white">{batchPreview.activeCount}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500 dark:text-slate-400">Already Billed (Skipped)</span>
+              <span className="font-bold text-amber-600 dark:text-amber-400">{batchPreview.skippedCount}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500 dark:text-slate-400">New Invoices to Generate</span>
+              <span className="font-extrabold text-indigo-600 dark:text-indigo-400">{batchPreview.toBill.length}</span>
+            </div>
+            <div className="flex justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+              <span className="font-semibold text-slate-700 dark:text-slate-300">Estimated Total</span>
+              <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
+                PKR {batchPreview.totalEstimatedPkr.toLocaleString()}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isGeneratingBatch}
+              onClick={() => setIsBatchModalOpen(false)}
+              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isGeneratingBatch || batchPreview.toBill.length === 0}
+              onClick={() => void handleBatchGenerateInvoices()}
+              className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            >
+              {isGeneratingBatch
+                ? 'Generating...'
+                : `Generate ${batchPreview.toBill.length} Invoice${batchPreview.toBill.length === 1 ? '' : 's'}`}
+            </Button>
+          </div>
+        </div>
+      </AppModal>
+
+      {/* Confirm Invoice Status Override (Waive / Overdue) */}
+      <AppModal
+        isOpen={Boolean(confirmOverrideTarget)}
+        onClose={() => setConfirmOverrideTarget(null)}
+        title={
+          confirmOverrideTarget?.nextStatus === 'waived'
+            ? 'Confirm Waive Invoice'
+            : 'Confirm Mark Invoice Overdue'
+        }
+        subtitle={
+          confirmOverrideTarget
+            ? `${tenantMap.get(confirmOverrideTarget.invoice.tenantId)?.schoolName || confirmOverrideTarget.invoice.tenantId} • PKR ${Number(confirmOverrideTarget.invoice.amountPkr || 0).toLocaleString()}`
+            : undefined
+        }
+        maxWidth="sm"
+      >
+        {confirmOverrideTarget && (
+          <div className="space-y-4">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {confirmOverrideTarget.nextStatus === 'waived'
+                ? 'Waiving this invoice marks it as non-collectible revenue for this billing period. You can undo immediately after if needed.'
+                : 'Marking this invoice overdue highlights it in executive billing alerts. You can undo immediately after if needed.'}
+            </p>
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setConfirmOverrideTarget(null)}
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={updatingInvoiceId === confirmOverrideTarget.invoice.id}
+                onClick={async () => {
+                  const { invoice, nextStatus } = confirmOverrideTarget;
+                  setConfirmOverrideTarget(null);
+                  await handleQuickInvoiceStatus(invoice, nextStatus);
+                }}
+                className={cn(
+                  'min-h-[44px] h-auto py-2.5 px-5 rounded-xl text-white text-xs font-semibold',
+                  confirmOverrideTarget.nextStatus === 'waived'
+                    ? 'bg-slate-800 hover:bg-slate-700 dark:bg-slate-700'
+                    : 'bg-rose-600 hover:bg-rose-500'
+                )}
+              >
+                {confirmOverrideTarget.nextStatus === 'waived' ? 'Confirm Waive' : 'Confirm Overdue'}
+              </Button>
+            </div>
+          </div>
         )}
       </AppModal>
     </div>

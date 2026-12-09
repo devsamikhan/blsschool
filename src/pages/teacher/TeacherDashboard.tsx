@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { Class, Homework } from '../../types';
+import { Homework } from '../../types';
 import {
   getTeacherClasses,
   getAllClasses,
@@ -95,10 +95,14 @@ export function TeacherDashboard() {
       ).length,
     [diaries]
   );
-  const rejectedCount = useMemo(
-    () => diaries.filter((d) => d.approvalStatus === 'rejected').length,
+  const rejectedDiaries = useMemo(
+    () =>
+      diaries
+        .filter((d) => d.approvalStatus === 'rejected')
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
     [diaries]
   );
+  const rejectedCount = rejectedDiaries.length;
   const approvedCount = useMemo(
     () => diaries.filter((d) => d.approvalStatus === 'approved' || d.publishedToParents).length,
     [diaries]
@@ -167,10 +171,10 @@ export function TeacherDashboard() {
           </div>
 
           {/* ONLY 2 Core Actions: Attendance + Class Diary */}
-          <div className="flex flex-wrap gap-2.5 w-full md:w-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full md:w-auto">
             <Button
               asChild
-              className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5"
+              className="min-h-[44px] px-3 sm:px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 text-center whitespace-normal leading-tight active:scale-[0.98]"
             >
               <Link to="/teacher/attendance">
                 <Calendar className="h-4 w-4 shrink-0" /> Mark Attendance
@@ -179,13 +183,92 @@ export function TeacherDashboard() {
             <Button
               type="button"
               onClick={() => setIsDiaryPopupOpen(true)}
-              className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm"
+              className="min-h-[44px] px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm text-center whitespace-normal leading-tight active:scale-[0.98]"
             >
               <BookOpen className="h-4 w-4 shrink-0" /> Write Class Diary
             </Button>
           </div>
         </div>
       </div>
+
+      {/* Action Required Banner for Principal-Returned Diaries */}
+      {rejectedCount > 0 && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-300 dark:border-rose-800/80 bg-gradient-to-r from-rose-50 via-rose-50/90 to-amber-50/60 dark:from-rose-950/40 dark:via-rose-950/30 dark:to-amber-950/20 p-4 sm:p-5 shadow-sm space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-200">
+                    Action Required &bull; {rejectedCount} {rejectedCount === 1 ? 'Diary Returned' : 'Diaries Returned'}
+                  </span>
+                </div>
+                <p className="text-xs text-rose-700 dark:text-rose-300 break-words">
+                  Principal requested revisions before publishing to Parents. Review the note below and resubmit.
+                </p>
+              </div>
+            </div>
+            {rejectedDiaries[0] && (
+              <Button
+                asChild
+                className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-sm shrink-0 w-full sm:w-auto active:scale-[0.98]"
+              >
+                <Link
+                  to={`/teacher/diary?classId=${encodeURIComponent(rejectedDiaries[0].classId)}&editId=${encodeURIComponent(rejectedDiaries[0].id)}`}
+                >
+                  Revise Now &rarr;
+                </Link>
+              </Button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {rejectedDiaries.slice(0, 3).map((item) => {
+              const itemExtra = item as Homework & { rejectionReason?: string; reviewNote?: string };
+              const note = itemExtra.rejectionReason || itemExtra.reviewNote || 'Returned by Principal — please edit and resubmit.';
+              const clsName = item.className
+                ? item.className.startsWith('Class ')
+                  ? item.className
+                  : `Class ${item.className}`
+                : 'Class';
+              return (
+                <div
+                  key={item.id}
+                  className="p-3 rounded-xl bg-white/90 dark:bg-slate-900/80 border border-rose-200/80 dark:border-rose-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
+                        {item.subject}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        {clsName}
+                      </span>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        &bull; {item.title}
+                      </span>
+                    </div>
+                    <p className="text-xs font-medium text-rose-800 dark:text-rose-200 break-words">
+                      Principal Note: {note}
+                    </p>
+                  </div>
+                  <Link
+                    to={`/teacher/diary?classId=${encodeURIComponent(item.classId)}&editId=${encodeURIComponent(item.id)}`}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-200 inline-flex items-center justify-center shrink-0 transition-colors"
+                  >
+                    Revise Now &rarr;
+                  </Link>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 4 Focused Metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
@@ -253,18 +336,35 @@ export function TeacherDashboard() {
               uniqueClasses.map((cls, idx) => {
                 const cid = cls.classId || cls.id;
                 const isAttLocked = todayAttendanceIds.has(cid);
+                const todayDiaryCount = todayDiaryCountByClass.get(cid) || 0;
+                const totalSubjectsCount =
+                  (cls.assignedSubjects?.length ? cls.assignedSubjects.length : cls.subjects?.length) || 0;
                 return (
                   <div
                     key={`${cid}-${idx}`}
                     className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-slate-900 dark:text-white break-words">
                           Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
-                          <Users className="h-3 w-3 shrink-0" /> {cls.studentCount || 0} students
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <Users className="h-3 w-3 shrink-0" /> {cls.studentCount || 0} students
+                          </span>
+                          <span
+                            className={
+                              todayDiaryCount > 0
+                                ? 'inline-flex items-center gap-1 font-semibold text-indigo-700 dark:text-indigo-300'
+                                : 'inline-flex items-center gap-1 font-medium text-slate-500 dark:text-slate-400'
+                            }
+                          >
+                            <BookOpen className="h-3 w-3 shrink-0" />
+                            {totalSubjectsCount > 0
+                              ? `${todayDiaryCount} / ${totalSubjectsCount} subjects logged`
+                              : `Logged today: ${todayDiaryCount}`}
+                          </span>
                         </div>
                       </div>
                       {isAttLocked && (

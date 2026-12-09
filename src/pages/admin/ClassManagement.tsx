@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'react';
-import { Class, User } from '../../types';
-import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, bulkPromoteClassWithRollover } from '../../lib/api';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Class, TeacherClass, User } from '../../types';
+import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, getAllTeacherClasses, bulkPromoteClassWithRollover } from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { Search, Plus, Edit2, Trash2, Users, ArrowUpRight, ArrowDownRight, BookOpen, AlertTriangle } from 'lucide-react';
+import { Search, Plus, Edit2, Trash2, Users, ArrowUpRight, ArrowDownRight, BookOpen, AlertTriangle, ArrowRightLeft, GraduationCap, Tag } from 'lucide-react';
 import { toast } from 'sonner';
 
 const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th'];
@@ -29,6 +30,7 @@ export function ClassManagement() {
   const { user } = useAuth();
   const [classes, setClasses] = useState<Class[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [teacherClasses, setTeacherClasses] = useState<TeacherClass[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState('');
 
@@ -64,9 +66,14 @@ export function ClassManagement() {
   const fetchData = async () => {
     setIsLoading(true);
     try {
-      const [c, u] = await Promise.all([getAllClasses(), getAllUsers()]);
+      const [c, u, tc] = await Promise.all([
+        getAllClasses(),
+        getAllUsers(),
+        getAllTeacherClasses(),
+      ]);
       setClasses(c);
       setUsers(u);
+      setTeacherClasses(tc);
     } catch {
       toast.error('Failed to load classes');
     } finally {
@@ -185,6 +192,41 @@ export function ClassManagement() {
   const targetClassObj = classes.find((c) => c.id === targetClassId);
   const isDemote = rolloverDirection === 'demote';
 
+  const duplicateClassExists = useMemo(() => {
+    const targetName = formData.name.trim().toLowerCase();
+    const targetSection = formData.section.trim().toLowerCase();
+    return classes.some(
+      (c) =>
+        c.id !== editingClass?.id &&
+        c.name.trim().toLowerCase() === targetName &&
+        c.section.trim().toLowerCase() === targetSection
+    );
+  }, [classes, editingClass?.id, formData.name, formData.section]);
+
+  const classAllocationMap = useMemo(() => {
+    const activeTeachers = users.filter((u) => u.role === 'teacher' && !u.isArchived);
+    const map = new Map<string, { teacherNames: string[]; subjectCount: number }>();
+    for (const cls of classes) {
+      const matching = teacherClasses.filter((tc: any) => {
+        const rawClassId = typeof tc.classId === 'object' ? tc.classId?.classId : tc.classId;
+        return rawClassId === cls.id;
+      });
+      const teacherNamesSet = new Set<string>();
+      const subjectsSet = new Set<string>();
+      for (const tc of matching as any[]) {
+        const rawTeacherId = typeof tc.teacherId === 'object' ? tc.teacherId?.teacherId : tc.teacherId;
+        const t = activeTeachers.find((u) => u.id === rawTeacherId || u.schoolId === rawTeacherId);
+        if (t?.name) teacherNamesSet.add(t.name);
+        if (tc.subject) subjectsSet.add(String(tc.subject));
+      }
+      map.set(cls.id, {
+        teacherNames: Array.from(teacherNamesSet),
+        subjectCount: subjectsSet.size,
+      });
+    }
+    return map;
+  }, [classes, users, teacherClasses]);
+
   const openRolloverModal = (direction: 'promote' | 'demote') => {
     setRolloverDirection(direction);
     if (direction === 'demote') {
@@ -202,25 +244,18 @@ export function ClassManagement() {
 
   return (
     <div className="space-y-6 pb-12">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div className="min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
+        <div className="min-w-0 flex-1">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Class Management</h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">Manage school classes, capacities, and annual session promotions.</p>
         </div>
-        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full lg:w-auto shrink-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full xl:w-auto">
           <Button
             variant="outline"
             onClick={() => openRolloverModal('promote')}
             className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-4 w-full sm:w-auto border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-semibold"
           >
-            <ArrowUpRight className="h-4 w-4 shrink-0" /> Bulk Promote &amp; Rollover
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => openRolloverModal('demote')}
-            className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-4 w-full sm:w-auto border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/30 text-xs font-semibold"
-          >
-            <ArrowDownRight className="h-4 w-4 shrink-0" /> Bulk Demote Class
+            <ArrowRightLeft className="h-4 w-4 shrink-0" /> Session Rollover (Promote / Demote)
           </Button>
           <Button
             onClick={() => handleOpenModal()}
@@ -247,7 +282,7 @@ export function ClassManagement() {
       {isLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
           {[1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-48 rounded-xl" />
+            <Skeleton key={i} className="h-52 rounded-2xl" />
           ))}
         </div>
       ) : filteredClasses.length === 0 ? (
@@ -279,26 +314,27 @@ export function ClassManagement() {
           {filteredClasses.map((cls) => {
             const studentCount = users.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
             const progressPercentage = Math.min(100, Math.round((studentCount / (cls.maxStudents || 30)) * 100));
+            const alloc = classAllocationMap.get(cls.id) || { teacherNames: [], subjectCount: 0 };
             return (
-              <div key={cls.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow dark:bg-slate-900 dark:border-slate-800">
-                <div className="p-4 sm:p-6">
-                  <div className="flex justify-between items-start gap-2 mb-4">
+              <div key={cls.id} className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden hover:shadow-md transition-shadow flex flex-col justify-between">
+                <div className="p-4 sm:p-5 space-y-3">
+                  <div className="flex justify-between items-start gap-2">
                     <div className="min-w-0">
-                      <h3 className="text-xl font-bold text-gray-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                      <h3 className="text-xl font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
                         <span>{cls.name}</span>
                         <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
                           {cls.section}
                         </span>
                       </h3>
-                      <p className="text-xs text-gray-500 mt-1 dark:text-slate-400">
+                      <p className="text-xs text-slate-500 mt-1 dark:text-slate-400">
                         Created: {cls.createdAt && !Number.isNaN(new Date(cls.createdAt).getTime()) ? new Date(cls.createdAt).toLocaleDateString() : '—'}
                       </p>
                     </div>
-                    <div className="flex bg-gray-50 rounded-lg border border-gray-100 p-0.5 dark:bg-slate-800/60 dark:border-slate-700 shrink-0">
+                    <div className="flex bg-slate-50 rounded-xl border border-slate-200 p-0.5 dark:bg-slate-800/60 dark:border-slate-700 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleOpenModal(cls)}
-                        className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-gray-500 hover:text-blue-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-blue-400 dark:hover:bg-slate-700 transition-colors"
+                        className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-indigo-600 hover:bg-white rounded-lg dark:text-slate-400 dark:hover:text-indigo-400 dark:hover:bg-slate-700 transition-colors"
                         title="Edit Class"
                       >
                         <Edit2 className="h-4 w-4" />
@@ -306,7 +342,7 @@ export function ClassManagement() {
                       <button
                         type="button"
                         onClick={() => requestDelete(cls)}
-                        className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-white rounded-md dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-slate-700 transition-colors"
+                        className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-rose-600 hover:bg-white rounded-lg dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-slate-700 transition-colors"
                         title="Delete Class"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -314,28 +350,62 @@ export function ClassManagement() {
                     </div>
                   </div>
 
-                  <div className="space-y-3">
-                    <div className="flex justify-between items-center text-sm">
-                      <div className="flex items-center text-gray-600 dark:text-slate-300">
-                        <Users className="h-4 w-4 mr-2" /> Students
+                  <div className="space-y-2.5">
+                    <div className="flex justify-between items-center text-sm tabular-nums">
+                      <div className="flex items-center text-slate-600 dark:text-slate-300 text-xs font-medium">
+                        <Users className="h-4 w-4 mr-1.5 text-slate-400" /> Students
                       </div>
-                      <span className="font-medium text-slate-900 dark:text-white">{studentCount} / {cls.maxStudents}</span>
+                      <span className="font-bold text-slate-900 dark:text-white text-xs">{studentCount} / {cls.maxStudents}</span>
                     </div>
 
-                    <div className="w-full bg-gray-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                    <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
                       <div
-                        className={`h-2 rounded-full transition-all ${progressPercentage >= 90 ? 'bg-red-500' : progressPercentage >= 75 ? 'bg-yellow-500' : 'bg-green-500'}`}
+                        className={`h-2 rounded-full transition-all ${progressPercentage >= 90 ? 'bg-rose-500' : progressPercentage >= 75 ? 'bg-amber-500' : 'bg-emerald-500'}`}
                         style={{ width: `${progressPercentage}%` }}
                       />
                     </div>
 
-                    <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 p-2.5 space-y-1.5 text-[11px]">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 shrink-0">
+                          <GraduationCap className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                          Faculty:
+                        </span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 text-right truncate">
+                          {alloc.teacherNames.length > 0
+                            ? alloc.teacherNames.slice(0, 2).join(', ') +
+                              (alloc.teacherNames.length > 2 ? ` +${alloc.teacherNames.length - 2}` : '')
+                            : 'Unassigned'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                          <Tag className="h-3.5 w-3.5 text-violet-500 shrink-0" />
+                          Subjects:
+                        </span>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+                          {alloc.subjectCount} Subject{alloc.subjectCount === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                       <span>Default Monthly:</span>
                       <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                        Rs {(cls.defaultMonthlyFee ?? 2500).toLocaleString()}
+                        Rs. {(cls.defaultMonthlyFee ?? 2500).toLocaleString()}
                       </span>
                     </div>
                   </div>
+                </div>
+
+                <div className="px-4 sm:px-5 pb-4">
+                  <Link
+                    to={`/admin/users?classId=${encodeURIComponent(cls.id)}`}
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:border-indigo-200 dark:hover:border-indigo-800 text-xs font-semibold text-indigo-600 dark:text-indigo-400 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <span>View Class Roster</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                  </Link>
                 </div>
               </div>
             );
@@ -369,6 +439,15 @@ export function ClassManagement() {
               </select>
             </div>
           </div>
+
+          {duplicateClassExists && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p>
+                A classroom for <strong>{formData.name} ({formData.section})</strong> already exists. Choose a different section to avoid duplicate rosters.
+              </p>
+            </div>
+          )}
 
           <div>
             <label className="form-label">Maximum Enrollment Capacity</label>

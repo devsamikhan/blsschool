@@ -627,6 +627,10 @@ export const AI_AGENT_REGISTRY: AgentDefinition[] = [
   },
 ];
 
+export type SchoolAgentSpec = AgentDefinition;
+
+const AGENT_INDEX = new Map<string, AgentDefinition>();
+
 // Freeze registry definitions and limitations at module load to enforce runtime immutability.
 for (const agent of AI_AGENT_REGISTRY) {
   Object.freeze(agent.limitations.allowedRoles);
@@ -634,6 +638,7 @@ for (const agent of AI_AGENT_REGISTRY) {
   Object.freeze(agent.limitations.forbiddenActions);
   Object.freeze(agent.limitations);
   Object.freeze(agent);
+  AGENT_INDEX.set(agent.id, agent);
 }
 Object.freeze(AI_AGENT_REGISTRY);
 
@@ -652,5 +657,5 @@ export function hasValidAgentInvariants(agent: AgentDefinition): boolean {
 export function getAgentById(id: string): AgentDefinition | undefined {
   if (typeof id !== 'string') return undefined;
   const trimmed = id.trim();
-  return AI_AGENT_REGISTRY.find((a) => a.id === trimmed);
+  return AGENT_INDEX.get(trimmed);
 }

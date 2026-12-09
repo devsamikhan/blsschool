@@ -540,8 +540,16 @@ export function PrincipalStudents() {
   return (
     <div className="space-y-6 pb-12 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
-        <div className="min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4">
+        <div className="min-w-0 w-full">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+              Academic Leadership
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Student Registry
+            </span>
+          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Student Academic Registry
           </h1>
@@ -550,7 +558,7 @@ export function PrincipalStudents() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto">
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 w-full">
           {/* Print Report Toggle */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
             <button
@@ -559,7 +567,7 @@ export function PrincipalStudents() {
               className={cn(
                 'flex-1 sm:flex-initial px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold transition-all text-center whitespace-normal leading-tight',
                 viewMode === 'table'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
               )}
             >
@@ -571,7 +579,7 @@ export function PrincipalStudents() {
               className={cn(
                 'flex-1 sm:flex-initial px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all whitespace-normal leading-tight text-center',
                 viewMode === 'report'
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
               )}
             >
@@ -600,13 +608,13 @@ export function PrincipalStudents() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Enrolled</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{students.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active registry</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Status</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {students.filter((s) => s.status === 'active').length}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">In regular attendance</p>
@@ -614,20 +622,20 @@ export function PrincipalStudents() {
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Linked Guardians</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{parents.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{parents.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Verified parent profiles</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Classes</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned sections</p>
         </div>
       </div>
 
       {filterClass !== 'all' && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs">
-          <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+          <span className="font-semibold tabular-nums text-emerald-800 dark:text-emerald-300">
             Filtered by class:{' '}
             {(() => {
               const cls = classes.find((c) => c.id === filterClass);
@@ -635,15 +643,30 @@ export function PrincipalStudents() {
             })()}{' '}
             ({tableData.length} student{tableData.length === 1 ? '' : 's'})
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setFilterClass('all')}
-            className="min-h-[44px] h-auto py-1.5 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
-          >
-            Show All Classes
-          </Button>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Switch class filter"
+              value={filterClass}
+              onChange={(e) => setFilterClass(e.target.value)}
+              className="min-h-[38px] rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 px-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200"
+            >
+              <option value="all">All Classes</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Grade {c.name} ({c.section})
+                </option>
+              ))}
+            </select>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setFilterClass('all')}
+              className="min-h-[44px] h-auto py-1.5 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+            >
+              Show All Classes
+            </Button>
+          </div>
         </div>
       )}
 

@@ -2,13 +2,22 @@ import React, { useMemo } from 'react';
 import { Class, User, UserRole } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   Archive,
   CameraOff,
-  CheckCircle2,
+  ChevronDown,
   Download,
   FileWarning,
   Filter,
+  FolderInput,
   IdCard,
+  KeyRound,
   Link2Off,
   MessageCircle,
   MessageSquareOff,
@@ -199,11 +208,18 @@ export interface UserBulkToolbarProps {
   filters: DirectoryFilters;
   onFiltersChange: (next: DirectoryFilters) => void;
   selectedUserIds: string[];
+  hideRoleFilter?: boolean;
+  hideArchivedChip?: boolean;
+  hideStatusChips?: boolean;
+  visibleSelectableIds?: string[];
+  onToggleSelectAllVisible?: () => void;
   onPrintIdCards?: (userIds: string[]) => void;
   onBulkActivate?: (userIds: string[]) => void;
   onBulkDeactivate?: (userIds: string[]) => void;
   onBulkArchive?: (userIds: string[]) => void;
   onBulkWhatsAppPass?: (userIds: string[]) => void;
+  onBulkResetPass?: (userIds: string[]) => void;
+  onBulkAssignClass?: (userIds: string[]) => void;
   onExportCsv?: (userIds: string[]) => void;
   onClearSelection?: () => void;
 }
@@ -224,11 +240,18 @@ export function UserBulkToolbar({
   filters,
   onFiltersChange,
   selectedUserIds,
+  hideRoleFilter = false,
+  hideArchivedChip = false,
+  hideStatusChips = false,
+  visibleSelectableIds = [],
+  onToggleSelectAllVisible,
   onPrintIdCards,
   onBulkActivate,
   onBulkDeactivate,
   onBulkArchive,
   onBulkWhatsAppPass,
+  onBulkResetPass,
+  onBulkAssignClass,
   onExportCsv,
   onClearSelection,
 }: UserBulkToolbarProps) {
@@ -240,10 +263,23 @@ export function UserBulkToolbar({
 
   const hasActiveFilters =
     filters.searchQuery.trim() !== '' ||
-    filters.roleFilter !== 'all' ||
-    filters.statusFilter !== 'all' ||
+    (!hideRoleFilter && filters.roleFilter !== 'all') ||
+    (!hideStatusChips && filters.statusFilter !== 'all') ||
     filters.quickFlag !== 'all' ||
     filters.classFilter !== 'all';
+
+  const allVisibleSelected =
+    visibleSelectableIds.length > 0 &&
+    visibleSelectableIds.every((id) => selectedUserIds.includes(id));
+
+  const statusChips = (
+    [
+      { key: 'all', label: 'All', count: counts.total },
+      { key: 'active', label: 'Active', count: counts.active },
+      { key: 'inactive', label: 'Inactive', count: counts.inactive },
+      { key: 'archived', label: 'Archived', count: counts.archived },
+    ] as const
+  ).filter((chip) => !(hideArchivedChip && chip.key === 'archived'));
 
   return (
     <div className="space-y-3">
@@ -251,7 +287,7 @@ export function UserBulkToolbar({
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
           {/* Search Box */}
-          <div className="md:col-span-5 relative">
+          <div className={cn(hideRoleFilter ? 'md:col-span-8' : 'md:col-span-5', 'relative')}>
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -273,21 +309,23 @@ export function UserBulkToolbar({
             )}
           </div>
 
-          {/* Role Filter */}
-          <div className="md:col-span-3">
-            <select
-              value={filters.roleFilter}
-              onChange={(e) => updateFilter('roleFilter', e.target.value as DirectoryFilters['roleFilter'])}
-              aria-label="Filter by role"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              {ROLE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Role Filter (hidden on role-scoped tabs) */}
+          {!hideRoleFilter && (
+            <div className="md:col-span-3">
+              <select
+                value={filters.roleFilter}
+                onChange={(e) => updateFilter('roleFilter', e.target.value as DirectoryFilters['roleFilter'])}
+                aria-label="Filter by role"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                {ROLE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Class Filter */}
           <div className="md:col-span-3">
@@ -323,43 +361,51 @@ export function UserBulkToolbar({
           </div>
         </div>
 
-        {/* Status & Smart Audit Filter Chips */}
+        {/* Status, Select-All & Smart Audit Filter Chips */}
         <div className="flex flex-wrap items-center gap-2">
+          {onToggleSelectAllVisible && visibleSelectableIds.length > 0 && (
+            <label className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={onToggleSelectAllVisible}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>Select All ({visibleSelectableIds.length})</span>
+            </label>
+          )}
+
           {/* Status Chips */}
-          {(
-            [
-              { key: 'all', label: 'All', count: counts.total },
-              { key: 'active', label: 'Active', count: counts.active },
-              { key: 'inactive', label: 'Inactive', count: counts.inactive },
-              { key: 'archived', label: 'Archived', count: counts.archived },
-            ] as const
-          ).map((chip) => (
-            <button
-              key={chip.key}
-              type="button"
-              onClick={() => updateFilter('statusFilter', chip.key)}
-              className={cn(
-                'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
-                filters.statusFilter === chip.key
-                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                  : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
-              )}
-            >
-              <span>{chip.label}</span>
-              <span
+          {!hideStatusChips &&
+            statusChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => updateFilter('statusFilter', chip.key)}
                 className={cn(
-                  'px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   filters.statusFilter === chip.key
-                    ? 'bg-white/20 text-white'
-                    : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                    : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                 )}
               >
-                {chip.count}
-              </span>
-            </button>
-          ))}
+                <span>{chip.label}</span>
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                    filters.statusFilter === chip.key
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  )}
+                >
+                  {chip.count}
+                </span>
+              </button>
+            ))}
 
-          <span className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 hidden sm:inline-block" />
+          {!hideStatusChips && (
+            <span className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 hidden sm:inline-block" />
+          )}
 
           {/* Smart Audit Quick-Flag Chips */}
           {(
@@ -429,10 +475,10 @@ export function UserBulkToolbar({
         <div
           role="region"
           aria-label="Bulk user actions"
-          className="sticky bottom-3 z-30 rounded-2xl border border-indigo-200 dark:border-indigo-800 bg-slate-900/95 dark:bg-slate-950/95 text-white px-4 py-3 shadow-xl backdrop-blur-md flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+          className="sticky bottom-3 z-30 rounded-2xl border border-slate-700/80 bg-slate-900/95 dark:bg-slate-950/95 text-white px-4 py-3 shadow-xl backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-7 min-w-[28px] px-2 items-center justify-center rounded-full bg-indigo-500 text-xs font-bold">
+            <span className="inline-flex h-7 min-w-[28px] px-2 items-center justify-center rounded-full bg-indigo-500 text-xs font-bold tabular-nums">
               {selectedUserIds.length}
             </span>
             <span className="text-sm font-semibold">
@@ -444,78 +490,109 @@ export function UserBulkToolbar({
             <Button
               type="button"
               size="sm"
-              className="min-h-[44px] bg-indigo-600 hover:bg-indigo-500 text-white gap-1.5"
+              className="min-h-[44px] bg-indigo-600 hover:bg-indigo-500 text-white gap-1.5 rounded-xl"
               onClick={() => onPrintIdCards?.(selectedUserIds)}
             >
               <IdCard className="h-4 w-4" />
-              Print A4 ID Cards ({selectedUserIds.length})
+              Print ID Cards ({selectedUserIds.length})
             </Button>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white border-0 gap-1.5"
-              onClick={() => onBulkActivate?.(selectedUserIds)}
-            >
-              <UserCheck className="h-4 w-4" />
-              Bulk Activate
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-[44px] border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700 gap-1.5 rounded-xl"
+                >
+                  <UserCheck className="h-4 w-4" />
+                  <span>Status</span>
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem
+                  onClick={() => onBulkActivate?.(selectedUserIds)}
+                  className="gap-2 cursor-pointer text-emerald-600 dark:text-emerald-400 font-medium"
+                >
+                  <UserCheck className="h-4 w-4" />
+                  <span>Activate Selected</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => onBulkDeactivate?.(selectedUserIds)}
+                  className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400 font-medium"
+                >
+                  <PowerOff className="h-4 w-4" />
+                  <span>Deactivate Selected</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="min-h-[44px] bg-amber-600 hover:bg-amber-500 text-white border-0 gap-1.5"
-              onClick={() => onBulkDeactivate?.(selectedUserIds)}
-            >
-              <PowerOff className="h-4 w-4" />
-              Bulk Deactivate
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="min-h-[44px] bg-rose-600 hover:bg-rose-500 text-white border-0 gap-1.5"
-              onClick={() => onBulkArchive?.(selectedUserIds)}
-            >
-              <Archive className="h-4 w-4" />
-              Bulk Archive
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="min-h-[44px] bg-teal-600 hover:bg-teal-500 text-white border-0 gap-1.5"
-              onClick={() => onBulkWhatsAppPass?.(selectedUserIds)}
-            >
-              <MessageCircle className="h-4 w-4" />
-              Bulk WhatsApp Pass
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="min-h-[44px] border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700 gap-1.5"
-              onClick={() => onExportCsv?.(selectedUserIds)}
-            >
-              <Download className="h-4 w-4" />
-              Export CSV
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-[44px] border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700 gap-1.5 rounded-xl"
+                >
+                  <span>More</span>
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                {onBulkResetPass && (
+                  <DropdownMenuItem
+                    onClick={() => onBulkResetPass(selectedUserIds)}
+                    className="gap-2 cursor-pointer"
+                  >
+                    <KeyRound className="h-4 w-4" />
+                    <span>Reset Pass</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem
+                  onClick={() => onBulkWhatsAppPass?.(selectedUserIds)}
+                  className="gap-2 cursor-pointer"
+                >
+                  <MessageCircle className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <span>WhatsApp</span>
+                </DropdownMenuItem>
+                {onBulkAssignClass && (
+                  <DropdownMenuItem
+                    onClick={() => onBulkAssignClass(selectedUserIds)}
+                    className="gap-2 cursor-pointer"
+                  >
+                    <FolderInput className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>Assign Class</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem
+                  onClick={() => onExportCsv?.(selectedUserIds)}
+                  className="gap-2 cursor-pointer"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Export CSV</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => onBulkArchive?.(selectedUserIds)}
+                  className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400 font-medium"
+                >
+                  <Archive className="h-4 w-4" />
+                  <span>Archive</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
             <Button
               type="button"
               size="sm"
               variant="ghost"
-              className="min-h-[44px] text-slate-300 hover:text-white hover:bg-slate-800 gap-1"
+              className="min-h-[44px] text-slate-300 hover:text-white hover:bg-slate-800 gap-1 rounded-xl"
               onClick={() => onClearSelection?.()}
             >
-              <CheckCircle2 className="h-4 w-4 hidden" />
               <X className="h-4 w-4" />
-              Clear Selection
+              <span className="hidden min-[420px]:inline">Clear</span>
             </Button>
           </div>
         </div>

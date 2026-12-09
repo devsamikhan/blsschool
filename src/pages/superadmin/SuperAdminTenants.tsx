@@ -21,14 +21,23 @@ import {
   MapPin,
   Calendar,
   KeyRound,
+  MoreHorizontal,
+  Download,
+  CheckCircle2,
+  Ban,
+  ReceiptText,
+  GraduationCap,
+  Clock,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import {
+  checkTenantQuota,
   fetchAllSaasTenants,
   fetchSaasPlans,
   getDefaultSaasPlans,
   onboardNewSchool,
+  updateTenantStatus,
   upsertSaasTenant,
   SAAS_TIERS,
   type SaaSTierId,
@@ -37,6 +46,13 @@ import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -111,6 +127,30 @@ function generateTempPassword(): string {
   return result;
 }
 
+type SortOption = 'newest' | 'name_asc' | 'ai_desc' | 'students_desc';
+
+function getCountdownBadge(tenant: SaaSTenant): { label: string; urgent: boolean } | null {
+  const nowMs = Date.now();
+  const dayMs = 1000 * 60 * 60 * 24;
+  if (tenant.status === 'trial' && tenant.trialEndsAt) {
+    const days = Math.ceil((new Date(tenant.trialEndsAt).getTime() - nowMs) / dayMs);
+    if (Number.isNaN(days)) return null;
+    return {
+      label: days <= 0 ? 'Trial expired' : `Trial ends in ${days}d`,
+      urgent: days <= 3,
+    };
+  }
+  if (tenant.status === 'grace_period' && tenant.graceEndsAt) {
+    const days = Math.ceil((new Date(tenant.graceEndsAt).getTime() - nowMs) / dayMs);
+    if (Number.isNaN(days)) return null;
+    return {
+      label: days <= 0 ? 'Grace expired' : `Grace ends in ${days}d`,
+      urgent: days <= 3,
+    };
+  }
+  return null;
+}
+
 export function SuperAdminTenants() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -121,11 +161,14 @@ export function SuperAdminTenants() {
   const [statusFilter, setStatusFilter] = useState<FilterTab>(() =>
     initialStatus && VALID_FILTER_TABS.includes(initialStatus) ? initialStatus : 'all'
   );
+  const [planFilter, setPlanFilter] = useState<string>(() => searchParams.get('plan') || 'all');
+  const [sortBy, setSortBy] = useState<SortOption>('newest');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
   );
   const [impersonatingId, setImpersonatingId] = useState<string | null>(null);
+  const [busyStatusId, setBusyStatusId] = useState<string | null>(null);
 
   // Onboard New School Modal State
   const [isOnboardOpen, setIsOnboardOpen] = useState(false);
@@ -182,19 +225,50 @@ export function SuperAdminTenants() {
     return map;
   }, [effectivePlans]);
 
-  // Auto-open Onboard Modal if navigated with ?action=onboard & sync ?status= filter
+  const planLookupMap = useMemo(() => {
+    const map = new Map<string, (typeof effectivePlans)[number]>();
+    for (const p of effectivePlans) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [effectivePlans]);
+
+  // Auto-open Onboard / Governance Modal & sync ?status= / ?plan= / ?tenant= filters
   useEffect(() => {
     const statusParam = searchParams.get('status') as FilterTab | null;
     if (statusParam && VALID_FILTER_TABS.includes(statusParam)) {
       setStatusFilter(statusParam);
     }
+    const planParam = searchParams.get('plan');
+    if (planParam !== null) {
+      setPlanFilter(planParam || 'all');
+    }
+
+    let changed = false;
+    const next = new URLSearchParams(searchParams);
+
     if (searchParams.get('action') === 'onboard') {
       setIsOnboardOpen(true);
-      const next = new URLSearchParams(searchParams);
       next.delete('action');
+      changed = true;
+    }
+
+    const tenantParam = searchParams.get('tenant');
+    if (tenantParam && tenants.length > 0) {
+      const target = tenants.find(
+        (t) => t.id === tenantParam || t.schoolCode.toLowerCase() === tenantParam.toLowerCase()
+      );
+      if (target) {
+        openGovernanceModal(target);
+      }
+      next.delete('tenant');
+      changed = true;
+    }
+
+    if (changed) {
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, tenants]);
 
   const handleStatusTabChange = (tab: FilterTab) => {
     setStatusFilter(tab);
@@ -205,6 +279,46 @@ export function SuperAdminTenants() {
       next.set('status', tab);
     }
     setSearchParams(next, { replace: true });
+  };
+
+  const handlePlanFilterChange = (nextPlan: string) => {
+    setPlanFilter(nextPlan);
+    const next = new URLSearchParams(searchParams);
+    if (nextPlan === 'all') {
+      next.delete('plan');
+    } else {
+      next.set('plan', nextPlan);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const getTenantQuotaStats = (tenant: SaaSTenant) => {
+    const plan = planLookupMap.get(tenant.planId);
+    const tier = SAAS_TIERS[tenant.planId as SaaSTierId];
+    const monthlyPricePkr = plan?.monthlyPricePkr ?? tier?.monthlyPricePkr ?? 0;
+    const maxStudents = Number(
+      tenant.quotaOverrides?.maxStudents ?? plan?.maxStudents ?? tier?.maxStudents ?? 500
+    );
+    const localQuota = checkTenantQuota('students', tenant.id);
+    const meta = (tenant.metadata || {}) as Record<string, unknown>;
+    const currentStudents = Number(meta.activeStudents ?? meta.studentCount ?? localQuota.current) || 0;
+    const studentPct = maxStudents > 0 ? Math.min(100, Math.round((currentStudents / maxStudents) * 100)) : 0;
+
+    const aiQuota = Number(
+      tenant.quotaOverrides?.aiMonthlyCallQuota ?? plan?.aiMonthlyCallQuota ?? tier?.aiMonthlyCallQuota ?? 200
+    );
+    const aiUsed = Number(tenant.aiCallsThisMonth || 0);
+    const aiPct = aiQuota > 0 ? Math.min(100, Math.round((aiUsed / aiQuota) * 100)) : 0;
+
+    return {
+      monthlyPricePkr,
+      currentStudents,
+      maxStudents,
+      studentPct,
+      aiUsed,
+      aiQuota,
+      aiPct,
+    };
   };
 
   const statusCounts = useMemo(() => {
@@ -219,8 +333,11 @@ export function SuperAdminTenants() {
   }, [tenants]);
 
   const filteredTenants = useMemo(() => {
-    return tenants.filter((tenant) => {
+    const filtered = tenants.filter((tenant) => {
       if (statusFilter !== 'all' && tenant.status !== statusFilter) {
+        return false;
+      }
+      if (planFilter !== 'all' && tenant.planId !== planFilter) {
         return false;
       }
       if (searchQuery.trim()) {
@@ -237,7 +354,20 @@ export function SuperAdminTenants() {
       }
       return true;
     });
-  }, [tenants, statusFilter, searchQuery, planNameMap]);
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'name_asc') {
+        return (a.schoolName || a.schoolCode).localeCompare(b.schoolName || b.schoolCode);
+      }
+      if (sortBy === 'ai_desc') {
+        return (Number(b.aiCallsThisMonth) || 0) - (Number(a.aiCallsThisMonth) || 0);
+      }
+      if (sortBy === 'students_desc') {
+        return getTenantQuotaStats(b).currentStudents - getTenantQuotaStats(a).currentStudents;
+      }
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+  }, [tenants, statusFilter, planFilter, searchQuery, planNameMap, sortBy]);
 
   const resetOnboardForm = () => {
     setSchoolName('');
@@ -428,6 +558,138 @@ export function SuperAdminTenants() {
     }
   };
 
+  const handleQuickStatusUpdate = async (tenant: SaaSTenant, nextStatus: TenantStatus) => {
+    setBusyStatusId(tenant.id);
+    try {
+      await updateTenantStatus(tenant.id, nextStatus);
+      await queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
+      toast.success(`${tenant.schoolName || tenant.schoolCode} marked ${STATUS_LABEL_MAP[nextStatus]}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to update campus status.');
+    } finally {
+      setBusyStatusId(null);
+    }
+  };
+
+  const handleCopySchoolCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success(`Copied school code: ${code}`);
+    } catch {
+      toast.error('Clipboard access unavailable.');
+    }
+  };
+
+  const handleExportTenantsCsv = () => {
+    if (filteredTenants.length === 0) {
+      toast.info('No campuses match the active filters to export.');
+      return;
+    }
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const headers = [
+      'School Name',
+      'School Code',
+      'Plan',
+      'Monthly PKR',
+      'Status',
+      'Students',
+      'Max Students',
+      'AI Calls',
+      'AI Quota',
+      'Email',
+      'Phone',
+      'Academic Year',
+    ];
+    const rows = filteredTenants.map((t) => {
+      const q = getTenantQuotaStats(t);
+      return [
+        t.schoolName || t.schoolCode,
+        t.schoolCode,
+        planNameMap.get(t.planId) || t.planId,
+        q.monthlyPricePkr,
+        STATUS_LABEL_MAP[t.status] || t.status,
+        q.currentStudents,
+        q.maxStudents,
+        q.aiUsed,
+        q.aiQuota,
+        t.email || '',
+        t.phone || '',
+        t.academicYear || '',
+      ]
+        .map(esc)
+        .join(',');
+    });
+    const blob = new Blob(['\uFEFF' + [headers.join(','), ...rows].join('\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bls_saas_tenants_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast.success(`Exported ${filteredTenants.length} campus record(s) to CSV.`);
+  };
+
+  const renderTenantRowMenu = (tenant: SaaSTenant) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busyStatusId === tenant.id}
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`More actions for ${tenant.schoolName || tenant.schoolCode}`}
+          className="min-h-[44px] h-11 w-11 p-0 rounded-xl border-slate-200 dark:border-slate-700 shrink-0"
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48" onClick={(e) => e.stopPropagation()}>
+        {tenant.status !== 'active' && (
+          <DropdownMenuItem
+            onClick={() => void handleQuickStatusUpdate(tenant, 'active')}
+            className="gap-2 cursor-pointer text-emerald-600 dark:text-emerald-400 font-medium"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            <span>Activate</span>
+          </DropdownMenuItem>
+        )}
+        {tenant.status !== 'suspended' && (
+          <DropdownMenuItem
+            onClick={() => void handleQuickStatusUpdate(tenant, 'suspended')}
+            className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400 font-medium"
+          >
+            <Ban className="h-4 w-4" />
+            <span>Suspend</span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem
+          onClick={() => navigate(`/superadmin/plans?tab=invoices&createFor=${encodeURIComponent(tenant.id)}`)}
+          className="gap-2 cursor-pointer"
+        >
+          <ReceiptText className="h-4 w-4" />
+          <span>Create Invoice</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => void handleCopySchoolCode(tenant.schoolCode)}
+          className="gap-2 cursor-pointer"
+        >
+          <Copy className="h-4 w-4" />
+          <span>Copy School Code</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() => openGovernanceModal(tenant)}
+          className="gap-2 cursor-pointer"
+        >
+          <SlidersHorizontal className="h-4 w-4" />
+          <span>Governance</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   const columns: Column<SaaSTenant>[] = [
     {
       header: 'School & Code',
@@ -446,39 +708,95 @@ export function SuperAdminTenants() {
       header: 'Plan Tier',
       accessorKey: 'planId',
       sortable: true,
-      cell: (row) => (
-        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold whitespace-nowrap">
-          {planNameMap.get(row.planId) || row.planId}
-        </span>
-      ),
+      cell: (row) => {
+        const q = getTenantQuotaStats(row);
+        return (
+          <div className="space-y-0.5 whitespace-nowrap">
+            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold">
+              {planNameMap.get(row.planId) || row.planId}
+            </span>
+            <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums pl-0.5">
+              PKR {q.monthlyPricePkr.toLocaleString()}/mo
+            </p>
+          </div>
+        );
+      },
     },
     {
       header: 'Status',
       accessorKey: 'status',
       sortable: true,
-      cell: (row) => (
-        <span
-          className={cn(
-            'inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-bold whitespace-nowrap',
-            STATUS_BADGE_MAP[row.status]
-          )}
-        >
-          {STATUS_LABEL_MAP[row.status] || row.status}
-        </span>
-      ),
+      cell: (row) => {
+        const countdown = getCountdownBadge(row);
+        return (
+          <div className="space-y-1">
+            <span
+              className={cn(
+                'inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-bold whitespace-nowrap',
+                STATUS_BADGE_MAP[row.status]
+              )}
+            >
+              {STATUS_LABEL_MAP[row.status] || row.status}
+            </span>
+            {countdown && (
+              <p
+                className={cn(
+                  'inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md whitespace-nowrap',
+                  countdown.urgent
+                    ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                    : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                )}
+              >
+                <Clock className="h-3 w-3 shrink-0" />
+                {countdown.label}
+              </p>
+            )}
+          </div>
+        );
+      },
     },
     {
-      header: 'AI Usage',
+      header: 'Student & AI Quotas',
       accessorKey: 'aiCallsThisMonth',
       sortable: true,
       cell: (row) => {
-        const plan = effectivePlans.find((p) => p.id === row.planId);
-        const tier = SAAS_TIERS[row.planId as SaaSTierId];
-        const quota = row.quotaOverrides?.aiMonthlyCallQuota ?? plan?.aiMonthlyCallQuota ?? tier?.aiMonthlyCallQuota ?? 200;
+        const q = getTenantQuotaStats(row);
         return (
-          <div className="text-xs whitespace-nowrap">
-            <span className="font-bold text-slate-900 dark:text-white">{row.aiCallsThisMonth || 0}</span>
-            <span className="text-slate-400"> / {quota.toLocaleString()}</span>
+          <div className="min-w-[155px] space-y-2 text-[11px] tabular-nums">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-0.5">
+                <span className="text-slate-500 dark:text-slate-400 font-medium">Students</span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {q.currentStudents}/{q.maxStudents}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all',
+                    q.studentPct >= 85 ? 'bg-rose-500' : 'bg-indigo-500'
+                  )}
+                  style={{ width: `${q.studentPct}%` }}
+                />
+              </div>
+            </div>
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-0.5">
+                <span className="text-slate-500 dark:text-slate-400 font-medium">AI Calls</span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {q.aiUsed}/{q.aiQuota}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all',
+                    q.aiPct >= 85 ? 'bg-amber-500' : 'bg-violet-500'
+                  )}
+                  style={{ width: `${q.aiPct}%` }}
+                />
+              </div>
+            </div>
           </div>
         );
       },
@@ -496,7 +814,7 @@ export function SuperAdminTenants() {
     {
       header: 'Actions',
       cell: (row) => (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <Button
             type="button"
             variant="outline"
@@ -521,19 +839,15 @@ export function SuperAdminTenants() {
             <ExternalLink className="h-3.5 w-3.5 mr-1.5 shrink-0" />
             {impersonatingId === row.id ? 'Opening...' : 'View as School'}
           </Button>
+          {renderTenantRowMenu(row)}
         </div>
       ),
     },
   ];
 
   const renderTenantCard = (tenant: SaaSTenant) => {
-    const plan = effectivePlans.find((p) => p.id === tenant.planId);
-    const tier = SAAS_TIERS[tenant.planId as SaaSTierId];
-    const aiQuota =
-      tenant.quotaOverrides?.aiMonthlyCallQuota ??
-      plan?.aiMonthlyCallQuota ??
-      tier?.aiMonthlyCallQuota ??
-      200;
+    const q = getTenantQuotaStats(tenant);
+    const countdown = getCountdownBadge(tenant);
     const enabledCount = MODULE_DEFINITIONS.filter(
       (m) => tenant.enabledModules?.[m.key] !== false
     ).length;
@@ -546,7 +860,7 @@ export function SuperAdminTenants() {
         <div className="space-y-3 min-w-0">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 text-[11px] font-bold">
                   {tenant.schoolCode}
                 </span>
@@ -558,31 +872,80 @@ export function SuperAdminTenants() {
                 >
                   {STATUS_LABEL_MAP[tenant.status] || tenant.status}
                 </span>
+                {countdown && (
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold',
+                      countdown.urgent
+                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                    )}
+                  >
+                    <Clock className="h-3 w-3 shrink-0" />
+                    {countdown.label}
+                  </span>
+                )}
               </div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white mt-2 break-words">
                 {tenant.schoolName || tenant.schoolCode}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
-                {planNameMap.get(tenant.planId) || tenant.planId} • AY {tenant.academicYear}
+                {planNameMap.get(tenant.planId) || tenant.planId}{' '}
+                <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  (PKR {q.monthlyPricePkr.toLocaleString()}/mo)
+                </span>{' '}
+                • AY {tenant.academicYear}
               </p>
             </div>
+            {renderTenantRowMenu(tenant)}
           </div>
 
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-100 dark:border-slate-800">
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                AI Calls / Mo
-              </span>
-              <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1 mt-0.5">
-                <Cpu className="h-3.5 w-3.5 text-violet-500 shrink-0" />
-                {tenant.aiCallsThisMonth || 0} / {aiQuota.toLocaleString()}
-              </span>
+          <div className="space-y-2.5 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-100 dark:border-slate-800 tabular-nums">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                  <GraduationCap className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                  Students
+                </span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {q.currentStudents.toLocaleString()} / {q.maxStudents.toLocaleString()} ({q.studentPct}%)
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all',
+                    q.studentPct >= 85 ? 'bg-rose-500' : 'bg-indigo-500'
+                  )}
+                  style={{ width: `${q.studentPct}%` }}
+                />
+              </div>
             </div>
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                Active Modules
-              </span>
-              <span className="font-bold text-slate-800 dark:text-slate-100 mt-0.5 block">
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                  <Cpu className="h-3.5 w-3.5 text-violet-500 shrink-0" />
+                  AI Calls / Mo
+                </span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {q.aiUsed.toLocaleString()} / {q.aiQuota.toLocaleString()} ({q.aiPct}%)
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all',
+                    q.aiPct >= 85 ? 'bg-amber-500' : 'bg-violet-500'
+                  )}
+                  style={{ width: `${q.aiPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+              <span className="text-slate-500 dark:text-slate-400 font-semibold">Active Modules</span>
+              <span className="font-bold text-slate-800 dark:text-slate-100">
                 {enabledCount} / {MODULE_DEFINITIONS.length} enabled
               </span>
             </div>
@@ -688,9 +1051,9 @@ export function SuperAdminTenants() {
         </div>
       </div>
 
-      {/* Search + Status Filter Tabs + View Switcher */}
+      {/* Search + Sort + Plan Filter + Export + View Switcher */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
-        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+        <div className="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between">
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
             <input
@@ -703,33 +1066,71 @@ export function SuperAdminTenants() {
             />
           </div>
 
-          <div className="hidden md:flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setViewMode('cards')}
-              className={cn(
-                'inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
-                viewMode === 'cards'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              )}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by plan tier"
+              value={planFilter}
+              onChange={(e) => handlePlanFilterChange(e.target.value)}
+              className="min-h-[44px] h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              Cards
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              className={cn(
-                'inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
-                viewMode === 'table'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              )}
+              <option value="all">Plan: All Tiers</option>
+              {effectivePlans.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Sort schools"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              className="min-h-[44px] h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
-              <TableIcon className="h-3.5 w-3.5" />
-              Table
-            </button>
+              <option value="newest">Sort: Newest</option>
+              <option value="name_asc">Sort: Name (A–Z)</option>
+              <option value="students_desc">Sort: Students (High–Low)</option>
+              <option value="ai_desc">Sort: AI Usage (High–Low)</option>
+            </select>
+
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleExportTenantsCsv}
+              className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 shrink-0"
+            >
+              <Download className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              Export CSV
+            </Button>
+
+            <div className="hidden md:flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                className={cn(
+                  'inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
+                  viewMode === 'cards'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                )}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Cards
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={cn(
+                  'inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
+                  viewMode === 'table'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                )}
+              >
+                <TableIcon className="h-3.5 w-3.5" />
+                Table
+              </button>
+            </div>
           </div>
         </div>
 

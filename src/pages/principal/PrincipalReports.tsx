@@ -280,8 +280,16 @@ export function PrincipalReports() {
   return (
     <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 print:hidden">
-        <div className="min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4 print:hidden">
+        <div className="min-w-0 w-full">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+              Academic Leadership
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Institutional Analytics
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Executive Academic Report
@@ -296,7 +304,7 @@ export function PrincipalReports() {
         </div>
 
         {/* Action Buttons */}
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full xl:w-auto">
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full">
           <Button
             variant="outline"
             onClick={() => loadReport(true)}
@@ -328,7 +336,7 @@ export function PrincipalReports() {
 
           <Button
             onClick={handlePrint}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-1.5"
           >
             <Printer className="h-3.5 w-3.5 shrink-0" /> Print Report
           </Button>
@@ -342,10 +350,10 @@ export function PrincipalReports() {
             <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Total Enrolled</span>
             <Users className="h-4 w-4 text-indigo-600 shrink-0" />
           </div>
-          <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+          <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {report?.total_students || 0}
           </h3>
-          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5 truncate">
+          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums mt-0.5 truncate">
             {report?.active_students || 0} Active Scholars
           </p>
         </div>
@@ -355,7 +363,7 @@ export function PrincipalReports() {
             <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Faculty Members</span>
             <GraduationCap className="h-4 w-4 text-emerald-600 shrink-0" />
           </div>
-          <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+          <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {report?.total_teachers || 0}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned Teachers</p>
@@ -366,7 +374,7 @@ export function PrincipalReports() {
             <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Active Classrooms</span>
             <BookOpen className="h-4 w-4 text-blue-600 shrink-0" />
           </div>
-          <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+          <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {report?.total_classes || 0}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Academic Sections</p>
@@ -377,7 +385,7 @@ export function PrincipalReports() {
             <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Avg Class Size</span>
             <BarChart3 className="h-4 w-4 text-amber-600 shrink-0" />
           </div>
-          <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-2">
+          <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {report?.average_class_size || 0}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Pupils per classroom</p>

@@ -14,7 +14,7 @@ import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import {
   Award, FileText, ChevronLeft, Printer, Search,
   GraduationCap, BookOpen, CheckCircle2, AlertCircle, ArrowRight,
-  Plus, Edit2, Lock, Unlock, FileDown, Trash2, Trophy, Share2,
+  Plus, Edit2, Lock, Unlock, FileDown, Trash2, Trophy, Share2, Table2, Save,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
@@ -115,6 +115,15 @@ export function PrincipalExamResults() {
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   // Marks Entry Modal State
+  const [viewMode, setViewMode] = useState<'roster' | 'matrix'>('roster');
+  const [matrixClassId, setMatrixClassId] = useState('');
+  const [matrixSession, setMatrixSession] = useState('Final Term 2026');
+  const [matrixSubjects, setMatrixSubjects] = useState<Array<{ name: string; totalMarks: string }>>([]);
+  const [matrixScores, setMatrixScores] = useState<Record<string, Record<string, string>>>({});
+  const [matrixStandings, setMatrixStandings] = useState<Record<string, ExamResult['standing']>>({});
+  const [newMatrixSubject, setNewMatrixSubject] = useState('');
+  const [isSavingMatrix, setIsSavingMatrix] = useState(false);
+
   const [isMarksModalOpen, setIsMarksModalOpen] = useState(false);
   const [marksStudentId, setMarksStudentId] = useState('');
   const [marksSession, setMarksSession] = useState('Final Term 2026');
@@ -425,6 +434,222 @@ export function PrincipalExamResults() {
     },
     [lockedTerms]
   );
+
+  // Default matrixClassId once classes load
+  useEffect(() => {
+    if (!matrixClassId && classes.length > 0) {
+      setMatrixClassId(classes[0].id);
+    }
+  }, [classes, matrixClassId]);
+
+  const matrixClassStudents = useMemo(
+    () => students.filter((s) => s.classId === matrixClassId),
+    [students, matrixClassId]
+  );
+
+  // Sync Class Marks Matrix subjects & existing scores whenever class/term/results change
+  useEffect(() => {
+    if (viewMode !== 'matrix' || !matrixClassId) return;
+    const cls = classes.find((c) => c.id === matrixClassId);
+    const normSession = matrixSession.trim().toLowerCase();
+    const classStudentIds = new Set(matrixClassStudents.map((s) => s.id));
+    const existingForClassAndTerm = allExamResults.filter(
+      (r) =>
+        (r.classId === matrixClassId || classStudentIds.has(r.studentId)) &&
+        r.session.trim().toLowerCase() === normSession
+    );
+
+    const subjectTotalMap = new Map<string, string>();
+    const baseSubjects =
+      cls?.subjects && cls.subjects.length > 0
+        ? cls.subjects.filter(Boolean)
+        : ['English', 'Urdu', 'Mathematics', 'Science', 'Islamiat'];
+    baseSubjects.forEach((sub) => subjectTotalMap.set(sub, '100'));
+
+    const nextScores: Record<string, Record<string, string>> = {};
+    const nextStandings: Record<string, ExamResult['standing']> = {};
+
+    existingForClassAndTerm.forEach((res) => {
+      if (res.standing) {
+        nextStandings[res.studentId] = res.standing;
+      }
+      const stuScores: Record<string, string> = nextScores[res.studentId] || {};
+      (res.exams || []).forEach((ex) => {
+        const subName = ex.subject.trim();
+        if (!subName) return;
+        if (!subjectTotalMap.has(subName)) {
+          subjectTotalMap.set(subName, String(ex.totalMarks || 100));
+        } else if (ex.totalMarks) {
+          subjectTotalMap.set(subName, String(ex.totalMarks));
+        }
+        stuScores[subName] = String(ex.obtainedMarks);
+      });
+      nextScores[res.studentId] = stuScores;
+    });
+
+    setMatrixSubjects(
+      Array.from(subjectTotalMap.entries()).map(([name, totalMarks]) => ({ name, totalMarks }))
+    );
+    setMatrixScores(nextScores);
+    setMatrixStandings(nextStandings);
+  }, [viewMode, matrixClassId, matrixSession, classes, allExamResults, matrixClassStudents]);
+
+  const handleMatrixCellKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    rowIndex: number,
+    colIndex: number
+  ) => {
+    if (e.key === 'Enter' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextRow = document.querySelector<HTMLInputElement>(
+        `[data-matrix-cell="${rowIndex + 1}-${colIndex}"]`
+      );
+      if (nextRow) {
+        nextRow.focus();
+        nextRow.select();
+      } else {
+        const nextColTop = document.querySelector<HTMLInputElement>(
+          `[data-matrix-cell="0-${colIndex + 1}"]`
+        );
+        if (nextColTop) {
+          nextColTop.focus();
+          nextColTop.select();
+        }
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prevRow = document.querySelector<HTMLInputElement>(
+        `[data-matrix-cell="${rowIndex - 1}-${colIndex}"]`
+      );
+      if (prevRow) {
+        prevRow.focus();
+        prevRow.select();
+      }
+    }
+  };
+
+  const handleAddMatrixSubject = () => {
+    const clean = newMatrixSubject.trim();
+    if (!clean) return;
+    if (matrixSubjects.some((s) => s.name.toLowerCase() === clean.toLowerCase())) {
+      toast.error(`"${clean}" is already in the matrix.`);
+      return;
+    }
+    setMatrixSubjects((prev) => [...prev, { name: clean, totalMarks: '100' }]);
+    setNewMatrixSubject('');
+  };
+
+  const handleSaveMatrix = async () => {
+    const cleanSession = matrixSession.trim();
+    if (!matrixClassId) {
+      toast.error('Please select a classroom.');
+      return;
+    }
+    if (!cleanSession) {
+      toast.error('Term / Session name is required.');
+      return;
+    }
+    if (isSessionLocked(cleanSession, matrixClassId)) {
+      toast.error(`"${cleanSession}" is locked for this class. Unlock the term first to edit marks.`);
+      return;
+    }
+    if (matrixSubjects.length === 0) {
+      toast.error('Add at least one subject column.');
+      return;
+    }
+
+    // Validate subject max marks
+    for (const sub of matrixSubjects) {
+      const tot = Number(sub.totalMarks);
+      if (!Number.isFinite(tot) || tot <= 0) {
+        toast.error(`Total marks for ${sub.name} must be greater than 0.`);
+        return;
+      }
+    }
+
+    const operations: Array<Promise<unknown>> = [];
+    let savedStudentsCount = 0;
+
+    for (const stu of matrixClassStudents) {
+      const stuRow = matrixScores[stu.id] || {};
+      const formattedExams: ExamResult['exams'] = [];
+
+      for (const sub of matrixSubjects) {
+        const raw = (stuRow[sub.name] ?? '').trim();
+        if (raw === '') continue;
+        const obt = Number(raw);
+        const tot = Number(sub.totalMarks);
+        if (!Number.isFinite(obt) || obt < 0 || obt > tot) {
+          toast.error(`Invalid marks for ${stu.name} in ${sub.name}: must be between 0 and ${tot}.`);
+          return;
+        }
+        formattedExams.push({
+          subject: sub.name,
+          totalMarks: tot,
+          obtainedMarks: obt,
+          grade: calculateGrade(obt, tot),
+        });
+      }
+
+      if (formattedExams.length === 0) continue;
+
+      savedStudentsCount += 1;
+      const totSum = formattedExams.reduce((acc, ex) => acc + ex.totalMarks, 0);
+      const obtSum = formattedExams.reduce((acc, ex) => acc + ex.obtainedMarks, 0);
+      const pct = totSum > 0 ? (obtSum / totSum) * 100 : 0;
+      const derivedStanding: ExamResult['standing'] =
+        matrixStandings[stu.id] || (pct >= 40 ? 'PROMOTED' : 'HELD');
+
+      const existing = allExamResults.find(
+        (r) =>
+          r.studentId === stu.id &&
+          r.session.trim().toLowerCase() === cleanSession.toLowerCase()
+      );
+
+      if (existing) {
+        operations.push(
+          updateExamResult(existing.id, {
+            classId: stu.classId || existing.classId || matrixClassId,
+            session: cleanSession,
+            exams: formattedExams,
+            standing: derivedStanding,
+            remarks: existing.remarks || 'Evaluated by Principal Office',
+          })
+        );
+      } else {
+        operations.push(
+          createExamResult({
+            studentId: stu.id,
+            classId: stu.classId || matrixClassId,
+            session: cleanSession,
+            exams: formattedExams,
+            attendance: 95,
+            rank: 'N/A',
+            standing: derivedStanding,
+            remarks: 'Evaluated by Principal Office',
+            createdAt: new Date().toISOString(),
+          })
+        );
+      }
+    }
+
+    if (savedStudentsCount === 0) {
+      toast.error('Enter marks for at least one student before saving.');
+      return;
+    }
+
+    setIsSavingMatrix(true);
+    try {
+      await Promise.all(operations);
+      dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
+      toast.success(`Saved marks matrix for ${savedStudentsCount} student(s) in ${cleanSession}.`);
+      await fetchData();
+    } catch {
+      toast.error('Failed to save Class Marks Matrix.');
+    } finally {
+      setIsSavingMatrix(false);
+    }
+  };
 
   const handleSaveExamMarks = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -820,8 +1045,16 @@ export function PrincipalExamResults() {
   return (
     <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 print:hidden">
-        <div className="min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4 print:hidden">
+        <div className="min-w-0 w-full">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+              Academic Leadership
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Examination Control
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Examination Standings &amp; Transcripts
@@ -833,11 +1066,44 @@ export function PrincipalExamResults() {
             )}
           </div>
           <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Enter or review subject marks, compute class ranks, publish term results, and export A4 PDF transcripts.
+            Enter or review subject marks, use Class Marks Matrix for bulk entry, compute ranks, and export A4 PDF transcripts.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto">
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 w-full">
+          {/* View Mode Toggle: Roster vs Class Marks Matrix */}
+          {!selectedStudent && (
+            <div className="grid grid-cols-2 sm:inline-flex items-stretch gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setViewMode('roster')}
+                className={cn(
+                  'px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all text-center whitespace-nowrap flex items-center justify-center gap-1.5',
+                  viewMode === 'roster'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                )}
+              >
+                <Award className="h-3.5 w-3.5 shrink-0" /> Roster
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedTerm !== 'ALL') setMatrixSession(selectedTerm);
+                  setViewMode('matrix');
+                }}
+                className={cn(
+                  'px-3 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all text-center whitespace-nowrap flex items-center justify-center gap-1.5',
+                  viewMode === 'matrix'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                )}
+              >
+                <Table2 className="h-3.5 w-3.5 shrink-0" /> Class Marks Matrix
+              </button>
+            </div>
+          )}
+
           <select
             aria-label="Filter by Exam Term / Session"
             value={selectedTerm}
@@ -891,31 +1157,31 @@ export function PrincipalExamResults() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
               <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Candidates</p>
-              <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{students.length}</h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{students.length}</h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
                 {examKpis.evaluatedCount} evaluated
               </p>
             </div>
 
             <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
               <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Average Score</p>
-              <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+              <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
                 {examKpis.averageScore}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
                 {examKpis.hasData ? `${examKpis.evaluatedCount} evaluated` : 'No exam records'}
               </p>
             </div>
 
             <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
               <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Class Sections</p>
-              <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{classes.length}</h3>
+              <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{classes.length}</h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Evaluated classrooms</p>
             </div>
 
             <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
               <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Pass Rate</p>
-              <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+              <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
                 {examKpis.passRate}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
@@ -924,82 +1190,394 @@ export function PrincipalExamResults() {
             </div>
           </div>
 
-          {/* Master Students Data Table */}
-          <DataTable
-            data={tableData}
-            columns={columns}
-            searchPlaceholder="Search candidates by student name or UID..."
-            searchKeys={['name', 'schoolId', 'className']}
-            exportFilename="principal_exam_candidates"
-            pageSize={10}
-            filters={[
-              {
-                key: 'classId',
-                label: 'Class Filter',
-                options: classOptions,
-              },
-            ]}
-            mobileCardRender={(row) => {
-              const standingBadge = getStandingDisplay(row.standing);
-              return (
-                <div className="space-y-3 min-w-0">
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <div className="h-9 w-9 shrink-0 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
-                        {(row.name || '?').charAt(0)}
+          {viewMode === 'matrix' ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 flex-1">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                      Classroom *
+                    </label>
+                    <select
+                      aria-label="Matrix Classroom"
+                      value={matrixClassId}
+                      onChange={(e) => setMatrixClassId(e.target.value)}
+                      className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                    >
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          Class {c.name} ({c.section})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                      Term / Session *
+                    </label>
+                    <input
+                      list="principal-matrix-sessions"
+                      value={matrixSession}
+                      onChange={(e) => setMatrixSession(e.target.value)}
+                      placeholder="e.g. Final Term 2026"
+                      className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                    />
+                    <datalist id="principal-matrix-sessions">
+                      {availableTerms.map((t) => (
+                        <option key={t} value={t} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                      Add Subject Column
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="principal-subject-list"
+                        placeholder="e.g. Computer"
+                        value={newMatrixSubject}
+                        onChange={(e) => setNewMatrixSubject(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddMatrixSubject();
+                          }
+                        }}
+                        className="flex-1 min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={handleAddMatrixSubject}
+                        className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-semibold shrink-0"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  disabled={
+                    isSavingMatrix ||
+                    matrixClassStudents.length === 0 ||
+                    isSessionLocked(matrixSession, matrixClassId)
+                  }
+                  onClick={handleSaveMatrix}
+                  className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-2 w-full lg:w-auto shrink-0"
+                >
+                  <Save className="h-4 w-4 shrink-0" />
+                  {isSavingMatrix ? 'Saving Class Marks...' : `Save Class Marks (${matrixClassStudents.length})`}
+                </Button>
+              </div>
+
+              {isSessionLocked(matrixSession, matrixClassId) && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <Lock className="h-4 w-4 shrink-0" />
+                  <span>
+                    <strong>{matrixSession}</strong> is currently locked for this class. Use &ldquo;Publish / Lock Term&rdquo; to unlock before editing.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>
+                  Tip: Use <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">Tab</kbd> to move across subjects and <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">Enter</kbd> / <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">↓</kbd> to move down students.
+                </span>
+                <span className="font-semibold tabular-nums">
+                  {matrixClassStudents.length} active student(s) &bull; {matrixSubjects.length} subject(s)
+                </span>
+              </div>
+
+              {matrixClassStudents.length === 0 ? (
+                <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No active students enrolled in the selected classroom.
+                </div>
+              ) : (
+                <div className="overflow-x-auto scroll-touch border border-slate-200 dark:border-slate-800 rounded-2xl">
+                  <table className="min-w-full border-collapse text-xs text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-800/90 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 px-3 py-3 font-bold uppercase text-[10px] tracking-wider text-slate-600 dark:text-slate-300 min-w-[170px] border-r border-slate-200 dark:border-slate-700">
+                          Student (UID)
+                        </th>
+                        {matrixSubjects.map((sub, cIdx) => (
+                          <th
+                            key={sub.name}
+                            className="px-2.5 py-2 font-bold text-slate-700 dark:text-slate-200 min-w-[116px] border-r border-slate-200/70 dark:border-slate-700/70"
+                          >
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <span className="truncate text-[11px] font-extrabold">{sub.name}</span>
+                              {matrixSubjects.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMatrixSubjects((prev) => prev.filter((_, i) => i !== cIdx))
+                                  }
+                                  className="text-slate-400 hover:text-rose-500 p-0.5"
+                                  title={`Remove ${sub.name} column`}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 font-normal">
+                              <span>Max:</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={sub.totalMarks}
+                                disabled={isSessionLocked(matrixSession, matrixClassId)}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setMatrixSubjects((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === cIdx ? { ...item, totalMarks: val } : item
+                                    )
+                                  );
+                                }}
+                                className="w-14 h-6 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-1.5 text-[10px] font-mono tabular-nums text-slate-800 dark:text-slate-200"
+                              />
+                            </div>
+                          </th>
+                        ))}
+                        <th className="px-3 py-3 font-bold uppercase text-[10px] tracking-wider text-slate-600 dark:text-slate-300 text-center whitespace-nowrap">
+                          Total
+                        </th>
+                        <th className="px-3 py-3 font-bold uppercase text-[10px] tracking-wider text-slate-600 dark:text-slate-300 text-center whitespace-nowrap">
+                          %
+                        </th>
+                        <th className="px-3 py-3 font-bold uppercase text-[10px] tracking-wider text-slate-600 dark:text-slate-300 text-center whitespace-nowrap">
+                          Grade
+                        </th>
+                        <th className="px-3 py-3 font-bold uppercase text-[10px] tracking-wider text-slate-600 dark:text-slate-300 text-right whitespace-nowrap">
+                          Standing
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                      {matrixClassStudents.map((stu, rIdx) => {
+                        const rowScores = matrixScores[stu.id] || {};
+                        let obtSum = 0;
+                        let totSum = 0;
+                        let filledCount = 0;
+
+                        matrixSubjects.forEach((sub) => {
+                          const raw = (rowScores[sub.name] ?? '').trim();
+                          if (raw !== '') {
+                            filledCount += 1;
+                            obtSum += Number(raw) || 0;
+                            totSum += Number(sub.totalMarks) || 0;
+                          }
+                        });
+
+                        const pct =
+                          filledCount > 0 && totSum > 0
+                            ? Number(((obtSum / totSum) * 100).toFixed(1))
+                            : null;
+                        const grade = pct !== null ? calculateGrade(obtSum, totSum) : '—';
+                        const standingVal: ExamResult['standing'] =
+                          matrixStandings[stu.id] ||
+                          (pct !== null ? (pct >= 40 ? 'PROMOTED' : 'HELD') : 'PROMOTED');
+                        const locked = isSessionLocked(matrixSession, matrixClassId);
+
+                        return (
+                          <tr key={stu.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                            <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 px-3 py-2 border-r border-slate-200 dark:border-slate-700 min-w-[170px]">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate max-w-[160px]">
+                                {rIdx + 1}. {stu.name}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                {stu.regNo || stu.schoolId}
+                              </div>
+                            </td>
+
+                            {matrixSubjects.map((sub, cIdx) => {
+                              const cellVal = rowScores[sub.name] ?? '';
+                              const maxNum = Number(sub.totalMarks) || 100;
+                              const isInvalid =
+                                cellVal.trim() !== '' &&
+                                (Number(cellVal) < 0 || Number(cellVal) > maxNum);
+                              return (
+                                <td
+                                  key={sub.name}
+                                  className="px-2 py-1.5 border-r border-slate-100 dark:border-slate-800"
+                                >
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={maxNum}
+                                    step="any"
+                                    disabled={locked}
+                                    data-matrix-cell={`${rIdx}-${cIdx}`}
+                                    aria-label={`${stu.name} ${sub.name} marks`}
+                                    placeholder="—"
+                                    value={cellVal}
+                                    onKeyDown={(e) => handleMatrixCellKeyDown(e, rIdx, cIdx)}
+                                    onChange={(e) => {
+                                      const v = e.target.value;
+                                      setMatrixScores((prev) => ({
+                                        ...prev,
+                                        [stu.id]: {
+                                          ...(prev[stu.id] || {}),
+                                          [sub.name]: v,
+                                        },
+                                      }));
+                                    }}
+                                    className={cn(
+                                      'w-full min-h-[40px] h-10 rounded-lg border px-2 text-xs font-mono tabular-nums text-center focus:ring-2 focus:ring-emerald-500 outline-none',
+                                      isInvalid
+                                        ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white'
+                                    )}
+                                  />
+                                </td>
+                              );
+                            })}
+
+                            <td className="px-3 py-2 text-center font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                              {filledCount > 0 ? `${obtSum}/${totSum}` : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-center font-mono tabular-nums font-bold whitespace-nowrap">
+                              {pct !== null ? (
+                                <span
+                                  className={cn(
+                                    pct >= 50
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : pct >= 40
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  )}
+                                >
+                                  {pct}%
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-center font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                              {grade}
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              {pct !== null ? (
+                                <select
+                                  aria-label={`Standing for ${stu.name}`}
+                                  disabled={locked}
+                                  value={standingVal}
+                                  onChange={(e) =>
+                                    setMatrixStandings((prev) => ({
+                                      ...prev,
+                                      [stu.id]: e.target.value as ExamResult['standing'],
+                                    }))
+                                  }
+                                  className={cn(
+                                    'min-h-[36px] rounded-lg border px-2 text-[10px] font-bold uppercase',
+                                    standingVal === 'PROMOTED'
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                                      : standingVal === 'PROBATION'
+                                      ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                      : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                                  )}
+                                >
+                                  <option value="PROMOTED">PROMOTED</option>
+                                  <option value="PROBATION">REVIEW</option>
+                                  <option value="HELD">HOLD</option>
+                                </select>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 uppercase font-semibold">Pending</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Master Students Data Table */
+            <DataTable
+              data={tableData}
+              columns={columns}
+              searchPlaceholder="Search candidates by student name or UID..."
+              searchKeys={['name', 'schoolId', 'className']}
+              exportFilename="principal_exam_candidates"
+              pageSize={10}
+              filters={[
+                {
+                  key: 'classId',
+                  label: 'Class Filter',
+                  options: classOptions,
+                },
+              ]}
+              mobileCardRender={(row) => {
+                const standingBadge = getStandingDisplay(row.standing);
+                return (
+                  <div className="space-y-3 min-w-0">
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="h-9 w-9 shrink-0 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+                          {(row.name || '?').charAt(0)}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{row.name}</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                            {row.schoolId} • {row.className}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{row.name}</p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                          {row.schoolId} • {row.className}
+                      {standingBadge ? (
+                        <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0', standingBadge.className)}>
+                          {standingBadge.label}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
+                          Pending
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                        <span className="text-[10px] font-semibold uppercase text-slate-500">Class Rank</span>
+                        <p className="font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400 mt-0.5">{row.classRank}</p>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                        <span className="text-[10px] font-semibold uppercase text-slate-500">Overall Score</span>
+                        <p className="font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                          {row.percentage !== null ? `${row.percentage}%` : 'No marks'}
                         </p>
                       </div>
                     </div>
-                    {standingBadge ? (
-                      <span className={cn('px-2 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0', standingBadge.className)}>
-                        {standingBadge.label}
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
-                        Pending
-                      </span>
-                    )}
-                  </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
-                      <span className="text-[10px] font-semibold uppercase text-slate-500">Class Rank</span>
-                      <p className="font-bold font-mono text-indigo-600 dark:text-indigo-400 mt-0.5">{row.classRank}</p>
-                    </div>
-                    <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
-                      <span className="text-[10px] font-semibold uppercase text-slate-500">Overall Score</span>
-                      <p className="font-bold text-slate-900 dark:text-white mt-0.5">
-                        {row.percentage !== null ? `${row.percentage}%` : 'No marks'}
-                      </p>
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openMarksEditor(row.rawStudent)}
+                        className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold justify-center"
+                      >
+                        <Edit2 className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Edit Marks
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => handleSelectStudent(row.rawStudent)}
+                        className="min-h-[44px] h-auto py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs justify-center"
+                      >
+                        <Award className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Transcript
+                      </Button>
                     </div>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => openMarksEditor(row.rawStudent)}
-                      className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold justify-center"
-                    >
-                      <Edit2 className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Edit Marks
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => handleSelectStudent(row.rawStudent)}
-                      className="min-h-[44px] h-auto py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs justify-center"
-                    >
-                      <Award className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Transcript
-                    </Button>
-                  </div>
-                </div>
-              );
-            }}
-          />
+                );
+              }}
+            />
+          )}
         </div>
       ) : (
         <div className="space-y-6">

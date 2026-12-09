@@ -233,13 +233,86 @@ export function getEffectivePermissions(
 }
 
 /**
+ * Returns the currently authenticated user from localStorage (`bls_user`), or `null`
+ * in headless/unauthenticated contexts.
+ */
+export function getActiveAuthenticatedUser(): User | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('bls_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as User;
+    if (!parsed || typeof parsed !== 'object' || !parsed.id || !parsed.role) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Checks whether a user holds a given permission key.
  */
 export function hasUserPermission(
-  user: Pick<User, 'role' | 'permissions'> | null | undefined,
+  user:
+    | (Pick<User, 'role' | 'permissions'> & Partial<Pick<User, 'status' | 'isArchived'>>)
+    | null
+    | undefined,
   perm: UserPermissionKey
 ): boolean {
+  if (!user || user.isArchived || user.status === 'inactive') {
+    return false;
+  }
   return getEffectivePermissions(user).includes(perm);
+}
+
+/**
+ * Enforces that any active authenticated session holds one of `allowedRoles`.
+ * When no user session is active (headless unit tests), returns `null` for backwards compatibility.
+ */
+export function assertActiveRoleOrHeadless(
+  allowedRoles: readonly UserRole[],
+  actionName: string
+): User | null {
+  const activeUser = getActiveAuthenticatedUser();
+  if (!activeUser) return null;
+
+  if (activeUser.isArchived || activeUser.status === 'inactive') {
+    throw new Error(
+      `Permission denied for ${actionName}: active user account is inactive or archived.`
+    );
+  }
+  if (!allowedRoles.includes(activeUser.role)) {
+    throw new Error(
+      `Permission denied for ${actionName}: role "${activeUser.role}" is not authorized.`
+    );
+  }
+  return activeUser;
+}
+
+/**
+ * Enforces that any active authenticated session holds `permission` (accounting for role defaults
+ * and custom per-user `permissions` overrides). Returns `null` when headless (no `bls_user` session).
+ */
+export function assertActivePermission(
+  permission: UserPermissionKey,
+  actionName: string
+): User | null {
+  const activeUser = getActiveAuthenticatedUser();
+  if (!activeUser) return null;
+
+  if (activeUser.isArchived || activeUser.status === 'inactive') {
+    throw new Error(
+      `Permission denied for ${actionName}: active user account is inactive or archived.`
+    );
+  }
+  if (!hasUserPermission(activeUser, permission)) {
+    throw new Error(
+      `Permission denied for ${actionName}: missing "${permission}" capability.`
+    );
+  }
+  return activeUser;
 }
 
 /**
@@ -356,12 +429,19 @@ export function revokeAllUserSessions(
 ): number {
   const key = getSessionsStorageKey(tenantId);
   const existing = readTenantStorage<UserSessionRecord[]>(key, []);
+  const now = Date.now();
+  const maxSaneIssuedAt = now + 60_000;
   const maxIssuedAt = existing
-    .filter((s) => s.userId === userId)
+    .filter(
+      (s) =>
+        s.userId === userId &&
+        Number.isFinite(s.issuedAt) &&
+        s.issuedAt <= maxSaneIssuedAt
+    )
     .reduce((max, s) => Math.max(max, s.issuedAt), 0);
 
-  // Ensure cutoff is strictly greater than any recorded session issuedAt even within the same ms
-  const cutoff = Math.max(Date.now(), maxIssuedAt + 1);
+  // Ensure cutoff is strictly greater than any sane recorded session issuedAt without future-clock lockouts
+  const cutoff = Math.min(maxSaneIssuedAt + 1, Math.max(now, maxIssuedAt + 1));
 
   const updated = existing.map((session) =>
     session.userId === userId ? { ...session, revoked: true } : session
@@ -424,21 +504,40 @@ export interface ReviewApprovalRequestInput {
   decision: 'approved' | 'rejected';
   reviewerName: string;
   reviewerRole: UserRole;
+  reviewerId?: string;
   reviewNote?: string;
   tenantId?: string;
 }
 
 /**
  * Approves or rejects a pending Maker-Checker request. Restricted to Admin, Principal, or SuperAdmin.
+ * Enforces Maker != Checker separation and uses authoritative active session role when logged in.
  */
 export function reviewApprovalRequest(
   params: ReviewApprovalRequestInput
 ): UserApprovalRequest {
-  const { requestId, decision, reviewerName, reviewerRole, reviewNote, tenantId } = params;
+  const { requestId, decision, reviewerName, reviewerRole, reviewerId, reviewNote, tenantId } =
+    params;
 
-  if (!APPROVER_ROLES.has(reviewerRole)) {
+  const activeUser = getActiveAuthenticatedUser();
+  if (activeUser && (activeUser.isArchived || activeUser.status === 'inactive')) {
     throw new Error(
-      `Permission denied: role "${reviewerRole}" is not authorized to review approval requests.`
+      'Permission denied: active user account is inactive or archived.'
+    );
+  }
+
+  const effectiveRole: UserRole = activeUser ? activeUser.role : reviewerRole;
+  const effectiveReviewerId = activeUser ? activeUser.id : reviewerId;
+  const effectiveReviewerName = activeUser?.name || reviewerName;
+
+  if (!APPROVER_ROLES.has(effectiveRole)) {
+    throw new Error(
+      `Permission denied: role "${effectiveRole}" is not authorized to review approval requests.`
+    );
+  }
+  if (activeUser && !hasUserPermission(activeUser, 'approvals.review')) {
+    throw new Error(
+      `Permission denied: user "${activeUser.name}" lacks "approvals.review" capability.`
     );
   }
 
@@ -456,10 +555,14 @@ export function reviewApprovalRequest(
     throw new Error(`Approval request "${requestId}" is already ${current.status}.`);
   }
 
+  if (current.requestedById && effectiveReviewerId && current.requestedById === effectiveReviewerId) {
+    throw new Error('Self-approval blocked: Maker cannot approve own request.');
+  }
+
   const updated: UserApprovalRequest = {
     ...current,
     status: decision,
-    reviewedBy: reviewerName,
+    reviewedBy: effectiveReviewerName,
     reviewedAt: new Date().toISOString(),
     reviewNote: reviewNote?.trim() || undefined,
   };
@@ -470,8 +573,8 @@ export function reviewApprovalRequest(
 
   logSecurityActivityBestEffort(
     `${decision === 'approved' ? 'Approved' : 'Rejected'} ${updated.actionType} request for ${updated.targetUserName}`,
-    reviewerName,
-    reviewerRole
+    effectiveReviewerName,
+    effectiveRole
   );
 
   return updated;

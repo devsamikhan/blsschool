@@ -30,6 +30,22 @@ interface EncryptedCacheRecord {
   __enc: string;
 }
 
+const CRYPTO_BATCH_SIZE = 50;
+const yieldToMain = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+// In-memory read-through cache per object store to avoid redundant IDB reads & AES-GCM decrypts
+const readThroughCache = new Map<StoreName, Map<string, unknown>>();
+const hydratedStores = new Set<StoreName>();
+
+function getStoreCache(storeName: StoreName): Map<string, unknown> {
+  let cache = readThroughCache.get(storeName);
+  if (!cache) {
+    cache = new Map<string, unknown>();
+    readThroughCache.set(storeName, cache);
+  }
+  return cache;
+}
+
 // ─────────────────────────────────────────
 // INDEXEDDB CONNECTION POOL
 // ─────────────────────────────────────────
@@ -67,6 +83,8 @@ function openDB(): Promise<IDBDatabase> {
       db.onversionchange = () => {
         db.close();
         dbPromise = null;
+        readThroughCache.clear();
+        hydratedStores.clear();
       };
       resolve(db);
     };
@@ -93,19 +111,27 @@ function getWebCrypto(): Crypto {
   return globalThis.crypto;
 }
 
+const BASE64_CHUNK_SIZE = 0x4000;
+
 function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  const len = bytes.length;
+  if (len === 0) return '';
+  if (len <= BASE64_CHUNK_SIZE) {
+    return globalThis.btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
   }
-  return globalThis.btoa(binary);
+  const chunks: string[] = [];
+  for (let i = 0; i < len; i += BASE64_CHUNK_SIZE) {
+    const sub = bytes.subarray(i, Math.min(i + BASE64_CHUNK_SIZE, len));
+    chunks.push(String.fromCharCode.apply(null, sub as unknown as number[]));
+  }
+  return globalThis.btoa(chunks.join(''));
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const binary = globalThis.atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
@@ -254,7 +280,7 @@ export async function saveToCache<T extends { id: string }>(storeName: StoreName
   const record: EncryptedCacheRecord = { id: item.id, __enc: encryptedPayload };
   const db = await openDB();
 
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);
     const request = store.put(record);
@@ -262,28 +288,52 @@ export async function saveToCache<T extends { id: string }>(storeName: StoreName
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+
+  getStoreCache(storeName).set(item.id, item);
 }
 
 export async function saveBatchToCache<T extends { id: string }>(storeName: StoreName, items: T[]): Promise<void> {
-  const records: EncryptedCacheRecord[] = await Promise.all(
-    items.map(async (item) => ({
-      id: item.id,
-      __enc: await encryptData(item),
-    }))
-  );
+  if (items.length === 0) return;
+
+  const records: EncryptedCacheRecord[] = [];
+  for (let i = 0; i < items.length; i += CRYPTO_BATCH_SIZE) {
+    const chunk = items.slice(i, i + CRYPTO_BATCH_SIZE);
+    const encryptedChunk = await Promise.all(
+      chunk.map(async (item) => ({
+        id: item.id,
+        __enc: await encryptData(item),
+      }))
+    );
+    records.push(...encryptedChunk);
+    if (i + CRYPTO_BATCH_SIZE < items.length) {
+      await yieldToMain();
+    }
+  }
 
   const db = await openDB();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);
-    records.forEach((record) => store.put(record));
+    for (const record of records) {
+      store.put(record);
+    }
 
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+
+  const storeCache = getStoreCache(storeName);
+  for (const item of items) {
+    storeCache.set(item.id, item);
+  }
 }
 
 export async function getFromCache<T>(storeName: StoreName, id: string): Promise<T | null> {
+  const storeCache = readThroughCache.get(storeName);
+  if (storeCache && storeCache.has(id)) {
+    return storeCache.get(id) as T;
+  }
+
   const db = await openDB();
   const rawRecord = await new Promise<Record<string, unknown> | undefined>((resolve, reject) => {
     const tx = db.transaction(storeName, 'readonly');
@@ -298,14 +348,23 @@ export async function getFromCache<T>(storeName: StoreName, id: string): Promise
     return null;
   }
 
-  if (typeof rawRecord.__enc === 'string') {
-    return await decryptData<T>(rawRecord.__enc);
-  }
+  const value =
+    typeof rawRecord.__enc === 'string'
+      ? await decryptData<T>(rawRecord.__enc)
+      : (rawRecord as T);
 
-  return rawRecord as T;
+  getStoreCache(storeName).set(id, value);
+  return value;
 }
 
 export async function getAllFromCache<T>(storeName: StoreName): Promise<T[]> {
+  if (hydratedStores.has(storeName)) {
+    const cachedStore = readThroughCache.get(storeName);
+    if (cachedStore) {
+      return Array.from(cachedStore.values()) as T[];
+    }
+  }
+
   const db = await openDB();
   const rawRecords = await new Promise<Record<string, unknown>[]>((resolve, reject) => {
     const tx = db.transaction(storeName, 'readonly');
@@ -316,18 +375,47 @@ export async function getAllFromCache<T>(storeName: StoreName): Promise<T[]> {
     request.onerror = () => reject(request.error);
   });
 
-  return Promise.all(
-    rawRecords.map((record) =>
-      typeof record?.__enc === 'string'
-        ? decryptData<T>(record.__enc)
-        : Promise.resolve(record as T)
-    )
-  );
+  const results: T[] = [];
+  const nextCache = new Map<string, unknown>();
+
+  for (let i = 0; i < rawRecords.length; i += CRYPTO_BATCH_SIZE) {
+    const chunk = rawRecords.slice(i, i + CRYPTO_BATCH_SIZE);
+    const decryptedChunk = await Promise.all(
+      chunk.map(async (record) => {
+        const decrypted =
+          typeof record?.__enc === 'string'
+            ? await decryptData<T>(record.__enc)
+            : (record as T);
+        const recId =
+          record?.id !== undefined && record?.id !== null
+            ? String(record.id)
+            : decrypted && typeof decrypted === 'object' && 'id' in decrypted
+              ? String((decrypted as { id?: unknown }).id ?? '')
+              : '';
+        return { recId, decrypted };
+      })
+    );
+
+    for (const { recId, decrypted } of decryptedChunk) {
+      results.push(decrypted);
+      if (recId) {
+        nextCache.set(recId, decrypted);
+      }
+    }
+
+    if (i + CRYPTO_BATCH_SIZE < rawRecords.length) {
+      await yieldToMain();
+    }
+  }
+
+  readThroughCache.set(storeName, nextCache);
+  hydratedStores.add(storeName);
+  return results;
 }
 
 export async function deleteFromCache(storeName: StoreName, id: string): Promise<void> {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);
     const request = store.delete(id);
@@ -335,11 +423,13 @@ export async function deleteFromCache(storeName: StoreName, id: string): Promise
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+
+  readThroughCache.get(storeName)?.delete(id);
 }
 
 export async function clearCacheStore(storeName: StoreName): Promise<void> {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);
     const request = store.clear();
@@ -347,4 +437,7 @@ export async function clearCacheStore(storeName: StoreName): Promise<void> {
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+
+  readThroughCache.delete(storeName);
+  hydratedStores.delete(storeName);
 }

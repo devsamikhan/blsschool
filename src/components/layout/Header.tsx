@@ -10,6 +10,7 @@ import {
   Cloud,
   CloudOff,
   ArrowUpCircle,
+  Building2,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from 'next-themes';
@@ -46,10 +47,15 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+  const [logoError, setLogoError] = useState(false);
 
   useEffect(() => {
     setAvatarError(false);
   }, [user?.profilePic]);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [activeTenant?.id]);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -93,19 +99,21 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
 
   return (
     <header className="sticky top-0 z-30 min-h-[4rem] pt-safe pl-safe pr-safe print:hidden border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md transition-all select-none">
-      <div className="min-h-[4rem] px-2 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4 max-w-full min-w-0">
+      <div className="min-h-[4rem] px-2 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4 max-w-full min-w-0 overflow-hidden">
 
-        {/* Left Section: Mobile Menu & School Identity */}
-        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 lg:flex-initial lg:max-w-[240px] xl:max-w-[300px]">
-          <button
-            type="button"
-            data-compact="true"
-            onClick={toggleSidebar}
-            className="lg:hidden h-11 w-11 sm:h-9 sm:w-9 flex items-center justify-center rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            aria-label="Toggle Navigation"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
+        {/* Left Section: Mobile Menu (student-only) & School Identity */}
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 lg:max-w-[260px] xl:max-w-[310px]">
+          {user?.role === 'student' && (
+            <button
+              type="button"
+              data-compact="true"
+              onClick={toggleSidebar}
+              className="lg:hidden h-11 w-11 sm:h-9 sm:w-9 flex items-center justify-center rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              aria-label="Toggle Navigation"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -115,15 +123,22 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             aria-label="Go to dashboard home"
           >
             {/* Crisp Circular School Emblem Badge */}
-            <div className="flex h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-center justify-center p-1 group-hover:border-indigo-500/60 transition-all shrink-0">
-              <img
-                src="/assets/logo.png"
-                alt={schoolTitle}
-                className="h-full w-full object-contain"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                }}
-              />
+            <div className="flex h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-center justify-center p-1 group-hover:border-indigo-500/60 transition-all shrink-0 overflow-hidden">
+              {!logoError ? (
+                <img
+                  src="/assets/logo.png"
+                  alt={schoolTitle}
+                  className="h-full w-full object-contain"
+                  onError={() => setLogoError(true)}
+                />
+              ) : (
+                <div
+                  className="h-full w-full rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-extrabold text-xs"
+                  aria-hidden="true"
+                >
+                  <Building2 className="h-4 w-4" />
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col leading-tight min-w-0">
@@ -141,7 +156,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
         </div>
 
         {/* Center Section: Responsive Command Palette Search Bar */}
-        <div className="hidden lg:flex items-center justify-center flex-1 min-w-[180px] max-w-xs xl:max-w-sm mx-2 overflow-hidden">
+        <div className="hidden lg:flex items-center justify-center flex-1 min-w-0 max-w-[210px] xl:max-w-xs 2xl:max-w-sm mx-1 xl:mx-2 overflow-hidden">
           <button
             type="button"
             onClick={onOpenCommandPalette}
@@ -149,7 +164,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
           >
             <div className="flex items-center gap-2 min-w-0">
               <Search className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition-colors shrink-0" />
-              <span className="font-medium text-xs truncate">Search records, actions...</span>
+              <span className="font-medium text-xs truncate">Jump to page, student, or action...</span>
             </div>
             <kbd className="inline-flex items-center font-mono text-[10px] font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 shadow-sm shrink-0">
               Ctrl K
@@ -172,7 +187,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             <Search className="h-4 w-4" />
           </button>
 
-          {/* Live Supabase Cloud Status Pill (compact icon+dot on <md, full pill on md+) */}
+          {/* Live Supabase Cloud Status Pill (compact icon+dot on <xl, full pill on xl+) */}
           <button
             type="button"
             data-compact="true"
@@ -185,7 +200,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
               toast.success('Synced live with Supabase Cloud Database!');
             }}
             className={cn(
-              'relative flex h-11 min-w-[44px] sm:h-9 sm:min-w-[36px] px-2.5 md:px-3 rounded-xl border text-[10px] font-bold uppercase tracking-wider items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
+              'relative flex h-11 min-w-[44px] sm:h-9 sm:min-w-[36px] px-2.5 xl:px-3 rounded-xl border text-[10px] font-bold uppercase tracking-wider items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
               isOnline && isSupabaseConfigured()
                 ? 'bg-emerald-50/80 text-emerald-700 border-emerald-200/80 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/60'
                 : 'bg-amber-50/80 text-amber-700 border-amber-200/80 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/60'
@@ -204,12 +219,12 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             )}
             <span
               className={cn(
-                'md:hidden w-1.5 h-1.5 rounded-full shrink-0',
+                'xl:hidden w-1.5 h-1.5 rounded-full shrink-0',
                 isOnline && isSupabaseConfigured() ? 'bg-emerald-500' : 'bg-amber-500'
               )}
               aria-hidden="true"
             />
-            <span className="hidden md:inline">{isOnline && isSupabaseConfigured() ? 'Supabase Online' : 'Offline'}</span>
+            <span className="hidden xl:inline">{isOnline && isSupabaseConfigured() ? 'Supabase Online' : 'Offline'}</span>
           </button>
 
           {/* OTA App Update Check Button (desktop/tablet) */}
@@ -260,7 +275,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
 
           {/* User Profile Section with zero edge-clipping */}
           <div className="flex items-center gap-1.5 sm:gap-2 pl-0 sm:pl-1 shrink-0 min-w-0">
-            <div className="hidden lg:flex flex-col items-end leading-tight max-w-[130px] xl:max-w-[160px] min-w-0">
+            <div className="hidden xl:flex flex-col items-end leading-tight max-w-[140px] 2xl:max-w-[180px] min-w-0">
               <span className="text-xs font-bold text-slate-900 dark:text-white truncate block w-full text-right" title={user?.name || 'User'}>
                 {user?.name || 'Institutional Admin'}
               </span>

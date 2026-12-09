@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -18,17 +18,31 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { syncOperationsToErpGl } from '@/lib/api';
+import { getAllExpenses, getAllFeeRecords, syncOperationsToErpGl } from '@/lib/api';
+import { EVENTS, useEventListener } from '@/lib/events';
 import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import type { Expense, FeeRecord } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { useAccountingErp } from '@/components/accounting/useAccountingErp';
-import { FinancialStatementsPanel } from '@/components/accounting/FinancialStatementsPanel';
+import {
+  FinancialStatementsPanel,
+  type StatementTab,
+} from '@/components/accounting/FinancialStatementsPanel';
 import { StudentFeeHistoryPanel } from '@/components/accounting/StudentFeeHistoryPanel';
-import { GeneralLedgerPanel } from '@/components/accounting/GeneralLedgerPanel';
-import { CashBankVendorsPanel } from '@/components/accounting/CashBankVendorsPanel';
-import { PayrollAssetsPeriodsPanel } from '@/components/accounting/PayrollAssetsPeriodsPanel';
+import {
+  GeneralLedgerPanel,
+  type GeneralLedgerSubTab,
+} from '@/components/accounting/GeneralLedgerPanel';
+import {
+  CashBankVendorsPanel,
+  type CashBankSubTab,
+} from '@/components/accounting/CashBankVendorsPanel';
+import {
+  PayrollAssetsPeriodsPanel,
+  type PayrollSubTabKey,
+} from '@/components/accounting/PayrollAssetsPeriodsPanel';
 import { InventoryDashboard } from '@/pages/admin/InventoryDashboard';
 
 type HubTabKey =
@@ -48,14 +62,41 @@ const VALID_TABS: ReadonlySet<HubTabKey> = new Set<HubTabKey>([
   'inventory',
 ]);
 
-function isHubTabKey(value: string | null): value is HubTabKey {
-  return value !== null && VALID_TABS.has(value as HubTabKey);
+const STATEMENT_SUBS: ReadonlySet<StatementTab> = new Set<StatementTab>([
+  'income',
+  'balance',
+  'trial',
+  'cashflow',
+]);
+const LEDGER_SUBS: ReadonlySet<GeneralLedgerSubTab> = new Set<GeneralLedgerSubTab>([
+  'coa',
+  'ledger',
+  'journals',
+]);
+const CASH_BANK_SUBS: ReadonlySet<CashBankSubTab> = new Set<CashBankSubTab>([
+  'income_expense',
+  'cash_bank',
+  'vendors',
+]);
+const PAYROLL_SUBS: ReadonlySet<PayrollSubTabKey> = new Set<PayrollSubTabKey>([
+  'payroll',
+  'assets',
+  'budgets',
+  'periods',
+]);
+
+function resolveHubTab(value: string | null): HubTabKey {
+  if (value === 'cash_bank') return 'cash_bank_ap';
+  if (value === 'payroll') return 'payroll_assets_periods';
+  if (value !== null && VALID_TABS.has(value as HubTabKey)) return value as HubTabKey;
+  return 'overview';
 }
 
 function formatMoney(value: number, currency: string): string {
   const safe = roundMoney(sanitizeMoney(value));
   const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  return `${currency} ${safe.toLocaleString('en-US', {
+  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
+  return `${displayCurrency} ${safe.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
@@ -66,12 +107,50 @@ export function AccountantErpHub() {
   const { bundle, statements, isLoading, refresh, fromDate, toDate } = erp;
   const [searchParams, setSearchParams] = useSearchParams();
   const [isSyncingOps, setIsSyncingOps] = useState(false);
+  const [opFees, setOpFees] = useState<FeeRecord[]>([]);
+  const [opExpenses, setOpExpenses] = useState<Expense[]>([]);
+
+  const loadOperationalCounts = useCallback(async () => {
+    try {
+      const [f, e] = await Promise.all([getAllFeeRecords(), getAllExpenses()]);
+      setOpFees(f);
+      setOpExpenses(e);
+    } catch {
+      // Non-blocking reconciliation banner
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOperationalCounts();
+  }, [loadOperationalCounts]);
+
+  useEventListener(EVENTS.FEE_CHANGE, loadOperationalCounts);
+  useEventListener(EVENTS.EXPENSE_CHANGE, loadOperationalCounts);
 
   const rawTab = searchParams.get('tab');
-  const activeTab: HubTabKey = isHubTabKey(rawTab) ? rawTab : 'overview';
+  const rawSub = searchParams.get('sub');
+  const activeTab: HubTabKey = resolveHubTab(rawTab);
+
+  const overviewSubTab: StatementTab =
+    rawSub && STATEMENT_SUBS.has(rawSub as StatementTab) ? (rawSub as StatementTab) : 'income';
+  const ledgerSubTab: GeneralLedgerSubTab =
+    rawSub && LEDGER_SUBS.has(rawSub as GeneralLedgerSubTab)
+      ? (rawSub as GeneralLedgerSubTab)
+      : 'coa';
+  const cashBankSubTab: CashBankSubTab =
+    rawSub && CASH_BANK_SUBS.has(rawSub as CashBankSubTab)
+      ? (rawSub as CashBankSubTab)
+      : rawTab === 'cash_bank'
+        ? 'cash_bank'
+        : 'income_expense';
+  const payrollSubTab: PayrollSubTabKey =
+    rawSub && PAYROLL_SUBS.has(rawSub as PayrollSubTabKey)
+      ? (rawSub as PayrollSubTabKey)
+      : 'payroll';
 
   const handleTabChange = (tab: HubTabKey) => {
     const next = new URLSearchParams(searchParams);
+    next.delete('sub');
     if (tab === 'overview') {
       next.delete('tab');
     } else {
@@ -80,14 +159,77 @@ export function AccountantErpHub() {
     setSearchParams(next, { replace: true });
   };
 
+  const handleSubTabChange = (sub: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (activeTab !== 'overview') {
+      next.set('tab', activeTab);
+    }
+    next.set('sub', sub);
+    setSearchParams(next, { replace: true });
+  };
+
   const currency = bundle?.settings?.base_currency || 'PKR';
   const currentUserId = erp.user?.schoolId || erp.user?.id || 'ADM001';
+
+  const glReconStats = useMemo(() => {
+    const postedKeys = new Set(
+      (bundle?.journalEntries ?? [])
+        .map((je) => je.idempotency_key)
+        .filter((k): k is string => Boolean(k))
+    );
+    const syncedOpExpenseIds = new Set<string>();
+    for (const ee of bundle?.expenseEntries ?? []) {
+      const match = (ee.description || '').match(/\[op:([^\]]+)\]/);
+      if (match?.[1]) syncedOpExpenseIds.add(match[1]);
+    }
+
+    let unpostedFees = 0;
+    let totalFeeEvents = 0;
+    for (const fee of opFees) {
+      if (fee.isDeleted) continue;
+      if (fee.payments && fee.payments.length > 0) {
+        for (const p of fee.payments) {
+          if (p.method === 'advance' || sanitizeMoney(p.amount) <= 0) continue;
+          totalFeeEvents += 1;
+          const byPid = `op-fee-${p.id}-${fee.id}`;
+          const byRec = p.receiptNo ? `op-fee-${p.receiptNo}-${fee.id}` : '';
+          if (!postedKeys.has(byPid) && (!byRec || !postedKeys.has(byRec))) {
+            unpostedFees += 1;
+          }
+        }
+      } else if (sanitizeMoney(fee.paid) > 0) {
+        totalFeeEvents += 1;
+        if (!postedKeys.has(`op-fee-${fee.voucherNo || fee.id}-${fee.id}`)) {
+          unpostedFees += 1;
+        }
+      }
+    }
+
+    let unpostedExpenses = 0;
+    let totalExpenseEvents = 0;
+    for (const exp of opExpenses) {
+      if (exp.isDeleted || sanitizeMoney(exp.amount) <= 0) continue;
+      totalExpenseEvents += 1;
+      const key = `op-exp-${exp.receiptNo || exp.id}`;
+      if (!postedKeys.has(key) && !syncedOpExpenseIds.has(exp.id)) {
+        unpostedExpenses += 1;
+      }
+    }
+
+    return {
+      unpostedFees,
+      unpostedExpenses,
+      unpostedTotal: unpostedFees + unpostedExpenses,
+      totalOpsCount: totalFeeEvents + totalExpenseEvents,
+      journalCount: bundle?.journalEntries?.length ?? 0,
+    };
+  }, [bundle?.journalEntries, bundle?.expenseEntries, opFees, opExpenses]);
 
   const handleSyncOpsToGl = async () => {
     setIsSyncingOps(true);
     try {
       const res = await syncOperationsToErpGl(erp.tenantId, erp.user?.name || 'Accountant');
-      await refresh();
+      await Promise.all([refresh(), loadOperationalCounts()]);
       if (res.syncedFees + res.syncedExpenses === 0) {
         toast.info('Operational fees & expenses are already in sync with the General Ledger.');
       } else {
@@ -245,6 +387,52 @@ export function AccountantErpHub() {
         </div>
       </div>
 
+      {/* GL Reconciliation Status Strip */}
+      <div
+        className={cn(
+          'rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs print:hidden',
+          glReconStats.unpostedTotal === 0
+            ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+            : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+        )}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {glReconStats.unpostedTotal === 0 ? (
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          ) : (
+            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          )}
+          <div className="min-w-0">
+            <span className="font-bold">GL Reconciliation Status: </span>
+            {glReconStats.unpostedTotal === 0 ? (
+              <span>
+                Operational fees &amp; expenses ({glReconStats.totalOpsCount} items) are fully reconciled with {glReconStats.journalCount} GL journal entry(s).
+              </span>
+            ) : (
+              <span>
+                {glReconStats.unpostedTotal} unposted operational item(s) ({glReconStats.unpostedFees} fee receipt(s), {glReconStats.unpostedExpenses} expense(s)) pending GL posting.
+              </span>
+            )}
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant={glReconStats.unpostedTotal > 0 ? 'default' : 'outline'}
+          onClick={() => void handleSyncOpsToGl()}
+          disabled={isSyncingOps || isLoading}
+          className={cn(
+            'min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-lg text-xs font-semibold shrink-0',
+            glReconStats.unpostedTotal > 0
+              ? 'bg-amber-600 hover:bg-amber-500 text-white'
+              : 'border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+          )}
+        >
+          <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
+          {isSyncingOps ? 'Syncing...' : 'Sync Operations to GL'}
+        </Button>
+      </div>
+
       {/* Top KPI Bar (Strictly derived from `statements`) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
         <Card className="border-slate-200/80 dark:border-slate-800">
@@ -360,7 +548,13 @@ export function AccountantErpHub() {
 
       {/* Active Tab Panel */}
       <div>
-        {activeTab === 'overview' && <FinancialStatementsPanel erp={erp} />}
+        {activeTab === 'overview' && (
+          <FinancialStatementsPanel
+            erp={erp}
+            activeSubTab={overviewSubTab}
+            onSubTabChange={(sub) => handleSubTabChange(sub)}
+          />
+        )}
         {activeTab === 'student_fees' && (
           <StudentFeeHistoryPanel
             erp={erp}
@@ -370,9 +564,16 @@ export function AccountantErpHub() {
             bundle={erp.bundle}
             onRefresh={erp.refresh}
             currency={currency}
+            initialStudentId={searchParams.get('student') || undefined}
           />
         )}
-        {activeTab === 'ledger_coa' && <GeneralLedgerPanel erp={erp} />}
+        {activeTab === 'ledger_coa' && (
+          <GeneralLedgerPanel
+            erp={erp}
+            activeSubTab={ledgerSubTab}
+            onSubTabChange={(sub) => handleSubTabChange(sub)}
+          />
+        )}
         {activeTab === 'cash_bank_ap' && (
           <CashBankVendorsPanel
             erp={erp}
@@ -382,9 +583,17 @@ export function AccountantErpHub() {
             bundle={erp.bundle}
             onRefresh={erp.refresh}
             currency={currency}
+            activeSubTab={cashBankSubTab}
+            onSubTabChange={(sub) => handleSubTabChange(sub)}
           />
         )}
-        {activeTab === 'payroll_assets_periods' && <PayrollAssetsPeriodsPanel erp={erp} />}
+        {activeTab === 'payroll_assets_periods' && (
+          <PayrollAssetsPeriodsPanel
+            erp={erp}
+            activeSubTab={payrollSubTab}
+            onSubTabChange={(sub) => handleSubTabChange(sub)}
+          />
+        )}
         {activeTab === 'inventory' && <InventoryDashboard />}
       </div>
     </div>

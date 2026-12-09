@@ -25,8 +25,9 @@ import {
   computeDualWalletStats,
   isContraTransfer,
   extractPairVoucher,
+  todayLocalYmd,
 } from '@/lib/financeEngine';
-import { incrementTenantAiUsage } from '@/lib/saas/tenantManager';
+import { getTenantConfig, incrementTenantAiUsage, saveTenantConfig } from '@/lib/saas/tenantManager';
 import {
   ActivityLogEntry,
   Announcement,
@@ -114,6 +115,11 @@ const MUTATION_VERB_TOKENS = new Set<string>([
   'mint',
   'escalate',
   'impersonate',
+  'post',
+  'approve',
+  'close',
+  'reverse',
+  'write',
 ]);
 
 const SENSITIVE_FIELD_KEY_RE =
@@ -233,17 +239,47 @@ function enforceOutputBudget(text: string, maxOutputTokens: number): string {
   return `${text.slice(0, maxChars - 3)}...`;
 }
 
+function getActiveSessionUser(): Partial<User> | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('bls_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<User>) : null;
+  } catch {
+    return null;
+  }
+}
+
 class AgentPolicyEngine {
   private callTimestamps: Map<string, number[]> = new Map();
   private suspendedAgents: Set<string> = new Set();
+
+  private pruneExpiredTimestamps(now: number): void {
+    for (const [key, timestamps] of this.callTimestamps.entries()) {
+      const fresh = timestamps.filter((t) => now - t < 60_000);
+      if (fresh.length === 0) {
+        this.callTimestamps.delete(key);
+      } else if (fresh.length !== timestamps.length) {
+        this.callTimestamps.set(key, fresh);
+      }
+    }
+  }
 
   private validateAdminCallerForControl(caller: Pick<User, 'id' | 'role'>): void {
     if (!caller || typeof caller.id !== 'string' || !caller.id.trim() || !VALID_ROLES.has(caller.role)) {
       throw new Error('SEC-02: Invalid caller identity for circuit-breaker control.');
     }
+    const activeUser = getActiveSessionUser();
+    if (activeUser && activeUser.id !== caller.id) {
+      throw new Error('SEC-02: Caller identity does not match active authenticated user.');
+    }
     const users = reactiveStore.getCollection<User>('users');
     const record = users.find((u) => u.id === caller.id);
-    if (record && (record.status !== 'active' || record.role !== caller.role)) {
+    if (activeUser && !record && !(caller.id === 'user-superadmin' && caller.role === 'superadmin')) {
+      throw new Error('SEC-02: Active caller record does not exist.');
+    }
+    if (record && (record.status !== 'active' || record.isArchived || record.role !== caller.role)) {
       throw new Error('SEC-02: Caller is inactive or role does not match store record.');
     }
     if (caller.role !== 'admin' && caller.role !== 'superadmin') {
@@ -271,12 +307,13 @@ class AgentPolicyEngine {
 
   public getRegistryWithStatus(): (AgentDefinition & { suspended: boolean; callsLastMinute: number })[] {
     const now = Date.now();
+    this.pruneExpiredTimestamps(now);
     return AI_AGENT_REGISTRY.map((a) => {
       let callsLastMinute = 0;
       const suffix = `:${a.id}`;
       for (const [key, timestamps] of this.callTimestamps.entries()) {
         if (key.endsWith(suffix)) {
-          callsLastMinute += timestamps.filter((t) => now - t < 60_000).length;
+          callsLastMinute += timestamps.length;
         }
       }
       return {
@@ -356,10 +393,51 @@ class AgentPolicyEngine {
       );
     }
 
+    const activeUser = getActiveSessionUser();
+    if (activeUser && activeUser.id !== req.caller.id) {
+      return this.finalizeResult(
+        {
+          ok: false,
+          agentId: agent.id,
+          agentName: agent.name,
+          blockedByGuardrail: 'SEC-02_CALLER_MISMATCH',
+          summary: `Blocked: Caller "${req.caller.id}" does not match active authenticated user.`,
+          executedAt,
+        },
+        agent
+      );
+    }
+
     const users = reactiveStore.getCollection<User>('users');
     const callerRecord = users.find((u) => u.id === req.caller.id);
+    if (activeUser && !callerRecord) {
+      const isSuperAdminCaller = req.caller.id === 'user-superadmin' && req.caller.role === 'superadmin';
+      const isValidVirtualParent =
+        req.caller.role === 'parent' &&
+        req.caller.id.startsWith('parent-') &&
+        users.some(
+          (u) =>
+            u.id === req.caller.id.slice(7) &&
+            u.role === 'student' &&
+            u.status === 'active' &&
+            !u.isArchived
+        );
+      if (!isSuperAdminCaller && !isValidVirtualParent) {
+        return this.finalizeResult(
+          {
+            ok: false,
+            agentId: agent.id,
+            agentName: agent.name,
+            blockedByGuardrail: 'SEC-02_UNKNOWN_CALLER',
+            summary: `Blocked: Caller "${req.caller.id}" does not exist in active campus directory.`,
+            executedAt,
+          },
+          agent
+        );
+      }
+    }
     if (callerRecord) {
-      if (callerRecord.status !== 'active') {
+      if (callerRecord.status !== 'active' || callerRecord.isArchived) {
         return this.finalizeResult(
           {
             ok: false,
@@ -487,7 +565,13 @@ class AgentPolicyEngine {
       );
     }
 
+    if (this.callTimestamps.size > 100) {
+      this.pruneExpiredTimestamps(now);
+    }
     const history = (this.callTimestamps.get(rateKey) || []).filter((t) => now - t < 60_000);
+    if (history.length === 0) {
+      this.callTimestamps.delete(rateKey);
+    }
     if (history.length >= rateLimit) {
       return this.finalizeResult(
         {
@@ -524,17 +608,35 @@ class AgentPolicyEngine {
     // 8. SEC-04 PII Masking Verification
     const maskedInputPreview = sanitizeText(maskSensitivePII(JSON.stringify(req.params || {})));
 
-    // 9. Execute Deterministic Local Agent Handler (roll back rate-limit timestamp on failure)
+    // 9. Execute Deterministic Local Agent Handler (roll back rate-limit & AI quota on throw)
     try {
-      const rawResult = this.runDeterministicHandler(agent, req, maskedInputPreview, executedAt);
+      const rawResult = this.runDeterministicHandler(
+        agent,
+        req,
+        maskedInputPreview,
+        executedAt,
+        users,
+        callerRecord,
+        activeUser
+      );
       if (!rawResult.ok) {
         history.pop();
-        this.callTimestamps.set(rateKey, history);
+        if (history.length === 0) {
+          this.callTimestamps.delete(rateKey);
+        } else {
+          this.callTimestamps.set(rateKey, history);
+        }
       }
       return this.finalizeResult(rawResult, agent);
     } catch (err) {
       history.pop();
-      this.callTimestamps.set(rateKey, history);
+      if (history.length === 0) {
+        this.callTimestamps.delete(rateKey);
+      } else {
+        this.callTimestamps.set(rateKey, history);
+      }
+      const currentCfg = getTenantConfig();
+      saveTenantConfig({ aiCallsThisMonth: Math.max(0, (currentCfg.aiCallsThisMonth || 1) - 1) });
       return this.finalizeResult(
         {
           ok: false,
@@ -553,15 +655,18 @@ class AgentPolicyEngine {
     agent: AgentDefinition,
     req: AgentExecutionRequest,
     maskedInputPreview: string,
-    executedAt: string
+    executedAt: string,
+    preloadedUsers: User[],
+    callerRecord?: User,
+    activeUser?: Partial<User> | null
   ): AgentExecutionResult {
-    const users = reactiveStore.getCollection<User>('users');
-    const fees = reactiveStore.getCollection<FeeRecord>('feeRecords').filter((f) => !f.isDeleted);
-    const expenses = reactiveStore.getCollection<Expense>('expenses').filter((e) => !e.isDeleted);
-    const closings = reactiveStore.getCollection<DailyClosing>('dailyClosings');
-    const attendance = reactiveStore.getCollection<AttendanceRecord>('attendance');
-    const homework = reactiveStore.getCollection<Homework>('homework');
-    const submissions = reactiveStore.getCollection<Submission>('submissions');
+    let _fees: FeeRecord[] | null = null;
+    let _expenses: Expense[] | null = null;
+    const getUsers = () => preloadedUsers;
+    const getFees = () =>
+      (_fees ??= reactiveStore.getCollection<FeeRecord>('feeRecords').filter((f) => !f.isDeleted));
+    const getExpenses = () =>
+      (_expenses ??= reactiveStore.getCollection<Expense>('expenses').filter((e) => !e.isDeleted));
 
     switch (agent.id) {
       case 'FIN-01': {
@@ -592,25 +697,48 @@ class AgentPolicyEngine {
       }
 
       case 'FIN-02': {
+        const users = getUsers();
+        const fees = getFees();
+        const feesByStudent = new Map<string, FeeRecord[]>();
+        for (const f of fees) {
+          const arr = feesByStudent.get(f.studentId);
+          if (arr) arr.push(f);
+          else feesByStudent.set(f.studentId, [f]);
+        }
+
         const students = users.filter((u) => u.role === 'student' && u.status === 'active');
-        const profiles = students
-          .map((s) => {
-            const stuFees = fees.filter((f) => f.studentId === s.id);
-            const monthly = calculateDiscountedFee(s.monthlyFee ?? 2500, s.discountType);
-            const arrears = calculateMultiMonthArrears(s.admissionDate || s.createdAt, monthly, stuFees);
-            const pendingInvoices = stuFees.reduce((sum, f) => sum + (Number(f.balance) || 0), 0);
-            return {
+        const profiles: Array<{
+          studentId: string;
+          studentName: string;
+          schoolId: string;
+          pendingInvoices: number;
+          multiMonthArrears: number;
+          unpaidMonthsCount: number;
+          totalRiskAmount: number;
+        }> = [];
+
+        for (const s of students) {
+          const stuFees = feesByStudent.get(s.id) ?? [];
+          const monthly = calculateDiscountedFee(s.monthlyFee ?? 2500, s.discountType);
+          const arrears = calculateMultiMonthArrears(s.admissionDate || s.createdAt, monthly, stuFees);
+          let pendingInvoices = 0;
+          for (const f of stuFees) {
+            pendingInvoices += Number(f.balance) || 0;
+          }
+          const totalRiskAmount = pendingInvoices + arrears.unbilledArrearsAmount;
+          if (totalRiskAmount > 0) {
+            profiles.push({
               studentId: s.id,
               studentName: s.name,
               schoolId: s.schoolId,
               pendingInvoices,
               multiMonthArrears: arrears.unbilledArrearsAmount,
               unpaidMonthsCount: arrears.unpaidMonths.length,
-              totalRiskAmount: pendingInvoices + arrears.unbilledArrearsAmount,
-            };
-          })
-          .filter((p) => p.totalRiskAmount > 0)
-          .sort((a, b) => b.totalRiskAmount - a.totalRiskAmount);
+              totalRiskAmount,
+            });
+          }
+        }
+        profiles.sort((a, b) => b.totalRiskAmount - a.totalRiskAmount);
 
         return {
           ok: true,
@@ -624,6 +752,8 @@ class AgentPolicyEngine {
       }
 
       case 'FIN-03': {
+        const fees = getFees();
+        const expenses = getExpenses();
         const wallet = computeDualWalletStats(fees, expenses);
         const unmatchedContras = expenses.filter(
           (e) => (e.isContra || isContraTransfer(e.category)) && !e.pairVoucherNo && !extractPairVoucher(e.description)
@@ -643,7 +773,7 @@ class AgentPolicyEngine {
         const rawDate = req.params?.dateString;
         const today =
           rawDate === undefined || rawDate === null || rawDate === ''
-            ? new Date().toISOString().split('T')[0]
+            ? todayLocalYmd()
             : String(rawDate).trim();
 
         if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) {
@@ -673,6 +803,9 @@ class AgentPolicyEngine {
           };
         }
 
+        const closings = reactiveStore.getCollection<DailyClosing>('dailyClosings');
+        const fees = getFees();
+        const expenses = getExpenses();
         const existing = closings.find((c) => c.dateString === today);
         const preview = calculateDailyClosingState(today, fees, expenses, existing);
         return {
@@ -687,7 +820,7 @@ class AgentPolicyEngine {
       }
 
       case 'FIN-05': {
-        const teachers = users.filter((u) => u.role === 'teacher' && u.status === 'active');
+        const teachers = getUsers().filter((u) => u.role === 'teacher' && u.status === 'active');
         const totalMonthlyPayroll = teachers.reduce((sum, t) => sum + (Number(t.monthlySalary) || 0), 0);
         return {
           ok: true,
@@ -721,6 +854,11 @@ class AgentPolicyEngine {
       }
 
       case 'ACA-04': {
+        const attendance = reactiveStore.getCollection<AttendanceRecord>('attendance');
+        const userById = new Map<string, User>();
+        for (const u of getUsers()) {
+          userById.set(u.id, u);
+        }
         const absenceCounts = new Map<string, number>();
         for (const rec of attendance) {
           for (const st of rec.records || []) {
@@ -733,7 +871,7 @@ class AgentPolicyEngine {
           .filter(([, count]) => count >= 3)
           .map(([studentId, absences]) => ({
             studentId,
-            studentName: users.find((u) => u.id === studentId)?.name || studentId,
+            studentName: userById.get(studentId)?.name || studentId,
             absences,
           }));
         return {
@@ -748,7 +886,7 @@ class AgentPolicyEngine {
       }
 
       case 'COM-02': {
-        const students = users.filter((u) => u.role === 'student');
+        const students = getUsers().filter((u) => u.role === 'student');
         const incomplete = students.filter(
           (s) =>
             !s.documents?.formBAttached ||
@@ -767,10 +905,12 @@ class AgentPolicyEngine {
       }
 
       case 'COM-03': {
-        // Hard Family Data Fence: Parent can ONLY read linked studentIds
+        // Hard Family Data Fence: Parent can ONLY read linked studentIds from authoritative record
         const requestedStudentId = String(req.params?.studentId || '').trim();
         if (req.caller.role === 'parent') {
-          const allowed = req.caller.studentIds || [];
+          const allowed = callerRecord
+            ? callerRecord.studentIds || []
+            : activeUser?.studentIds || req.caller.studentIds || [];
           if (!requestedStudentId || !allowed.includes(requestedStudentId)) {
             return {
               ok: false,
@@ -782,7 +922,7 @@ class AgentPolicyEngine {
             };
           }
         }
-        const child = users.find((u) => u.id === requestedStudentId && u.role === 'student');
+        const child = getUsers().find((u) => u.id === requestedStudentId && u.role === 'student');
         if (!child) {
           return {
             ok: false,
@@ -793,6 +933,9 @@ class AgentPolicyEngine {
             executedAt,
           };
         }
+        const homework = reactiveStore.getCollection<Homework>('homework');
+        const submissions = reactiveStore.getCollection<Submission>('submissions');
+        const fees = getFees();
         const childHw = homework.filter((h) => h.classId === child.classId);
         const childSubs = submissions.filter((s) => s.studentId === requestedStudentId);
         const childBalance = fees
@@ -810,6 +953,7 @@ class AgentPolicyEngine {
       }
 
       case 'ACA-01': {
+        const homework = reactiveStore.getCollection<Homework>('homework');
         const pendingApproval = homework.filter((h) => h.approvalStatus === 'pending_principal');
         const approved = homework.filter((h) => h.approvalStatus === 'approved' || h.publishedToParents);
         return {
@@ -824,6 +968,7 @@ class AgentPolicyEngine {
       }
 
       case 'ACA-02': {
+        const submissions = reactiveStore.getCollection<Submission>('submissions');
         const total = submissions.length;
         const checked = submissions.filter((s) => s.status === 'checked').length;
         const pending = submissions.filter((s) => s.status === 'pending').length;
@@ -866,6 +1011,7 @@ class AgentPolicyEngine {
       }
 
       case 'ACA-06': {
+        const users = getUsers();
         const activeStudents = users.filter((u) => u.role === 'student' && u.status === 'active').length;
         const leftStudents = users.filter((u) => u.role === 'student' && u.studentLifecycleStatus === 'Left').length;
         return {
@@ -880,8 +1026,8 @@ class AgentPolicyEngine {
       }
 
       case 'COM-01': {
-        const pendingCount = fees.filter((f) => f.balance > 0).length;
-        const withWhatsApp = users.filter((u) => u.role === 'student' && (u.whatsappPhone || u.phone)).length;
+        const pendingCount = getFees().filter((f) => f.balance > 0).length;
+        const withWhatsApp = getUsers().filter((u) => u.role === 'student' && (u.whatsappPhone || u.phone)).length;
         return {
           ok: true,
           agentId: agent.id,
@@ -910,11 +1056,14 @@ class AgentPolicyEngine {
       case 'COM-05': {
         const allNotifs = reactiveStore.getCollection<ParentNotification>('parentNotifications');
         const isStaff = STAFF_ROLES.has(req.caller.role);
+        const allowedStudentIds = callerRecord
+          ? callerRecord.studentIds || []
+          : activeUser?.studentIds || req.caller.studentIds || [];
         const notifs = isStaff
           ? allNotifs
           : req.caller.role === 'student'
             ? allNotifs.filter((n) => n.studentId === req.caller.id)
-            : allNotifs.filter((n) => (req.caller.studentIds || []).includes(n.studentId));
+            : allNotifs.filter((n) => allowedStudentIds.includes(n.studentId));
         const unread = notifs.filter((n) => !n.isRead).length;
         return {
           ok: true,
@@ -932,6 +1081,7 @@ class AgentPolicyEngine {
       case 'SAAS-03':
       case 'SAAS-04':
       case 'SAAS-05': {
+        const users = getUsers();
         const logs = reactiveStore.getCollection<ActivityLogEntry>('activityLogs');
         const classesCount = reactiveStore.getCollection<Class>('classes').length;
         return {
@@ -976,7 +1126,7 @@ class AgentPolicyEngine {
       case 'SEC-03':
       case 'SEC-04':
       case 'SEC-05': {
-        const inactiveAccounts = users.filter((u) => u.status === 'inactive').length;
+        const inactiveAccounts = getUsers().filter((u) => u.status === 'inactive').length;
         return {
           ok: true,
           agentId: agent.id,

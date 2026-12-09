@@ -20,32 +20,84 @@ export const EVENTS = {
   AGENT_EVENT: 'bls-agent-event',
 };
 
-// BroadcastChannel for cross-tab real-time communication
-const channel = typeof window !== 'undefined' ? new BroadcastChannel('bls_lms_events') : null;
+// BroadcastChannel singleton for cross-tab real-time communication
+let channel: BroadcastChannel | null = null;
+let channelInitialized = false;
+
+function getEventsChannel(): BroadcastChannel | null {
+  if (channelInitialized) return channel;
+  channelInitialized = true;
+  if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+    try {
+      channel = new BroadcastChannel('bls_lms_events');
+    } catch {
+      channel = null;
+    }
+  }
+  return channel;
+}
+
+const pendingBatchedEvents = new Set<string>();
+let batchFlushScheduled = false;
+
+export function flushBatchedResourceEvents() {
+  batchFlushScheduled = false;
+  if (pendingBatchedEvents.size === 0) return;
+  const eventsToFire = Array.from(pendingBatchedEvents);
+  pendingBatchedEvents.clear();
+  for (const eventName of eventsToFire) {
+    dispatchCustomEvent(eventName);
+  }
+}
+
+export function dispatchBatchedResourceEvent(eventNames: string | string[]) {
+  if (typeof window === 'undefined') return;
+  if (Array.isArray(eventNames)) {
+    for (const name of eventNames) {
+      if (name) pendingBatchedEvents.add(name);
+    }
+  } else if (eventNames) {
+    pendingBatchedEvents.add(eventNames);
+  }
+  if (!batchFlushScheduled && pendingBatchedEvents.size > 0) {
+    batchFlushScheduled = true;
+    const schedule = typeof queueMicrotask === 'function'
+      ? queueMicrotask
+      : (cb: () => void) => Promise.resolve().then(cb);
+    schedule(flushBatchedResourceEvents);
+  }
+}
 
 export function dispatchCustomEvent(eventName: string) {
+  if (typeof window === 'undefined') return;
   // Fire in current tab
   window.dispatchEvent(new Event(eventName));
   // Fire in all other open tabs too
-  channel?.postMessage({ eventName });
+  try {
+    getEventsChannel()?.postMessage({ eventName });
+  } catch {
+    /* ignore closed/unsupported BroadcastChannel */
+  }
 }
 
 export function useEventListener(eventName: string, callback: () => void) {
   useEffect(() => {
+    if (typeof window === 'undefined') return;
     // Listen in current tab
     window.addEventListener(eventName, callback);
 
     // Listen from other tabs via BroadcastChannel
+    const activeChannel = getEventsChannel();
     const handleBroadcast = (e: MessageEvent) => {
       if (e.data?.eventName === eventName) {
         callback();
       }
     };
-    channel?.addEventListener('message', handleBroadcast);
+    activeChannel?.addEventListener('message', handleBroadcast);
 
     return () => {
       window.removeEventListener(eventName, callback);
-      channel?.removeEventListener('message', handleBroadcast);
+      activeChannel?.removeEventListener('message', handleBroadcast);
     };
   }, [eventName, callback]);
 }

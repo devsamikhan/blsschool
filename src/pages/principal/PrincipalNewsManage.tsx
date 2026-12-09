@@ -7,8 +7,9 @@ import { toast } from 'sonner';
 import {
   Newspaper, Plus, Trash2, Edit2, Image as ImageIcon,
   EyeOff, Eye, Send, Calendar, LayoutGrid, Table as TableIcon,
-  AlertTriangle, Upload, X,
+  AlertTriangle, Upload, X, Megaphone,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
@@ -342,8 +343,16 @@ export function PrincipalNewsManage() {
   return (
     <div className="space-y-6 pb-16 min-w-0">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
         <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+              Academic Leadership
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Public Relations &amp; Media
+            </span>
+          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Institutional News &amp; Media
           </h1>
@@ -352,7 +361,19 @@ export function PrincipalNewsManage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto">
+          <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
+            <Link
+              to="/principal/announcements"
+              className="flex-1 sm:flex-initial min-h-[38px] px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Megaphone className="h-3.5 w-3.5 shrink-0" /> Notices &amp; Circulars
+            </Link>
+            <span className="flex-1 sm:flex-initial min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
+              <Newspaper className="h-3.5 w-3.5 shrink-0" /> Public News &amp; Media
+            </span>
+          </div>
+
           {/* View Mode Toggle */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
             <button
@@ -400,13 +421,13 @@ export function PrincipalNewsManage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Articles</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{news.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{news.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Published stories</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Live on Portal</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {news.filter((n) => n.isActive).length}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Publicly visible</p>
@@ -414,7 +435,7 @@ export function PrincipalNewsManage() {
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Campus Events</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
             {news.filter((n) => n.category === 'event').length}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Events coverage</p>
@@ -422,7 +443,7 @@ export function PrincipalNewsManage() {
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Academic News</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
             {news.filter((n) => n.category === 'academic').length}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Achievements &amp; updates</p>

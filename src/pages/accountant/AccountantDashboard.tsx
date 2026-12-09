@@ -12,7 +12,12 @@ import {
   reopenDailyClosing,
   recordContraTransfer,
   recordActivityLog,
+  syncOperationsToErpGl,
 } from '../../lib/api';
+import {
+  fetchAccountingBundle,
+  type ErpAccountingBundle,
+} from '../../lib/accounting/erpService';
 import {
   computeDualWalletStats,
   calculateDailyClosingState,
@@ -42,6 +47,8 @@ import {
   MessageCircle,
   History,
   Activity,
+  Clock,
+  RefreshCw,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Link } from 'react-router-dom';
@@ -56,7 +63,9 @@ export function AccountantDashboard() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [closings, setClosings] = useState<DailyClosing[]>([]);
   const [students, setStudents] = useState<User[]>([]);
+  const [erpBundle, setErpBundle] = useState<ErpAccountingBundle | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSyncingGl, setIsSyncingGl] = useState(false);
 
   // Contra Transfer Modal State
   const [isContraOpen, setIsContraOpen] = useState(false);
@@ -78,22 +87,25 @@ export function AccountantDashboard() {
   const fetchData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [f, e, c, u] = await Promise.all([
+      const tenantId = user?.tenantId || 'bls-esakhel-main';
+      const [f, e, c, u, bundle] = await Promise.all([
         getAllFeeRecords(),
         getAllExpenses(),
         getAllDailyClosings(),
         getAllUsers(),
+        fetchAccountingBundle(tenantId).catch(() => null),
       ]);
       setFees(f);
       setExpenses(e);
       setClosings(c);
       setStudents(u.filter((usr) => usr.role === 'student'));
+      setErpBundle(bundle);
     } catch {
       toast.error('Failed to sync financial ledger.');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [user?.tenantId]);
 
   useEffect(() => {
     fetchData();
@@ -148,6 +160,85 @@ export function AccountantDashboard() {
     () => calculateDailyClosingState(todayStr, fees, expenses, existingTodayClosing),
     [todayStr, fees, expenses, existingTodayClosing]
   );
+
+  const todayInflow = useMemo(
+    () => dailyClosing.totalIncomeCash + dailyClosing.totalIncomeBank,
+    [dailyClosing.totalIncomeCash, dailyClosing.totalIncomeBank]
+  );
+  const todayOutflow = useMemo(
+    () => dailyClosing.totalExpenseCash + dailyClosing.totalExpenseBank,
+    [dailyClosing.totalExpenseCash, dailyClosing.totalExpenseBank]
+  );
+  const todayNetCashFlow = useMemo(() => todayInflow - todayOutflow, [todayInflow, todayOutflow]);
+
+  const pendingApprovalStats = useMemo(() => {
+    const pending = expenses.filter((e) => e.approvedBy === 'Pending Approval');
+    return {
+      count: pending.length,
+      amount: pending.reduce((sum, e) => sum + sanitizeMoney(e.amount), 0),
+    };
+  }, [expenses]);
+
+  const unpostedGlCount = useMemo(() => {
+    if (!erpBundle) return 0;
+    const postedKeys = new Set(
+      (erpBundle.journalEntries || [])
+        .map((je) => je.idempotency_key)
+        .filter((k): k is string => Boolean(k))
+    );
+    const syncedOpExpenseIds = new Set<string>();
+    for (const ee of erpBundle.expenseEntries || []) {
+      const match = (ee.description || '').match(/\[op:([^\]]+)\]/);
+      if (match?.[1]) syncedOpExpenseIds.add(match[1]);
+    }
+
+    let unposted = 0;
+    for (const fee of fees) {
+      if (fee.isDeleted) continue;
+      if (fee.payments && fee.payments.length > 0) {
+        for (const p of fee.payments) {
+          if (p.method === 'advance' || sanitizeMoney(p.amount) <= 0) continue;
+          const byPaymentId = `op-fee-${p.id}-${fee.id}`;
+          const byReceiptNo = p.receiptNo ? `op-fee-${p.receiptNo}-${fee.id}` : '';
+          if (!postedKeys.has(byPaymentId) && (!byReceiptNo || !postedKeys.has(byReceiptNo))) {
+            unposted += 1;
+          }
+        }
+      } else if (sanitizeMoney(fee.paid) > 0) {
+        const key = `op-fee-${fee.voucherNo || fee.id}-${fee.id}`;
+        if (!postedKeys.has(key)) unposted += 1;
+      }
+    }
+
+    for (const exp of expenses) {
+      if (exp.isDeleted || sanitizeMoney(exp.amount) <= 0) continue;
+      const key = `op-exp-${exp.receiptNo || exp.id}`;
+      if (!postedKeys.has(key) && !syncedOpExpenseIds.has(exp.id)) {
+        unposted += 1;
+      }
+    }
+    return unposted;
+  }, [erpBundle, fees, expenses]);
+
+  const handleSyncToGl = async () => {
+    try {
+      setIsSyncingGl(true);
+      const tenantId = user?.tenantId || 'bls-esakhel-main';
+      const res = await syncOperationsToErpGl(tenantId, user?.name || 'Accountant');
+      await fetchData();
+      if (res.syncedFees + res.syncedExpenses === 0) {
+        toast.info('All operational fees & expenses are already synced to the General Ledger.');
+      } else {
+        toast.success(
+          `Synced ${res.syncedFees} fee receipt(s) and ${res.syncedExpenses} expense(s) to General Ledger.`
+        );
+      }
+    } catch {
+      toast.error('Failed to sync operational items to General Ledger.');
+    } finally {
+      setIsSyncingGl(false);
+    }
+  };
 
   const recentPayments = useMemo(() => {
     return fees
@@ -367,8 +458,8 @@ export function AccountantDashboard() {
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
-        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-          <div className="space-y-1 min-w-0">
+        <div className="flex flex-col gap-4">
+          <div className="space-y-1 min-w-0 w-full">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
                 Dual-Wallet Finance &amp; Accounts
@@ -383,6 +474,29 @@ export function AccountantDashboard() {
               >
                 {wallet.netBalance >= 0 ? 'Ledger Balanced' : 'Deficit Alert'}
               </span>
+              {unpostedGlCount === 0 ? (
+                <Link
+                  to="/accountant/erp"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md border bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/20 transition-colors"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>GL Synced</span>
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSyncToGl()}
+                  disabled={isSyncingGl}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md border bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-500/25 transition-colors disabled:opacity-60"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', isSyncingGl && 'animate-spin')} />
+                  <span>
+                    {isSyncingGl
+                      ? 'Syncing to GL...'
+                      : `${unpostedGlCount} Unposted Item${unpostedGlCount === 1 ? '' : 's'} — Sync Now`}
+                  </span>
+                </button>
+              )}
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Finance &amp; Accounts Executive Center
@@ -392,7 +506,7 @@ export function AccountantDashboard() {
             </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full">
             <Button
               asChild
               className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
@@ -468,6 +582,103 @@ export function AccountantDashboard() {
         </div>
       </div>
 
+      {/* Operational Pulse & GL Visibility Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Today&apos;s Net Cash Flow (In &minus; Out)
+            </p>
+            <p
+              className={cn(
+                'text-base sm:text-lg font-extrabold mt-0.5 tabular-nums whitespace-nowrap',
+                todayNetCashFlow >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+              )}
+            >
+              {todayNetCashFlow >= 0 ? '+' : '-'}Rs. {Math.abs(todayNetCashFlow).toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              In: Rs. {todayInflow.toLocaleString()} &bull; Out: Rs. {todayOutflow.toLocaleString()}
+            </p>
+          </div>
+          <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <Activity className="h-4 w-4" />
+          </div>
+        </div>
+
+        <Link
+          to="/accountant/expenses?filter=pending"
+          className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-700 shadow-sm flex items-center justify-between gap-3 transition-colors"
+        >
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Pending Approval Expenses
+            </p>
+            <p
+              className={cn(
+                'text-base sm:text-lg font-extrabold mt-0.5 tabular-nums whitespace-nowrap',
+                pendingApprovalStats.count > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-slate-900 dark:text-white'
+              )}
+            >
+              {pendingApprovalStats.count} Voucher{pendingApprovalStats.count === 1 ? '' : 's'} &bull; Rs. {pendingApprovalStats.amount.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1">
+              <span>{pendingApprovalStats.count > 0 ? 'Review > threshold vouchers' : 'All expense vouchers approved'}</span>
+              <ArrowRight className="h-3 w-3 shrink-0" />
+            </p>
+          </div>
+          <div
+            className={cn(
+              'h-9 w-9 rounded-xl flex items-center justify-center shrink-0',
+              pendingApprovalStats.count > 0
+                ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+            )}
+          >
+            <Clock className="h-4 w-4" />
+          </div>
+        </Link>
+
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Operational &harr; GL Sync
+            </p>
+            <p
+              className={cn(
+                'text-base sm:text-lg font-extrabold mt-0.5 tabular-nums truncate',
+                unpostedGlCount === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+              )}
+            >
+              {unpostedGlCount === 0 ? 'Synced' : `${unpostedGlCount} Unposted Item${unpostedGlCount === 1 ? '' : 's'}`}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              <Link to="/accountant/erp" className="hover:underline text-indigo-600 dark:text-indigo-400 font-medium">
+                Open ERP Hub &rarr;
+              </Link>
+            </p>
+          </div>
+          {unpostedGlCount > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void handleSyncToGl()}
+              disabled={isSyncingGl}
+              className="min-h-[44px] md:min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold shrink-0"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5 mr-1', isSyncingGl && 'animate-spin')} />
+              {isSyncingGl ? 'Syncing' : 'Sync Now'}
+            </Button>
+          ) : (
+            <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="h-4 w-4" />
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Unified CEO Financial KPI Row (Deduplicated) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
@@ -539,8 +750,8 @@ export function AccountantDashboard() {
 
       {/* Daily Business Closing Card (Ported from BLS Cash Record) */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
-          <div className="min-w-0">
+        <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
                 Daily Business Closing ({todayStr})
@@ -561,7 +772,7 @@ export function AccountantDashboard() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2 w-full xl:w-auto">
             <Button
               type="button"
               variant="outline"
@@ -604,6 +815,71 @@ export function AccountantDashboard() {
             {auditReport}
           </div>
         )}
+
+        {/* Pre-Closing Readiness Checklist */}
+        <div className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            Pre-Closing Readiness Checklist
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="flex items-center gap-2 min-w-0">
+                {pendingApprovalStats.count === 0 ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                  {pendingApprovalStats.count === 0
+                    ? 'No pending expense approvals'
+                    : `${pendingApprovalStats.count} pending approval(s) (Rs. ${pendingApprovalStats.amount.toLocaleString()})`}
+                </span>
+              </div>
+              {pendingApprovalStats.count > 0 && (
+                <Link
+                  to="/accountant/expenses?filter=pending"
+                  className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
+                >
+                  Review
+                </Link>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="truncate font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                  Logged: +Rs. {todayInflow.toLocaleString()} / -Rs. {todayOutflow.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="flex items-center gap-2 min-w-0">
+                {unpostedGlCount === 0 ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                  {unpostedGlCount === 0
+                    ? 'GL Sync: All items posted'
+                    : `GL Sync: ${unpostedGlCount} unposted item(s)`}
+                </span>
+              </div>
+              {unpostedGlCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleSyncToGl()}
+                  disabled={isSyncingGl}
+                  className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
+                >
+                  {isSyncingGl ? 'Syncing...' : 'Sync Now'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 space-y-1.5">
@@ -836,6 +1112,66 @@ export function AccountantDashboard() {
               <span className="font-extrabold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
                 Rs {(dailyClosing.closingCash + dailyClosing.closingBank).toLocaleString()}
               </span>
+            </div>
+          </div>
+
+          {/* Pre-Closing Readiness Checklist */}
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Pre-Closing Readiness Checklist
+            </p>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                {pendingApprovalStats.count === 0 ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                Pending Expense Approvals
+              </span>
+              <span
+                className={cn(
+                  'font-semibold tabular-nums',
+                  pendingApprovalStats.count === 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-amber-600 dark:text-amber-400'
+                )}
+              >
+                {pendingApprovalStats.count === 0
+                  ? 'Clear (0)'
+                  : `${pendingApprovalStats.count} (Rs. ${pendingApprovalStats.amount.toLocaleString()})`}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                Today Net Flow (In &minus; Out)
+              </span>
+              <span className="font-semibold tabular-nums text-slate-900 dark:text-white">
+                {todayNetCashFlow >= 0 ? '+' : '-'}Rs. {Math.abs(todayNetCashFlow).toLocaleString()}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                {unpostedGlCount === 0 ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                ERP GL Sync Status
+              </span>
+              {unpostedGlCount === 0 ? (
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400">Synced</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSyncToGl()}
+                  disabled={isSyncingGl}
+                  className="font-semibold text-amber-600 dark:text-amber-400 underline"
+                >
+                  {isSyncingGl ? 'Syncing...' : `${unpostedGlCount} Unposted — Sync Now`}
+                </button>
+              )}
             </div>
           </div>
 

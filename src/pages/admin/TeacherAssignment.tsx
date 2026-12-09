@@ -1,12 +1,12 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
 import { User, Class, TeacherClass } from '../../types';
-import { getAllUsers, getAllClasses, getAllTeacherClasses, assignTeacherToClass, removeTeacherFromClass } from '../../lib/api';
+import { getAllUsers, getAllClasses, getAllTeacherClasses, assignTeacherToClass, removeTeacherFromClass, updateUser } from '../../lib/api';
+import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import { Skeleton, TableSkeleton } from '../../components/ui/SkeletonLoader';
-import { Plus, Trash2, AlertCircle, BookOpen, Tag, AlertTriangle, ArrowRight } from 'lucide-react';
+import { Plus, Trash2, AlertCircle, BookOpen, Tag, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
@@ -63,6 +63,28 @@ export function TeacherAssignment() {
 
   const selectedTeacher = teachers.find((t) => t.id === selectedTeacherId);
   const teacherSubjects: string[] = selectedTeacher?.subjects || [];
+  const selectableSubjects = useMemo(
+    () => Array.from(new Set([...teacherSubjects, ...BLS_OFFICIAL_SUBJECTS])),
+    [teacherSubjects]
+  );
+
+  const unassignedClassIdsForSelection = useMemo(() => {
+    if (!selectedTeacherId || !selectedSubject) return [];
+    return classes
+      .filter((cls) => {
+        const alreadyAssigned = assignments.some((a: any) => {
+          const rawTeacherId = typeof a.teacherId === 'object' ? a.teacherId?.teacherId : a.teacherId;
+          const rawClassId = typeof a.classId === 'object' ? a.classId?.classId : a.classId;
+          return (
+            rawTeacherId === selectedTeacherId &&
+            rawClassId === cls.id &&
+            a.subject === selectedSubject
+          );
+        });
+        return !alreadyAssigned;
+      })
+      .map((c) => c.id);
+  }, [classes, assignments, selectedTeacherId, selectedSubject]);
 
   const handleTeacherChange = (id: string) => {
     setSelectedTeacherId(id);
@@ -89,6 +111,11 @@ export function TeacherAssignment() {
     }
     try {
       setIsSubmitting(true);
+      if (selectedTeacher && !teacherSubjects.includes(selectedSubject)) {
+        await updateUser(selectedTeacher.id, {
+          subjects: [...teacherSubjects, selectedSubject],
+        });
+      }
       await Promise.all(
         selectedClassIds.map((classId) =>
           assignTeacherToClass(selectedTeacherId, classId, selectedSubject)
@@ -98,7 +125,10 @@ export function TeacherAssignment() {
         `Assigned ${selectedTeacher?.name} to ${selectedClassIds.length} class(es) for ${selectedSubject}`
       );
       setSelectedClassIds([]);
-      const a = await getAllTeacherClasses();
+      const [u, a] = await Promise.all([getAllUsers(), getAllTeacherClasses()]);
+      const activeUsers = u.filter((user) => !user.isArchived);
+      setAllUsers(activeUsers);
+      setTeachers(activeUsers.filter((user) => user.role === 'teacher'));
       setAssignments(a);
     } catch {
       toast.error('Failed to save assignments');
@@ -142,10 +172,18 @@ export function TeacherAssignment() {
     });
   }, [assignments, teachers, classes]);
 
-  // Unique Subjects List for Filters
+  // Unique Lists for DataTable Filters
   const uniqueSubjects = useMemo(() => {
-    return Array.from(new Set(assignments.map((a) => a.subject))).filter(Boolean);
-  }, [assignments]);
+    return Array.from(new Set(assignmentRows.map((a) => a.subject))).filter(Boolean);
+  }, [assignmentRows]);
+
+  const uniqueFaculty = useMemo(() => {
+    return Array.from(new Set(assignmentRows.map((a) => a.teacherName))).filter(Boolean);
+  }, [assignmentRows]);
+
+  const uniqueClassrooms = useMemo(() => {
+    return Array.from(new Set(assignmentRows.map((a) => a.className))).filter(Boolean);
+  }, [assignmentRows]);
 
   const columns: Column<AssignmentRow>[] = [
     {
@@ -241,10 +279,10 @@ export function TeacherAssignment() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* ─── Left Column: Direct Assignment Form Card ─── */}
-        <div className="lg:col-span-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden lg:sticky lg:top-6">
+        <div className="xl:col-span-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden xl:sticky xl:top-6">
             <div className="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3 bg-slate-50/50 dark:bg-slate-800/50">
               <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
               <div className="min-w-0">
@@ -274,44 +312,41 @@ export function TeacherAssignment() {
                   ))}
                 </select>
                 {selectedTeacher && teacherSubjects.length === 0 && (
-                  <div className="mt-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 space-y-2 text-amber-800 dark:text-amber-300 text-xs">
-                    <div className="flex items-start gap-1.5">
-                      <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                      <p>This teacher has no registered subjects. Edit this teacher in User Management to add subjects first.</p>
-                    </div>
-                    <Link
-                      to="/admin/users"
-                      className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200 hover:underline min-h-[44px]"
-                    >
-                      Open User Management <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-                    </Link>
+                  <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 flex items-start gap-1.5 text-amber-800 dark:text-amber-300 text-[11px]">
+                    <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                    <p>No subjects pre-configured on profile. Pick any official subject below — it will auto-sync to this teacher&apos;s profile upon assignment.</p>
                   </div>
                 )}
               </div>
 
-              {/* Step 2: Select Subject */}
-              {selectedTeacherId && teacherSubjects.length > 0 && (
+              {/* Step 2: Select Subject (supports teacher subjects + BLS_OFFICIAL_SUBJECTS inline) */}
+              {selectedTeacherId && (
                 <div className="animate-in fade-in duration-200">
                   <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold shrink-0">2</span>
                     Select Teaching Subject *
                   </label>
                   <div className="flex flex-wrap gap-1.5">
-                    {teacherSubjects.map((sub) => (
-                      <button
-                        key={sub}
-                        type="button"
-                        onClick={() => handleSubjectChange(sub)}
-                        className={cn(
-                          'px-3 py-2 min-h-[44px] rounded-lg text-xs font-medium border transition-colors text-left max-w-full break-words',
-                          selectedSubject === sub
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                        )}
-                      >
-                        {sub}
-                      </button>
-                    ))}
+                    {selectableSubjects.map((sub) => {
+                      const isConfigured = teacherSubjects.includes(sub);
+                      return (
+                        <button
+                          key={sub}
+                          type="button"
+                          onClick={() => handleSubjectChange(sub)}
+                          className={cn(
+                            'px-3 py-2 min-h-[44px] rounded-lg text-xs font-medium border transition-colors text-left max-w-full break-words',
+                            selectedSubject === sub
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : isConfigured
+                                ? 'bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/50'
+                                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          )}
+                        >
+                          {sub}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -319,14 +354,32 @@ export function TeacherAssignment() {
               {/* Step 3: Select Classrooms */}
               {selectedSubject && (
                 <div className="animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 min-w-0">
                       <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold shrink-0">3</span>
                       <span className="truncate">Target Classrooms *</span>
                     </label>
-                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
-                      {selectedClassIds.length} Selected
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {unassignedClassIdsForSelection.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const allSelected = unassignedClassIdsForSelection.every((id) =>
+                              selectedClassIds.includes(id)
+                            );
+                            setSelectedClassIds(allSelected ? [] : unassignedClassIdsForSelection);
+                          }}
+                          className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline min-h-[32px] px-1"
+                        >
+                          {unassignedClassIdsForSelection.every((id) => selectedClassIds.includes(id))
+                            ? 'Clear Selection'
+                            : `Select All Unassigned Classes (${unassignedClassIdsForSelection.length})`}
+                        </button>
+                      )}
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        {selectedClassIds.length} Selected
+                      </span>
+                    </div>
                   </div>
 
                   <div className="max-h-52 overflow-y-auto custom-scrollbar rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 bg-slate-50/30 dark:bg-slate-800/20">
@@ -397,7 +450,7 @@ export function TeacherAssignment() {
         </div>
 
         {/* ─── Right Column: Active Assignments Master DataTable ─── */}
-        <div className="lg:col-span-8 min-w-0">
+        <div className="xl:col-span-8 min-w-0">
           <DataTable
             data={assignmentRows}
             columns={columns}
@@ -406,6 +459,16 @@ export function TeacherAssignment() {
             exportFilename="faculty_teacher_assignments"
             pageSize={10}
             filters={[
+              {
+                key: 'teacherName',
+                label: 'Faculty',
+                options: uniqueFaculty.map((f) => ({ label: f, value: f })),
+              },
+              {
+                key: 'className',
+                label: 'Classroom',
+                options: uniqueClassrooms.map((c) => ({ label: c, value: c })),
+              },
               {
                 key: 'subject',
                 label: 'Subject',

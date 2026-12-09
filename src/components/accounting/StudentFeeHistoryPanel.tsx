@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
   CreditCard,
   FileDown,
   FileText,
@@ -14,8 +16,10 @@ import {
   Trash2,
   User as UserIcon,
   Wallet,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 import { fetchAPI } from '@/lib/api';
 import { convertNumberToWords, roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
 import {
@@ -81,6 +85,7 @@ export interface StudentFeeHistoryPanelProps {
   bundle?: ErpAccountingBundle;
   onRefresh?: () => void | Promise<void>;
   currency?: string;
+  initialStudentId?: string;
 }
 
 type HistoryRangePreset = '1m' | '6m' | '1y' | '2y' | 'all' | 'custom';
@@ -124,7 +129,8 @@ function escapeHtml(text: string): string {
 function formatCurrency(amount: number, currency: string): string {
   const safe = roundMoney(sanitizeMoney(amount));
   const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  return `${currency} ${safe.toLocaleString('en-US', {
+  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
+  return `${displayCurrency} ${safe.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
@@ -155,6 +161,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   bundle,
   onRefresh,
   currency,
+  initialStudentId,
 }) => {
   const resolvedBundle = bundle ?? erp?.bundle;
   const resolvedTenantId = tenantId || erp?.tenantId || 'bls-esakhel-main';
@@ -201,7 +208,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const [students, setStudents] = useState<User[]>([]);
   const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
   const [studentSearch, setStudentSearch] = useState<string>('');
-  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudentId || '');
+  const [isStudentDropdownOpen, setIsStudentDropdownOpen] = useState<boolean>(false);
+  const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
+  const comboboxRef = useRef<HTMLDivElement>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   // Date range state
@@ -271,7 +281,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         (u) => Boolean(u?.id) && u.role === 'student' && (!u.tenantId || u.tenantId === resolvedTenantId)
       );
       setStudents(filtered);
-      if (filtered.length > 0 && !selectedStudentId) {
+      if (initialStudentId && filtered.some((s) => s.id === initialStudentId)) {
+        setSelectedStudentId(initialStudentId);
+      } else if (filtered.length > 0 && !selectedStudentId) {
         setSelectedStudentId(filtered[0].id);
       }
     } catch (err) {
@@ -279,11 +291,27 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     } finally {
       setLoadingStudents(false);
     }
-  }, [resolvedTenantId, selectedStudentId]);
+  }, [resolvedTenantId, selectedStudentId, initialStudentId]);
 
   useEffect(() => {
     void loadStudents();
   }, [loadStudents]);
+
+  useEffect(() => {
+    if (initialStudentId && students.some((s) => s.id === initialStudentId)) {
+      setSelectedStudentId(initialStudentId);
+    }
+  }, [initialStudentId, students]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (comboboxRef.current && !comboboxRef.current.contains(event.target as Node)) {
+        setIsStudentDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
@@ -924,8 +952,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       {/* Top Bar: Student Search/Select & Actions */}
       <Card className="print:hidden">
         <CardHeader className="pb-4">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
+          <div className="flex flex-col gap-3">
+            <div className="min-w-0">
               <CardTitle className="flex items-center gap-2 text-lg">
                 <UserIcon className="h-5 w-5 text-primary" />
                 Student Fees
@@ -935,32 +963,33 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => void loadHistory()} disabled={!selectedStudentId || loadingHistory}>
+              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => void loadHistory()} disabled={!selectedStudentId || loadingHistory}>
                 <RefreshCw className={`mr-1.5 h-4 w-4 ${loadingHistory ? 'animate-spin' : ''}`} />
                 Refresh
               </Button>
               <Button
                 variant="outline"
                 size="sm"
+                className="min-h-[44px] md:min-h-[32px]"
                 onClick={() => void handleDownloadStatementPythonPdf()}
                 disabled={!selectedStudent || exportingPdf}
               >
                 <FileDown className="mr-1.5 h-4 w-4" />
                 {exportingPdf ? 'Generating...' : 'A4 PDF'}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => window.print()} disabled={!selectedStudent}>
+              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => window.print()} disabled={!selectedStudent}>
                 <Printer className="mr-1.5 h-4 w-4" />
                 Print A4
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => openRefundModal()} disabled={!selectedStudent}>
+              <Button size="sm" variant="secondary" className="min-h-[44px] md:min-h-[32px]" onClick={() => openRefundModal()} disabled={!selectedStudent}>
                 <RotateCcw className="mr-1.5 h-4 w-4" />
                 Refund
               </Button>
-              <Button size="sm" variant="outline" onClick={openIssueInvoiceModal} disabled={!selectedStudent}>
+              <Button size="sm" variant="outline" className="min-h-[44px] md:min-h-[32px]" onClick={openIssueInvoiceModal} disabled={!selectedStudent}>
                 <Plus className="mr-1.5 h-4 w-4" />
                 New Invoice
               </Button>
-              <Button size="sm" onClick={openCollectPaymentModal} disabled={!selectedStudent}>
+              <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openCollectPaymentModal} disabled={!selectedStudent}>
                 <CreditCard className="mr-1.5 h-4 w-4" />
                 Collect Payment
               </Button>
@@ -968,52 +997,172 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-            {/* Search Box */}
-            <div className="md:col-span-5 space-y-1.5">
-              <Label htmlFor="student-search">Search Student</Label>
-              <div className="relative">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="student-search"
-                  placeholder="Name, Reg No, Father Name, Class..."
-                  value={studentSearch}
-                  onChange={(e) => setStudentSearch(e.target.value)}
-                  className="pl-8"
-                />
+          {/* Unified Instant Searchable Student Combobox */}
+          <div ref={comboboxRef} className="relative space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="student-combobox-input">
+                Find &amp; Select Student ({filteredStudents.length}{' '}
+                {loadingStudents ? 'loading...' : 'matching'})
+              </Label>
+              {selectedStudent && (
+                <span className="text-[11px] text-muted-foreground font-mono truncate">
+                  Active: {selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}
+                </span>
+              )}
+            </div>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                id="student-combobox-input"
+                role="combobox"
+                aria-expanded={isStudentDropdownOpen}
+                aria-autocomplete="list"
+                aria-controls="student-combobox-listbox"
+                placeholder={
+                  loadingStudents
+                    ? 'Loading students...'
+                    : 'Type Name, Reg No, Father Name, or Class...'
+                }
+                value={
+                  isStudentDropdownOpen
+                    ? studentSearch
+                    : selectedStudent
+                      ? `${selectedStudent.name} (${selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) — Class ${selectedStudent.classId || 'N/A'}${selectedStudent.fatherName ? ` • S/D of ${selectedStudent.fatherName}` : ''}`
+                      : studentSearch
+                }
+                onFocus={() => {
+                  setIsStudentDropdownOpen(true);
+                  setHighlightedIndex(0);
+                }}
+                onChange={(e) => {
+                  setStudentSearch(e.target.value);
+                  setIsStudentDropdownOpen(true);
+                  setHighlightedIndex(0);
+                }}
+                onKeyDown={(e) => {
+                  const visibleList = filteredStudents.slice(0, 60);
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    if (!isStudentDropdownOpen) {
+                      setIsStudentDropdownOpen(true);
+                    }
+                    setHighlightedIndex((prev) =>
+                      visibleList.length === 0 ? 0 : Math.min(visibleList.length - 1, prev + 1)
+                    );
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHighlightedIndex((prev) => Math.max(0, prev - 1));
+                  } else if (e.key === 'Enter' && isStudentDropdownOpen) {
+                    e.preventDefault();
+                    const picked = visibleList[highlightedIndex];
+                    if (picked) {
+                      setSelectedStudentId(picked.id);
+                      setStudentSearch('');
+                      setIsStudentDropdownOpen(false);
+                    }
+                  } else if (e.key === 'Escape') {
+                    setIsStudentDropdownOpen(false);
+                  }
+                }}
+                className="min-h-[44px] pl-9 pr-16 text-xs sm:text-sm"
+              />
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                {(studentSearch || selectedStudent) && (
+                  <button
+                    type="button"
+                    aria-label="Clear search and switch student"
+                    onClick={() => {
+                      setStudentSearch('');
+                      setIsStudentDropdownOpen(true);
+                      setHighlightedIndex(0);
+                      const el = document.getElementById('student-combobox-input');
+                      el?.focus();
+                    }}
+                    className="h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Toggle student dropdown"
+                  onClick={() => setIsStudentDropdownOpen((prev) => !prev)}
+                  className="h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60"
+                >
+                  <ChevronDown
+                    className={cn(
+                      'h-4 w-4 transition-transform',
+                      isStudentDropdownOpen && 'rotate-180'
+                    )}
+                  />
+                </button>
               </div>
             </div>
 
-            {/* Student Dropdown */}
-            <div className="md:col-span-7 space-y-1.5">
-              <Label htmlFor="student-select">
-                Select Student ({filteredStudents.length} {loadingStudents ? 'loading...' : 'found'})
-              </Label>
-              <Select
-                value={selectedStudentId || undefined}
-                onValueChange={(val) => setSelectedStudentId(val === '__none__' ? '' : val)}
+            {isStudentDropdownOpen && (
+              <div
+                id="student-combobox-listbox"
+                role="listbox"
+                className="absolute left-0 right-0 top-full z-50 mt-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
               >
-                <SelectTrigger id="student-select">
-                  <SelectValue placeholder={loadingStudents ? 'Loading students...' : 'Choose a student'} />
-                </SelectTrigger>
-                <SelectContent>
-                  {filteredStudents.length === 0 ? (
-                    <SelectItem value="__none__" disabled>
-                      No matching students
-                    </SelectItem>
-                  ) : (
-                    filteredStudents
-                      .filter((st) => Boolean(st?.id))
-                      .map((st) => (
-                        <SelectItem key={st.id} value={st.id}>
-                          {st.name} {st.regNo ? `(${st.regNo})` : st.schoolId ? `(${st.schoolId})` : ''} — Class {st.classId || 'N/A'}
-                          {st.fatherName ? ` • S/D of ${st.fatherName}` : ''}
-                        </SelectItem>
-                      ))
-                  )}
-                </SelectContent>
-              </Select>
-            </div>
+                {filteredStudents.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+                    No matching students found{studentSearch ? ` for "${studentSearch}"` : ''}.
+                  </div>
+                ) : (
+                  <>
+                    {filteredStudents.slice(0, 60).map((st, idx) => {
+                      const isSelected = st.id === selectedStudentId;
+                      const isHighlighted = idx === highlightedIndex;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setHighlightedIndex(idx)}
+                          onClick={() => {
+                            setSelectedStudentId(st.id);
+                            setStudentSearch('');
+                            setIsStudentDropdownOpen(false);
+                          }}
+                          className={cn(
+                            'w-full min-h-[44px] px-3.5 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors',
+                            isHighlighted
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-950 dark:text-emerald-100'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60',
+                            isSelected && 'font-semibold'
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 truncate">
+                              <span className="font-semibold text-slate-900 dark:text-white truncate">
+                                {st.name}
+                              </span>
+                              <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+                                ({st.regNo || st.schoolId || st.id})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              Class {st.classId || 'N/A'}
+                              {st.fatherName ? ` • S/D of ${st.fatherName}` : ''}
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                    {filteredStudents.length > 60 && (
+                      <div className="px-3.5 py-2 text-[11px] text-center text-muted-foreground bg-muted/30">
+                        Showing top 60 of {filteredStudents.length} students. Keep typing to narrow down.
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Date Range Presets */}
@@ -1037,7 +1186,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 type="button"
                 size="sm"
                 variant={rangePreset === preset.key ? 'default' : 'outline'}
-                className="min-h-[44px] md:min-h-[28px] md:h-7 text-xs"
+                className="min-h-[44px] md:min-h-[32px] md:h-8 text-xs"
                 onClick={() => setRangePreset(preset.key)}
               >
                 {preset.label}
@@ -1050,14 +1199,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   type="date"
                   value={customFromDate}
                   onChange={(e) => setCustomFromDate(e.target.value)}
-                  className="min-h-[44px] md:min-h-[28px] md:h-7 w-36 text-xs"
+                  className="min-h-[44px] md:min-h-[32px] md:h-8 w-36 text-xs"
                 />
                 <span className="text-xs text-muted-foreground">to</span>
                 <Input
                   type="date"
                   value={customToDate}
                   onChange={(e) => setCustomToDate(e.target.value)}
-                  className="min-h-[44px] md:min-h-[28px] md:h-7 w-36 text-xs"
+                  className="min-h-[44px] md:min-h-[32px] md:h-8 w-36 text-xs"
                 />
               </div>
             )}

@@ -196,12 +196,60 @@ export function getDefaultTenantRecord(tenantId: string = DEFAULT_TENANT_ID): Sa
   };
 }
 
+interface JsonCacheEntry<T> {
+  raw: string;
+  storageLength: number;
+  value: T;
+}
+
+const jsonMemoryCache = new Map<string, JsonCacheEntry<unknown>>();
+
+export function clearSaasMetadataCache(): void {
+  jsonMemoryCache.clear();
+}
+
+function assertSuperAdminSessionOrHeadless(action: string): void {
+  if (typeof localStorage === 'undefined') return;
+  let rawUser: string | null = null;
+  try {
+    rawUser = localStorage.getItem('bls_user');
+  } catch {
+    return;
+  }
+  if (!rawUser) return;
+
+  let parsed: Partial<User> | null = null;
+  try {
+    parsed = JSON.parse(rawUser) as Partial<User>;
+  } catch {
+    throw new Error(`Permission denied (${action}): invalid active user session.`);
+  }
+  if (!parsed || !parsed.role) return;
+  if (parsed.role !== 'superadmin' || parsed.isArchived || parsed.status === 'inactive') {
+    throw new Error(
+      `Permission denied (${action}): Platform SuperAdmin session is required (active role: "${parsed.role}").`
+    );
+  }
+}
+
 function readJsonCache<T>(key: string, fallback: T): T {
   if (typeof localStorage === 'undefined') return fallback;
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (!raw) {
+      jsonMemoryCache.delete(key);
+      return fallback;
+    }
+    const storageLength = localStorage.length;
+    const cached = jsonMemoryCache.get(key);
+    if (cached && cached.raw === raw && cached.storageLength === storageLength) {
+      return cached.value as T;
+    }
+    const parsed = JSON.parse(raw) as T;
+    jsonMemoryCache.set(key, { raw, storageLength, value: parsed });
+    return parsed;
   } catch {
+    jsonMemoryCache.delete(key);
     return fallback;
   }
 }
@@ -209,8 +257,15 @@ function readJsonCache<T>(key: string, fallback: T): T {
 function writeJsonCache<T>(key: string, value: T): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    localStorage.setItem(key, serialized);
+    jsonMemoryCache.set(key, {
+      raw: serialized,
+      storageLength: localStorage.length,
+      value,
+    });
   } catch {
+    jsonMemoryCache.delete(key);
     /* ignore storage quota errors */
   }
 }
@@ -252,6 +307,9 @@ export function getImpersonatedTenantId(): string | null {
 }
 
 export function setImpersonatedTenantId(tenantId: string | null): void {
+  if (tenantId && tenantId.trim()) {
+    assertSuperAdminSessionOrHeadless('set impersonated tenant');
+  }
   if (typeof localStorage === 'undefined') return;
   try {
     if (!tenantId) {
@@ -362,8 +420,9 @@ export function saveTenantConfig(config: Partial<TenantConfig>): TenantConfig {
   const cachedTenants = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, []);
   const idx = cachedTenants.findIndex((t) => normalizeTenantId(t.id) === nextTenantId);
   if (idx >= 0) {
-    cachedTenants[idx] = {
-      ...cachedTenants[idx],
+    const nextTenants = [...cachedTenants];
+    nextTenants[idx] = {
+      ...nextTenants[idx],
       schoolName: next.schoolName,
       planId: next.tier,
       status: next.status,
@@ -371,7 +430,7 @@ export function saveTenantConfig(config: Partial<TenantConfig>): TenantConfig {
       cloudSyncMode: next.cloudSyncMode,
       updatedAt: next.updatedAt,
     };
-    writeJsonCache(TENANTS_CACHE_KEY, cachedTenants);
+    writeJsonCache(TENANTS_CACHE_KEY, nextTenants);
   }
   return next;
 }
@@ -385,13 +444,14 @@ function syncTenantMonthlyAiReset(
   const cachedTenants = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, []);
   const idx = cachedTenants.findIndex((t) => normalizeTenantId(t.id) === normalizedId);
   if (idx >= 0) {
-    cachedTenants[idx] = {
-      ...cachedTenants[idx],
+    const nextTenants = [...cachedTenants];
+    nextTenants[idx] = {
+      ...nextTenants[idx],
       aiCallsThisMonth,
       aiQuotaResetMonth: currentMonth,
       updatedAt: new Date().toISOString(),
     };
-    writeJsonCache(TENANTS_CACHE_KEY, cachedTenants);
+    writeJsonCache(TENANTS_CACHE_KEY, nextTenants);
   }
 }
 
@@ -734,6 +794,7 @@ export async function fetchSaasPlans(): Promise<SaaSPlan[]> {
 }
 
 export async function upsertSaasPlan(plan: Partial<SaaSPlan> & { id: string }): Promise<SaaSPlan> {
+  assertSuperAdminSessionOrHeadless('upsert SaaS plan');
   const nowIso = new Date().toISOString();
   const cached = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
   const existing = cached.find((p) => p.id === plan.id);
@@ -814,6 +875,7 @@ export async function upsertSaasTenant(
   tenant: Partial<SaaSTenant> & { id: string },
   options?: { throwOnCloudError?: boolean }
 ): Promise<SaaSTenant> {
+  assertSuperAdminSessionOrHeadless('upsert SaaS tenant');
   const nowIso = new Date().toISOString();
   const normalizedId = normalizeTenantId(tenant.id);
   const rawPrevCache = readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null);
@@ -886,6 +948,7 @@ export async function updateTenantStatus(
   tenantId: string,
   status: TenantStatus
 ): Promise<SaaSTenant | null> {
+  assertSuperAdminSessionOrHeadless('update tenant status');
   const normalizedId = normalizeTenantId(tenantId);
   const tenants = await fetchAllSaasTenants();
   const existing = tenants.find((t) => normalizeTenantId(t.id) === normalizedId);
@@ -930,6 +993,7 @@ export async function fetchSaasInvoices(tenantId?: string): Promise<SaaSInvoice[
 export async function createSaasInvoice(
   invoice: Omit<SaaSInvoice, 'id'> & { id?: string }
 ): Promise<SaaSInvoice> {
+  assertSuperAdminSessionOrHeadless('create SaaS invoice');
   const nowIso = new Date().toISOString();
   const id = invoice.id || `inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const full: SaaSInvoice = {
@@ -969,6 +1033,7 @@ export async function updateSaasInvoiceStatus(
   status: SaaSInvoice['status'],
   paymentMeta?: { paymentMethod?: string; referenceNo?: string; notes?: string }
 ): Promise<SaaSInvoice | null> {
+  assertSuperAdminSessionOrHeadless('update SaaS invoice status');
   const nowIso = new Date().toISOString();
   const cached = readJsonCache<SaaSInvoice[]>(INVOICES_CACHE_KEY, []);
   const existing = cached.find((i) => i.id === invoiceId);
@@ -1042,6 +1107,7 @@ export async function onboardNewSchool(
   },
   options?: { throwOnCloudError?: boolean }
 ): Promise<{ tenant: SaaSTenant; adminUser: User }> {
+  assertSuperAdminSessionOrHeadless('onboard new school');
   const cleanCode = input.schoolCode.trim().toUpperCase();
   const baseSlug =
     input.schoolCode

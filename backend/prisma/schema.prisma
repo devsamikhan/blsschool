@@ -83,6 +83,7 @@ model TeacherClass {
 
   @@index([teacherId])
   @@index([classId])
+  @@index([teacherId, classId])
 }
 
 model FeeRecord {
@@ -108,6 +109,8 @@ model FeeRecord {
   @@index([studentId])
   @@index([classId])
   @@index([status])
+  @@index([month, year])
+  @@index([classId, status])
 }
 
 model Expense {
@@ -154,6 +157,8 @@ model AttendanceRecord {
 
   @@index([classId])
   @@index([date])
+  @@index([classId, date])
+  @@index([markedBy])
 }
 
 model ExamResult {
@@ -167,6 +172,10 @@ model ExamResult {
   standing   String
   remarks    String
   createdAt  DateTime @default(now())
+
+  @@index([studentId])
+  @@index([classId])
+  @@index([session])
 }
 
 model AdmissionApplication {
@@ -182,6 +191,10 @@ model AdmissionApplication {
   parentEmail    String
   status         String
   submittedAt    DateTime @default(now())
+
+  @@index([status])
+  @@index([gradeAppliedFor])
+  @@index([submittedAt])
 }
 
 model ContactInquiry {
@@ -191,6 +204,9 @@ model ContactInquiry {
   message     String
   status      String
   submittedAt DateTime @default(now())
+
+  @@index([status])
+  @@index([submittedAt])
 }
 
 model NewsItem {
@@ -202,6 +218,9 @@ model NewsItem {
   author      String
   publishedAt String
   isActive    Boolean  @default(true)
+
+  @@index([isActive])
+  @@index([category])
 }
 
 model InventoryItem {
@@ -216,6 +235,10 @@ model InventoryItem {
   cost        Float
   lastChecked String
   status      String
+
+  @@index([category])
+  @@index([status])
+  @@index([assignedTo])
 }
 
 model Diary {
@@ -228,4 +251,8 @@ model Diary {
   teacherName String
   date        String
   createdAt   DateTime @default(now())
+
+  @@index([classId])
+  @@index([teacherId])
+  @@index([date])
 }

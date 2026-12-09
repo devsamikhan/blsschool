@@ -21,6 +21,11 @@ import {
   Phone,
   FileDown,
   ZoomIn,
+  CheckCircle2,
+  Clock,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { getAllClasses, getAllHomework, getAllUsers } from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
@@ -74,6 +79,8 @@ export function ParentDiary() {
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [doneByHomeworkId, setDoneByHomeworkId] = useState<Record<string, boolean>>({});
+  const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({});
 
   const helplineFormatted = useMemo(
     () => formatPkPhone(activeTenant?.phone || '03000136840') || '+923000136840',
@@ -136,6 +143,48 @@ export function ParentDiary() {
   const selectedChild = useMemo(
     () => children.find((c) => c.id === selectedChildId) || children[0] || null,
     [children, selectedChildId]
+  );
+
+  const activeStudentStorageId = selectedChild?.id || selectedChildId || '';
+
+  useEffect(() => {
+    if (!activeStudentStorageId || typeof localStorage === 'undefined') {
+      setDoneByHomeworkId({});
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`bls_parent_hw_done_${activeStudentStorageId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          setDoneByHomeworkId(parsed as Record<string, boolean>);
+          return;
+        }
+      }
+    } catch {
+      // ignore corrupted localStorage
+    }
+    setDoneByHomeworkId({});
+  }, [activeStudentStorageId]);
+
+  const toggleHomeworkDone = useCallback(
+    (homeworkId: string) => {
+      setDoneByHomeworkId((prev) => {
+        const next = { ...prev, [homeworkId]: !prev[homeworkId] };
+        if (activeStudentStorageId && typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(
+              `bls_parent_hw_done_${activeStudentStorageId}`,
+              JSON.stringify(next)
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return next;
+      });
+    },
+    [activeStudentStorageId]
   );
 
   const selectedClass = useMemo(
@@ -213,6 +262,13 @@ export function ParentDiary() {
   const hasActiveFilter =
     (latestDateKey ? selectedDate !== latestDateKey : selectedDate !== 'all') ||
     selectedSubject !== 'all';
+
+  const completionStats = useMemo(() => {
+    const total = filteredDiaries.length;
+    const completed = filteredDiaries.filter((entry) => Boolean(doneByHomeworkId[entry.id])).length;
+    const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
+    return { total, completed, percent };
+  }, [filteredDiaries, doneByHomeworkId]);
 
   const handleCopyDiaryText = async () => {
     if (filteredDiaries.length === 0) return;
@@ -459,84 +515,139 @@ export function ParentDiary() {
 
       {/* Date & Subject Filters */}
       {childDiaries.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 shrink-0">
-              <Filter className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-              Filter Diary ({filteredDiaries.length} of {childDiaries.length})
-            </div>
-            {availableDates.length > 0 && (
-              <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-                <button
-                  type="button"
-                  onClick={() => setSelectedDate(latestDateKey)}
-                  className={cn(
-                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
-                    selectedDate === latestDateKey
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300'
-                  )}
-                >
-                  Latest
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedDate('all')}
-                  className={cn(
-                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
-                    selectedDate === 'all'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300'
-                  )}
-                >
-                  All Dates
-                </button>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 shrink-0">
+                <Filter className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                Filter Diary ({filteredDiaries.length} of {childDiaries.length})
               </div>
-            )}
+              {availableDates.length > 0 && (
+                <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(latestDateKey)}
+                    className={cn(
+                      'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                      selectedDate === latestDateKey
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    )}
+                  >
+                    Latest
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate('all')}
+                    className={cn(
+                      'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                      selectedDate === 'all'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    )}
+                  >
+                    All Dates
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto min-w-0">
+              <select
+                aria-label="Filter by diary date"
+                value={selectedDate || 'all'}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="w-full sm:w-auto min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="all">All Dates ({availableDates.length})</option>
+                {availableDates.map((d) => (
+                  <option key={d} value={d}>
+                    {formatDisplayDate(d)}
+                  </option>
+                ))}
+              </select>
+
+              {hasActiveFilter && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setSelectedDate(latestDateKey || 'all');
+                    setSelectedSubject('all');
+                  }}
+                  className="w-full sm:w-auto min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold gap-1.5 shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Reset
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto min-w-0">
-            <select
-              aria-label="Filter by diary date"
-              value={selectedDate || 'all'}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="w-full sm:w-auto min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          {/* Horizontal 1-Tap Subject Filter Chips */}
+          {availableSubjects.length > 0 && (
+            <div
+              role="tablist"
+              aria-label="Filter diary by subject"
+              className="flex items-center gap-2 overflow-x-auto pb-1 scroll-touch border-t border-slate-100 dark:border-slate-800 pt-3"
             >
-              <option value="all">All Dates ({availableDates.length})</option>
-              {availableDates.map((d) => (
-                <option key={d} value={d}>
-                  {formatDisplayDate(d)}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filter by subject"
-              value={selectedSubject}
-              onChange={(e) => setSelectedSubject(e.target.value)}
-              className="w-full sm:w-auto min-w-0 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="all">All Subjects ({availableSubjects.length})</option>
-              {availableSubjects.map((sub) => (
-                <option key={sub} value={sub}>
-                  {sub}
-                </option>
-              ))}
-            </select>
-
-            {hasActiveFilter && (
-              <Button
+              <button
                 type="button"
-                variant="outline"
-                onClick={() => {
-                  setSelectedDate(latestDateKey || 'all');
-                  setSelectedSubject('all');
-                }}
-                className="w-full sm:w-auto min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold gap-1.5 shrink-0"
+                role="tab"
+                aria-selected={selectedSubject === 'all'}
+                onClick={() => setSelectedSubject('all')}
+                className={cn(
+                  'min-h-[40px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all active:scale-[0.98]',
+                  selectedSubject === 'all'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                )}
               >
-                <RotateCcw className="h-3.5 w-3.5" /> Reset
-              </Button>
-            )}
+                All ({availableSubjects.length})
+              </button>
+              {availableSubjects.map((sub) => {
+                const isSelected = selectedSubject === sub;
+                return (
+                  <button
+                    key={sub}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setSelectedSubject(sub)}
+                    className={cn(
+                      'min-h-[40px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all active:scale-[0.98]',
+                      isSelected
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    )}
+                  >
+                    {sub}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Home Study Completion Progress Bar */}
+      {filteredDiaries.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/50 p-4 shadow-xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                Home Study Checklist
+              </span>
+            </div>
+            <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+              {completionStats.completed} of {completionStats.total} {completionStats.total === 1 ? 'subject' : 'subjects'} completed
+            </span>
+          </div>
+          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+              style={{ width: `${completionStats.percent}%` }}
+            />
           </div>
         </div>
       )}
@@ -591,30 +702,102 @@ export function ParentDiary() {
           {filteredDiaries.map((entry) => {
             const cls = classes.find((c) => c.id === entry.classId);
             const { images, files } = extractHomeworkMedia(entry);
+            const isDone = Boolean(doneByHomeworkId[entry.id]);
+            const hasAiSummary = Boolean(entry.aiSummary?.trim());
+            const teacherNote = (entry.description || '').trim();
+            const showOriginalToggle =
+              hasAiSummary &&
+              Boolean(teacherNote) &&
+              teacherNote !== entry.aiSummary?.trim();
+            const isNoteExpanded = Boolean(expandedNotes[entry.id]);
+            const dueDisplay = entry.dueDate ? formatDisplayDate(entry.dueDate) : '—';
+
             return (
               <Card
                 key={entry.id}
-                className="p-4 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 hover:shadow-md transition-all bg-white dark:bg-slate-900 relative overflow-hidden group flex flex-col justify-between gap-4"
+                className={cn(
+                  'p-4 sm:p-6 rounded-2xl hover:shadow-md transition-all bg-white dark:bg-slate-900 relative overflow-hidden group flex flex-col justify-between gap-4',
+                  isDone
+                    ? 'border-emerald-300 dark:border-emerald-800/80 ring-1 ring-emerald-500/20'
+                    : 'border-slate-200/80 dark:border-slate-800'
+                )}
               >
                 <div className="min-w-0 space-y-3">
-                  <div className="flex justify-between items-start gap-2 min-w-0">
-                    <span className="min-w-0 truncate px-3 py-1 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black uppercase tracking-widest rounded-lg">
-                      {entry.subject}
-                    </span>
+                  <div className="flex flex-wrap justify-between items-start gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="min-w-0 truncate px-3 py-1 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black uppercase tracking-widest rounded-lg">
+                        {entry.subject}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/70 text-[10px] font-bold shrink-0">
+                        <Clock className="h-3 w-3 shrink-0" /> Due: {dueDisplay}
+                      </span>
+                    </div>
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
                       <Calendar className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                       {formatDisplayDate(getEntryDateKey(entry))}
                     </div>
                   </div>
 
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug break-words">
-                    {entry.title}
-                  </h3>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug break-words min-w-0 flex-1">
+                      {entry.title}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => toggleHomeworkDone(entry.id)}
+                      aria-pressed={isDone}
+                      className={cn(
+                        'min-h-[38px] px-3 py-1.5 rounded-full text-[11px] font-bold border inline-flex items-center gap-1.5 shrink-0 transition-all active:scale-[0.98]',
+                        isDone
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                      )}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      {isDone ? 'Done' : 'Mark Done'}
+                    </button>
+                  </div>
 
-                  <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/70 dark:border-slate-800 min-w-0 space-y-2">
+                    {hasAiSummary && (
+                      <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                        <Sparkles className="h-3 w-3 shrink-0" />
+                        AI Quick Summary
+                      </div>
+                    )}
                     <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line break-words">
-                      {entry.aiSummary?.trim() || entry.description}
+                      {hasAiSummary ? entry.aiSummary?.trim() : teacherNote}
                     </p>
+                    {showOriginalToggle && (
+                      <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 space-y-1.5">
+                        <button
+                          type="button"
+                          aria-expanded={isNoteExpanded}
+                          onClick={() =>
+                            setExpandedNotes((prev) => ({
+                              ...prev,
+                              [entry.id]: !prev[entry.id],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline py-0.5"
+                        >
+                          {isNoteExpanded ? (
+                            <>
+                              <ChevronUp className="h-3.5 w-3.5" /> Hide Original Teacher Note
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="h-3.5 w-3.5" /> Original Teacher Note
+                            </>
+                          )}
+                        </button>
+                        {isNoteExpanded && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line break-words bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700">
+                            {teacherNote}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {(images.length > 0 || files.length > 0) && (
@@ -693,7 +876,17 @@ export function ParentDiary() {
               alt="Diary attachment full view"
               className="w-full max-h-[70dvh] object-contain rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
             />
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <a
+                href={lightboxImage}
+                download={`diary-photo-${(selectedChild?.name || 'student').replace(/\s+/g, '-').toLowerCase()}.jpg`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                Download / Open Image
+              </a>
               <Button
                 type="button"
                 variant="outline"

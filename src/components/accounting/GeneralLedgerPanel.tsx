@@ -74,12 +74,29 @@ const ACCOUNT_TYPE_ORDER: readonly AccountType[] = [
 ];
 
 const ACCOUNT_TYPE_META: Record<AccountType, { label: string; badgeClass: string }> = {
-  asset: { label: 'Assets', badgeClass: 'bg-sky-100 text-sky-800 border-sky-200' },
-  liability: { label: 'Liabilities', badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' },
-  equity: { label: 'Equity & Surplus', badgeClass: 'bg-purple-100 text-purple-800 border-purple-200' },
-  income: { label: 'Income', badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
-  expense: { label: 'Expenses', badgeClass: 'bg-rose-100 text-rose-800 border-rose-200' },
+  asset: {
+    label: 'Assets',
+    badgeClass: 'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-500/20 dark:text-sky-300 dark:border-sky-800',
+  },
+  liability: {
+    label: 'Liabilities',
+    badgeClass: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-800',
+  },
+  equity: {
+    label: 'Equity & Surplus',
+    badgeClass: 'bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-500/20 dark:text-purple-300 dark:border-purple-800',
+  },
+  income: {
+    label: 'Income',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800',
+  },
+  expense: {
+    label: 'Expenses',
+    badgeClass: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800',
+  },
 };
+
+export type GeneralLedgerSubTab = 'coa' | 'ledger' | 'journals';
 
 function defaultNormalBalance(type: AccountType): NormalBalance {
   return type === 'asset' || type === 'expense' ? 'debit' : 'credit';
@@ -88,7 +105,8 @@ function defaultNormalBalance(type: AccountType): NormalBalance {
 function formatMoney(amount: number, currency: string = 'PKR'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  return `${currency} ${safe.toLocaleString('en-US', {
+  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
+  return `${displayCurrency} ${safe.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
@@ -129,12 +147,28 @@ function createEmptyLineDraft(idx: number): ManualJournalLineDraft {
 
 export interface GeneralLedgerPanelProps {
   erp?: UseAccountingErpResult;
+  activeSubTab?: GeneralLedgerSubTab;
+  onSubTabChange?: (tab: GeneralLedgerSubTab) => void;
 }
 
-export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: externalErp }) => {
+export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
+  erp: externalErp,
+  activeSubTab,
+  onSubTabChange,
+}) => {
   const internalErp = useAccountingErp();
   const erp = externalErp ?? internalErp;
   const { tenantId, user, bundle, statements, isLoading, refresh, fromDate, toDate } = erp;
+
+  const [internalSubTab, setInternalSubTab] = useState<GeneralLedgerSubTab>('coa');
+  const currentSubTab = activeSubTab ?? internalSubTab;
+  const handleSubTabChange = (next: GeneralLedgerSubTab) => {
+    if (onSubTabChange) {
+      onSubTabChange(next);
+    } else {
+      setInternalSubTab(next);
+    }
+  };
 
   const currency = bundle?.settings?.base_currency || 'PKR';
   const accounts = useMemo(
@@ -444,13 +478,23 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
             Accounts &amp; manual entries
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={isLoading}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="min-h-[44px] md:min-h-[32px]"
+          onClick={() => void refresh()}
+          disabled={isLoading}
+        >
           <RefreshCw className={`h-4 w-4 mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
       </div>
 
-      <Tabs defaultValue="coa" className="w-full">
+      <Tabs
+        value={currentSubTab}
+        onValueChange={(val) => handleSubTabChange(val as GeneralLedgerSubTab)}
+        className="w-full"
+      >
         <TabsList className="grid w-full grid-cols-1 sm:grid-cols-3 h-auto max-w-2xl">
           <TabsTrigger value="coa" className="flex items-center gap-1.5 py-2.5">
             <Layers className="h-4 w-4" />
@@ -480,7 +524,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                 className="pl-8"
               />
             </div>
-            <Button onClick={openCreateCoaModal} size="sm">
+            <Button onClick={openCreateCoaModal} size="sm" className="min-h-[44px] md:min-h-[32px]">
               <Plus className="h-4 w-4 mr-1.5" />
               Add Account Head
             </Button>
@@ -601,6 +645,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                                   <Button
                                     variant="ghost"
                                     size="sm"
+                                    className="min-h-[44px] md:min-h-[32px] md:h-8"
                                     onClick={() => openEditCoaModal(acc)}
                                     title="Edit Account Head"
                                   >
@@ -699,7 +744,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                 <Card>
                   <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Period Debits</div>
-                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 text-sky-700 tabular-nums whitespace-nowrap">
+                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 text-sky-700 dark:text-sky-400 tabular-nums whitespace-nowrap">
                       {formatMoney(accountLedger.totalDebit, currency)}
                     </div>
                     <div className="text-xs text-muted-foreground mt-0.5">
@@ -710,7 +755,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                 <Card>
                   <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Period Credits</div>
-                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 text-emerald-700 tabular-nums whitespace-nowrap">
+                    <div className="text-sm min-[380px]:text-base sm:text-lg font-bold font-mono mt-1 text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                       {formatMoney(accountLedger.totalCredit, currency)}
                     </div>
                     <div className="text-xs text-muted-foreground mt-0.5 truncate">
@@ -870,7 +915,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                 className="pl-8"
               />
             </div>
-            <Button onClick={() => setNewJournalOpen(true)} size="sm">
+            <Button onClick={() => setNewJournalOpen(true)} size="sm" className="min-h-[44px] md:min-h-[32px]">
               <Plus className="h-4 w-4 mr-1.5" />
               New Manual Journal
             </Button>
@@ -913,9 +958,9 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                               variant={je.status === 'posted' ? 'default' : 'outline'}
                               className={
                                 je.status === 'posted'
-                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
                                   : je.status === 'reversed'
-                                    ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                    ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800'
                                     : ''
                               }
                             >
@@ -1047,9 +1092,9 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                                 variant={je.status === 'posted' ? 'default' : 'outline'}
                                 className={
                                   je.status === 'posted'
-                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
                                     : je.status === 'reversed'
-                                      ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                      ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800'
                                       : ''
                                 }
                               >
@@ -1067,6 +1112,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                                 <Button
                                   variant="outline"
                                   size="sm"
+                                  className="min-h-[44px] md:min-h-[32px] md:h-8"
                                   disabled={reversingId === je.id}
                                   onClick={() => {
                                     setReverseTarget(je);
@@ -1421,12 +1467,12 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({ erp: ext
                   </span>
                 </div>
                 {journalValidation.valid ? (
-                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100">
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100">
                     <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
                     Balanced
                   </Badge>
                 ) : (
-                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200">
+                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800">
                     <AlertTriangle className="h-3.5 w-3.5 mr-1" />
                     {imbalanceDiff > 0
                       ? `Out of balance by ${formatMoney(imbalanceDiff, currency)}`

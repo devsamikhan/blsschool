@@ -1,6 +1,13 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
 import { getSupabaseClient } from '@/lib/supabase/client';
+import {
+  getEffectiveTenantStatus,
+  getTenantRecordById,
+  SUPERADMIN_TENANT_ID,
+} from '@/lib/saas/tenantManager';
+import { reactiveStore } from '@/lib/reactiveStore';
+import type { User } from '@/types';
 import type {
   AccountingAuditLog,
   AccountingPeriod,
@@ -91,11 +98,76 @@ function createId(prefix: string): string {
 }
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayLocalYmd();
 }
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function getActiveAuthUserFromStorage(): Partial<User> | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('bls_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<User>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function assertErpTenantWritable(tenantId: string): void {
+  if (!tenantId || tenantId === SUPERADMIN_TENANT_ID) return;
+  const tenant = getTenantRecordById(tenantId);
+  const effectiveStatus = getEffectiveTenantStatus(tenant);
+  if (effectiveStatus === 'suspended' || effectiveStatus === 'archived') {
+    throw new Error(
+      `Tenant "${tenantId}" is ${effectiveStatus}. Accounting write mutations are blocked.`
+    );
+  }
+}
+
+const EXPENSE_APPROVER_ROLES = new Set<string>(['admin', 'principal', 'superadmin']);
+
+function assertExpenseReviewerAuthorized(
+  tenantId: string,
+  createdBy: string | null | undefined,
+  reviewerId: string
+): void {
+  const cleanReviewer = String(reviewerId || '').trim();
+  if (!cleanReviewer) {
+    throw new Error('Approver/reviewer identity is required.');
+  }
+  const cleanCreator = String(createdBy || '').trim();
+  if (cleanCreator && cleanCreator.toLowerCase() === cleanReviewer.toLowerCase()) {
+    throw new Error('Maker-Checker violation: Expense creator cannot approve or reject their own entry.');
+  }
+
+  const activeUser = getActiveAuthUserFromStorage();
+  if (activeUser) {
+    if (!activeUser.role || !EXPENSE_APPROVER_ROLES.has(activeUser.role)) {
+      throw new Error('Access denied: Only Admin, Principal, or SuperAdmin can approve or reject expenses.');
+    }
+    if (
+      cleanCreator &&
+      [activeUser.id, activeUser.schoolId, activeUser.name]
+        .filter(Boolean)
+        .some((v) => String(v).trim().toLowerCase() === cleanCreator.toLowerCase())
+    ) {
+      throw new Error('Maker-Checker violation: Active reviewer cannot approve or reject their own expense.');
+    }
+    return;
+  }
+
+  // Headless verification when reviewerId matches a stored user record
+  const users = reactiveStore.getCollection<User>('users', tenantId);
+  const reviewerRecord = users.find(
+    (u) => u.id === cleanReviewer || u.schoolId === cleanReviewer
+  );
+  if (reviewerRecord && !EXPENSE_APPROVER_ROLES.has(reviewerRecord.role)) {
+    throw new Error('Access denied: Only Admin, Principal, or SuperAdmin can approve or reject expenses.');
+  }
 }
 
 function buildDefaultSettings(tenantId: string): AccountingSettings {
@@ -629,6 +701,7 @@ export async function postJournalEntry(
   tenantId: string,
   params: PostJournalEntryParams
 ): Promise<PostJournalEntryResult> {
+  assertErpTenantWritable(tenantId);
   const validation = validateJournalLines(params.lines);
   if (!validation.valid) {
     throw new Error(validation.errors[0] || 'Invalid journal entry lines.');
@@ -674,6 +747,14 @@ export async function postJournalEntry(
     const matchingPeriod = bundle.periods.find(
       (p) => params.entryDate >= p.start_date && params.entryDate <= p.end_date
     );
+    const matchingFiscalYear = bundle.fiscalYears.find(
+      (fy) =>
+        (matchingPeriod && fy.id === matchingPeriod.fiscal_year_id) ||
+        (params.entryDate >= fy.start_date && params.entryDate <= fy.end_date)
+    );
+    if (matchingFiscalYear?.status === 'closed') {
+      throw new Error(`Fiscal year "${matchingFiscalYear.name}" is closed.`);
+    }
     if (matchingPeriod?.status === 'closed') {
       throw new Error(`Accounting period "${matchingPeriod.name}" is closed.`);
     }
@@ -742,6 +823,7 @@ export async function reverseJournalEntry(
   reversedBy: string,
   reason: string = 'Correction reversal'
 ): Promise<PostJournalEntryResult> {
+  assertErpTenantWritable(tenantId);
   const supabase = getSupabaseClient();
   if (supabase) {
     const { data, error } = await supabase.rpc('reverse_journal_entry_atomic', {
@@ -833,6 +915,7 @@ export async function issueFeeInvoice(
   tenantId: string,
   params: IssueFeeInvoiceParams
 ): Promise<FeeInvoice> {
+  assertErpTenantWritable(tenantId);
   if (!params.items || params.items.length === 0) {
     throw new Error('At least one fee invoice item is required.');
   }
@@ -840,9 +923,9 @@ export async function issueFeeInvoice(
   const subtotal = roundMoney(
     params.items.reduce((sum, item) => sum + roundMoney(sanitizeMoney(item.amount)), 0)
   );
-  const discount = roundMoney(sanitizeMoney(params.discountAmount ?? 0));
+  const discount = roundMoney(Math.min(subtotal, sanitizeMoney(params.discountAmount ?? 0)));
   const lateFine = roundMoney(sanitizeMoney(params.lateFine ?? 0));
-  const totalAmount = roundMoney(Math.max(0, subtotal - discount + lateFine));
+  const totalAmount = roundMoney(Math.max(0, subtotal - discount) + lateFine);
 
   if (totalAmount <= 0) {
     throw new Error('Invoice total amount must be greater than zero.');
@@ -1050,6 +1133,7 @@ export async function collectFeePayment(
   tenantId: string,
   params: CollectFeePaymentParams
 ): Promise<CollectFeePaymentResult> {
+  assertErpTenantWritable(tenantId);
   const amount = roundMoney(sanitizeMoney(params.amount));
   if (amount <= 0) {
     throw new Error('Payment amount must be greater than zero.');
@@ -1095,14 +1179,24 @@ export async function collectFeePayment(
     }
   }
 
+  const invoiceById = new Map<string, FeeInvoice>();
+  for (const inv of bundle.feeInvoices) {
+    invoiceById.set(inv.id, inv);
+  }
+  const allocByInvoiceId = new Map<string, number>();
+
   let allocatedTotal = 0;
   for (const alloc of normalizedAllocs) {
     if (alloc.amount <= 0) continue;
-    const inv = bundle.feeInvoices.find((i) => i.id === alloc.invoice_id && i.student_id === params.studentId);
-    if (!inv) throw new Error(`Invoice ${alloc.invoice_id} not found for student.`);
-    if (alloc.amount > inv.balance_amount) {
-      throw new Error(`Allocation (${alloc.amount}) exceeds invoice ${inv.invoice_no} balance (${inv.balance_amount}).`);
+    const inv = invoiceById.get(alloc.invoice_id);
+    if (!inv || inv.student_id !== params.studentId) {
+      throw new Error(`Invoice ${alloc.invoice_id} not found for student.`);
     }
+    const nextInvAlloc = roundMoney((allocByInvoiceId.get(alloc.invoice_id) ?? 0) + alloc.amount);
+    if (nextInvAlloc > inv.balance_amount) {
+      throw new Error(`Allocation (${nextInvAlloc}) exceeds invoice ${inv.invoice_no} balance (${inv.balance_amount}).`);
+    }
+    allocByInvoiceId.set(alloc.invoice_id, nextInvAlloc);
     allocatedTotal = roundMoney(allocatedTotal + alloc.amount);
   }
 
@@ -1196,10 +1290,10 @@ export async function collectFeePayment(
     payments: [newPayment, ...cur.payments],
     paymentAllocations: [...(cur.paymentAllocations ?? []), ...newAllocs],
     feeInvoices: cur.feeInvoices.map((inv) => {
-      const alloc = normalizedAllocs.find((a) => a.invoice_id === inv.id);
-      if (!alloc || alloc.amount <= 0) return inv;
-      const nextPaid = roundMoney(inv.paid_amount + alloc.amount);
-      const nextBalance = roundMoney(Math.max(0, inv.balance_amount - alloc.amount));
+      const allocAmt = allocByInvoiceId.get(inv.id) ?? 0;
+      if (allocAmt <= 0) return inv;
+      const nextPaid = roundMoney(inv.paid_amount + allocAmt);
+      const nextBalance = roundMoney(Math.max(0, inv.balance_amount - allocAmt));
       return {
         ...inv,
         paid_amount: nextPaid,
@@ -1252,7 +1346,16 @@ export async function getStudentFeeHistory(
     return true;
   });
 
-  const allocs = bundle.paymentAllocations ?? [];
+  const allocsByPaymentId = new Map<
+    string,
+    Array<{ invoice_id: string; allocated_amount: number }>
+  >();
+  for (const a of bundle.paymentAllocations ?? []) {
+    const arr = allocsByPaymentId.get(a.payment_id);
+    const item = { invoice_id: a.invoice_id, allocated_amount: a.allocated_amount };
+    if (arr) arr.push(item);
+    else allocsByPaymentId.set(a.payment_id, [item]);
+  }
   const payments: StudentFeeHistoryPayment[] = allPayments
     .filter((p) => {
       if (fromDate && p.payment_date < fromDate) return false;
@@ -1261,9 +1364,7 @@ export async function getStudentFeeHistory(
     })
     .map((p) => ({
       ...p,
-      allocations: allocs
-        .filter((a) => a.payment_id === p.id)
-        .map((a) => ({ invoice_id: a.invoice_id, allocated_amount: a.allocated_amount })),
+      allocations: allocsByPaymentId.get(p.id) ?? [],
     }));
 
   const totalInvoiced = roundMoney(
@@ -1316,6 +1417,7 @@ export async function issueFeeRefund(
   tenantId: string,
   params: IssueFeeRefundParams
 ): Promise<Refund> {
+  assertErpTenantWritable(tenantId);
   const amount = roundMoney(sanitizeMoney(params.amount));
   if (amount <= 0) {
     throw new Error('Refund amount must be greater than zero.');
@@ -1434,6 +1536,7 @@ export async function recordOtherIncome(
   tenantId: string,
   params: RecordOtherIncomeParams
 ): Promise<IncomeEntry> {
+  assertErpTenantWritable(tenantId);
   const amount = roundMoney(sanitizeMoney(params.amount));
   if (amount <= 0) {
     throw new Error('Income amount must be greater than zero.');
@@ -1539,6 +1642,7 @@ export interface RecordExpenseParams {
   attachmentUrl?: string;
   createdBy: string;
   isAdmin?: boolean;
+  forcePending?: boolean;
 }
 
 /**
@@ -1549,6 +1653,7 @@ export async function recordExpenseWithJournal(
   tenantId: string,
   params: RecordExpenseParams
 ): Promise<ExpenseEntry> {
+  assertErpTenantWritable(tenantId);
   const amount = roundMoney(sanitizeMoney(params.amount));
   if (amount <= 0) {
     throw new Error('Expense amount must be greater than zero.');
@@ -1569,7 +1674,7 @@ export async function recordExpenseWithJournal(
     }
   }
 
-  const requiresApproval = amount > threshold && !params.isAdmin;
+  const requiresApproval = Boolean(params.forcePending) || (amount > threshold && !params.isAdmin);
   const approvalStatus = requiresApproval ? 'pending' : 'approved';
   const expenseId = createId('exp');
   const now = nowIso();
@@ -1709,6 +1814,7 @@ export async function approveExpenseEntry(
   expenseId: string,
   approverId: string
 ): Promise<ExpenseEntry> {
+  assertErpTenantWritable(tenantId);
   const now = nowIso();
   const supabase = getSupabaseClient();
 
@@ -1722,6 +1828,10 @@ export async function approveExpenseEntry(
 
     if (fetchErr || !existing) throw new Error(fetchErr?.message || 'Expense entry not found.');
     const exp = existing as ExpenseEntry;
+    if (exp.approval_status === 'rejected') {
+      throw new Error('Rejected expense entries cannot be approved.');
+    }
+    assertExpenseReviewerAuthorized(tenantId, exp.created_by, approverId);
     if (exp.approval_status === 'approved' && exp.journal_entry_id) {
       return exp;
     }
@@ -1772,6 +1882,10 @@ export async function approveExpenseEntry(
   const bundle = getOrInitLocalBundle(tenantId);
   const exp = bundle.expenseEntries.find((e) => e.id === expenseId);
   if (!exp) throw new Error('Expense entry not found.');
+  if (exp.approval_status === 'rejected') {
+    throw new Error('Rejected expense entries cannot be approved.');
+  }
+  assertExpenseReviewerAuthorized(tenantId, exp.created_by, approverId);
   if (exp.approval_status === 'approved' && exp.journal_entry_id) return exp;
 
   const creditCoaId = await resolveCashOrBankCoaId(tenantId, exp.payment_method, exp.bank_account_id);
@@ -1817,6 +1931,87 @@ export async function approveExpenseEntry(
   return updatedExp;
 }
 
+/**
+ * Rejects a pending expense entry without posting any general ledger journal.
+ */
+export async function rejectExpenseEntry(
+  tenantId: string,
+  expenseId: string,
+  reviewerId: string,
+  reason: string = 'Rejected by reviewer'
+): Promise<ExpenseEntry> {
+  assertErpTenantWritable(tenantId);
+  const now = nowIso();
+  const cleanReason = String(reason || '').trim();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data: existing, error: fetchErr } = await supabase
+      .from('expense_entries')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('id', expenseId)
+      .single();
+
+    if (fetchErr || !existing) throw new Error(fetchErr?.message || 'Expense entry not found.');
+    const exp = existing as ExpenseEntry;
+    assertExpenseReviewerAuthorized(tenantId, exp.created_by, reviewerId);
+    if (exp.approval_status === 'approved') {
+      throw new Error('Approved expense entries cannot be rejected (reverse the journal instead).');
+    }
+    if (exp.approval_status === 'rejected') return exp;
+
+    const nextDesc = cleanReason
+      ? `${exp.description ? `${exp.description} ` : ''}[Rejected: ${cleanReason}]`
+      : exp.description;
+
+    const { data: updated, error: updErr } = await supabase
+      .from('expense_entries')
+      .update({
+        approval_status: 'rejected',
+        approved_by: reviewerId,
+        approved_at: now,
+        description: nextDesc,
+      })
+      .eq('id', expenseId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
+
+    if (updErr || !updated) throw new Error(updErr?.message || 'Failed to reject expense.');
+    return updated as ExpenseEntry;
+  }
+
+  const bundle = getOrInitLocalBundle(tenantId);
+  const exp = bundle.expenseEntries.find((e) => e.id === expenseId);
+  if (!exp) throw new Error('Expense entry not found.');
+  assertExpenseReviewerAuthorized(tenantId, exp.created_by, reviewerId);
+  if (exp.approval_status === 'approved') {
+    throw new Error('Approved expense entries cannot be rejected (reverse the journal instead).');
+  }
+  if (exp.approval_status === 'rejected') return exp;
+
+  const nextDesc = cleanReason
+    ? `${exp.description ? `${exp.description} ` : ''}[Rejected: ${cleanReason}]`
+    : exp.description;
+
+  const updatedExp: ExpenseEntry = {
+    ...exp,
+    approval_status: 'rejected',
+    approved_by: reviewerId,
+    approved_at: now,
+    description: nextDesc,
+    updated_at: now,
+  };
+
+  updateLocalBundle(tenantId, (cur) => ({
+    ...cur,
+    expenseEntries: cur.expenseEntries.map((e) => (e.id === expenseId ? updatedExp : e)),
+  }));
+
+  return updatedExp;
+}
+
 // ============================================================================
 // 6. Vendors, Vendor Bills & Vendor Payments (Accounts Payable)
 // ============================================================================
@@ -1833,6 +2028,7 @@ export interface CreateVendorParams {
 }
 
 export async function createVendor(tenantId: string, params: CreateVendorParams): Promise<Vendor> {
+  assertErpTenantWritable(tenantId);
   const vendorId = createId('vnd');
   const now = nowIso();
   const openingBalance = roundMoney(sanitizeMoney(params.openingBalance ?? 0));
@@ -1909,6 +2105,7 @@ export async function createVendorBill(
   tenantId: string,
   params: CreateVendorBillParams
 ): Promise<VendorBill> {
+  assertErpTenantWritable(tenantId);
   const totalAmount = roundMoney(sanitizeMoney(params.totalAmount));
   if (totalAmount <= 0) {
     throw new Error('Vendor bill amount must be greater than zero.');
@@ -2025,6 +2222,7 @@ export async function payVendorBill(
   tenantId: string,
   params: PayVendorBillParams
 ): Promise<VendorPayment> {
+  assertErpTenantWritable(tenantId);
   const amount = roundMoney(sanitizeMoney(params.amount));
   if (amount <= 0) {
     throw new Error('Vendor payment amount must be greater than zero.');
@@ -2180,6 +2378,7 @@ export async function createBankAccount(
   tenantId: string,
   params: CreateBankAccountParams
 ): Promise<BankAccount> {
+  assertErpTenantWritable(tenantId);
   const coaAccountId = await resolveCoaAccountId(tenantId, '1120', params.coaAccountId);
   const openingBalance = roundMoney(sanitizeMoney(params.openingBalance ?? 0));
   const bankId = createId('bnk');
@@ -2249,6 +2448,7 @@ export async function recordBankContraTransfer(
   tenantId: string,
   params: RecordBankContraTransferParams
 ): Promise<BankTransaction> {
+  assertErpTenantWritable(tenantId);
   const amount = roundMoney(sanitizeMoney(params.amount));
   if (amount <= 0) {
     throw new Error('Transfer amount must be greater than zero.');
@@ -2339,9 +2539,12 @@ export async function completeBankReconciliation(
   tenantId: string,
   params: CompleteBankReconciliationParams
 ): Promise<BankReconciliation> {
+  assertErpTenantWritable(tenantId);
   const recId = createId('brec');
-  const stmtBal = roundMoney(sanitizeMoney(params.statementEndingBalance));
-  const bookBal = roundMoney(sanitizeMoney(params.bookBalance));
+  const stmtBal = Number.isFinite(params.statementEndingBalance)
+    ? roundMoney(params.statementEndingBalance)
+    : 0;
+  const bookBal = Number.isFinite(params.bookBalance) ? roundMoney(params.bookBalance) : 0;
   const diff = roundMoney(stmtBal - bookBal);
   const now = nowIso();
   const supabase = getSupabaseClient();
@@ -2430,6 +2633,11 @@ export async function runMonthlyPayroll(
   tenantId: string,
   params: RunMonthlyPayrollParams
 ): Promise<PayrollRun> {
+  assertErpTenantWritable(tenantId);
+  const normalizedMonth = String(params.payrollMonth || '').trim();
+  if (!normalizedMonth) {
+    throw new Error('Payroll month is required.');
+  }
   if (!params.items || params.items.length === 0) {
     throw new Error('At least one employee payroll item is required.');
   }
@@ -2437,9 +2645,11 @@ export async function runMonthlyPayroll(
   const computedItems = params.items.map((item) => {
     const basic = roundMoney(sanitizeMoney(item.basicSalary));
     const allowances = roundMoney(sanitizeMoney(item.allowances ?? 0));
-    const deductions = roundMoney(sanitizeMoney(item.deductions ?? 0));
-    const advanceRecovery = roundMoney(sanitizeMoney(item.advanceRecovery ?? 0));
+    const rawDeductions = roundMoney(sanitizeMoney(item.deductions ?? 0));
+    const rawAdvanceRecovery = roundMoney(sanitizeMoney(item.advanceRecovery ?? 0));
     const gross = roundMoney(basic + allowances);
+    const deductions = roundMoney(Math.min(gross, rawDeductions));
+    const advanceRecovery = roundMoney(Math.min(roundMoney(gross - deductions), rawAdvanceRecovery));
     const totalDed = roundMoney(deductions + advanceRecovery);
     const net = roundMoney(Math.max(0, gross - totalDed));
     return {
@@ -2464,11 +2674,31 @@ export async function runMonthlyPayroll(
     throw new Error('Total net payroll must be greater than zero.');
   }
 
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data: existingRuns } = await supabase
+      .from('payroll_runs')
+      .select('id, payroll_month')
+      .eq('tenant_id', tenantId)
+      .ilike('payroll_month', normalizedMonth)
+      .limit(1);
+    if (existingRuns && existingRuns.length > 0) {
+      throw new Error(`Payroll run for "${normalizedMonth}" already exists.`);
+    }
+  } else {
+    const bundleCheck = getOrInitLocalBundle(tenantId);
+    const duplicate = bundleCheck.payrollRuns.some(
+      (r) => r.payroll_month.trim().toLowerCase() === normalizedMonth.toLowerCase()
+    );
+    if (duplicate) {
+      throw new Error(`Payroll run for "${normalizedMonth}" already exists.`);
+    }
+  }
+
   const salaryExpCoaId = await resolveCoaAccountId(tenantId, '5100');
   const salaryPayableCoaId = await resolveCoaAccountId(tenantId, '2110');
   const runId = createId('pr');
   const now = nowIso();
-  const supabase = getSupabaseClient();
 
   if (supabase) {
     const { count } = await supabase
@@ -2600,6 +2830,7 @@ export async function payPayrollRun(
   bankAccountId: string | null,
   paidBy: string
 ): Promise<PayrollRun> {
+  assertErpTenantWritable(tenantId);
   const salaryPayableCoaId = await resolveCoaAccountId(tenantId, '2110');
   const creditCoaId = await resolveCashOrBankCoaId(tenantId, paymentMethod, bankAccountId);
   const now = nowIso();
@@ -2616,6 +2847,9 @@ export async function payPayrollRun(
     if (fetchErr || !runRow) throw new Error(fetchErr?.message || 'Payroll run not found.');
     const run = runRow as PayrollRun;
     if (run.status === 'paid') return run;
+    if (run.status !== 'posted') {
+      throw new Error(`Payroll run ${run.run_no} must be in 'posted' status before disbursement (current: ${run.status}).`);
+    }
 
     const je = await postJournalEntry(tenantId, {
       entryDate: todayIso(),
@@ -2650,6 +2884,9 @@ export async function payPayrollRun(
   const run = bundle.payrollRuns.find((r) => r.id === runId);
   if (!run) throw new Error('Payroll run not found.');
   if (run.status === 'paid') return run;
+  if (run.status !== 'posted') {
+    throw new Error(`Payroll run ${run.run_no} must be in 'posted' status before disbursement (current: ${run.status}).`);
+  }
 
   const je = await postJournalEntry(tenantId, {
     entryDate: todayIso(),
@@ -2699,9 +2936,16 @@ export async function registerFixedAsset(
   tenantId: string,
   params: RegisterFixedAssetParams
 ): Promise<FixedAsset> {
-  const assetAccountId = await resolveCoaAccountId(tenantId, '1210', params.assetAccountId);
+  assertErpTenantWritable(tenantId);
+  if (!Number.isFinite(params.purchaseCost) || params.purchaseCost <= 0) {
+    throw new Error('Asset purchase cost must be greater than zero.');
+  }
   const purchaseCost = roundMoney(sanitizeMoney(params.purchaseCost));
   const salvageValue = roundMoney(sanitizeMoney(params.salvageValue ?? 0));
+  if (salvageValue > purchaseCost) {
+    throw new Error('Asset salvage value cannot exceed purchase cost.');
+  }
+  const assetAccountId = await resolveCoaAccountId(tenantId, '1210', params.assetAccountId);
   const usefulLifeMonths = Math.max(1, Math.round(params.usefulLifeMonths));
   const assetId = createId('ast');
   const now = nowIso();
@@ -2776,6 +3020,11 @@ export async function postAssetDepreciation(
   periodMonth: string,
   postedBy: string
 ): Promise<DepreciationEntry> {
+  assertErpTenantWritable(tenantId);
+  const cleanPeriod = String(periodMonth || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(cleanPeriod)) {
+    throw new Error('periodMonth must be formatted as YYYY-MM.');
+  }
   const depExpCoaId = await resolveCoaAccountId(tenantId, '5800');
   const accumDepCoaId = await resolveCoaAccountId(tenantId, '1219');
   const depId = createId('dep');
@@ -2783,6 +3032,9 @@ export async function postAssetDepreciation(
   const supabase = getSupabaseClient();
 
   const computeMonthlyAmount = (asset: FixedAsset): number => {
+    if (asset.status === 'disposed') {
+      throw new Error(`Disposed asset ${asset.name} cannot be depreciated.`);
+    }
     const depreciable = roundMoney(Math.max(0, asset.purchase_cost - asset.salvage_value));
     const remaining = roundMoney(Math.max(0, depreciable - asset.accumulated_depreciation));
     if (remaining <= 0) {
@@ -2802,13 +3054,25 @@ export async function postAssetDepreciation(
 
     if (fetchErr || !assetRow) throw new Error(fetchErr?.message || 'Fixed asset not found.');
     const asset = assetRow as FixedAsset;
+
+    const { data: dupDep } = await supabase
+      .from('depreciation_entries')
+      .select('id')
+      .eq('tenant_id', tenantId)
+      .eq('asset_id', assetId)
+      .eq('period_month', cleanPeriod)
+      .limit(1);
+    if (dupDep && dupDep.length > 0) {
+      throw new Error(`Depreciation for ${asset.name} in ${cleanPeriod} has already been posted.`);
+    }
+
     const depAmount = computeMonthlyAmount(asset);
 
     const je = await postJournalEntry(tenantId, {
-      entryDate: `${periodMonth}-28`,
+      entryDate: `${cleanPeriod}-28`,
       sourceType: 'depreciation',
       sourceId: depId,
-      description: `Depreciation (${periodMonth}) - ${asset.name}`,
+      description: `Depreciation (${cleanPeriod}) - ${asset.name}`,
       reference: asset.asset_code,
       createdBy: postedBy,
       lines: [
@@ -2823,7 +3087,7 @@ export async function postAssetDepreciation(
         id: depId,
         tenant_id: tenantId,
         asset_id: assetId,
-        period_month: periodMonth,
+        period_month: cleanPeriod,
         amount: depAmount,
         journal_entry_id: je.id,
       })
@@ -2846,13 +3110,16 @@ export async function postAssetDepreciation(
   const bundle = getOrInitLocalBundle(tenantId);
   const asset = bundle.assets.find((a) => a.id === assetId);
   if (!asset) throw new Error('Fixed asset not found.');
+  if (bundle.depreciationEntries.some((d) => d.asset_id === assetId && d.period_month === cleanPeriod)) {
+    throw new Error(`Depreciation for ${asset.name} in ${cleanPeriod} has already been posted.`);
+  }
   const depAmount = computeMonthlyAmount(asset);
 
   const je = await postJournalEntry(tenantId, {
-    entryDate: `${periodMonth}-28`,
+    entryDate: `${cleanPeriod}-28`,
     sourceType: 'depreciation',
     sourceId: depId,
-    description: `Depreciation (${periodMonth}) - ${asset.name}`,
+    description: `Depreciation (${cleanPeriod}) - ${asset.name}`,
     reference: asset.asset_code,
     createdBy: postedBy,
     lines: [
@@ -2865,7 +3132,7 @@ export async function postAssetDepreciation(
     id: depId,
     tenant_id: tenantId,
     asset_id: assetId,
-    period_month: periodMonth,
+    period_month: cleanPeriod,
     amount: depAmount,
     journal_entry_id: je.id,
     created_at: now,
@@ -2898,6 +3165,7 @@ export interface SaveBudgetParams {
 }
 
 export async function saveBudget(tenantId: string, params: SaveBudgetParams): Promise<Budget> {
+  assertErpTenantWritable(tenantId);
   const budgetId = params.id || createId('bdg');
   const now = nowIso();
   const status = params.status ?? 'active';
@@ -2962,12 +3230,35 @@ export async function toggleAccountingPeriodStatus(
   status: PeriodStatus,
   userId: string
 ): Promise<AccountingPeriod> {
+  assertErpTenantWritable(tenantId);
   const now = nowIso();
   const closedBy = status === 'closed' ? userId : null;
   const closedAt = status === 'closed' ? now : null;
   const supabase = getSupabaseClient();
 
   if (supabase) {
+    if (status === 'open') {
+      const { data: perRow } = await supabase
+        .from('accounting_periods')
+        .select('fiscal_year_id, name')
+        .eq('tenant_id', tenantId)
+        .eq('id', periodId)
+        .maybeSingle();
+      if (perRow?.fiscal_year_id) {
+        const { data: fyRow } = await supabase
+          .from('fiscal_years')
+          .select('status, name')
+          .eq('tenant_id', tenantId)
+          .eq('id', perRow.fiscal_year_id)
+          .maybeSingle();
+        if (fyRow?.status === 'closed') {
+          throw new Error(
+            `Cannot reopen period "${perRow.name}" because fiscal year "${fyRow.name}" is closed.`
+          );
+        }
+      }
+    }
+
     const { data, error } = await supabase
       .from('accounting_periods')
       .update({
@@ -2985,14 +3276,26 @@ export async function toggleAccountingPeriodStatus(
   }
 
   let updatedPeriod: AccountingPeriod | null = null;
-  updateLocalBundle(tenantId, (cur) => ({
-    ...cur,
-    periods: cur.periods.map((p) => {
-      if (p.id !== periodId) return p;
-      updatedPeriod = { ...p, status, closed_by: closedBy, closed_at: closedAt, updated_at: now };
-      return updatedPeriod;
-    }),
-  }));
+  updateLocalBundle(tenantId, (cur) => {
+    const targetPeriod = cur.periods.find((p) => p.id === periodId);
+    if (!targetPeriod) return cur;
+    if (status === 'open') {
+      const fy = cur.fiscalYears.find((f) => f.id === targetPeriod.fiscal_year_id);
+      if (fy?.status === 'closed') {
+        throw new Error(
+          `Cannot reopen period "${targetPeriod.name}" because fiscal year "${fy.name}" is closed.`
+        );
+      }
+    }
+    return {
+      ...cur,
+      periods: cur.periods.map((p) => {
+        if (p.id !== periodId) return p;
+        updatedPeriod = { ...p, status, closed_by: closedBy, closed_at: closedAt, updated_at: now };
+        return updatedPeriod;
+      }),
+    };
+  });
 
   if (!updatedPeriod) throw new Error('Accounting period not found.');
   return updatedPeriod;
@@ -3014,6 +3317,7 @@ export async function upsertChartOfAccount(
   tenantId: string,
   account: UpsertChartOfAccountInput
 ): Promise<ChartOfAccount> {
+  assertErpTenantWritable(tenantId);
   const id = account.id || `coa-${tenantId}-${account.code}`;
   const now = nowIso();
   const supabase = getSupabaseClient();
@@ -3067,6 +3371,7 @@ export async function updateAccountingSettings(
   tenantId: string,
   settings: Partial<Omit<AccountingSettings, 'id' | 'tenant_id' | 'created_at' | 'updated_at'>>
 ): Promise<AccountingSettings> {
+  assertErpTenantWritable(tenantId);
   const now = nowIso();
   const currentLocal = getOrInitLocalBundle(tenantId).settings ?? buildDefaultSettings(tenantId);
   const merged: AccountingSettings = {

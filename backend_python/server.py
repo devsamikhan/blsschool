@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
 import signal
 import sys
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,6 +22,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from a4_pdf_engine import (  # noqa: E402
+    MAX_PDF_ITEMS,
     generate_a4_3part_challan_pdf,
     generate_a4_id_cards_pdf,
     generate_a4_receipt_pdf,
@@ -29,6 +34,7 @@ ENGINE_VERSION = "1.0.0"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 MAX_BODY_BYTES = 16 * 1024 * 1024  # 16 MB
+SOCKET_TIMEOUT_SECONDS = 15.0
 
 ALLOWED_ORIGINS = frozenset(
     {
@@ -61,9 +67,79 @@ def _sanitize_filename(raw: str, fallback: str) -> str:
     return f"{cleaned}.pdf" if cleaned else fallback
 
 
+def _b64url_decode(segment: str) -> bytes:
+    padding = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(segment + padding)
+
+
+def _verify_hs256_jwt(token: str, secret: str) -> bool:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    hdr_b64, pay_b64, sig_b64 = parts
+    signing_input = f"{hdr_b64}.{pay_b64}".encode("ascii")
+    expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+        if not hmac.compare_digest(actual_sig, expected_sig):
+            return False
+        header = json.loads(_b64url_decode(hdr_b64).decode("utf-8"))
+        if not isinstance(header, dict) or header.get("alg") != "HS256":
+            return False
+        payload = json.loads(_b64url_decode(pay_b64).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return False
+        exp = payload.get("exp")
+        if exp is not None and float(exp) <= time.time():
+            return False
+        return bool(payload.get("id") or payload.get("sub"))
+    except Exception:
+        return False
+
+
+def _verify_hmac_headers(timestamp_raw: str, signature_hex: str, path: str, secret: str) -> bool:
+    try:
+        ts = float(timestamp_raw)
+    except (TypeError, ValueError):
+        return False
+    if abs(time.time() - ts) > 300:
+        return False
+    msg = f"{timestamp_raw}:{path}".encode("utf-8")
+    expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(signature_hex.strip().lower(), expected)
+
+
 class A4PdfRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "BLSPythonPDF/1.0"
+    timeout = SOCKET_TIMEOUT_SECONDS
+
+    def setup(self) -> None:
+        timeout_sec = float(os.environ.get("BLS_PDF_SOCKET_TIMEOUT", str(SOCKET_TIMEOUT_SECONDS)))
+        self.timeout = timeout_sec
+        try:
+            self.request.settimeout(timeout_sec)
+        except Exception:
+            pass
+        super().setup()
+
+    def _check_optional_auth(self, path: str) -> bool:
+        required = os.environ.get("BLS_PDF_AUTH_REQUIRED", "").strip().lower() in ("1", "true", "yes")
+        if not required:
+            return True
+        secret = os.environ.get("BLS_PDF_HMAC_SECRET") or os.environ.get("JWT_SECRET") or ""
+        if len(secret) < 16:
+            return False
+        auth_header = self.headers.get("Authorization") or ""
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+            if _verify_hs256_jwt(token, secret):
+                return True
+        ts_hdr = self.headers.get("X-BLS-Timestamp") or ""
+        sig_hdr = self.headers.get("X-BLS-Signature") or ""
+        if ts_hdr and sig_hdr and _verify_hmac_headers(ts_hdr, sig_hdr, path, secret):
+            return True
+        return False
 
     def log_message(self, format: str, *args: Any) -> None:
         # Concise structured stdout logging
@@ -84,7 +160,7 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-BLS-Timestamp, X-BLS-Signature")
             self.send_header("Access-Control-Max-Age", "600")
 
     def _send_json(
@@ -94,8 +170,13 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
         origin: Optional[str] = None,
     ) -> None:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        if status.value >= 400:
+            self.close_connection = True
         self.send_response(status.value)
         self._send_cors_headers(origin)
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
@@ -110,6 +191,7 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self.send_response(HTTPStatus.OK.value)
         self._send_cors_headers(origin)
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Type", "application/pdf")
         self.send_header("Content-Disposition", f'inline; filename="{filename}"')
         self.send_header("Content-Length", str(len(pdf_bytes)))
@@ -221,6 +303,14 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if not self._check_optional_auth(path):
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": "Unauthorized: valid Bearer token or HMAC signature required."},
+                origin=origin,
+            )
+            return
+
         try:
             payload = self._read_json_body()
         except ValueError as err:
@@ -245,13 +335,32 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
                 )
             return
 
+        for list_key in ("challans", "cards", "users", "items", "sections"):
+            list_val = payload.get(list_key)
+            if isinstance(list_val, list) and len(list_val) > MAX_PDF_ITEMS:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Field '{list_key}' exceeds maximum limit of {MAX_PDF_ITEMS} items."},
+                    origin=origin,
+                )
+                return
+
         generator, default_name = routes[path]
         try:
             pdf_bytes = generator(payload)
+        except ValueError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": str(exc)},
+                origin=origin,
+            )
+            return
         except Exception as exc:
+            sys.stderr.write(f"[pdf-service] Render error on {path}: {type(exc).__name__}: {exc}\n")
+            sys.stderr.flush()
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"ok": False, "error": f"Failed to render PDF: {exc}"},
+                {"ok": False, "error": "Internal PDF rendering error."},
                 origin=origin,
             )
             return

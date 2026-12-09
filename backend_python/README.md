@@ -52,12 +52,22 @@ Returns `application/pdf`.
 
 ### `POST /api/pdf/report`
 
-Generates a **multi-page Portrait A4 (1240 × 1754 px @ 150 DPI)** Institutional Report (Financial Statements P&L / Balance Sheet / Trial Balance, Student Fee History, Attendance / Exam Reports, Expenses) with KPI summary cards, alternating-row tables, automatic pagination, `Page X of Y`, and `Printed By` audit footer.
+Generates a **multi-page Portrait A4 (1240 × 1754 px @ 150 DPI)** Institutional Report (Financial Statements P&L / Balance Sheet / Trial Balance, Student Fee History, Attendance / Exam Reports, Expenses, Student Roster, School Leaving Certificates) with KPI summary cards, alternating-row tables, automatic pagination, `Page X of Y`, and `Printed By` audit footer.
+
+Returns `application/pdf`.
+
+### `POST /api/pdf/id-cards`
+
+Generates **Portrait A4 (1240 × 1754 px @ 150 DPI)** CR80 ISO/IEC 7810 ID card sheets (8 cards per page) with role themes, base64 data-URI photo avatars, deterministic verification QR matrix, and `Printed By` audit footer.
 
 Returns `application/pdf`.
 
 ## Security & Limits
 
 - **Strict CORS allowlist:** `http(s)://localhost:8080`, `http(s)://localhost:5173`, `tauri://localhost`, `https://tauri.localhost`
-- **Max request body size:** `2 MB` (`2,097,152` bytes)
+- **Max request body size:** `16 MB` (`16,777,216` bytes)
+- **Max items/pages per PDF request:** `60` (`MAX_PDF_ITEMS = 60`)
+- **Path traversal & avatar protection:** `logoPath` restricted to allowlisted project `assets/` / `public/assets/` directories; avatars restricted to bounded `data:image/(png|jpeg|jpg|webp);base64,...` (max 2 MB decoded, SVG & decompression bombs rejected)
+- **Optional authentication:** Set `BLS_PDF_AUTH_REQUIRED=true` with `JWT_SECRET` / `BLS_PDF_HMAC_SECRET` (>= 16 chars) to require HS256 Bearer JWT or `X-BLS-Timestamp` + `X-BLS-Signature` HMAC headers
+- **Socket timeout:** `15s` per request (`BLS_PDF_SOCKET_TIMEOUT`)
 - **Thread-safe concurrency:** `ThreadingHTTPServer`

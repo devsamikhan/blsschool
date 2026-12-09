@@ -46,6 +46,155 @@ export const ROLE_ID_PREFIXES: Record<UserRole, string> = {
   superadmin: 'SUP',
 };
 
+const ROLE_PREFIX_ENTRY_LIST = Object.entries(ROLE_ID_PREFIXES).map(
+  ([role, prefix]) => [role as UserRole, new RegExp(`^${prefix}-?(\\d+)$`, 'i')] as const
+);
+
+export interface UserIdentifierIndex {
+  tenantId: string;
+  usedIds: Set<string>;
+  maxRoleSeq: Record<UserRole, number>;
+  maxRegSeq: number;
+  hasAdmin: boolean;
+  activeStudents: number;
+  activeTeachers: number;
+}
+
+/**
+ * Builds an O(N) single-pass index of used IDs, sequence watermarks, and role counts
+ * for a tenant so bulk imports and admissions allocate IDs/RegNos in O(1) amortized time.
+ */
+export function buildUserIdentifierIndex(
+  existingUsers: User[],
+  tenantId?: string
+): UserIdentifierIndex {
+  const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
+  const usedIds = new Set<string>();
+  const maxRoleSeq: Record<UserRole, number> = {
+    admin: 0,
+    principal: 0,
+    teacher: 0,
+    accountant: 0,
+    parent: 0,
+    student: 0,
+    superadmin: 0,
+  };
+
+  let studentCount = 0;
+  let maxRegSeq = 0;
+  let hasAdmin = false;
+  let activeStudents = 0;
+  let activeTeachers = 0;
+
+  for (const u of existingUsers) {
+    const inTenant = assertTenantIsolation(u.tenantId, targetTenantId);
+    if (!inTenant) {
+      if (u.role === 'superadmin') {
+        for (const rawVal of [u.schoolId, u.regNo]) {
+          const cleaned = rawVal?.trim();
+          if (!cleaned) continue;
+          const supMatch = cleaned.match(/^SUP-?(\d+)$/i);
+          if (supMatch) {
+            const seq = parseInt(supMatch[1], 10);
+            if (!Number.isNaN(seq) && seq > maxRoleSeq.superadmin) {
+              maxRoleSeq.superadmin = seq;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (u.role === 'admin') hasAdmin = true;
+    if (u.role === 'student') {
+      studentCount += 1;
+      if (u.status !== 'inactive') activeStudents += 1;
+    } else if (u.role === 'teacher' && u.status !== 'inactive') {
+      activeTeachers += 1;
+    }
+
+    for (const rawVal of [u.schoolId, u.regNo]) {
+      const cleaned = rawVal?.trim();
+      if (!cleaned) continue;
+      usedIds.add(cleaned.toUpperCase());
+
+      for (const [role, pattern] of ROLE_PREFIX_ENTRY_LIST) {
+        const match = cleaned.match(pattern);
+        if (match) {
+          const seq = parseInt(match[1], 10);
+          if (!Number.isNaN(seq) && seq > maxRoleSeq[role]) {
+            maxRoleSeq[role] = seq;
+          }
+        }
+      }
+    }
+
+    if (u.regNo?.trim()) {
+      const regMatch = u.regNo.trim().match(/-(\d+)$/);
+      if (regMatch) {
+        const suffix = parseInt(regMatch[1], 10);
+        if (!Number.isNaN(suffix) && suffix > maxRegSeq) {
+          maxRegSeq = suffix;
+        }
+      }
+    }
+  }
+
+  return {
+    tenantId: targetTenantId,
+    usedIds,
+    maxRoleSeq,
+    maxRegSeq: Math.max(studentCount, maxRegSeq),
+    hasAdmin,
+    activeStudents,
+    activeTeachers,
+  };
+}
+
+/**
+ * Allocates the next unique sequential School ID for `role` in O(1) amortized time
+ * and updates `index` in place.
+ */
+export function allocateNextSchoolIdFromIndex(
+  index: UserIdentifierIndex,
+  role: UserRole
+): string {
+  const rolePrefix = ROLE_ID_PREFIXES[role] || 'USR';
+  let nextSeq = (index.maxRoleSeq[role] || 0) + 1;
+  let candidate = `${rolePrefix}${String(nextSeq).padStart(3, '0')}`;
+  while (index.usedIds.has(candidate.toUpperCase())) {
+    nextSeq += 1;
+    candidate = `${rolePrefix}${String(nextSeq).padStart(3, '0')}`;
+  }
+  index.maxRoleSeq[role] = nextSeq;
+  index.usedIds.add(candidate.toUpperCase());
+  return candidate;
+}
+
+/**
+ * Allocates the next unique sequential Registration No in `BLS-<Session><Class>-0001` format
+ * in O(1) amortized time and updates `index` in place.
+ */
+export function allocateNextRegNoFromIndex(
+  index: UserIdentifierIndex,
+  classLabel?: string,
+  referenceDate: Date = new Date()
+): string {
+  const sessionNum = getCurrentSessionNumber(referenceDate);
+  const classToken = formatClassCode(classLabel);
+  const prefix = `BLS-${sessionNum}${classToken}-`;
+
+  let nextSeq = index.maxRegSeq + 1;
+  let candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  while (index.usedIds.has(candidate.toUpperCase())) {
+    nextSeq += 1;
+    candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  }
+  index.maxRegSeq = nextSeq;
+  index.usedIds.add(candidate.toUpperCase());
+  return candidate;
+}
+
 /**
  * Generates a guaranteed-unique sequential School ID per role within a tenant
  * (e.g. PRN001, TCH001, TCH002, ACC001, PAR001, STU001), checking both
@@ -228,7 +377,11 @@ export const generateNextRegNo = (
 export const createUserWithRelations = async (data: {
   name: string;
   role: UserRole;
+  schoolId?: string;
   password?: string;
+  passwordHash?: string;
+  passwordUpdatedAt?: string;
+  skipUserScan?: boolean;
   classId?: string;
   studentIds?: string[];
   subjects?: string[];
@@ -263,56 +416,51 @@ export const createUserWithRelations = async (data: {
     throw new Error('SuperAdmin accounts cannot be created via campus user management.');
   }
 
-  const [fetchedUsers] = await Promise.all([getAllUsers()]);
-  const storeUsers = reactiveStore.getCollection<User>('users', targetTenantId);
-  const dedupedUsersMap = new Map<string, User>();
-  const extraUsers: User[] = [];
-  for (const u of [...storeUsers, ...fetchedUsers]) {
-    if (!assertTenantIsolation(u.tenantId, targetTenantId)) continue;
-    if (u.id) {
-      dedupedUsersMap.set(u.id, u);
-    } else {
-      extraUsers.push(u);
-    }
-  }
-  const existingUsers = [...dedupedUsersMap.values(), ...extraUsers];
+  let resolvedRegNo = data.role === 'student' ? data.regNo?.trim() || undefined : undefined;
+  let schoolId = data.schoolId?.trim() || '';
 
-  if (data.role === 'admin') {
-    const hasAdmin = existingUsers.some((u) => u.role === 'admin');
-    if (hasAdmin) {
+  if (!data.skipUserScan) {
+    const storeUsers = reactiveStore.getCollection<User>('users', targetTenantId);
+    const index = buildUserIdentifierIndex(storeUsers, targetTenantId);
+
+    if (data.role === 'admin' && index.hasAdmin) {
       throw new Error(
         'Only one Root Admin (admin@blsschool.edu.pk / ADM001) is allowed per campus. Additional Admin accounts cannot be created.'
       );
     }
-  }
-  const runQuotaCheck = checkTenantQuota as (
-    kind: 'students' | 'teachers',
-    tenantId?: string
-  ) => ReturnType<typeof checkTenantQuota>;
 
-  if (data.role === 'student') {
-    const quota = runQuotaCheck('students', targetTenantId);
-    if (!quota.allowed) {
-      throw new Error(
-        `Campus student quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
-      );
+    const runQuotaCheck = checkTenantQuota as (
+      kind: 'students' | 'teachers',
+      tenantId?: string
+    ) => ReturnType<typeof checkTenantQuota>;
+
+    if (data.role === 'student') {
+      const quota = runQuotaCheck('students', targetTenantId);
+      if (!quota.allowed) {
+        throw new Error(
+          `Campus student quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+        );
+      }
+    }
+    if (data.role === 'teacher') {
+      const quota = runQuotaCheck('teachers', targetTenantId);
+      if (!quota.allowed) {
+        throw new Error(
+          `Campus teacher quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
+        );
+      }
+    }
+
+    if (data.role === 'student' && !resolvedRegNo) {
+      resolvedRegNo = allocateNextRegNoFromIndex(index, undefined, new Date());
+    } else if (resolvedRegNo) {
+      index.usedIds.add(resolvedRegNo.toUpperCase());
+    }
+
+    if (!schoolId) {
+      schoolId = allocateNextSchoolIdFromIndex(index, data.role);
     }
   }
-  if (data.role === 'teacher') {
-    const quota = runQuotaCheck('teachers', targetTenantId);
-    if (!quota.allowed) {
-      throw new Error(
-        `Campus teacher quota reached (${quota.current}/${quota.max}). Please upgrade your SaaS plan.`
-      );
-    }
-  }
-
-  const resolvedRegNo =
-    data.role === 'student'
-      ? data.regNo?.trim() || generateNextRegNo(existingUsers, undefined, new Date(), targetTenantId)
-      : undefined;
-
-  const schoolId = generateUniqueSchoolId(data.role, existingUsers, targetTenantId);
 
   const normalizedPhone = formatPkPhone(data.phone);
   const normalizedWhatsapp = formatPkPhone(data.whatsappPhone) || normalizedPhone;
@@ -321,7 +469,13 @@ export const createUserWithRelations = async (data: {
     name: data.name,
     role: data.role,
     schoolId,
-    password: data.password || 'welcome123',
+    password: data.passwordHash ? '' : data.password || 'welcome123',
+    ...(data.passwordHash
+      ? {
+          passwordHash: data.passwordHash,
+          passwordUpdatedAt: data.passwordUpdatedAt || new Date().toISOString(),
+        }
+      : {}),
     createdAt: new Date().toISOString(),
     status: 'active',
     tenantId: targetTenantId,
@@ -710,12 +864,20 @@ export const admitStudentWithInitialFees = async (
   const othDue = validateFeeAmount(input.otherCharges, 'otherCharges');
   const collected = validateFeeAmount(input.initialFeeCollected, 'initialFeeCollected');
 
-  const [existingUsers, allClasses, existingFees] = await Promise.all([
-    getAllUsers(),
-    getAllClasses(),
-    getAllFeeRecords(),
-  ]);
+  const rawStoreUsers = reactiveStore.getCollection<User>('users', activeTenantId);
+  const existingUsers = rawStoreUsers.filter((u) =>
+    assertTenantIsolation(u.tenantId, activeTenantId)
+  );
+  const allClasses = await getAllClasses();
+  const rawFeeRecords = reactiveStore.getCollection<FeeRecord>('feeRecords', activeTenantId);
+  let activeFeeCount = 0;
+  for (const fee of rawFeeRecords) {
+    if (assertTenantIsolation(fee.tenantId, activeTenantId) && !fee.isDeleted) {
+      activeFeeCount += 1;
+    }
+  }
 
+  const userIndex = buildUserIdentifierIndex(existingUsers, activeTenantId);
   const targetClass = allClasses.find((c) => c.id === input.classId);
   const classLabelForReg =
     input.className?.trim() ||
@@ -725,7 +887,11 @@ export const admitStudentWithInitialFees = async (
 
   const assignedRegNo = input.regNo?.trim()
     ? input.regNo.trim()
-    : generateNextRegNo(existingUsers, classLabelForReg, new Date(), activeTenantId);
+    : allocateNextRegNoFromIndex(userIndex, classLabelForReg, new Date());
+  if (input.regNo?.trim()) {
+    userIndex.usedIds.add(assignedRegNo.toUpperCase());
+  }
+  const studentSchoolId = allocateNextSchoolIdFromIndex(userIndex, 'student');
 
   const resolvedClassName = targetClass
     ? `${targetClass.name} (${targetClass.section})`
@@ -762,6 +928,8 @@ export const admitStudentWithInitialFees = async (
     const savedStudent = await createUserWithRelations({
       name: input.name.trim(),
       role: 'student',
+      schoolId: studentSchoolId,
+      skipUserScan: true,
       password: input.password || 'welcome123',
       classId: input.classId,
       email: input.email?.trim() || '',
@@ -831,9 +999,12 @@ export const admitStudentWithInitialFees = async (
           ...(input.pin?.trim() ? { pin: input.pin.trim() } : {}),
         });
       } else {
+        const parentSchoolId = allocateNextSchoolIdFromIndex(userIndex, 'parent');
         savedParent = await createUserWithRelations({
           name: input.fatherName.trim(),
           role: 'parent',
+          schoolId: parentSchoolId,
+          skipUserScan: true,
           email: input.email?.trim() || '',
           phone: callPhone,
           whatsappPhone: resolvedWhatsappPhone,
@@ -861,7 +1032,7 @@ export const admitStudentWithInitialFees = async (
     const recordedBy = input.recordedBy || 'Admissions Office';
 
     const initialVoucherNo =
-      collected > 0 ? generateAtomicVoucherNo('BLS-REC', existingFees.length) : null;
+      collected > 0 ? generateAtomicVoucherNo('BLS-REC', activeFeeCount) : null;
 
     let remaining = collected;
 

@@ -4,7 +4,14 @@ import {
   FinancialAuditReport,
   exportToCSV,
 } from '@/lib/rustReports';
-import { getAllClasses, getAllFeeRecords, getAllUsers, getAllExpenses } from '@/lib/api';
+import {
+  getAllClasses,
+  getAllFeeRecords,
+  getAllUsers,
+  getAllExpenses,
+  createParentNotification,
+} from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   buildWhatsAppReminderUrl,
   computeDualWalletStats,
@@ -41,6 +48,8 @@ import {
   MessageCircle,
   CreditCard,
   ChevronDown,
+  Copy,
+  BellRing,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -53,6 +62,7 @@ import {
 } from '@/lib/pdf/pythonPrintClient';
 
 export function AccountantReports() {
+  const { user } = useAuth();
   const [report, setReport] = useState<FinancialAuditReport | null>(null);
   const [classes, setClasses] = useState<Class[]>([]);
   const [fees, setFees] = useState<FeeRecord[]>([]);
@@ -64,6 +74,8 @@ export function AccountantReports() {
   const [selectedClassId, setSelectedClassId] = useState<string>('__ALL__');
   const [defaulterSearch, setDefaulterSearch] = useState('');
   const [mobileDefaulterPage, setMobileDefaulterPage] = useState(1);
+  const [selectedDefaulterIds, setSelectedDefaulterIds] = useState<string[]>([]);
+  const [isSendingBatchPush, setIsSendingBatchPush] = useState(false);
 
   const printActor = useMemo(() => resolveCurrentPrintActor(), []);
   const printedTimestamp = new Date().toLocaleString('en-GB');
@@ -186,6 +198,88 @@ export function AccountantReports() {
     const start = (safeMobileDefaulterPage - 1) * mobileDefaulterPageSize;
     return filteredDefaulters.slice(start, start + mobileDefaulterPageSize);
   }, [filteredDefaulters, safeMobileDefaulterPage]);
+
+  const selectedDefaulterSet = useMemo(() => new Set(selectedDefaulterIds), [selectedDefaulterIds]);
+  const selectedDefaulters = useMemo(
+    () => defaultersList.filter((d) => selectedDefaulterSet.has(d.studentId)),
+    [defaultersList, selectedDefaulterSet]
+  );
+  const selectedDefaultersTotal = useMemo(
+    () => selectedDefaulters.reduce((sum, d) => sum + d.dueAmount, 0),
+    [selectedDefaulters]
+  );
+  const allFilteredSelected =
+    filteredDefaulters.length > 0 &&
+    filteredDefaulters.every((d) => selectedDefaulterSet.has(d.studentId));
+
+  const toggleDefaulterSelection = (studentId: string) => {
+    setSelectedDefaulterIds((prev) =>
+      prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    const visibleIds = filteredDefaulters.map((d) => d.studentId);
+    if (allFilteredSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedDefaulterIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedDefaulterIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const handleCopySelectedDefaultersSummary = async () => {
+    if (selectedDefaulters.length === 0) return;
+    const lines = [
+      `BLS Fee Defaulters Summary (${todayLocalYmd()})`,
+      `Selected: ${selectedDefaulters.length} Student(s) | Total Due: Rs. ${selectedDefaultersTotal.toLocaleString()}`,
+      '----------------------------------------',
+      ...selectedDefaulters.map(
+        (d, idx) =>
+          `${idx + 1}. ${d.studentName} (${d.regNo}) — ${d.className} | ${d.unpaidCount} challan(s) | Due: Rs. ${d.dueAmount.toLocaleString()} | Phone: ${d.phone}`
+      ),
+    ];
+    const summaryText = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      toast.success(`Copied summary for ${selectedDefaulters.length} defaulter(s) to clipboard.`);
+    } catch {
+      toast.error('Clipboard copy unavailable on this device.');
+    }
+  };
+
+  const handleQueueBatchAppPushReminder = async () => {
+    if (selectedDefaulters.length === 0) return;
+    setIsSendingBatchPush(true);
+    try {
+      const nowIso = new Date().toISOString();
+      await Promise.all(
+        selectedDefaulters.map((d) =>
+          createParentNotification({
+            studentId: d.studentId,
+            studentName: d.studentName,
+            studentRegNo: d.regNo !== 'N/A' ? d.regNo : undefined,
+            classId: d.classId,
+            className: d.className,
+            title: 'Fee Reminder: Outstanding Dues',
+            message: `Assalam-o-Alaikum, gentle reminder that Rs. ${d.dueAmount.toLocaleString()} (${d.unpaidCount} unpaid challan${d.unpaidCount === 1 ? '' : 's'}) is pending for ${d.studentName}. Please clear dues at the Accounts Office.`,
+            type: 'fee',
+            senderName: user?.name || 'Accounts Office',
+            senderRole: user?.role || 'accountant',
+            channel: 'push',
+            isRead: false,
+            createdAt: nowIso,
+          })
+        )
+      );
+      toast.success(`Queued batch App Push reminder for ${selectedDefaulters.length} defaulter(s).`);
+      setSelectedDefaulterIds([]);
+    } catch {
+      toast.error('Failed to queue batch app push reminders.');
+    } finally {
+      setIsSendingBatchPush(false);
+    }
+  };
 
   const handleDownloadA4Pdf = async () => {
     setIsDownloadingPdf(true);
@@ -314,8 +408,8 @@ export function AccountantReports() {
 
   return (
     <div className="space-y-6 pb-16 print:space-y-4 print:pb-0 print:bg-white print:text-slate-900">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 print:hidden">
-        <div className="min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4 print:hidden">
+        <div className="min-w-0 w-full">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Institutional Financial Audit &amp; Recovery Report
@@ -329,7 +423,7 @@ export function AccountantReports() {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full">
           <select
             aria-label="Filter report by class"
             value={selectedClassId}
@@ -361,48 +455,28 @@ export function AccountantReports() {
             <span>Refresh</span>
           </Button>
 
-          {/* Compact Export CSV Menu on < sm */}
-          <div className="sm:hidden">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-full min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
-                >
-                  <Download className="h-3.5 w-3.5 shrink-0" />
-                  <span>Export CSV</span>
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuItem onClick={handleExportCSV} className="min-h-[40px] text-xs font-medium">
-                  <Download className="h-3.5 w-3.5 mr-2" /> Audit Summary CSV
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={handleExportDefaultersCSV} className="min-h-[40px] text-xs font-medium">
-                  <Download className="h-3.5 w-3.5 mr-2" /> Defaulters List CSV
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={handleExportCSV}
-            className="hidden sm:inline-flex min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
-          >
-            <Download className="h-3.5 w-3.5 shrink-0" /> <span>Audit CSV</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={handleExportDefaultersCSV}
-            className="hidden sm:inline-flex min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
-          >
-            <Download className="h-3.5 w-3.5 shrink-0" /> <span>Defaulters CSV</span>
-          </Button>
+          {/* Clean 4-Control Toolbar: Export Dropdown on Mobile & Desktop */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="outline"
+                className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>Export</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onClick={handleExportCSV} className="min-h-[40px] text-xs font-medium">
+                <Download className="h-3.5 w-3.5 mr-2" /> Audit Summary CSV
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={handleExportDefaultersCSV} className="min-h-[40px] text-xs font-medium">
+                <Download className="h-3.5 w-3.5 mr-2" /> Defaulters CSV
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           <Button
             size="sm"
@@ -418,7 +492,7 @@ export function AccountantReports() {
           <Button
             size="sm"
             onClick={() => window.print()}
-            className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+            className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <Printer className="h-3.5 w-3.5 shrink-0" /> <span>Print Official Report</span>
           </Button>
@@ -510,8 +584,77 @@ export function AccountantReports() {
           <span className="text-xs text-slate-500 dark:text-slate-400 print:text-slate-600 tabular-nums">{visibleClassRecoveryRows.length} Classes</span>
         </div>
 
+        {/* Batch Defaulter Action Bar */}
+        {selectedDefaulters.length > 0 && (
+          <div className="sticky top-2 z-20 p-3 sm:p-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 print:hidden">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold tabular-nums">
+                {selectedDefaulters.length} Selected
+              </span>
+              <span className="text-slate-200 font-medium tabular-nums">
+                Total Due: <strong>Rs. {selectedDefaultersTotal.toLocaleString()}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedDefaulterIds([])}
+                className="text-[11px] text-slate-300 hover:text-white underline ml-1"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void handleCopySelectedDefaultersSummary()}
+                className="min-h-[44px] md:min-h-[34px] px-3 rounded-lg border-slate-600 bg-slate-800/80 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+                <span>Copy Selected Defaulters Summary</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSendingBatchPush}
+                onClick={() => void handleQueueBatchAppPushReminder()}
+                className="min-h-[44px] md:min-h-[34px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <BellRing className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isSendingBatchPush
+                    ? 'Queuing Reminders...'
+                    : 'Queue Batch App Push Reminder'}
+                </span>
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Mobile Stacked Cards */}
         <div className="md:hidden print:hidden space-y-2.5">
+          {filteredDefaulters.length > 0 && (
+            <div className="flex items-center justify-between gap-2 px-1">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer min-h-[36px]">
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Select all matching ({filteredDefaulters.length})</span>
+              </label>
+              {selectedDefaulters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDefaulterIds([])}
+                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 underline"
+                >
+                  Clear ({selectedDefaulters.length})
+                </button>
+              )}
+            </div>
+          )}
           {visibleClassRecoveryRows.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
               No classes available yet.
@@ -635,8 +778,77 @@ export function AccountantReports() {
           </div>
         </div>
 
+        {/* Batch Defaulter Action Bar */}
+        {selectedDefaulters.length > 0 && (
+          <div className="sticky top-2 z-20 p-3 sm:p-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 print:hidden">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold tabular-nums">
+                {selectedDefaulters.length} Selected
+              </span>
+              <span className="text-slate-200 font-medium tabular-nums">
+                Total Due: <strong>Rs. {selectedDefaultersTotal.toLocaleString()}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedDefaulterIds([])}
+                className="text-[11px] text-slate-300 hover:text-white underline ml-1"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void handleCopySelectedDefaultersSummary()}
+                className="min-h-[44px] md:min-h-[34px] px-3 rounded-lg border-slate-600 bg-slate-800/80 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+                <span>Copy Selected Defaulters Summary</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSendingBatchPush}
+                onClick={() => void handleQueueBatchAppPushReminder()}
+                className="min-h-[44px] md:min-h-[34px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <BellRing className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isSendingBatchPush
+                    ? 'Queuing Reminders...'
+                    : 'Queue Batch App Push Reminder'}
+                </span>
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Mobile Stacked Cards */}
         <div className="md:hidden print:hidden space-y-2.5">
+          {filteredDefaulters.length > 0 && (
+            <div className="flex items-center justify-between gap-2 px-1">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer min-h-[36px]">
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Select all matching ({filteredDefaulters.length})</span>
+              </label>
+              {selectedDefaulters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDefaulterIds([])}
+                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 underline"
+                >
+                  Clear ({selectedDefaulters.length})
+                </button>
+              )}
+            </div>
+          )}
           {defaultersList.length === 0 ? (
             <div className="p-6 text-center text-emerald-600 dark:text-emerald-400 font-semibold text-xs rounded-xl border border-dashed border-emerald-200 dark:border-emerald-800 flex flex-col items-center justify-center gap-1.5">
               <CheckCircle2 className="h-6 w-6" />
@@ -648,18 +860,34 @@ export function AccountantReports() {
             </div>
           ) : (
             <>
-              {mobilePaginatedDefaulters.map((d, i) => (
+              {mobilePaginatedDefaulters.map((d, i) => {
+                const isChecked = selectedDefaulterSet.has(d.studentId);
+                return (
                 <div
                   key={`${d.studentId}-${i}`}
-                  className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2.5 text-xs"
+                  className={cn(
+                    'p-3.5 rounded-xl border space-y-2.5 text-xs transition-colors',
+                    isChecked
+                      ? 'border-emerald-400 dark:border-emerald-700 bg-emerald-50/40 dark:bg-emerald-950/20'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                  )}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-slate-900 dark:text-white truncate">{d.studentName}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        <span className="font-mono">{d.regNo}</span> &bull; {d.className}
-                      </p>
-                    </div>
+                    <label className="flex items-start gap-2.5 flex-1 min-w-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleDefaulterSelection(d.studentId)}
+                        aria-label={`Select ${d.studentName}`}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="font-bold text-slate-900 dark:text-white truncate">{d.studentName}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          <span className="font-mono">{d.regNo}</span> &bull; {d.className}
+                        </p>
+                      </div>
+                    </label>
                     <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
                       Rs {d.dueAmount.toLocaleString()}
                     </span>
@@ -705,7 +933,8 @@ export function AccountantReports() {
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {filteredDefaulters.length > mobileDefaulterPageSize && (
                 <div className="flex items-center justify-between gap-2 pt-2">
                   <Button
@@ -740,6 +969,15 @@ export function AccountantReports() {
           <table className="w-full text-left border-collapse text-xs">
             <thead className="print:table-header-group">
               <tr className="bg-slate-50 dark:bg-slate-800/80 print:bg-slate-100 border-b border-slate-200 dark:border-slate-700 print:border-slate-300 text-slate-600 dark:text-slate-300 print:text-slate-800 font-bold uppercase text-[10px] tracking-wider">
+                <th className="p-3.5 w-10 print:hidden">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    aria-label="Select all visible defaulters"
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                  />
+                </th>
                 <th className="p-3.5">RegNo</th>
                 <th className="p-3.5">Student Name</th>
                 <th className="p-3.5">Class</th>
@@ -750,8 +988,25 @@ export function AccountantReports() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-slate-200">
-              {filteredDefaulters.map((d, i) => (
-                <tr key={`${d.studentId}-${i}`} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 print:break-inside-avoid">
+              {filteredDefaulters.map((d, i) => {
+                const isChecked = selectedDefaulterSet.has(d.studentId);
+                return (
+                <tr
+                  key={`${d.studentId}-${i}`}
+                  className={cn(
+                    'hover:bg-slate-50/50 dark:hover:bg-slate-800/40 print:break-inside-avoid transition-colors',
+                    isChecked && 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                  )}
+                >
+                  <td className="p-3.5 print:hidden">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleDefaulterSelection(d.studentId)}
+                      aria-label={`Select ${d.studentName}`}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                  </td>
                   <td className="p-3.5 font-mono text-slate-500 dark:text-slate-400 print:text-slate-600">{d.regNo}</td>
                   <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900">{d.studentName}</td>
                   <td className="p-3.5 text-slate-700 dark:text-slate-200 print:text-slate-700">{d.className}</td>
@@ -799,10 +1054,11 @@ export function AccountantReports() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {defaultersList.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold">
+                  <td colSpan={8} className="p-8 text-center text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold">
                     <div className="flex flex-col items-center justify-center gap-1.5">
                       <CheckCircle2 className="h-6 w-6" />
                       <span>Zero defaulters — 100% fee clearance!</span>
@@ -811,7 +1067,7 @@ export function AccountantReports() {
                 </tr>
               ) : filteredDefaulters.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
+                  <td colSpan={8} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
                     No defaulters match &ldquo;{defaulterSearch}&rdquo;.
                   </td>
                 </tr>
@@ -832,8 +1088,77 @@ export function AccountantReports() {
           </span>
         </div>
 
+        {/* Batch Defaulter Action Bar */}
+        {selectedDefaulters.length > 0 && (
+          <div className="sticky top-2 z-20 p-3 sm:p-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 print:hidden">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold tabular-nums">
+                {selectedDefaulters.length} Selected
+              </span>
+              <span className="text-slate-200 font-medium tabular-nums">
+                Total Due: <strong>Rs. {selectedDefaultersTotal.toLocaleString()}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedDefaulterIds([])}
+                className="text-[11px] text-slate-300 hover:text-white underline ml-1"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void handleCopySelectedDefaultersSummary()}
+                className="min-h-[44px] md:min-h-[34px] px-3 rounded-lg border-slate-600 bg-slate-800/80 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+                <span>Copy Selected Defaulters Summary</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSendingBatchPush}
+                onClick={() => void handleQueueBatchAppPushReminder()}
+                className="min-h-[44px] md:min-h-[34px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <BellRing className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isSendingBatchPush
+                    ? 'Queuing Reminders...'
+                    : 'Queue Batch App Push Reminder'}
+                </span>
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Mobile Stacked Cards */}
         <div className="md:hidden print:hidden space-y-2.5">
+          {filteredDefaulters.length > 0 && (
+            <div className="flex items-center justify-between gap-2 px-1">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer min-h-[36px]">
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Select all matching ({filteredDefaulters.length})</span>
+              </label>
+              {selectedDefaulters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDefaulterIds([])}
+                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 underline"
+                >
+                  Clear ({selectedDefaulters.length})
+                </button>
+              )}
+            </div>
+          )}
           {report?.fee_status_breakdown && report.fee_status_breakdown.length > 0 ? (
             report.fee_status_breakdown.map((row) => (
               <div

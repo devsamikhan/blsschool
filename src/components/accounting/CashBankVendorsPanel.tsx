@@ -70,6 +70,8 @@ import {
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
+export type CashBankSubTab = 'income_expense' | 'cash_bank' | 'vendors';
+
 export interface CashBankVendorsPanelProps {
   erp?: UseAccountingErpResult;
   tenantId?: string;
@@ -78,6 +80,8 @@ export interface CashBankVendorsPanelProps {
   bundle?: ErpAccountingBundle;
   onRefresh?: () => void | Promise<void>;
   currency?: string;
+  activeSubTab?: CashBankSubTab;
+  onSubTabChange?: (tab: CashBankSubTab) => void;
 }
 
 function todayIso(): string {
@@ -93,7 +97,8 @@ function addDaysIso(days: number): string {
 function formatCurrency(amount: number, currency: string): string {
   const safe = roundMoney(sanitizeMoney(amount));
   const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  return `${currency} ${safe.toLocaleString('en-US', {
+  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
+  return `${displayCurrency} ${safe.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
@@ -131,6 +136,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   bundle,
   onRefresh,
   currency,
+  activeSubTab,
+  onSubTabChange,
 }) => {
   const resolvedBundle = bundle ?? erp?.bundle;
   const resolvedTenantId = tenantId || erp?.tenantId || 'bls-esakhel-main';
@@ -144,7 +151,15 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
     String(resolvedUserRole ?? '').toLowerCase()
   );
 
-  const [activeTab, setActiveTab] = useState<'income_expense' | 'cash_bank' | 'vendors'>('income_expense');
+  const [internalTab, setInternalTab] = useState<CashBankSubTab>('income_expense');
+  const activeTab = activeSubTab ?? internalTab;
+  const handleTabChange = (next: CashBankSubTab) => {
+    if (onSubTabChange) {
+      onSubTabChange(next);
+    } else {
+      setInternalTab(next);
+    }
+  };
 
   const safeAccounts = useMemo(
     () => (resolvedBundle?.accounts ?? []).filter((a) => Boolean(a?.id)),
@@ -780,7 +795,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
     <div className="space-y-6">
       <Tabs
         value={activeTab}
-        onValueChange={(v) => setActiveTab(v as 'income_expense' | 'cash_bank' | 'vendors')}
+        onValueChange={(v) => handleTabChange(v as CashBankSubTab)}
         className="space-y-4"
       >
         <TabsList className="grid w-full grid-cols-1 sm:grid-cols-3 h-auto">
@@ -810,11 +825,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={openIncomeModal}>
+              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openIncomeModal}>
                 <TrendingUp className="mr-1.5 h-4 w-4 text-emerald-600" />
                 Record Income
               </Button>
-              <Button size="sm" onClick={openExpenseModal}>
+              <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openExpenseModal}>
                 <TrendingDown className="mr-1.5 h-4 w-4" />
                 Record Expense
               </Button>
@@ -1112,15 +1127,15 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={openAddBankModal}>
+              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openAddBankModal}>
                 <Plus className="mr-1.5 h-4 w-4" />
                 Add Bank
               </Button>
-              <Button variant="outline" size="sm" onClick={openContraModal}>
+              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openContraModal}>
                 <ArrowLeftRight className="mr-1.5 h-4 w-4" />
                 Cash / Bank Transfer
               </Button>
-              <Button size="sm" onClick={() => openReconModal()}>
+              <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => openReconModal()}>
                 <Scale className="mr-1.5 h-4 w-4" />
                 Reconcile
               </Button>
@@ -1364,11 +1379,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={openVendorModal}>
+              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openVendorModal}>
                 <UserPlus className="mr-1.5 h-4 w-4" />
                 Add Vendor
               </Button>
-              <Button size="sm" onClick={openBillModal}>
+              <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openBillModal}>
                 <FilePlus2 className="mr-1.5 h-4 w-4" />
                 New Vendor Bill
               </Button>

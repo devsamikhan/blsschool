@@ -17,6 +17,8 @@ import {
 interface Notification {
   id: string;
   rawParentNotifId?: string;
+  studentId?: string;
+  category?: 'fee' | 'diary' | 'absent';
   type: 'inquiry' | 'fee' | 'system';
   title: string;
   message: string;
@@ -125,9 +127,13 @@ export function NotificationCenter() {
         .filter((n) => !n.isRead)
         .slice(0, 5)
         .forEach((n) => {
+          const category: Notification['category'] =
+            n.type === 'fee' ? 'fee' : n.type === 'homework' ? 'diary' : 'absent';
           alerts.push({
             id: `pnotif-${n.id}`,
             rawParentNotifId: n.id,
+            studentId: n.studentId,
+            category,
             type: n.type === 'fee' ? 'fee' : 'system',
             title: n.title,
             message: n.message,
@@ -214,7 +220,10 @@ export function NotificationCenter() {
     void handleMarkAsRead(n);
     setIsOpen(false);
     if (user?.role === 'parent') {
-      navigate('/parent/dashboard');
+      const popup = n.category === 'fee' ? 'fees' : n.category === 'diary' ? 'diary' : 'absent';
+      navigate(
+        `/parent/dashboard?studentId=${encodeURIComponent(n.studentId || '')}&popup=${popup}`
+      );
       return;
     }
     if (n.type === 'inquiry') {

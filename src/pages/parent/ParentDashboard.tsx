@@ -136,9 +136,13 @@ export function ParentDashboard() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlStudentId = searchParams.get('studentId') || '';
+  const urlPopup = searchParams.get('popup') || '';
 
   const [linkedChildren, setLinkedChildren] = useState<User[]>([]);
   const [allClassesList, setAllClassesList] = useState<Class[]>([]);
+  const [childrenTodayStatus, setChildrenTodayStatus] = useState<
+    Record<string, 'present' | 'absent' | 'late' | 'leave' | 'unmarked'>
+  >({});
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [student, setStudent] = useState<User | null>(null);
   const [cls, setCls] = useState<Class | null>(null);
@@ -237,6 +241,21 @@ export function ParentDashboard() {
         setAllClassesList(allClasses);
         const childrenList = allUsers.filter((u) => studentIds.includes(u.id));
         setLinkedChildren(childrenList);
+
+        const todayYmd = todayLocalYmd();
+        const statusByChild: Record<string, 'present' | 'absent' | 'late' | 'leave' | 'unmarked'> = {};
+        childrenList.forEach((c) => {
+          statusByChild[c.id] = 'unmarked';
+        });
+        allAttendance.forEach((record: AttendanceRecord) => {
+          if (record.date !== todayYmd) return;
+          record.records?.forEach((r) => {
+            if (studentIds.includes(r.studentId)) {
+              statusByChild[r.studentId] = r.status;
+            }
+          });
+        });
+        setChildrenTodayStatus(statusByChild);
 
         const studentIdSet = new Set(studentIds);
         const allMyNotifs = allParentNotifs
@@ -412,6 +431,21 @@ export function ParentDashboard() {
     }
   }, [user, urlStudentId, fetchData]);
 
+  // Deep-link popup context (?studentId=...&popup=absent|fees|diary|attendance|results)
+  useEffect(() => {
+    if (isLoading || !student || !urlPopup) return;
+    const validPopups = new Set<string>(['attendance', 'absent', 'fees', 'diary', 'results']);
+    if (validPopups.has(urlPopup)) {
+      if (urlPopup === 'diary') {
+        setPopupDiaryShowAll(false);
+      }
+      setActivePopup(urlPopup as ParentPopupKey);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('popup');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [isLoading, student, urlPopup, searchParams, setSearchParams]);
+
   // Smoothly focus Children switcher/profile when visiting /parent/children
   useEffect(() => {
     if (!isLoading && location.pathname.endsWith('/children') && childrenSectionRef.current) {
@@ -521,7 +555,7 @@ export function ParentDashboard() {
     const todayLog = attendanceLogs.find((l) => l.date === todayStr) || null;
     const todayStatus: 'present' | 'absent' | 'late' | 'leave' | 'pending' =
       todayLog?.status || 'pending';
-    return { present, absent, late, leave, total, percent, todayStatus };
+    return { present, absent, late, leave, total, percent, todayStatus, todayLog, todayStr };
   }, [attendanceLogs]);
 
   const absentLogs = useMemo(
@@ -773,20 +807,52 @@ export function ParentDashboard() {
               const childUnreadCount = allChildrenNotifications.filter(
                 (n) => n.studentId === childItem.id && !n.isRead
               ).length;
+              const childToday = childrenTodayStatus[childItem.id] || 'unmarked';
+              const statusDotClass =
+                childToday === 'present'
+                  ? 'bg-emerald-500'
+                  : childToday === 'absent'
+                  ? 'bg-rose-500'
+                  : childToday === 'late'
+                  ? 'bg-amber-500'
+                  : childToday === 'leave'
+                  ? 'bg-blue-500'
+                  : 'bg-slate-400';
+              const statusDotLabel =
+                childToday === 'present'
+                  ? 'Present today'
+                  : childToday === 'absent'
+                  ? 'Absent today'
+                  : childToday === 'late'
+                  ? 'Late today'
+                  : childToday === 'leave'
+                  ? 'On leave today'
+                  : 'Attendance unmarked today';
               return (
                 <button
                   key={childItem.id}
                   type="button"
                   onClick={() => handleStudentSwitch(childItem.id)}
                   className={cn(
-                    'snap-start min-h-[52px] min-w-[185px] sm:min-w-[200px] max-w-[250px] shrink-0 px-3 py-2 rounded-xl text-left transition-all flex flex-col justify-between gap-1 border',
+                    'snap-start min-h-[52px] min-w-[185px] sm:min-w-[200px] max-w-[250px] shrink-0 px-3 py-2 rounded-xl text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-1 border',
                     isActive
                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                       : 'bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                   )}
                 >
                   <div className="flex items-center justify-between gap-2 w-full min-w-0">
-                    <span className="text-xs font-bold truncate min-w-0">{childItem.name}</span>
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        title={statusDotLabel}
+                        aria-label={statusDotLabel}
+                        className={cn(
+                          'h-2.5 w-2.5 rounded-full shrink-0',
+                          statusDotClass,
+                          isActive && 'ring-2 ring-white/90'
+                        )}
+                      />
+                      <span className="text-xs font-bold truncate min-w-0">{childItem.name}</span>
+                    </span>
                     {childUnreadCount > 0 && (
                       <span
                         className={cn(
@@ -845,6 +911,18 @@ export function ParentDashboard() {
             </div>
 
             <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                Assalam-o-Alaikum, {user?.name || 'Parent'} &bull;{' '}
+                <span className="font-medium text-slate-600 dark:text-slate-300">
+                  {attendanceStats.todayStatus === 'absent'
+                    ? `${student?.name || 'Student'} was marked absent today — review alerts below.`
+                    : feeStats.totalPending > 0
+                    ? `Rs ${feeStats.totalPending.toLocaleString()} fee balance is pending.`
+                    : attendanceStats.percent !== null && attendanceStats.percent < 85
+                    ? `Attendance is ${attendanceStats.percent}% — aim for 85%+ consistency.`
+                    : `Everything looks on track for ${student?.name || 'your child'}.`}
+                </span>
+              </p>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold shrink-0">
                   <Sparkles className="h-3 w-3 shrink-0" /> Guardian Desk
@@ -996,6 +1074,101 @@ export function ParentDashboard() {
         </div>
       )}
 
+      {/* Today at a Glance Strip */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Today at a Glance
+            </h2>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+              &bull; {formatLocalDate(attendanceStats.todayStr, { weekday: 'short', month: 'short', day: 'numeric' })}
+            </span>
+          </div>
+          <Button
+            asChild
+            size="sm"
+            variant="outline"
+            className="min-h-[38px] px-3 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/40 shrink-0"
+          >
+            <Link to={`/parent/diary${student?.id ? `?studentId=${encodeURIComponent(student.id)}` : ''}`}>
+              Open Full Diary &amp; PDF &rarr;
+            </Link>
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          {/* Today's Attendance Arrival Card */}
+          <button
+            type="button"
+            onClick={() => setActivePopup('attendance')}
+            className="md:col-span-4 text-left p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:border-cyan-300 dark:hover:border-cyan-700 transition-all active:scale-[0.98] flex flex-col justify-between gap-2 min-w-0"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Today&apos;s Arrival
+              </span>
+              <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold border', todayBadge.cls)}>
+                {todayBadge.label}
+              </span>
+            </div>
+            <p className="text-xs text-slate-700 dark:text-slate-200 font-medium break-words">
+              {attendanceStats.todayLog
+                ? `${attendanceStats.todayLog.className} • Marked by ${attendanceStats.todayLog.markedByName}`
+                : 'Awaiting today’s classroom roll call'}
+            </p>
+          </button>
+
+          {/* Today's / Latest Diary Subject Preview */}
+          <div className="md:col-span-8 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {diarySummaryMeta.todayCount > 0
+                  ? `Today’s Diary Preview (${diarySummaryMeta.todayCount} subjects)`
+                  : diarySummaryMeta.latestDate
+                  ? `Latest Diary Preview (${formatLocalDate(diarySummaryMeta.latestDate)})`
+                  : 'Home Diary Preview'}
+              </span>
+              {diarySummaryMeta.latestDayEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopupDiaryShowAll(false);
+                    setActivePopup('diary');
+                  }}
+                  className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Quick View ({diarySummaryMeta.latestDayEntries.length})
+                </button>
+              )}
+            </div>
+
+            {diarySummaryMeta.latestDayEntries.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                No Principal-approved diary entries published for Class {classLabel} yet.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {diarySummaryMeta.latestDayEntries.slice(0, 3).map((hw) => (
+                  <div
+                    key={hw.id}
+                    className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 min-w-0 space-y-0.5"
+                  >
+                    <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 max-w-full truncate">
+                      {hw.subject}
+                    </span>
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      {hw.title}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* 5 Minimalist Illustrated Action Cards (Symmetrical 3 + 2 Bento Grid) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5">
         {/* 1. Attendance Summary */}
@@ -1009,7 +1182,7 @@ export function ParentDashboard() {
               setActivePopup('attendance');
             }
           }}
-          className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-cyan-300 dark:hover:border-cyan-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+          className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-cyan-300 dark:hover:border-cyan-700/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:scale-[0.98] transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="attendance" className="w-14 h-11 shrink-0" />
@@ -1061,7 +1234,7 @@ export function ParentDashboard() {
             }
           }}
           className={cn(
-            'lg:col-span-2 p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 hover:shadow-lg transition-all cursor-pointer group flex flex-col justify-between gap-4',
+            'lg:col-span-2 p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:scale-[0.98] transition-all cursor-pointer group flex flex-col justify-between gap-4',
             unreadAlertCount > 0
               ? 'border-rose-300 dark:border-rose-800/80 shadow-sm shadow-rose-500/10'
               : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700/60'
@@ -1104,7 +1277,7 @@ export function ParentDashboard() {
               setActivePopup('fees');
             }
           }}
-          className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-emerald-300 dark:hover:border-emerald-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+          className="lg:col-span-2 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-emerald-300 dark:hover:border-emerald-700/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:scale-[0.98] transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="fees" className="w-14 h-11 shrink-0" />
@@ -1146,7 +1319,7 @@ export function ParentDashboard() {
               setActivePopup('diary');
             }
           }}
-          className="lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-amber-300 dark:hover:border-amber-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+          className="lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-amber-300 dark:hover:border-amber-700/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:scale-[0.98] transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="diary" className="w-14 h-11 shrink-0" />
@@ -1180,7 +1353,7 @@ export function ParentDashboard() {
               setActivePopup('results');
             }
           }}
-          className="sm:col-span-2 lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-indigo-300 dark:hover:border-indigo-700/60 transition-all cursor-pointer group flex flex-col justify-between gap-4"
+          className="sm:col-span-2 lg:col-span-3 p-5 sm:p-6 rounded-2xl border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:shadow-lg hover:border-indigo-300 dark:hover:border-indigo-700/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:scale-[0.98] transition-all cursor-pointer group flex flex-col justify-between gap-4"
         >
           <div className="flex items-start justify-between gap-3">
             <ModuleSpotSvg topic="results" className="w-14 h-11 shrink-0" />
@@ -2074,7 +2247,17 @@ export function ParentDashboard() {
               alt="Diary attachment full view"
               className="w-full max-h-[70dvh] object-contain rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
             />
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <a
+                href={lightboxImage}
+                download={`diary-photo-${(student?.name || 'student').replace(/\s+/g, '-').toLowerCase()}.jpg`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                Download / Open Image
+              </a>
               <Button
                 type="button"
                 variant="outline"

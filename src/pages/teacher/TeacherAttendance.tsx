@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Class, User, AttendanceRecord, StudentAttendance } from '../../types';
@@ -64,6 +64,10 @@ export function TeacherAttendance() {
   const [attendanceState, setAttendanceState] = useState<Record<string, StudentAttendance>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
+  const [focusedStudentId, setFocusedStudentId] = useState<string | null>(null);
+
+  const hasAutoSkippedRef = useRef(false);
+  const rowRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const urlClassId = searchParams.get('classId') || '';
 
@@ -74,6 +78,21 @@ export function TeacherAttendance() {
       setViewMode('interactive');
     }
   }, [urlClassId]);
+
+  useEffect(() => {
+    if (
+      !isLoading &&
+      !urlClassId &&
+      !selectedClassId &&
+      !hasAutoSkippedRef.current &&
+      classes.length === 1
+    ) {
+      hasAutoSkippedRef.current = true;
+      const onlyClassId = classes[0].id;
+      setSelectedClassId(onlyClassId);
+      setSearchParams({ classId: onlyClassId }, { replace: true });
+    }
+  }, [isLoading, urlClassId, selectedClassId, classes, setSearchParams]);
 
   useEffect(() => {
     if (
@@ -206,13 +225,16 @@ export function TeacherAttendance() {
 
   const isLocked = Boolean(existingRecord?.isLocked || existingRecord);
 
-  const handleStatusChange = (studentId: string, status: 'present' | 'absent' | 'late') => {
-    if (isLocked) return;
-    setAttendanceState((prev) => ({
-      ...prev,
-      [studentId]: { ...prev[studentId], status },
-    }));
-  };
+  const handleStatusChange = useCallback(
+    (studentId: string, status: 'present' | 'absent' | 'late') => {
+      if (isLocked) return;
+      setAttendanceState((prev) => ({
+        ...prev,
+        [studentId]: { ...prev[studentId], status },
+      }));
+    },
+    [isLocked]
+  );
 
   const resetAllPresent = () => {
     if (isLocked) return;
@@ -275,7 +297,7 @@ export function TeacherAttendance() {
     [currentClassStudents]
   );
 
-  const handleOpenConfirmModal = () => {
+  const handleOpenConfirmModal = useCallback(() => {
     if (!user || !selectedClassId || !date) return;
 
     if (isLocked) {
@@ -289,7 +311,111 @@ export function TeacherAttendance() {
     }
 
     setIsConfirmModalOpen(true);
-  };
+  }, [user, selectedClassId, date, isLocked, currentClassStudents.length]);
+
+  // Keep focusedStudentId valid when filtered list changes
+  useEffect(() => {
+    if (filteredStudents.length === 0) {
+      setFocusedStudentId(null);
+      return;
+    }
+    setFocusedStudentId((prev) =>
+      prev && filteredStudents.some((item) => item.student.studentId === prev)
+        ? prev
+        : filteredStudents[0].student.studentId
+    );
+  }, [filteredStudents]);
+
+  // Desktop keyboard roll-call shortcuts
+  useEffect(() => {
+    if (!selectedClassId || viewMode !== 'interactive' || isConfirmModalOpen) {
+      return;
+    }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        if (!isLocked && !isSaving && currentClassStudents.length > 0) {
+          e.preventDefault();
+          handleOpenConfirmModal();
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (filteredStudents.length === 0) return;
+
+      const currentIdx = Math.max(
+        0,
+        filteredStudents.findIndex((item) => item.student.studentId === focusedStudentId)
+      );
+      const activeStudent = filteredStudents[currentIdx]?.student;
+
+      const moveToIndex = (nextIdx: number) => {
+        const clamped = Math.max(0, Math.min(filteredStudents.length - 1, nextIdx));
+        const nextId = filteredStudents[clamped]?.student.studentId || null;
+        setFocusedStudentId(nextId);
+        if (nextId) {
+          rowRefsMap.current.get(nextId)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      };
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        moveToIndex(currentIdx + 1);
+        return;
+      }
+
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveToIndex(currentIdx - 1);
+        return;
+      }
+
+      if (isLocked || !activeStudent) return;
+
+      const lower = e.key.toLowerCase();
+      if (lower === 'p' || e.key === '1') {
+        e.preventDefault();
+        handleStatusChange(activeStudent.studentId, 'present');
+        moveToIndex(currentIdx + 1);
+      } else if (lower === 'a' || e.key === '2') {
+        e.preventDefault();
+        handleStatusChange(activeStudent.studentId, 'absent');
+        moveToIndex(currentIdx + 1);
+      } else if (lower === 'l' || e.key === '3') {
+        e.preventDefault();
+        handleStatusChange(activeStudent.studentId, 'late');
+        moveToIndex(currentIdx + 1);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    selectedClassId,
+    viewMode,
+    isConfirmModalOpen,
+    isLocked,
+    isSaving,
+    currentClassStudents.length,
+    filteredStudents,
+    focusedStudentId,
+    handleStatusChange,
+    handleOpenConfirmModal,
+  ]);
 
   const handleSubmitAttendance = async () => {
     if (!user || !selectedClassId || !date) return;
@@ -384,7 +510,7 @@ export function TeacherAttendance() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-24 lg:pb-8">
+      <div className="space-y-6 animate-pulse pb-16 lg:pb-8">
         <Skeleton className="h-28 w-full rounded-2xl" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
@@ -398,7 +524,7 @@ export function TeacherAttendance() {
   // STEP 1: Class Selection View
   if (!selectedClassId) {
     return (
-      <div className="space-y-6 pb-24 lg:pb-8">
+      <div className="space-y-6 pb-16 lg:pb-8">
         {/* Header & Date Selector */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="min-w-0">
@@ -518,7 +644,7 @@ export function TeacherAttendance() {
 
   // STEP 2: Class Register View
   return (
-    <div className="space-y-5 sm:space-y-6 pb-28 lg:pb-8">
+    <div className="space-y-5 sm:space-y-6 pb-16 lg:pb-8">
       {/* Top Bar with Back to Classes */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 print:hidden">
         <div className="flex items-start sm:items-center gap-3 flex-col sm:flex-row min-w-0">
@@ -732,44 +858,62 @@ export function TeacherAttendance() {
               </div>
             </div>
 
-            {/* Filter Chips: All | Absent (N) | Late (N) */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setStatusFilter('all')}
-                className={cn(
-                  'min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors',
-                  statusFilter === 'all'
-                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
-                    : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                )}
-              >
-                All ({currentClassStudents.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter('absent')}
-                className={cn(
-                  'min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors',
-                  statusFilter === 'absent'
-                    ? 'bg-rose-600 text-white border-rose-600'
-                    : 'bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                )}
-              >
-                Absent ({absentCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter('late')}
-                className={cn(
-                  'min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors',
-                  statusFilter === 'late'
-                    ? 'bg-amber-500 text-white border-amber-500'
-                    : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                )}
-              >
-                Late ({lateCount})
-              </button>
+            {/* Filter Chips: All | Absent (N) | Late (N) + Desktop Keyboard Hint */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('all')}
+                  className={cn(
+                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors',
+                    statusFilter === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  )}
+                >
+                  All ({currentClassStudents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('absent')}
+                  className={cn(
+                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors',
+                    statusFilter === 'absent'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                  )}
+                >
+                  Absent ({absentCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('late')}
+                  className={cn(
+                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors',
+                    statusFilter === 'late'
+                      ? 'bg-amber-500 text-white border-amber-500'
+                      : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  )}
+                >
+                  Late ({lateCount})
+                </button>
+              </div>
+
+              {!isLocked && (
+                <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span className="font-bold text-slate-800 dark:text-slate-100">Keys:</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">P/1</kbd>
+                  <span>Present</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">A/2</kbd>
+                  <span>Absent</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">L/3</kbd>
+                  <span>Late</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">&uarr;&darr;</kbd>
+                  <span>Move</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">Ctrl+Enter</kbd>
+                  <span>Lock</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -816,12 +960,22 @@ export function TeacherAttendance() {
                 const isPresent = student.status === 'present';
                 const isAbsent = student.status === 'absent';
                 const isLate = student.status === 'late';
+                const isFocusedRow = !isLocked && focusedStudentId === student.studentId;
 
                 return (
                   <div
                     key={student.studentId}
+                    ref={(el) => {
+                      if (el) {
+                        rowRefsMap.current.set(student.studentId, el);
+                      } else {
+                        rowRefsMap.current.delete(student.studentId);
+                      }
+                    }}
+                    onClick={() => setFocusedStudentId(student.studentId)}
                     className={cn(
-                      'py-2.5 px-2 sm:py-3.5 sm:px-3 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 rounded-xl',
+                      'py-2 px-1.5 sm:py-3 sm:px-3 transition-colors flex flex-row items-center justify-between gap-2 sm:gap-3 rounded-xl',
+                      isFocusedRow && 'lg:ring-2 lg:ring-emerald-500/40 lg:bg-emerald-50/20 dark:lg:bg-emerald-950/15',
                       isAbsent
                         ? 'bg-rose-50/40 dark:bg-rose-950/15'
                         : isLate
@@ -829,13 +983,13 @@ export function TeacherAttendance() {
                         : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
                     )}
                   >
-                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                      <span className="inline-flex w-6 text-[11px] sm:text-xs text-slate-400 dark:text-slate-500 font-mono shrink-0">
+                    <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                      <span className="inline-flex w-5 sm:w-6 text-[11px] sm:text-xs text-slate-400 dark:text-slate-500 font-mono shrink-0">
                         {originalIndex + 1}.
                       </span>
                       <div
                         className={cn(
-                          'h-8 w-8 sm:h-9 sm:w-9 rounded-lg flex items-center justify-center font-bold text-xs border shrink-0',
+                          'hidden sm:flex h-9 w-9 rounded-lg items-center justify-center font-bold text-xs border shrink-0',
                           isAbsent
                             ? 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800'
                             : isLate
@@ -846,61 +1000,75 @@ export function TeacherAttendance() {
                         {student.studentName.charAt(0)}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-semibold text-slate-900 dark:text-white min-w-0 break-words leading-snug">
+                        <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white min-w-0 truncate sm:whitespace-normal sm:break-words leading-snug">
                           {student.studentName}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 min-w-0 break-words">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 min-w-0 truncate sm:whitespace-normal sm:break-words">
                           <span className="font-mono">{regDisplay}</span>
-                          {u?.fatherName ? ` • S/D/O ${u.fatherName}` : ''}
+                          {u?.fatherName ? (
+                            <span className="hidden sm:inline"> &bull; S/D/O {u.fatherName}</span>
+                          ) : null}
                         </div>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 sm:inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 gap-1 shrink-0">
+                    <div className="grid grid-cols-3 sm:inline-flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 sm:p-1 rounded-xl border border-slate-200 dark:border-slate-700 gap-0.5 sm:gap-1 shrink-0 w-[124px] sm:w-auto">
                       <button
                         type="button"
                         disabled={isLocked}
-                        onClick={() => handleStatusChange(student.studentId, 'present')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFocusedStudentId(student.studentId);
+                          handleStatusChange(student.studentId, 'present');
+                        }}
                         aria-label={`Mark ${student.studentName} Present`}
                         className={cn(
-                          'min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
+                          'min-h-[44px] w-full sm:w-auto sm:min-w-[44px] px-1 sm:px-3 py-1.5 sm:py-2 rounded-lg text-xs font-bold transition-all active:scale-[0.98] inline-flex items-center justify-center gap-0.5 sm:gap-1',
                           isPresent
                             ? 'bg-emerald-600 text-white shadow-xs'
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
                           isLocked && 'opacity-75 cursor-not-allowed'
                         )}
                       >
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> P
+                        <CheckCircle2 className="hidden sm:inline-block h-3.5 w-3.5 shrink-0" /> P
                       </button>
                       <button
                         type="button"
                         disabled={isLocked}
-                        onClick={() => handleStatusChange(student.studentId, 'absent')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFocusedStudentId(student.studentId);
+                          handleStatusChange(student.studentId, 'absent');
+                        }}
                         aria-label={`Mark ${student.studentName} Absent`}
                         className={cn(
-                          'min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
+                          'min-h-[44px] w-full sm:w-auto sm:min-w-[44px] px-1 sm:px-3 py-1.5 sm:py-2 rounded-lg text-xs font-bold transition-all active:scale-[0.98] inline-flex items-center justify-center gap-0.5 sm:gap-1',
                           isAbsent
                             ? 'bg-rose-600 text-white shadow-xs'
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
                           isLocked && 'opacity-75 cursor-not-allowed'
                         )}
                       >
-                        <XCircle className="h-3.5 w-3.5 shrink-0" /> A
+                        <XCircle className="hidden sm:inline-block h-3.5 w-3.5 shrink-0" /> A
                       </button>
                       <button
                         type="button"
                         disabled={isLocked}
-                        onClick={() => handleStatusChange(student.studentId, 'late')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFocusedStudentId(student.studentId);
+                          handleStatusChange(student.studentId, 'late');
+                        }}
                         aria-label={`Mark ${student.studentName} Late`}
                         className={cn(
-                          'min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center justify-center gap-1',
+                          'min-h-[44px] w-full sm:w-auto sm:min-w-[44px] px-1 sm:px-3 py-1.5 sm:py-2 rounded-lg text-xs font-bold transition-all active:scale-[0.98] inline-flex items-center justify-center gap-0.5 sm:gap-1',
                           isLate
                             ? 'bg-amber-500 text-white shadow-xs'
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
                           isLocked && 'opacity-75 cursor-not-allowed'
                         )}
                       >
-                        <Clock className="h-3.5 w-3.5 shrink-0" /> L
+                        <Clock className="hidden sm:inline-block h-3.5 w-3.5 shrink-0" /> L
                       </button>
                     </div>
                   </div>
@@ -979,7 +1147,7 @@ export function TeacherAttendance() {
 
       {/* Sticky Bottom Action Bar while marking */}
       {viewMode === 'interactive' && !isLocked && currentClassStudents.length > 0 && (
-        <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-3 z-20 print:hidden">
+        <div className="sticky bottom-[calc(3.5625rem+env(safe-area-inset-bottom,0px))] lg:bottom-3 z-20 print:hidden">
           <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 rounded-2xl px-3.5 sm:px-4 py-3 shadow-lg flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
             <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 text-xs">
               <span className="font-semibold text-slate-600 dark:text-slate-300">
@@ -1048,20 +1216,45 @@ export function TeacherAttendance() {
           </div>
 
           {absentStudentsList.length > 0 ? (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50/50 dark:bg-rose-950/20 p-3.5 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-rose-800 dark:text-rose-300">
-                <BellRing className="h-4 w-4 shrink-0" />
-                Parent Absentee Alerts Will Be Sent To ({absentStudentsList.length}):
+            <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50/50 dark:bg-rose-950/20 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-bold text-rose-800 dark:text-rose-300">
+                <span className="inline-flex items-center gap-2">
+                  <BellRing className="h-4 w-4 shrink-0" />
+                  Parent Absentee Alerts Will Be Sent To ({absentStudentsList.length}):
+                </span>
+                <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                  Tap to quick-fix
+                </span>
               </div>
-              <ul className="max-h-40 overflow-y-auto divide-y divide-rose-200/70 dark:divide-rose-900/60 text-xs">
+              <ul className="max-h-48 overflow-y-auto divide-y divide-rose-200/70 dark:divide-rose-900/60 text-xs">
                 {absentStudentsList.map((student) => (
-                  <li key={student.studentId} className="py-1.5 flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900 dark:text-white min-w-0 break-words">
-                      {student.studentName}
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
-                      {student.regNo || 'STU-ID'}
-                    </span>
+                  <li key={student.studentId} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-slate-900 dark:text-white truncate">
+                        {student.studentName}
+                      </p>
+                      <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        {student.regNo || 'STU-ID'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleStatusChange(student.studentId, 'present')}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold active:scale-[0.98] transition-all"
+                      >
+                        Present
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleStatusChange(student.studentId, 'late')}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-bold active:scale-[0.98] transition-all"
+                      >
+                        Late
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -1076,7 +1269,7 @@ export function TeacherAttendance() {
           <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 flex items-start gap-2.5 text-xs">
             <Lock className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <p className="text-amber-800 dark:text-amber-200">
-              <span className="font-bold">Permanent Lock Warning:</span> Once submitted, this attendance register is locked for {date} and cannot be edited or resubmitted.
+              <span className="font-bold">Pre-Lock Notice:</span> Double-check all Absent students above (tap <span className="font-semibold">Present</span> or <span className="font-semibold">Late</span> to fix any mistake). Once locked for {date}, this register cannot be edited or resubmitted.
             </p>
           </div>
 

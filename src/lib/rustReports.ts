@@ -1,5 +1,5 @@
 import { reactiveStore } from './reactiveStore';
-import { roundMoney, sanitizeMoney } from './financeEngine';
+import { isAdvanceFeeRecord, roundMoney, sanitizeMoney } from './financeEngine';
 import { Class, FeeRecord, Homework, User } from '@/types';
 
 export interface ClassBreakdown {
@@ -58,18 +58,38 @@ function computeAcademicSummaryFromStore(): AcademicSummaryReport {
   const classes = reactiveStore.getCollection<Class>('classes');
   const homeworks = reactiveStore.getCollection<Homework>('homework');
 
-  const students = users.filter((u) => u.role === 'student');
-  const activeStudents = students.filter((u) => u.status === 'active');
-  const teachers = users.filter((u) => u.role === 'teacher' && u.status !== 'inactive');
+  let totalStudents = 0;
+  let activeStudents = 0;
+  let totalTeachers = 0;
+  const activeStudentsByClass = new Map<string, number>();
+
+  for (const u of users) {
+    if (u.role === 'student') {
+      totalStudents += 1;
+      if (u.status === 'active') {
+        activeStudents += 1;
+        if (u.classId) {
+          activeStudentsByClass.set(u.classId, (activeStudentsByClass.get(u.classId) ?? 0) + 1);
+        }
+      }
+    } else if (u.role === 'teacher' && u.status !== 'inactive') {
+      totalTeachers += 1;
+    }
+  }
+
+  const activeHomeworksByClass = new Map<string, number>();
+  for (const h of homeworks) {
+    if (h.status === 'active' && h.classId) {
+      activeHomeworksByClass.set(h.classId, (activeHomeworksByClass.get(h.classId) ?? 0) + 1);
+    }
+  }
 
   const class_breakdown: ClassBreakdown[] = classes.map((cls) => ({
     class_id: cls.id,
     class_name: cls.name,
     section: cls.section || 'A',
-    student_count: activeStudents.filter((s) => s.classId === cls.id).length,
-    active_homework_count: homeworks.filter(
-      (h) => h.classId === cls.id && h.status === 'active'
-    ).length,
+    student_count: activeStudentsByClass.get(cls.id) ?? 0,
+    active_homework_count: activeHomeworksByClass.get(cls.id) ?? 0,
   }));
 
   const schoolName =
@@ -79,33 +99,66 @@ function computeAcademicSummaryFromStore(): AcademicSummaryReport {
   return {
     institution_name: schoolName,
     generated_at: new Date().toISOString(),
-    total_students: students.length,
-    active_students: activeStudents.length,
-    total_teachers: teachers.length,
+    total_students: totalStudents,
+    active_students: activeStudents,
+    total_teachers: totalTeachers,
     total_classes: classes.length,
     average_class_size:
-      classes.length > 0 ? Number((activeStudents.length / classes.length).toFixed(1)) : 0,
+      classes.length > 0 ? Number((activeStudents / classes.length).toFixed(1)) : 0,
     class_breakdown,
   };
 }
 
 function computeFinancialAuditFromStore(): FinancialAuditReport {
-  const fees = reactiveStore.getCollection<FeeRecord>('feeRecords').filter((f) => !f.isDeleted);
-  const total_invoiced = roundMoney(fees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0));
-  const total_collected = roundMoney(fees.reduce((s, f) => s + sanitizeMoney(f.paid), 0));
-  const total_pending = roundMoney(fees.reduce((s, f) => s + sanitizeMoney(f.balance), 0));
-  const total_overpaid = roundMoney(
-    fees.reduce((s, f) => s + Math.max(0, sanitizeMoney(f.paid) - sanitizeMoney(f.totalFee)), 0)
-  );
+  const allFees = reactiveStore.getCollection<FeeRecord>('feeRecords');
+
+  let totalInvoicedRaw = 0;
+  let totalCollectedRaw = 0;
+  let totalPendingRaw = 0;
+  let totalOverpaidRaw = 0;
+  let recordsCount = 0;
+  let paidCount = 0;
+  let paidTotal = 0;
+  let partialCount = 0;
+  let partialBalance = 0;
+  let pendingCount = 0;
+  let pendingBalance = 0;
+
+  for (const f of allFees) {
+    if (f.isDeleted || isAdvanceFeeRecord(f)) continue;
+    recordsCount += 1;
+    const totalFee = sanitizeMoney(f.totalFee);
+    const paid = sanitizeMoney(f.paid);
+    const balance = sanitizeMoney(f.balance);
+
+    totalInvoicedRaw += totalFee;
+    totalCollectedRaw += paid;
+    totalPendingRaw += balance;
+    if (paid > totalFee) {
+      totalOverpaidRaw += paid - totalFee;
+    }
+
+    if (f.status === 'paid') {
+      paidCount += 1;
+      paidTotal += paid;
+    } else if (f.status === 'partial') {
+      partialCount += 1;
+      partialBalance += balance;
+    } else if (f.status === 'pending' || f.status === 'overdue') {
+      pendingCount += 1;
+      pendingBalance += balance;
+    }
+  }
+
+  const total_invoiced = roundMoney(totalInvoicedRaw);
+  const total_collected = roundMoney(totalCollectedRaw);
+  const total_pending = roundMoney(totalPendingRaw);
+  const total_overpaid = roundMoney(totalOverpaidRaw);
   const rawRate = total_invoiced > 0 ? (total_collected / total_invoiced) * 100 : 0;
   const collection_rate_pct = Math.min(
     100,
     Number.isFinite(rawRate) ? Number(rawRate.toFixed(1)) : 0
   );
-
-  const paidRows = fees.filter((f) => f.status === 'paid');
-  const partialRows = fees.filter((f) => f.status === 'partial');
-  const pendingRows = fees.filter((f) => f.status === 'pending' || f.status === 'overdue');
 
   const schoolName =
     (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
@@ -119,22 +172,22 @@ function computeFinancialAuditFromStore(): FinancialAuditReport {
     total_pending,
     total_overpaid,
     collection_rate_pct,
-    records_count: fees.length,
+    records_count: recordsCount,
     fee_status_breakdown: [
       {
         status: 'Fully Paid',
-        count: paidRows.length,
-        total_amount: roundMoney(paidRows.reduce((s, f) => s + sanitizeMoney(f.paid), 0)),
+        count: paidCount,
+        total_amount: roundMoney(paidTotal),
       },
       {
         status: 'Partial Payment (Balance Due)',
-        count: partialRows.length,
-        total_amount: roundMoney(partialRows.reduce((s, f) => s + sanitizeMoney(f.balance), 0)),
+        count: partialCount,
+        total_amount: roundMoney(partialBalance),
       },
       {
         status: 'Pending / Overdue',
-        count: pendingRows.length,
-        total_amount: roundMoney(pendingRows.reduce((s, f) => s + sanitizeMoney(f.balance), 0)),
+        count: pendingCount,
+        total_amount: roundMoney(pendingBalance),
       },
     ],
   };

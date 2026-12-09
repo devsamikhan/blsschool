@@ -175,24 +175,6 @@ function sha256Pure(data: Uint8Array): Uint8Array {
   return digest;
 }
 
-function hmacSha256Pure(key: Uint8Array, message: Uint8Array): Uint8Array {
-  const blockSize = 64;
-  const normalizedKey = key.length > blockSize ? sha256Pure(key) : key;
-  const ipad = new Uint8Array(blockSize + message.length);
-  const opad = new Uint8Array(blockSize + 32);
-
-  ipad.fill(0x36, 0, blockSize);
-  opad.fill(0x5c, 0, blockSize);
-  for (let i = 0; i < normalizedKey.length; i++) {
-    ipad[i] ^= normalizedKey[i];
-    opad[i] ^= normalizedKey[i];
-  }
-  ipad.set(message, blockSize);
-  const innerHash = sha256Pure(ipad);
-  opad.set(innerHash, blockSize);
-  return sha256Pure(opad);
-}
-
 function pbkdf2Sha256Pure(
   secretBytes: Uint8Array,
   saltBytes: Uint8Array,
@@ -200,19 +182,39 @@ function pbkdf2Sha256Pure(
   keyLengthBytes: number
 ): Uint8Array {
   const hashLen = 32;
+  const blockSize = 64;
   const blockCount = Math.ceil(keyLengthBytes / hashLen);
   const derived = new Uint8Array(blockCount * hashLen);
+  const normalizedKey = secretBytes.length > blockSize ? sha256Pure(secretBytes) : secretBytes;
+
+  // Precompute static ipad / opad buffers once per secret instead of 2x per iteration
+  const ipadMsg = new Uint8Array(blockSize + Math.max(hashLen, saltBytes.length + 4));
+  const opadMsg = new Uint8Array(blockSize + hashLen);
+  ipadMsg.fill(0x36, 0, blockSize);
+  opadMsg.fill(0x5c, 0, blockSize);
+  for (let i = 0; i < normalizedKey.length; i++) {
+    ipadMsg[i] ^= normalizedKey[i];
+    opadMsg[i] ^= normalizedKey[i];
+  }
+
   const saltPlusIndex = new Uint8Array(saltBytes.length + 4);
   saltPlusIndex.set(saltBytes);
   const idxView = new DataView(saltPlusIndex.buffer);
+  const t = new Uint8Array(hashLen);
 
   for (let block = 1; block <= blockCount; block++) {
     idxView.setUint32(saltBytes.length, block, false);
-    let u = hmacSha256Pure(secretBytes, saltPlusIndex);
-    const t = new Uint8Array(u);
+    ipadMsg.set(saltPlusIndex, blockSize);
+    const firstInner = sha256Pure(ipadMsg.subarray(0, blockSize + saltPlusIndex.length));
+    opadMsg.set(firstInner, blockSize);
+    let u = sha256Pure(opadMsg);
+    t.set(u);
 
     for (let iter = 1; iter < iterations; iter++) {
-      u = hmacSha256Pure(secretBytes, u);
+      ipadMsg.set(u, blockSize);
+      const inner = sha256Pure(ipadMsg.subarray(0, blockSize + hashLen));
+      opadMsg.set(inner, blockSize);
+      u = sha256Pure(opadMsg);
       for (let j = 0; j < hashLen; j++) {
         t[j] ^= u[j];
       }
@@ -223,41 +225,66 @@ function pbkdf2Sha256Pure(
   return derived.slice(0, keyLengthBytes);
 }
 
+async function importPbkdf2Key(secret: string): Promise<CryptoKey | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof subtle.importKey !== 'function' || typeof subtle.deriveBits !== 'function') {
+    return null;
+  }
+  try {
+    const secretBytes = encodeUtf8(secret);
+    return await subtle.importKey(
+      'raw',
+      secretBytes as BufferSource,
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits']
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function derivePbkdf2HexWithKey(
+  secret: string,
+  saltBytes: Uint8Array,
+  iterations: number,
+  keyLengthBytes: number,
+  cachedKey?: CryptoKey | null
+): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+
+  if (subtle && typeof subtle.deriveBits === 'function') {
+    try {
+      const baseKey = cachedKey ?? (await importPbkdf2Key(secret));
+      if (baseKey) {
+        const bits = await subtle.deriveBits(
+          {
+            name: 'PBKDF2',
+            salt: saltBytes as BufferSource,
+            iterations,
+            hash: 'SHA-256',
+          },
+          baseKey,
+          keyLengthBytes * 8
+        );
+        return bytesToHex(new Uint8Array(bits));
+      }
+    } catch {
+      // Fall through to pure-JS PBKDF2-SHA256 when WebCrypto fails in restricted environments
+    }
+  }
+
+  const secretBytes = encodeUtf8(secret);
+  return bytesToHex(pbkdf2Sha256Pure(secretBytes, saltBytes, iterations, keyLengthBytes));
+}
+
 async function derivePbkdf2Hex(
   secret: string,
   saltBytes: Uint8Array,
   iterations: number,
   keyLengthBytes: number
 ): Promise<string> {
-  const secretBytes = encodeUtf8(secret);
-  const subtle = globalThis.crypto?.subtle;
-
-  if (subtle && typeof subtle.importKey === 'function' && typeof subtle.deriveBits === 'function') {
-    try {
-      const baseKey = await subtle.importKey(
-        'raw',
-        secretBytes as BufferSource,
-        { name: 'PBKDF2' },
-        false,
-        ['deriveBits']
-      );
-      const bits = await subtle.deriveBits(
-        {
-          name: 'PBKDF2',
-          salt: saltBytes as BufferSource,
-          iterations,
-          hash: 'SHA-256',
-        },
-        baseKey,
-        keyLengthBytes * 8
-      );
-      return bytesToHex(new Uint8Array(bits));
-    } catch {
-      // Fall through to pure-JS PBKDF2-SHA256 when WebCrypto fails in restricted environments
-    }
-  }
-
-  return bytesToHex(pbkdf2Sha256Pure(secretBytes, saltBytes, iterations, keyLengthBytes));
+  return derivePbkdf2HexWithKey(secret, saltBytes, iterations, keyLengthBytes);
 }
 
 /**
@@ -298,6 +325,59 @@ export async function hashCredentialSecret(secret: string): Promise<string> {
   const salt = getRandomBytes(SALT_BYTES);
   const derivedHex = await derivePbkdf2Hex(secret, salt, iterations, DERIVED_BYTES);
   return `${HASH_PREFIX}$${HASH_ALGO}$${iterations}$${bytesToHex(salt)}$${derivedHex}`;
+}
+
+/**
+ * Computes unique-salted PBKDF2-SHA256 hashes for a batch of secrets in parallel chunks,
+ * reusing imported WebCrypto CryptoKeys per distinct secret to avoid main-thread stalls.
+ */
+export async function hashCredentialSecretsBatch(
+  secrets: string[],
+  chunkSize = 25
+): Promise<string[]> {
+  if (secrets.length === 0) return [];
+  const iterations = Math.max(DEFAULT_PBKDF2_ITERATIONS, MIN_PBKDF2_ITERATIONS);
+  const keyCache = new Map<string, Promise<CryptoKey | null>>();
+
+  const getKey = (secret: string): Promise<CryptoKey | null> => {
+    if (typeof secret !== 'string' || secret.length === 0) {
+      return Promise.reject(new Error('Credential secret cannot be empty.'));
+    }
+    let pending = keyCache.get(secret);
+    if (!pending) {
+      pending = importPbkdf2Key(secret);
+      keyCache.set(secret, pending);
+    }
+    return pending;
+  };
+
+  const results: string[] = new Array(secrets.length);
+  const effectiveChunk = Math.max(1, chunkSize);
+
+  for (let start = 0; start < secrets.length; start += effectiveChunk) {
+    const end = Math.min(secrets.length, start + effectiveChunk);
+    const slicePromises: Promise<void>[] = [];
+    for (let i = start; i < end; i++) {
+      const secret = secrets[i];
+      slicePromises.push(
+        (async () => {
+          const baseKey = await getKey(secret);
+          const salt = getRandomBytes(SALT_BYTES);
+          const derivedHex = await derivePbkdf2HexWithKey(
+            secret,
+            salt,
+            iterations,
+            DERIVED_BYTES,
+            baseKey
+          );
+          results[i] = `${HASH_PREFIX}$${HASH_ALGO}$${iterations}$${bytesToHex(salt)}$${derivedHex}`;
+        })()
+      );
+    }
+    await Promise.all(slicePromises);
+  }
+
+  return results;
 }
 
 /**

@@ -302,42 +302,64 @@ export function calculateMultiMonthArrears(
     'July', 'August', 'September', 'October', 'November', 'December',
   ];
 
-  const activeRecords = studentFeeRecords.filter((f) => !f.isDeleted);
   const unpaidMonths: string[] = [];
   const unbilledMonths: string[] = [];
   let arrearsAmount = 0;
   let unbilledArrearsAmount = 0;
   let billedPendingBalance = 0;
 
+  const targetSlots: Array<{
+    monthLower: string;
+    yearStr: string;
+    label: string;
+  }> = [];
+  const slotsByYear = new Map<string, Array<{ monthLower: string; label: string }>>();
+
   for (let i = 1; i <= 12; i++) {
     const d = new Date(safeRefDate.getFullYear(), safeRefDate.getMonth() - i, 1);
     if (d < admMonthStart) break;
     const monthName = monthNames[d.getMonth()];
+    const monthLower = monthName.toLowerCase();
     const yearStr = String(d.getFullYear());
     const label = `${monthName} ${yearStr}`;
+    targetSlots.push({ monthLower, yearStr, label });
+    const list = slotsByYear.get(yearStr);
+    if (list) list.push({ monthLower, label });
+    else slotsByYear.set(yearStr, [{ monthLower, label }]);
+  }
 
-    const monthInvoices = activeRecords.filter(
-      (f) =>
-        (f.month || '').trim().toLowerCase().includes(monthName.toLowerCase()) &&
-        String(f.year || '').trim() === yearStr &&
-        (f.feeType === 'monthly' || !f.feeType)
-    );
+  const hasInvoiceLabels = new Set<string>();
+  const remainingByLabel = new Map<string, number>();
 
-    if (monthInvoices.length > 0) {
-      const remainingForMonth = roundMoney(
-        monthInvoices.reduce(
-          (sum, inv) => sum + Math.max(0, sanitizeMoney(inv.totalFee) - sanitizeMoney(inv.paid)),
-          0
-        )
-      );
+  for (const f of studentFeeRecords) {
+    if (f.isDeleted) continue;
+    if (f.feeType && f.feeType !== 'monthly') continue;
+    const fYear = String(f.year || '').trim();
+    const yearSlots = slotsByYear.get(fYear);
+    if (!yearSlots) continue;
+    const fMonthLower = (f.month || '').trim().toLowerCase();
+    if (!fMonthLower) continue;
+
+    for (const slot of yearSlots) {
+      if (fMonthLower.includes(slot.monthLower)) {
+        hasInvoiceLabels.add(slot.label);
+        const rem = Math.max(0, sanitizeMoney(f.totalFee) - sanitizeMoney(f.paid));
+        remainingByLabel.set(slot.label, (remainingByLabel.get(slot.label) ?? 0) + rem);
+      }
+    }
+  }
+
+  for (const slot of targetSlots) {
+    if (hasInvoiceLabels.has(slot.label)) {
+      const remainingForMonth = roundMoney(remainingByLabel.get(slot.label) ?? 0);
       if (remainingForMonth > 0) {
-        unpaidMonths.push(label);
+        unpaidMonths.push(slot.label);
         arrearsAmount += remainingForMonth;
         billedPendingBalance += remainingForMonth;
       }
     } else if (safeMonthlyFee > 0) {
-      unpaidMonths.push(label);
-      unbilledMonths.push(label);
+      unpaidMonths.push(slot.label);
+      unbilledMonths.push(slot.label);
       arrearsAmount += safeMonthlyFee;
       unbilledArrearsAmount += safeMonthlyFee;
     }

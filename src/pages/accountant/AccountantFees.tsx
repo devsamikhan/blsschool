@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Class, FeeRecord, User, Payment } from '../../types';
 import {
   getAllFeeRecordsWithDeleted,
@@ -57,6 +57,7 @@ import {
   Search,
   X,
   Download,
+  ArrowRight,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
@@ -163,6 +164,7 @@ export function AccountantFees() {
   const [mobileSortBy, setMobileSortBy] = useState<'date_desc' | 'student_asc' | 'balance_desc' | 'total_desc'>('date_desc');
   const [mobilePage, setMobilePage] = useState(1);
   const handledDeepLinkRef = useRef<string | null>(null);
+  const paymentInputRef = useRef<HTMLInputElement | null>(null);
 
   const fees = useMemo(() => allFeesRaw.filter((f) => !f.isDeleted), [allFeesRaw]);
   const deletedFees = useMemo(() => allFeesRaw.filter((f) => f.isDeleted), [allFeesRaw]);
@@ -273,6 +275,16 @@ export function AccountantFees() {
     }
   }, [selectedFee?.id, netDueAfterCredit, selectedFee, liveCollectBreakdown]);
 
+  // Auto-focus Payment Amount input when Collect Payment modal opens
+  useEffect(() => {
+    if (!selectedFee) return;
+    const timer = setTimeout(() => {
+      paymentInputRef.current?.focus();
+      paymentInputRef.current?.select();
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [selectedFee?.id]);
+
   const checkStudentPolicyAndArrears = useCallback(
     (studentId: string): number => {
       const currentStudent = students.find((s) => s.id === studentId);
@@ -358,8 +370,7 @@ export function AccountantFees() {
     }
   };
 
-  const handleProcessPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitPayment = async (openPrintAfter: boolean = false) => {
     if (!selectedFee || !liveCollectBreakdown) return;
     if (paymentAmount === '' && advanceApplied <= 0) return;
 
@@ -390,6 +401,17 @@ export function AccountantFees() {
           method: 'advance',
           receiptNo,
           receivedBy: user?.name || 'Accountant',
+        });
+      }
+      if (appliedAdvance > 0) {
+        void recordFeeCollectionToErp({
+          fee: updatedFee,
+          amount: appliedAdvance,
+          method: 'advance',
+          receiptNo: `${receiptNo}-ADV-APP`,
+          paymentDate: todayLocalYmd(),
+          receivedBy: user?.name || 'Accountant',
+          idempotencyKey: `op-fee-apply-adv-${receiptNo}-${selectedFee.id}`,
         });
       }
       if (cashOrBankApplied > 0) {
@@ -529,6 +551,17 @@ export function AccountantFees() {
         type: 'finance',
       });
 
+      if (appliedAdvance > 0) {
+        void recordFeeCollectionToErp({
+          fee: updatedFee,
+          amount: appliedAdvance,
+          method: 'advance',
+          receiptNo: `${receiptNo}-ADV-APP`,
+          paymentDate: todayLocalYmd(),
+          receivedBy: user?.name || 'Accountant',
+          idempotencyKey: `op-fee-apply-adv-${receiptNo}-${selectedFee.id}`,
+        });
+      }
       if (cashOrBankApplied > 0) {
         void recordFeeCollectionToErp({
           fee: updatedFee,
@@ -574,14 +607,21 @@ export function AccountantFees() {
         createdAt: nowIso,
       }).catch(() => {});
 
-      setReceiptSuccess({
-        fee: updatedFee,
-        student: stuObj,
-        amountCollected: totalSettledDisplay,
-        receiptNo,
-        method: methodLabel,
-        advanceCreated: advanceExcess,
-      });
+      if (openPrintAfter) {
+        setReceiptSuccess(null);
+        setVoucherFee(updatedFee);
+        setVoucherStudent(stuObj || null);
+        setIsVoucherOpen(true);
+      } else {
+        setReceiptSuccess({
+          fee: updatedFee,
+          student: stuObj,
+          amountCollected: totalSettledDisplay,
+          receiptNo,
+          method: methodLabel,
+          advanceCreated: advanceExcess,
+        });
+      }
       setSelectedFee(null);
       toast.success(`Payment of Rs ${totalSettledDisplay.toLocaleString()} recorded (${receiptNo})!`);
       fetchData();
@@ -590,6 +630,11 @@ export function AccountantFees() {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleProcessPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitPayment(false);
   };
 
   const buildBatchPrintPayload = (recordsToPrint: FeeRecord[], allStudentFees: FeeRecord[]) => {
@@ -688,22 +733,33 @@ export function AccountantFees() {
       setIsSubmitting(true);
       let createdCount = 0;
       const newlyCreated: FeeRecord[] = [];
+      const bulkMonthLower = bulkMonth.trim().toLowerCase();
+      const bulkYearStr = String(bulkYear).trim();
+
+      const studentsByClassId = new Map<string, User[]>();
+      for (const s of students) {
+        if (s.status !== 'active' || !s.classId) continue;
+        const list = studentsByClassId.get(s.classId);
+        if (list) list.push(s);
+        else studentsByClassId.set(s.classId, [s]);
+      }
+
+      const existingMonthlyFeeKeys = new Set<string>();
+      for (const f of fees) {
+        if (f.isDeleted || f.feeType !== 'monthly') continue;
+        existingMonthlyFeeKeys.add(
+          `${f.studentId}::${(f.month || '').trim().toLowerCase()}::${String(f.year || '').trim()}`
+        );
+      }
 
       for (const cls of targetClasses) {
-        const classStudents = students.filter(
-          (s) => s.classId === cls.id && s.status === 'active'
-        );
+        const classStudents = studentsByClassId.get(cls.id) || [];
         const dueDate = getDueDateForMonth(bulkMonth, bulkYear, cls.dueDayOfMonth ?? 8);
 
         for (const stu of classStudents) {
-          const exists = fees.some(
-            (f) =>
-              f.studentId === stu.id &&
-              f.month.toLowerCase() === bulkMonth.toLowerCase() &&
-              String(f.year) === String(bulkYear) &&
-              f.feeType === 'monthly'
-          );
-          if (exists) continue;
+          const feeKey = `${stu.id}::${bulkMonthLower}::${bulkYearStr}`;
+          if (existingMonthlyFeeKeys.has(feeKey)) continue;
+          existingMonthlyFeeKeys.add(feeKey);
 
           const baseFee =
             stu.monthlyFee ?? cls.defaultMonthlyFee ?? (Number(bulkDefaultFee) || 2500);
@@ -848,7 +904,19 @@ export function AccountantFees() {
         const newStatus: FeeRecord['status'] = newBalance === 0 ? 'paid' : 'partial';
         const nowIso = new Date().toISOString();
 
-        await updateFeeRecord(row.fee.id, {
+        const updatedPayments = [
+          ...(row.fee.payments || []),
+          {
+            id: `fam_${baseTs}_${idx}_${row.fee.id}`,
+            amount: appliedToRow,
+            date: nowIso,
+            method: familyPaymentMethod,
+            receiptNo: bundleVoucher,
+            receivedBy: user?.name || 'Accountant',
+          },
+        ];
+
+        const updatedRowFee = await updateFeeRecord(row.fee.id, {
           totalFee: adjTotal,
           lateFine: (row.fee.lateFine || 0) + fineNum,
           paid: newPaid,
@@ -857,23 +925,13 @@ export function AccountantFees() {
           voucherNo: row.fee.voucherNo || bundleVoucher,
           paymentMode: familyPaymentMethod,
           recordedBy: user?.name || 'Accountant',
-          payments: [
-            ...(row.fee.payments || []),
-            {
-              id: `fam_${baseTs}_${idx}_${row.fee.id}`,
-              amount: appliedToRow,
-              date: nowIso,
-              method: familyPaymentMethod,
-              receiptNo: bundleVoucher,
-              receivedBy: user?.name || 'Accountant',
-            },
-          ],
+          payments: updatedPayments,
         });
 
         if (rowExcess > 0) {
           const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + extraAdvanceSeq);
           extraAdvanceSeq += 1;
-          await createFeeRecord({
+          const advFee = await createFeeRecord({
             studentId: row.fee.studentId,
             studentName: row.fee.studentName,
             classId: row.fee.classId,
@@ -903,11 +961,20 @@ export function AccountantFees() {
             description: `Advance Wallet Credit from family overpayment on ${bundleVoucher}`,
             createdAt: nowIso,
           });
+          void recordFeeCollectionToErp({
+            fee: advFee,
+            amount: rowExcess,
+            method: familyPaymentMethod,
+            receiptNo: advReceipt,
+            paymentDate: todayLocalYmd(),
+            receivedBy: user?.name || 'Accountant',
+            idempotencyKey: `op-fam-adv-${advReceipt}-${row.fee.id}`,
+          });
         }
 
         if (appliedToRow > 0) {
           void recordFeeCollectionToErp({
-            fee: row.fee,
+            fee: updatedRowFee,
             amount: appliedToRow,
             method: familyPaymentMethod,
             receiptNo: bundleVoucher,
@@ -1286,7 +1353,7 @@ export function AccountantFees() {
             <Button
               size="sm"
               onClick={() => handleRestoreRecord(row)}
-              className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
+              className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Restore
             </Button>
@@ -1298,7 +1365,7 @@ export function AccountantFees() {
               <Button
                 size="sm"
                 onClick={() => openPaymentModal(row)}
-                className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs"
+                className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs"
               >
                 Collect
               </Button>
@@ -1319,7 +1386,7 @@ export function AccountantFees() {
                     '_blank'
                   )
                 }
-                className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                 title="Send WhatsApp Reminder"
               >
                 <MessageCircle className="h-4 w-4" />
@@ -1333,7 +1400,7 @@ export function AccountantFees() {
                 setVoucherStudent(stu);
                 setIsVoucherOpen(true);
               }}
-              className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
               title="3-Part Challan / 80mm Thermal Slip"
             >
               <Printer className="h-4 w-4" />
@@ -1342,7 +1409,7 @@ export function AccountantFees() {
               size="sm"
               variant="ghost"
               onClick={() => setTrashTargetFee(row)}
-              className="min-h-[44px] min-w-[44px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+              className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
               title="Move to Trash"
             >
               <Trash2 className="h-4 w-4" />
@@ -1371,17 +1438,26 @@ export function AccountantFees() {
   return (
     <div className="space-y-6 pb-16">
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div className="min-w-0">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Student Fee Collection &amp; Ledger
-          </h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-            Collect tuition, sibling bundles, all-classes challans, 08th cutoff late fines, advance credits &amp; exit settlements.
-          </p>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4">
+        <div className="min-w-0 w-full flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Student Fee Collection &amp; Ledger
+            </h1>
+            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+              Collect tuition, sibling bundles, all-classes challans, 08th cutoff late fines, advance credits &amp; exit settlements.
+            </p>
+          </div>
+          <Link
+            to="/accountant/erp?tab=student_fees"
+            className="inline-flex items-center gap-1.5 self-start sm:self-center px-3 py-1.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 transition-colors shrink-0"
+          >
+            <span>View Student in GL History</span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+          </Link>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full">
           <Button
             onClick={() => setIsBulkOpen(true)}
             className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
@@ -1808,13 +1884,13 @@ export function AccountantFees() {
         />
       </div>
 
-      {/* Payment Processing Modal */}
+      {/* Payment Processing Modal (2-Column Speed-Counter Layout) */}
       <AppModal
         isOpen={!!selectedFee}
         onClose={() => setSelectedFee(null)}
         title="Record Fee Payment Receipt"
         subtitle={selectedFee ? `${selectedFee.studentName} (${selectedFee.className}) — ${selectedFee.month} ${selectedFee.year}` : ''}
-        maxWidth="md"
+        maxWidth="2xl"
       >
         {selectedFee && liveCollectBreakdown && (
           <form onSubmit={handleProcessPayment} className="space-y-4">
@@ -1822,191 +1898,294 @@ export function AccountantFees() {
               const numericPay = paymentAmount === '' ? 0 : Math.max(0, Number(paymentAmount) || 0);
               const excessToAdvance = Math.max(0, numericPay - netDueAfterCredit);
               const remainingAdvance = Math.max(0, studentAdvanceBalance - advanceApplied);
+              const clearArrearsTarget = Math.max(netDueAfterCredit, arrearsSummary.arrearsAmount);
+              const halfTarget = Math.max(0, Math.round(netDueAfterCredit / 2));
+
               return (
-                <>
-                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
-                    <div className="flex flex-wrap justify-between gap-2 text-slate-700 dark:text-slate-200">
-                      <span className="text-slate-500 dark:text-slate-400">Gross Fee:</span>
-                      <span className="font-semibold tabular-nums whitespace-nowrap">Rs {liveCollectBreakdown.baseFee.toLocaleString()}</span>
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                  {/* Left Column: Invoice Breakdown, Discounts, Late Fine & Advance Credit */}
+                  <div className="lg:col-span-7 space-y-3">
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-slate-200/70 dark:border-slate-700/70">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Invoice Breakdown
+                        </span>
+                        <Link
+                          to={`/accountant/erp?tab=student_fees&student=${encodeURIComponent(selectedFee.studentId)}`}
+                          onClick={() => setSelectedFee(null)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                        >
+                          <span>View Student in GL History</span>
+                          <ArrowRight className="h-3 w-3 shrink-0" />
+                        </Link>
+                      </div>
+                      <div className="flex flex-wrap justify-between gap-2 text-slate-700 dark:text-slate-200">
+                        <span className="text-slate-500 dark:text-slate-400">Gross Fee:</span>
+                        <span className="font-semibold tabular-nums whitespace-nowrap">Rs {liveCollectBreakdown.baseFee.toLocaleString()}</span>
+                      </div>
+                      {liveCollectBreakdown.concessionAmount > 0 && (
+                        <div className="flex flex-wrap justify-between gap-2 text-emerald-600 dark:text-emerald-400">
+                          <span>Discount ({selectedDiscountPolicy}):</span>
+                          <span className="tabular-nums whitespace-nowrap">- Rs {liveCollectBreakdown.concessionAmount.toLocaleString()}</span>
+                        </div>
+                      )}
+                      {lateFineInput > 0 && (
+                        <div className="flex flex-wrap justify-between gap-2 text-rose-600 dark:text-rose-400">
+                          <span>Late Fine:</span>
+                          <span className="tabular-nums whitespace-nowrap">+ Rs {lateFineInput.toLocaleString()}</span>
+                        </div>
+                      )}
+                      {(selectedFee.paid || 0) > 0 && (
+                        <div className="flex flex-wrap justify-between gap-2 text-emerald-600 dark:text-emerald-400">
+                          <span>Paid Till Date:</span>
+                          <span className="tabular-nums whitespace-nowrap">- Rs {(selectedFee.paid || 0).toLocaleString()}</span>
+                        </div>
+                      )}
+                      {advanceApplied > 0 && (
+                        <div className="flex flex-wrap justify-between gap-2 text-indigo-600 dark:text-indigo-400">
+                          <span>Advance Credit Applied:</span>
+                          <span className="tabular-nums whitespace-nowrap">- Rs {advanceApplied.toLocaleString()}</span>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 dark:border-slate-700 pt-1.5 font-bold text-slate-900 dark:text-white">
+                        <span>{advanceApplied > 0 ? 'Net Due After Credit:' : 'Live Net Payable Balance:'}</span>
+                        <span className="text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
+                          Rs {(advanceApplied > 0 ? netDueAfterCredit : liveCollectBreakdown.balance).toLocaleString()}
+                        </span>
+                      </div>
                     </div>
-                    {liveCollectBreakdown.concessionAmount > 0 && (
-                      <div className="flex flex-wrap justify-between gap-2 text-emerald-600 dark:text-emerald-400">
-                        <span>Discount ({selectedDiscountPolicy}):</span>
-                        <span className="tabular-nums whitespace-nowrap">- Rs {liveCollectBreakdown.concessionAmount.toLocaleString()}</span>
-                      </div>
-                    )}
-                    {lateFineInput > 0 && (
-                      <div className="flex flex-wrap justify-between gap-2 text-rose-600 dark:text-rose-400">
-                        <span>Late Fine:</span>
-                        <span className="tabular-nums whitespace-nowrap">+ Rs {lateFineInput.toLocaleString()}</span>
-                      </div>
-                    )}
-                    {(selectedFee.paid || 0) > 0 && (
-                      <div className="flex flex-wrap justify-between gap-2 text-emerald-600 dark:text-emerald-400">
-                        <span>Paid Till Date:</span>
-                        <span className="tabular-nums whitespace-nowrap">- Rs {(selectedFee.paid || 0).toLocaleString()}</span>
-                      </div>
-                    )}
-                    {advanceApplied > 0 && (
-                      <div className="flex flex-wrap justify-between gap-2 text-indigo-600 dark:text-indigo-400">
-                        <span>Advance Credit Applied:</span>
-                        <span className="tabular-nums whitespace-nowrap">- Rs {advanceApplied.toLocaleString()}</span>
-                      </div>
-                    )}
-                    <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 dark:border-slate-700 pt-1.5 font-bold text-slate-900 dark:text-white">
-                      <span>{advanceApplied > 0 ? 'Net Due After Credit:' : 'Live Net Payable Balance:'}</span>
-                      <span className="text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
-                        Rs {(advanceApplied > 0 ? netDueAfterCredit : liveCollectBreakdown.balance).toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
 
-                  {concessionAvailable && (
-                    <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
-                      <Sparkles className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <p className="font-bold">Concession Policy Active</p>
-                        <p className="text-[11px] mt-0.5">{concessionAvailable.reason}</p>
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+                          Discount Policy {selectedFee.feeType !== 'monthly' ? '(Tuition Only)' : ''}
+                        </label>
+                        <select
+                          disabled={selectedFee.feeType !== 'monthly'}
+                          value={selectedDiscountPolicy}
+                          onChange={(e) => setSelectedDiscountPolicy(e.target.value)}
+                          className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
+                        >
+                          {DISCOUNT_POLICIES.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                    </div>
-                  )}
-
-                  {studentAdvanceBalance > 0 && (
-                    <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-indigo-800 dark:text-indigo-200">
-                      <div className="flex items-start gap-2 min-w-0">
-                        <Wallet className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <span>
-                            Advance Wallet Credit: <strong className="tabular-nums whitespace-nowrap">Rs {studentAdvanceBalance.toLocaleString()}</strong>
-                          </span>
-                          <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
-                            Remaining Advance After Payment: <strong className="tabular-nums whitespace-nowrap">Rs {remainingAdvance.toLocaleString()}</strong>
-                          </p>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+                          Late Fee Fine {isFineSuggested ? '(08th Cutoff)' : ''}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            value={lateFineInput}
+                            onChange={(e) => {
+                              setIsFineWaived(false);
+                              setLateFineInput(Number(e.target.value) || 0);
+                            }}
+                            className="w-full min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleToggleWaiveFine}
+                            className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0"
+                          >
+                            {isFineWaived ? 'Re-Apply' : 'Waive'}
+                          </Button>
                         </div>
                       </div>
+                    </div>
+
+                    {concessionAvailable && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
+                        <Sparkles className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                        <div>
+                          <p className="font-bold">Concession Policy Active</p>
+                          <p className="text-[11px] mt-0.5">{concessionAvailable.reason}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {studentAdvanceBalance > 0 && (
+                      <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-indigo-800 dark:text-indigo-200">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <Wallet className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <span>
+                              Advance Credit: <strong className="tabular-nums whitespace-nowrap">Rs {studentAdvanceBalance.toLocaleString()}</strong>
+                            </span>
+                            <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
+                              Remaining After: <strong className="tabular-nums whitespace-nowrap">Rs {remainingAdvance.toLocaleString()}</strong>
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={useAdvanceCredit ? 'default' : 'outline'}
+                          onClick={() => setUseAdvanceCredit((prev) => !prev)}
+                          className="min-h-[44px] md:min-h-[34px] w-full sm:w-auto px-3 text-xs font-semibold rounded-xl shrink-0"
+                        >
+                          {useAdvanceCredit ? 'Credit Applied' : 'Apply Credit'}
+                        </Button>
+                      </div>
+                    )}
+
+                    {arrearsSummary.unpaidMonths.length > 0 && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                        <p className="font-bold tabular-nums">
+                          Past Arrears: Rs {arrearsSummary.arrearsAmount.toLocaleString()} ({arrearsSummary.unpaidMonths.length} unpaid month{arrearsSummary.unpaidMonths.length === 1 ? '' : 's'})
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Column: Auto-Focused Amount, Quick-Fill Chips, Wallet Pills & Pinned Actions */}
+                  <div className="lg:col-span-5 flex flex-col justify-between gap-4 p-3.5 sm:p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
+                    <div className="space-y-3.5">
+                      <div>
+                        <label
+                          htmlFor="collect-payment-amount"
+                          className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1.5"
+                        >
+                          Payment Amount (Rs.) *
+                        </label>
+                        <input
+                          id="collect-payment-amount"
+                          ref={paymentInputRef}
+                          required
+                          type="number"
+                          min={advanceApplied > 0 ? 0 : 1}
+                          value={paymentAmount}
+                          onChange={(e) => setPaymentAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                          className="w-full min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border-2 border-emerald-500/50 dark:border-emerald-600/60 px-3.5 text-base font-extrabold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          <button
+                            type="button"
+                            onClick={() => setPaymentAmount(netDueAfterCredit)}
+                            className={cn(
+                              'px-2.5 py-1 min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
+                              Number(paymentAmount) === netDueAfterCredit
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                            )}
+                          >
+                            Full Due (Rs {netDueAfterCredit.toLocaleString()})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentAmount(halfTarget)}
+                            className={cn(
+                              'px-2.5 py-1 min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
+                              Number(paymentAmount) === halfTarget && halfTarget !== netDueAfterCredit
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                            )}
+                          >
+                            Half (Rs {halfTarget.toLocaleString()})
+                          </button>
+                          {arrearsSummary.arrearsAmount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setPaymentAmount(clearArrearsTarget)}
+                              className={cn(
+                                'px-2.5 py-1 min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
+                                Number(paymentAmount) === clearArrearsTarget && clearArrearsTarget > netDueAfterCredit
+                                  ? 'bg-amber-600 text-white border-amber-600'
+                                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                              )}
+                            >
+                              Clear Arrears (Rs {clearArrearsTarget.toLocaleString()})
+                            </button>
+                          )}
+                        </div>
+                        {excessToAdvance > 0 && (
+                          <p className="mt-2 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5 tabular-nums">
+                            <Wallet className="h-3.5 w-3.5 shrink-0" />
+                            Excess &rarr; Advance Wallet: +Rs {excessToAdvance.toLocaleString()}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1.5">
+                          Payment Wallet Mode *
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(
+                            [
+                              { value: 'cash', label: 'Cash Box', sub: 'Cash Wallet' },
+                              { value: 'bank', label: 'Bank Deposit', sub: 'Bank Wallet' },
+                              { value: 'online', label: 'Online / Wallet', sub: 'Bank Wallet' },
+                              { value: 'cheque', label: 'Cheque', sub: 'Bank Wallet' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = paymentMethod === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => setPaymentMethod(opt.value)}
+                                className={cn(
+                                  'min-h-[44px] px-2.5 py-1.5 rounded-xl border text-left transition-all',
+                                  active
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700'
+                                )}
+                              >
+                                <span className="block text-xs font-bold leading-tight">{opt.label}</span>
+                                <span
+                                  className={cn(
+                                    'block text-[10px] leading-tight mt-0.5',
+                                    active ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-400'
+                                  )}
+                                >
+                                  {opt.sub}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Pinned Action Footer */}
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2">
                       <Button
                         type="button"
-                        size="sm"
-                        variant={useAdvanceCredit ? 'default' : 'outline'}
-                        onClick={() => setUseAdvanceCredit((prev) => !prev)}
-                        className="min-h-[44px] w-full sm:w-auto px-3.5 text-xs font-semibold rounded-xl shrink-0"
+                        disabled={isSubmitting}
+                        onClick={() => void submitPayment(true)}
+                        className="min-h-[44px] w-full px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5"
                       >
-                        {useAdvanceCredit ? 'Credit Applied' : 'Apply Credit'}
+                        <Printer className="h-4 w-4 shrink-0" />
+                        {isSubmitting ? 'Recording...' : 'Confirm & Print 80mm'}
                       </Button>
-                    </div>
-                  )}
-
-                  {arrearsSummary.unpaidMonths.length > 0 && (
-                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                      <p className="font-bold tabular-nums">
-                        Past Arrears: Rs {arrearsSummary.arrearsAmount.toLocaleString()} ({arrearsSummary.unpaidMonths.length} unpaid months)
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                        Discount Policy {selectedFee.feeType !== 'monthly' ? '(Tuition Only)' : ''}
-                      </label>
-                      <select
-                        disabled={selectedFee.feeType !== 'monthly'}
-                        value={selectedDiscountPolicy}
-                        onChange={(e) => setSelectedDiscountPolicy(e.target.value)}
-                        className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
-                      >
-                        {DISCOUNT_POLICIES.map((p) => (
-                          <option key={p} value={p}>
-                            {p}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                        Late Fee Fine {isFineSuggested ? '(After 8th)' : ''}
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min={0}
-                          value={lateFineInput}
-                          onChange={(e) => {
-                            setIsFineWaived(false);
-                            setLateFineInput(Number(e.target.value) || 0);
-                          }}
-                          className="w-full min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
-                        />
+                      <div className="grid grid-cols-2 gap-2">
                         <Button
                           type="button"
                           variant="outline"
-                          onClick={handleToggleWaiveFine}
-                          className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0"
+                          onClick={() => setSelectedFee(null)}
+                          className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
                         >
-                          {isFineWaived ? 'Re-Apply' : 'Waive'}
+                          Cancel
+                        </Button>
+                        <Button
+                          type="submit"
+                          disabled={isSubmitting}
+                          className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5"
+                        >
+                          <Receipt className="h-4 w-4 shrink-0" />
+                          {isSubmitting ? 'Saving...' : 'Confirm Receipt'}
                         </Button>
                       </div>
                     </div>
                   </div>
-
-                  <div>
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                      Payment Amount (Rs) *{' '}
-                      <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                        (Overpayment goes to Advance Wallet)
-                      </span>
-                    </label>
-                    <input
-                      required
-                      type="number"
-                      min={advanceApplied > 0 ? 0 : 1}
-                      value={paymentAmount}
-                      onChange={(e) => setPaymentAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
-                      className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-                    />
-                    {excessToAdvance > 0 && (
-                      <p className="mt-1.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5 tabular-nums">
-                        <Wallet className="h-3.5 w-3.5 shrink-0" />
-                        Excess &rarr; Advance Wallet: +Rs {excessToAdvance.toLocaleString()}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                      Payment Method (Dual-Wallet Routing) *
-                    </label>
-                    <select
-                      value={paymentMethod}
-                      onChange={(e) => setPaymentMethod(e.target.value as 'cash' | 'bank' | 'online' | 'cheque')}
-                      className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-                    >
-                      <option value="cash">Cash in Hand (Cash Box Wallet)</option>
-                      <option value="bank">Bank Deposit / Transfer (Bank Wallet)</option>
-                      <option value="online">Online / EasyPaisa / JazzCash (Bank Wallet)</option>
-                      <option value="cheque">Bank Cheque (Bank Wallet)</option>
-                    </select>
-                  </div>
-
-                  <div className="pt-4 flex flex-col-reverse sm:flex-row justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setSelectedFee(null)}
-                      className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
-                    >
-                      Cancel
-                    </Button>
-                    <Button
-                      type="submit"
-                      disabled={isSubmitting}
-                      className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5"
-                    >
-                      <Receipt className="h-4 w-4" />
-                      {isSubmitting ? 'Recording...' : 'Confirm Receipt'}
-                    </Button>
-                  </div>
-                </>
+                </div>
               );
             })()}
           </form>

@@ -119,14 +119,14 @@ export function resolveTeacherClassesAndStudents(
   if (!user) {
     return {
       assignedClasses: [],
-      activeStudentsByClass,
-      allActiveStudents,
+      activeStudentsByClass: new Map<string, User[]>(),
+      allActiveStudents: [],
       usingAllClassesFallback: false,
     };
   }
 
   const teacherEntries = allTeacherClasses.filter(
-    (tc) => !tc.teacherId || tc.teacherId === user.id
+    (tc) => Boolean(tc.teacherId) && tc.teacherId === user.id
   );
 
   const subjectsByClassId = new Map<string, string[]>();
@@ -175,28 +175,30 @@ export function resolveTeacherClassesAndStudents(
     .map(buildMappedClass);
 
   if (matchedClasses.length > 0) {
+    const scopedStudentsByClass = new Map<string, User[]>();
+    const scopedAllActiveStudents: User[] = [];
+    for (const cls of matchedClasses) {
+      const classStudents = activeStudentsByClass.get(cls.id) || [];
+      if (classStudents.length > 0) {
+        scopedStudentsByClass.set(cls.id, classStudents);
+        scopedAllActiveStudents.push(...classStudents);
+      }
+    }
+
     return {
       assignedClasses: matchedClasses,
-      activeStudentsByClass,
-      allActiveStudents,
+      activeStudentsByClass: scopedStudentsByClass,
+      allActiveStudents: scopedAllActiveStudents,
       usingAllClassesFallback: false,
     };
   }
 
-  if (allClasses.length > 0) {
-    return {
-      assignedClasses: allClasses.map(buildMappedClass),
-      activeStudentsByClass,
-      allActiveStudents,
-      usingAllClassesFallback: true,
-    };
-  }
-
+  // Fail closed: unassigned teachers receive zero classes and zero student rosters
   return {
     assignedClasses: [],
-    activeStudentsByClass,
-    allActiveStudents,
-    usingAllClassesFallback: false,
+    activeStudentsByClass: new Map<string, User[]>(),
+    allActiveStudents: [],
+    usingAllClassesFallback: allClasses.length > 0,
   };
 }
 

@@ -35,6 +35,7 @@ import {
 import { toast } from 'sonner';
 
 import {
+  checkTenantQuota,
   fetchAllSaasTenants,
   fetchSaasPlans,
   fetchSaasInvoices,
@@ -80,6 +81,7 @@ export function SuperAdminDashboard() {
 
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date>(() => new Date());
   const [isCompactChart, setIsCompactChart] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 480 : false
   );
@@ -121,12 +123,13 @@ export function SuperAdminDashboard() {
   );
 
   const planLookup = useMemo(() => {
-    const map = new Map<string, { name: string; monthlyPricePkr: number; aiQuota: number }>();
+    const map = new Map<string, { name: string; monthlyPricePkr: number; aiQuota: number; maxStudents: number }>();
     for (const p of effectivePlans) {
       map.set(p.id, {
         name: p.name,
         monthlyPricePkr: p.monthlyPricePkr,
         aiQuota: p.aiMonthlyCallQuota,
+        maxStudents: p.maxStudents,
       });
     }
     return map;
@@ -151,6 +154,16 @@ export function SuperAdminDashboard() {
     const paidInvoicesTotalPkr = invoices
       .filter((inv) => inv.status === 'paid')
       .reduce((sum, inv) => sum + (Number(inv.amountPkr) || 0), 0);
+
+    const openReceivablesPkr = invoices
+      .filter((inv) => inv.status === 'pending' || inv.status === 'overdue')
+      .reduce((sum, inv) => sum + (Number(inv.amountPkr) || 0), 0);
+
+    const collectionDenominator = paidInvoicesTotalPkr + openReceivablesPkr;
+    const collectionRatePct =
+      collectionDenominator > 0
+        ? Math.round((paidInvoicesTotalPkr / collectionDenominator) * 100)
+        : 100;
 
     const pendingInvoicesCount = invoices.filter(
       (inv) => inv.status === 'pending' || inv.status === 'overdue'
@@ -182,6 +195,8 @@ export function SuperAdminDashboard() {
       archivedCount,
       estimatedPlanMrrPkr,
       paidInvoicesTotalPkr,
+      openReceivablesPkr,
+      collectionRatePct,
       pendingInvoicesCount,
       overdueInvoicesCount,
       totalAiCalls,
@@ -189,6 +204,61 @@ export function SuperAdminDashboard() {
       healthPct,
     };
   }, [tenants, invoices, planLookup]);
+
+  const atRiskCampuses = useMemo(() => {
+    const nowMs = Date.now();
+    const dayMs = 1000 * 60 * 60 * 24;
+    const alerts: Array<{
+      tenant: (typeof tenants)[number];
+      reasons: string[];
+    }> = [];
+
+    for (const tenant of tenants) {
+      if (tenant.status === 'archived') continue;
+      const plan = planLookup.get(tenant.planId);
+      const fallbackTier = SAAS_TIERS[tenant.planId as SaaSTierId];
+      const reasons: string[] = [];
+
+      const maxStudents = Number(
+        tenant.quotaOverrides?.maxStudents ?? plan?.maxStudents ?? fallbackTier?.maxStudents ?? 500
+      );
+      const localQuota = checkTenantQuota('students', tenant.id);
+      const meta = (tenant.metadata || {}) as Record<string, unknown>;
+      const studentCount = Number(meta.activeStudents ?? meta.studentCount ?? localQuota.current) || 0;
+      const studentPct = maxStudents > 0 ? Math.round((studentCount / maxStudents) * 100) : 0;
+      if (studentPct >= 85) {
+        reasons.push(`Students ${studentPct}% (${studentCount}/${maxStudents})`);
+      }
+
+      const maxAi = Number(
+        tenant.quotaOverrides?.aiMonthlyCallQuota ?? plan?.aiQuota ?? fallbackTier?.aiMonthlyCallQuota ?? 200
+      );
+      const aiUsed = Number(tenant.aiCallsThisMonth || 0);
+      const aiPct = maxAi > 0 ? Math.round((aiUsed / maxAi) * 100) : 0;
+      if (aiPct >= 85) {
+        reasons.push(`AI ${aiPct}% (${aiUsed}/${maxAi})`);
+      }
+
+      if (tenant.status === 'trial' && tenant.trialEndsAt) {
+        const daysLeft = Math.ceil((new Date(tenant.trialEndsAt).getTime() - nowMs) / dayMs);
+        if (!Number.isNaN(daysLeft) && daysLeft <= 3) {
+          reasons.push(daysLeft <= 0 ? 'Trial expired' : `Trial ends in ${daysLeft}d`);
+        }
+      }
+      if (tenant.status === 'grace_period' && tenant.graceEndsAt) {
+        const daysLeft = Math.ceil((new Date(tenant.graceEndsAt).getTime() - nowMs) / dayMs);
+        if (!Number.isNaN(daysLeft) && daysLeft <= 3) {
+          reasons.push(daysLeft <= 0 ? 'Grace expired' : `Grace ends in ${daysLeft}d`);
+        }
+      }
+
+      if (reasons.length > 0) {
+        alerts.push({ tenant, reasons });
+      }
+    }
+
+    return alerts;
+  }, [tenants, planLookup]);
 
   const latestReleasesByPlatform = useMemo(() => {
     const pickLatest = (platform: 'windows' | 'android' | 'pwa'): AppReleaseRecord | null => {
@@ -221,6 +291,7 @@ export function SuperAdminDashboard() {
     return Array.from(counts.entries()).map(([planId, count]) => {
       const planName = planLookup.get(planId)?.name || planId;
       return {
+        planId,
         name: planName.length > 16 ? `${planName.slice(0, 15)}…` : planName,
         fullName: planName,
         schools: count,
@@ -281,6 +352,7 @@ export function SuperAdminDashboard() {
         queryClient.invalidateQueries({ queryKey: ['saas-invoices'] }),
         queryClient.invalidateQueries({ queryKey: ['saas-releases-dashboard'] }),
       ]);
+      setLastSyncedAt(new Date());
       toast.success('Platform telemetry refreshed from cloud & local cache.');
     } catch {
       toast.error('Failed to refresh platform data.');
@@ -333,7 +405,49 @@ export function SuperAdminDashboard() {
             <Skeleton key={i} className="h-32 rounded-2xl" />
           ))}
         </div>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Near-Quota / Expiring Trial & Grace Campuses Strip */}
+      {atRiskCampuses.length > 0 && (
+        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-xs sm:text-sm font-extrabold text-indigo-950 dark:text-indigo-100">
+                Near-Quota / Expiring Trial &amp; Grace Campuses ({atRiskCampuses.length})
+              </h2>
+              <p className="text-xs text-indigo-800/80 dark:text-indigo-300 mt-0.5">
+                Campuses at &ge;85% student or AI quota, or with trial/grace ending within 3 days.
+              </p>
+            </div>
+            <Link
+              to="/superadmin/plans?tab=invoices"
+              className="inline-flex items-center gap-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 text-xs font-bold shrink-0 transition-colors"
+            >
+              Open Billing Ledger <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {atRiskCampuses.slice(0, 6).map(({ tenant, reasons }) => (
+              <Link
+                key={tenant.id}
+                to={`/superadmin/tenants?tenant=${encodeURIComponent(tenant.id)}`}
+                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-800/60 hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors min-h-[44px]"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {tenant.schoolName || tenant.schoolCode}
+                  </p>
+                  <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 truncate mt-0.5">
+                    {reasons.join(' • ')}
+                  </p>
+                </div>
+                <ArrowUpRight className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <Skeleton className="lg:col-span-2 h-80 rounded-2xl" />
           <Skeleton className="h-80 rounded-2xl" />
         </div>
@@ -351,9 +465,6 @@ export function SuperAdminDashboard() {
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Platform SuperAdmin
-              </span>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                SaaS Control Plane Live
               </span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -408,6 +519,13 @@ export function SuperAdminDashboard() {
             />
             <span>Refresh Platform Data</span>
           </Button>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 self-center tabular-nums">
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+            </span>
+            Last synced {lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </span>
         </div>
       </div>
 
@@ -452,14 +570,28 @@ export function SuperAdminDashboard() {
           </div>
         </div>
 
-        {/* KPI 2: Estimated Platform MRR */}
+        {/* KPI 2: Estimated Platform MRR & Collection Rate */}
         <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-3 min-w-0">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
-                Estimated MRR
-              </p>
-              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1 truncate">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
+                  Estimated MRR
+                </p>
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums',
+                    metrics.collectionRatePct >= 85
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                      : metrics.collectionRatePct >= 60
+                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                        : 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                  )}
+                >
+                  {metrics.collectionRatePct}% Collected
+                </span>
+              </div>
+              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1 truncate tabular-nums">
                 PKR {metrics.estimatedPlanMrrPkr.toLocaleString()}
               </h3>
             </div>
@@ -467,7 +599,7 @@ export function SuperAdminDashboard() {
               <CreditCard className="h-5 w-5" />
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">
             <span className="truncate">
               Collected: <strong className="text-slate-700 dark:text-slate-200">PKR {metrics.paidInvoicesTotalPkr.toLocaleString()}</strong>
             </span>
@@ -475,7 +607,7 @@ export function SuperAdminDashboard() {
               to="/superadmin/plans?tab=invoices"
               className="text-amber-600 dark:text-amber-400 font-semibold shrink-0 hover:underline"
             >
-              {metrics.pendingInvoicesCount} open inv.
+              {metrics.pendingInvoicesCount} open (PKR {metrics.openReceivablesPkr.toLocaleString()})
             </Link>
           </div>
         </div>
@@ -609,6 +741,48 @@ export function SuperAdminDashboard() {
         </div>
       )}
 
+      {/* Near-Quota / Expiring Trial & Grace Campuses Strip */}
+      {atRiskCampuses.length > 0 && (
+        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-xs sm:text-sm font-extrabold text-indigo-950 dark:text-indigo-100">
+                Near-Quota / Expiring Trial &amp; Grace Campuses ({atRiskCampuses.length})
+              </h2>
+              <p className="text-xs text-indigo-800/80 dark:text-indigo-300 mt-0.5">
+                Campuses at &ge;85% student or AI quota, or with trial/grace ending within 3 days.
+              </p>
+            </div>
+            <Link
+              to="/superadmin/plans?tab=invoices"
+              className="inline-flex items-center gap-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 text-xs font-bold shrink-0 transition-colors"
+            >
+              Open Billing Ledger <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {atRiskCampuses.slice(0, 6).map(({ tenant, reasons }) => (
+              <Link
+                key={tenant.id}
+                to={`/superadmin/tenants?tenant=${encodeURIComponent(tenant.id)}`}
+                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-800/60 hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors min-h-[44px]"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {tenant.schoolName || tenant.schoolCode}
+                  </p>
+                  <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 truncate mt-0.5">
+                    {reasons.join(' • ')}
+                  </p>
+                </div>
+                <ArrowUpRight className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Schools by Plan Tier Bar Chart */}
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
@@ -668,7 +842,21 @@ export function SuperAdminDashboard() {
                     }}
                     contentStyle={tooltipContentStyle}
                   />
-                  <Bar dataKey="schools" name="Schools" fill="#4f46e5" radius={[6, 6, 0, 0]} maxBarSize={56} />
+                  <Bar
+                    dataKey="schools"
+                    name="Schools"
+                    fill="#4f46e5"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={56}
+                    className="cursor-pointer"
+                    onClick={(data: unknown) => {
+                      const entry = data as { planId?: string; payload?: { planId?: string } } | null;
+                      const targetPlanId = entry?.planId || entry?.payload?.planId;
+                      if (targetPlanId) {
+                        navigate(`/superadmin/tenants?plan=${encodeURIComponent(targetPlanId)}`);
+                      }
+                    }}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -707,9 +895,17 @@ export function SuperAdminDashboard() {
                       innerRadius={48}
                       outerRadius={74}
                       paddingAngle={3}
+                      className="cursor-pointer"
+                      onClick={(data: unknown) => {
+                        const entry = data as { key?: string; payload?: { key?: string } } | null;
+                        const statusKey = entry?.key || entry?.payload?.key;
+                        if (statusKey) {
+                          navigate(`/superadmin/tenants?status=${encodeURIComponent(statusKey)}`);
+                        }
+                      }}
                     >
                       {statusBreakdownData.map((entry) => (
-                        <Cell key={entry.key} fill={entry.color} />
+                        <Cell key={entry.key} fill={entry.color} className="cursor-pointer" />
                       ))}
                     </Pie>
                     <Tooltip contentStyle={tooltipContentStyle} />
@@ -727,7 +923,11 @@ export function SuperAdminDashboard() {
 
               <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 {statusBreakdownData.map((entry) => (
-                  <div key={entry.key} className="flex items-center justify-between gap-2 text-xs min-w-0">
+                  <Link
+                    key={entry.key}
+                    to={`/superadmin/tenants?status=${encodeURIComponent(entry.key)}`}
+                    className="flex items-center justify-between gap-2 text-xs min-w-0 rounded-lg px-1.5 py-1 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                  >
                     <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
                       <span
                         className="h-2.5 w-2.5 rounded-full shrink-0"
@@ -735,10 +935,10 @@ export function SuperAdminDashboard() {
                       />
                       <span className="truncate">{entry.name}</span>
                     </span>
-                    <span className="font-bold text-slate-900 dark:text-white shrink-0">
+                    <span className="font-bold text-slate-900 dark:text-white shrink-0 tabular-nums">
                       {entry.value}
                     </span>
-                  </div>
+                  </Link>
                 ))}
               </div>
             </>
@@ -781,7 +981,7 @@ export function SuperAdminDashboard() {
                 return (
                   <Link
                     key={tenant.id}
-                    to="/superadmin/tenants"
+                    to={`/superadmin/tenants?tenant=${encodeURIComponent(tenant.id)}`}
                     className="flex items-center justify-between gap-3 py-3 min-h-[52px] hover:bg-slate-50 dark:hover:bg-slate-800/40 -mx-2 px-2 rounded-xl transition-colors"
                   >
                     <div className="min-w-0 flex-1">

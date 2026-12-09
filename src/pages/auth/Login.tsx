@@ -10,6 +10,7 @@ import {
   EyeOff,
   HelpCircle,
   Lock,
+  MessageCircle,
   Phone,
   ShieldCheck,
   User,
@@ -19,6 +20,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
+import { formatPkPhone, normalizeWaDigits } from '../../lib/phoneUtils';
 import { SaaSTenant } from '../../types';
 import {
   DEFAULT_SCHOOL_CODE,
@@ -62,6 +64,7 @@ export function Login() {
   });
   const [showCustomCampusInput, setShowCustomCampusInput] = useState(false);
   const [showHelpBox, setShowHelpBox] = useState(false);
+  const [logoError, setLogoError] = useState(false);
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
   const [error, setError] = useState('');
@@ -140,6 +143,9 @@ export function Login() {
   const headerSchoolName = isSuperAdminId
     ? 'BLS SaaS Platform'
     : activeCampus?.schoolName || (tenantCode.trim() ? tenantCode.trim().toUpperCase() : 'BLS Esakhel');
+
+  const officePhone = formatPkPhone(activeCampus?.phone || '03000136840');
+  const officeWaDigits = normalizeWaDigits(officePhone);
 
   const handleSelectCampus = (nextCode: string) => {
     setTenantCode(nextCode);
@@ -227,12 +233,22 @@ export function Login() {
       <div className="w-full max-w-[420px] space-y-5 sm:my-auto">
         {/* Minimal Brand Header */}
         <div className="text-center space-y-2">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-2 flex items-center justify-center">
-            <img
-              src="/assets/logo.png"
-              alt={headerSchoolName}
-              className="h-full w-full object-contain"
-            />
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-2 flex items-center justify-center overflow-hidden">
+            {!logoError ? (
+              <img
+                src="/assets/logo.png"
+                alt={headerSchoolName}
+                onError={() => setLogoError(true)}
+                className="h-full w-full object-contain"
+              />
+            ) : (
+              <div
+                className="h-full w-full rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center"
+                aria-hidden="true"
+              >
+                <Building2 className="h-6 w-6" />
+              </div>
+            )}
           </div>
           <div className="px-2">
             <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight truncate">
@@ -515,6 +531,29 @@ export function Login() {
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
+              {portalTab === 'parent' && pinKeypadOnly && (
+                <div className="flex items-center justify-between pt-1 px-0.5" aria-hidden="true">
+                  <div className="flex items-center gap-2">
+                    {[0, 1, 2, 3].map((dotIdx) => {
+                      const filled = password.length > dotIdx;
+                      return (
+                        <span
+                          key={dotIdx}
+                          className={cn(
+                            'h-2.5 w-2.5 rounded-full border transition-all duration-150',
+                            filled
+                              ? 'bg-emerald-500 border-emerald-500 scale-110'
+                              : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700'
+                          )}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span className="text-[11px] font-mono font-medium text-slate-500 dark:text-slate-400">
+                    {Math.min(password.length, 4)}/4 digits
+                  </span>
+                </div>
+              )}
             </div>
 
             {(error || isCooldownActive) && (
@@ -577,6 +616,33 @@ export function Login() {
                   <p className="text-slate-500 dark:text-slate-400">
                     Need a reset? Contact your School Admin or Principal office to resend your login credentials slip.
                   </p>
+                  {officePhone && (
+                    <div className="pt-2 mt-1.5 border-t border-slate-200/80 dark:border-slate-800 space-y-1.5">
+                      <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                        Contact School Office (Call / WhatsApp)
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={`tel:${officePhone}`}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400 font-mono text-[11px] font-semibold transition-colors"
+                        >
+                          <Phone className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                          <span>Call {officePhone}</span>
+                        </a>
+                        {officeWaDigits && (
+                          <a
+                            href={`https://wa.me/${officeWaDigits}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[11px] font-semibold transition-colors"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>WhatsApp Office</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

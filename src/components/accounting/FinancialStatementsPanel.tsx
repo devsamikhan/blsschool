@@ -44,12 +44,13 @@ import {
 } from '@/lib/accounting/ledgerEngine';
 import { useAccountingErp, type UseAccountingErpResult } from './useAccountingErp';
 
-type StatementTab = 'income' | 'balance' | 'trial' | 'cashflow';
+export type StatementTab = 'income' | 'balance' | 'trial' | 'cashflow';
 
 function formatMoney(amount: number, currency: string = 'PKR'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  return `${currency} ${safe.toLocaleString('en-US', {
+  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
+  return `${displayCurrency} ${safe.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
@@ -76,16 +77,28 @@ const AGING_BUCKETS: readonly AgingBucketLabel[] = ['0-30', '31-60', '61-90', '9
 
 export interface FinancialStatementsPanelProps {
   erp?: UseAccountingErpResult;
+  activeSubTab?: StatementTab;
+  onSubTabChange?: (tab: StatementTab) => void;
 }
 
 export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> = ({
   erp: externalErp,
+  activeSubTab,
+  onSubTabChange,
 }) => {
   const internalErp = useAccountingErp();
   const erp = externalErp ?? internalErp;
   const { bundle, statements, isLoading, refresh, fromDate, toDate, setDateRange } = erp;
 
-  const [activeTab, setActiveTab] = useState<StatementTab>('income');
+  const [internalTab, setInternalTab] = useState<StatementTab>('income');
+  const activeTab = activeSubTab ?? internalTab;
+  const handleSubTabChange = (next: StatementTab) => {
+    if (onSubTabChange) {
+      onSubTabChange(next);
+    } else {
+      setInternalTab(next);
+    }
+  };
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const currency = bundle?.settings?.base_currency || 'PKR';
 
@@ -591,24 +604,25 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
         </div>
 
         <div className="flex flex-wrap items-center gap-2 print:hidden">
-          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={isLoading}>
+          <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => void refresh()} disabled={isLoading}>
             <RefreshCw className={`h-4 w-4 mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button variant="outline" size="sm" onClick={handleExportCsv}>
+          <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={handleExportCsv}>
             <Download className="h-4 w-4 mr-1.5" />
             Export CSV
           </Button>
           <Button
             variant="outline"
             size="sm"
+            className="min-h-[44px] md:min-h-[32px]"
             onClick={() => void handleDownloadPythonA4Pdf()}
             disabled={isExportingPdf}
           >
             <FileDown className="h-4 w-4 mr-1.5" />
             {isExportingPdf ? 'Generating...' : 'A4 PDF'}
           </Button>
-          <Button variant="outline" size="sm" onClick={handlePrint}>
+          <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={handlePrint}>
             <Printer className="h-4 w-4 mr-1.5" />
             Print A4
           </Button>
@@ -672,7 +686,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
 
       <Tabs
         value={activeTab}
-        onValueChange={(val) => setActiveTab(val as StatementTab)}
+        onValueChange={(val) => handleSubTabChange(val as StatementTab)}
         className="w-full"
       >
         <TabsList className="grid w-full grid-cols-2 lg:grid-cols-4 h-auto print:hidden">
@@ -710,7 +724,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                 <Card>
                   <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Total Income</div>
-                    <div className="text-base min-[380px]:text-lg sm:text-xl font-bold font-mono text-emerald-700 mt-1 tabular-nums whitespace-nowrap">
+                    <div className="text-base min-[380px]:text-lg sm:text-xl font-bold font-mono text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums whitespace-nowrap">
                       {formatMoney(effectiveStatements.income_statement?.total_income ?? 0, currency)}
                     </div>
                   </CardContent>
@@ -718,7 +732,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                 <Card>
                   <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
                     <div className="text-xs text-muted-foreground">Total Expenses</div>
-                    <div className="text-base min-[380px]:text-lg sm:text-xl font-bold font-mono text-rose-700 mt-1 tabular-nums whitespace-nowrap">
+                    <div className="text-base min-[380px]:text-lg sm:text-xl font-bold font-mono text-rose-700 dark:text-rose-400 mt-1 tabular-nums whitespace-nowrap">
                       {formatMoney(effectiveStatements.income_statement?.total_expense ?? 0, currency)}
                     </div>
                   </CardContent>
@@ -726,8 +740,8 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                 <Card
                   className={
                     (effectiveStatements.income_statement?.net_surplus ?? 0) >= 0
-                      ? 'border-emerald-200 bg-emerald-50/40'
-                      : 'border-rose-200 bg-rose-50/40'
+                      ? 'border-emerald-200 bg-emerald-50/40 dark:bg-emerald-950/30 dark:border-emerald-800'
+                      : 'border-rose-200 bg-rose-50/40 dark:bg-rose-950/30 dark:border-rose-800'
                   }
                 >
                   <CardContent className="p-3 sm:p-5 pt-3 sm:pt-4">
@@ -739,8 +753,8 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                     <div
                       className={`text-base min-[380px]:text-lg sm:text-xl font-bold font-mono mt-1 tabular-nums whitespace-nowrap ${
                         (effectiveStatements.income_statement?.net_surplus ?? 0) >= 0
-                          ? 'text-emerald-800'
-                          : 'text-rose-800'
+                          ? 'text-emerald-800 dark:text-emerald-300'
+                          : 'text-rose-800 dark:text-rose-300'
                       }`}
                     >
                       {formatMoney(effectiveStatements.income_statement?.net_surplus ?? 0, currency)}
@@ -752,7 +766,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <Card>
                   <CardHeader className="pb-2 border-b">
-                    <CardTitle className="text-base text-emerald-800">
+                    <CardTitle className="text-base text-emerald-800 dark:text-emerald-300">
                       Income
                     </CardTitle>
                     <CardDescription>
@@ -827,7 +841,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
 
                 <Card>
                   <CardHeader className="pb-2 border-b">
-                    <CardTitle className="text-base text-rose-800">
+                    <CardTitle className="text-base text-rose-800 dark:text-rose-300">
                       Expenses
                     </CardTitle>
                     <CardDescription>
@@ -924,12 +938,12 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   As of <span className="font-mono">{toDate}</span>
                 </div>
                 {effectiveStatements.balance_sheet?.is_balanced ? (
-                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100">
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100">
                     <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
                     Balanced
                   </Badge>
                 ) : (
-                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200">
+                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800">
                     <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
                     Out of Balance
                   </Badge>
@@ -939,7 +953,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <Card>
                   <CardHeader className="pb-2 border-b">
-                    <CardTitle className="text-base text-sky-800">Assets</CardTitle>
+                    <CardTitle className="text-base text-sky-800 dark:text-sky-300">Assets</CardTitle>
                     <CardDescription>
                       Cash, bank, receivables &amp; fixed assets
                     </CardDescription>
@@ -1011,7 +1025,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                 <div className="space-y-4">
                   <Card>
                     <CardHeader className="pb-2 border-b">
-                      <CardTitle className="text-base text-amber-800">
+                      <CardTitle className="text-base text-amber-800 dark:text-amber-300">
                         Liabilities
                       </CardTitle>
                       <CardDescription>
@@ -1086,7 +1100,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
 
                   <Card>
                     <CardHeader className="pb-2 border-b">
-                      <CardTitle className="text-base text-purple-800">
+                      <CardTitle className="text-base text-purple-800 dark:text-purple-300">
                         Equity &amp; Surplus
                       </CardTitle>
                       <CardDescription>
@@ -1216,12 +1230,12 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   </div>
                 </div>
                 {effectiveStatements.trial_balance?.is_balanced ? (
-                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100">
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100">
                     <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
                     Balanced
                   </Badge>
                 ) : (
-                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200">
+                  <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800">
                     <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
                     Unbalanced
                   </Badge>

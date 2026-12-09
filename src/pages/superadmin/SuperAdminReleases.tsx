@@ -19,6 +19,10 @@ import {
   CheckCircle2,
   PauseCircle,
   Loader2,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Edit3,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -26,6 +30,7 @@ import {
   fetchReleasesCatalog,
   publishAppRelease,
   computeFileSha256,
+  compareSemver,
   formatBytes,
   versionToBuildNumber,
   CURRENT_APP_VERSION,
@@ -127,9 +132,12 @@ export function SuperAdminReleases() {
   const [busyReleaseId, setBusyReleaseId] = useState<string | null>(null);
   const [deletingRelease, setDeletingRelease] = useState<AppReleaseRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [confirmMandatoryTarget, setConfirmMandatoryTarget] = useState<AppReleaseRecord | null>(null);
 
   // Publish Modal State
   const [isPublishOpen, setIsPublishOpen] = useState(false);
+  const [showAdvancedSigning, setShowAdvancedSigning] = useState(false);
+  const [showNotesPreview, setShowNotesPreview] = useState(false);
   const [relPlatform, setRelPlatform] = useState<ReleasePlatform>('windows');
   const [relChannel, setRelChannel] = useState<UpdateChannel>('stable');
   const [relVersion, setRelVersion] = useState('2.1.1');
@@ -172,6 +180,29 @@ export function SuperAdminReleases() {
     }
   }, [searchParams, setSearchParams]);
 
+  const liveProductionHeads = useMemo(() => {
+    const pickHead = (platform: 'windows' | 'android' | 'pwa'): AppReleaseRecord | null => {
+      const matching = releases.filter(
+        (r) =>
+          r.is_active &&
+          r.channel === 'stable' &&
+          (r.platform === platform || r.platform === 'all')
+      );
+      if (matching.length === 0) return null;
+      return [...matching].sort((a, b) => {
+        const cmp = compareSemver(b.version, a.version);
+        if (cmp !== 0) return cmp;
+        return (b.build_number || 0) - (a.build_number || 0);
+      })[0];
+    };
+
+    return [
+      { id: 'windows' as const, label: 'Windows Stable', release: pickHead('windows') },
+      { id: 'android' as const, label: 'Android Stable', release: pickHead('android') },
+      { id: 'pwa' as const, label: 'Web / PWA Stable', release: pickHead('pwa') },
+    ];
+  }, [releases]);
+
   const filteredReleases = useMemo(() => {
     return releases.filter((r) => {
       if (platformFilter !== 'all' && r.platform !== platformFilter && r.platform !== 'all') {
@@ -200,6 +231,8 @@ export function SuperAdminReleases() {
     setRelMandatory(false);
     setRelActive(true);
     setRelNotes('');
+    setShowAdvancedSigning(false);
+    setShowNotesPreview(false);
   };
 
   const handleVersionChange = (val: string) => {
@@ -418,9 +451,48 @@ export function SuperAdminReleases() {
         </div>
       )}
 
+      {/* Live Production Heads Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+        {liveProductionHeads.map((head) => (
+          <div
+            key={head.id}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3 min-w-0"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 flex items-center justify-center shrink-0">
+                <PlatformIcon platform={head.id} className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                  {head.label}
+                </p>
+                <p className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums truncate">
+                  {head.release ? `v${head.release.version}` : `v${CURRENT_APP_VERSION} (Local)`}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {head.release
+                    ? `Build #${head.release.build_number}${head.release.is_mandatory ? ' • Mandatory' : ''}`
+                    : 'No cloud stable head'}
+                </p>
+              </div>
+            </div>
+            <span
+              className={cn(
+                'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase shrink-0',
+                head.release
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+              )}
+            >
+              {head.release ? 'Live' : 'Default'}
+            </span>
+          </div>
+        ))}
+      </div>
+
       {/* Platform & Channel Filters */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
             {PLATFORM_FILTERS.map((pf) => {
               const active = platformFilter === pf.id;
@@ -629,7 +701,13 @@ export function SuperAdminReleases() {
                     type="button"
                     variant="outline"
                     disabled={busy}
-                    onClick={() => handleToggleReleaseField(rel, 'is_mandatory')}
+                    onClick={() => {
+                      if (rel.is_active) {
+                        setConfirmMandatoryTarget(rel);
+                      } else {
+                        void handleToggleReleaseField(rel, 'is_mandatory');
+                      }
+                    }}
                     className={cn(
                       'min-h-[44px] h-auto py-2 rounded-xl text-xs font-semibold px-2',
                       rel.is_mandatory
@@ -792,20 +870,6 @@ export function SuperAdminReleases() {
             </div>
 
             <div>
-              <label className="form-label" htmlFor="rel-min-version">
-                Min Supported Version
-              </label>
-              <input
-                id="rel-min-version"
-                type="text"
-                value={relMinSupported}
-                onChange={(e) => setRelMinSupported(e.target.value)}
-                placeholder="1.0.0"
-                className="form-input font-mono"
-              />
-            </div>
-
-            <div>
               <label className="form-label" htmlFor="rel-size">
                 File Size (Bytes)
               </label>
@@ -847,34 +911,67 @@ export function SuperAdminReleases() {
                 className="form-input font-mono text-xs"
               />
             </div>
+          </div>
 
-            <div>
-              <label className="form-label" htmlFor="rel-manifest">
-                Updater Manifest latest.json URL (optional)
-              </label>
-              <input
-                id="rel-manifest"
-                type="url"
-                value={relManifestUrl}
-                onChange={(e) => setRelManifestUrl(e.target.value)}
-                placeholder="https://.../latest.json"
-                className="form-input"
-              />
-            </div>
+          {/* Collapsible Advanced / Tauri Signing Section */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedSigning((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 px-3.5 py-3 min-h-[44px] text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 transition-colors"
+            >
+              <span>Advanced / Tauri Signing (Optional)</span>
+              {showAdvancedSigning ? (
+                <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+            {showAdvancedSigning && (
+              <div className="p-3.5 pt-1 border-t border-slate-200/70 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="form-label" htmlFor="rel-min-version">
+                    Min Supported Version
+                  </label>
+                  <input
+                    id="rel-min-version"
+                    type="text"
+                    value={relMinSupported}
+                    onChange={(e) => setRelMinSupported(e.target.value)}
+                    placeholder="1.0.0"
+                    className="form-input font-mono"
+                  />
+                </div>
 
-            <div>
-              <label className="form-label" htmlFor="rel-sig">
-                Ed25519 Signature .sig (optional)
-              </label>
-              <input
-                id="rel-sig"
-                type="text"
-                value={relSignature}
-                onChange={(e) => setRelSignature(e.target.value)}
-                placeholder="Tauri v2 updater signature"
-                className="form-input font-mono text-xs"
-              />
-            </div>
+                <div>
+                  <label className="form-label" htmlFor="rel-manifest">
+                    Updater Manifest latest.json URL
+                  </label>
+                  <input
+                    id="rel-manifest"
+                    type="url"
+                    value={relManifestUrl}
+                    onChange={(e) => setRelManifestUrl(e.target.value)}
+                    placeholder="https://.../latest.json"
+                    className="form-input"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="form-label" htmlFor="rel-sig">
+                    Ed25519 Signature .sig
+                  </label>
+                  <input
+                    id="rel-sig"
+                    type="text"
+                    value={relSignature}
+                    onChange={(e) => setRelSignature(e.target.value)}
+                    placeholder="Tauri v2 updater signature"
+                    className="form-input font-mono text-xs"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -900,16 +997,71 @@ export function SuperAdminReleases() {
           </div>
 
           <div>
-            <label className="form-label" htmlFor="rel-notes">
-              Release Notes (Markdown)
-            </label>
-            <textarea
-              id="rel-notes"
-              value={relNotes}
-              onChange={(e) => setRelNotes(e.target.value)}
-              placeholder={'### Highlights\n- Faster offline P2P sync\n- Mobile challan layout improvements'}
-              className="form-textarea h-28 font-mono text-xs"
-            />
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="form-label mb-0" htmlFor="rel-notes">
+                Release Notes (Markdown)
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowNotesPreview((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline min-h-[32px] px-2"
+              >
+                {showNotesPreview ? (
+                  <>
+                    <Edit3 className="h-3.5 w-3.5" /> Edit Notes
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" /> Preview
+                  </>
+                )}
+              </button>
+            </div>
+            {showNotesPreview ? (
+              <div className="min-h-[112px] max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs text-slate-700 dark:text-slate-200 space-y-1">
+                {relNotes.trim() ? (
+                  relNotes.split('\n').map((line, idx) => {
+                    const trimmed = line.trim();
+                    if (trimmed.startsWith('### ')) {
+                      return (
+                        <h4 key={idx} className="font-extrabold text-slate-900 dark:text-white text-xs pt-1">
+                          {trimmed.slice(4)}
+                        </h4>
+                      );
+                    }
+                    if (trimmed.startsWith('## ')) {
+                      return (
+                        <h3 key={idx} className="font-extrabold text-slate-900 dark:text-white text-sm pt-1">
+                          {trimmed.slice(3)}
+                        </h3>
+                      );
+                    }
+                    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+                      return (
+                        <p key={idx} className="pl-3 relative before:content-['•'] before:absolute before:left-0 before:text-indigo-500">
+                          {trimmed.slice(2)}
+                        </p>
+                      );
+                    }
+                    return (
+                      <p key={idx} className={!trimmed ? 'h-2' : undefined}>
+                        {trimmed}
+                      </p>
+                    );
+                  })
+                ) : (
+                  <p className="text-slate-400 italic">No release notes entered yet.</p>
+                )}
+              </div>
+            ) : (
+              <textarea
+                id="rel-notes"
+                value={relNotes}
+                onChange={(e) => setRelNotes(e.target.value)}
+                placeholder={'### Highlights\n- Faster offline P2P sync\n- Mobile challan layout improvements'}
+                className="form-textarea h-28 font-mono text-xs"
+              />
+            )}
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
@@ -965,6 +1117,60 @@ export function SuperAdminReleases() {
                 className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
               >
                 {isDeleting ? 'Deleting...' : 'Confirm Delete'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Confirm Mandatory Update Toggle on Active Release */}
+      <AppModal
+        isOpen={Boolean(confirmMandatoryTarget)}
+        onClose={() => setConfirmMandatoryTarget(null)}
+        title={
+          confirmMandatoryTarget?.is_mandatory
+            ? 'Remove Mandatory Requirement?'
+            : 'Mark Active Release as Mandatory?'
+        }
+        subtitle={
+          confirmMandatoryTarget
+            ? `${confirmMandatoryTarget.platform.toUpperCase()} v${confirmMandatoryTarget.version} (${confirmMandatoryTarget.channel})`
+            : undefined
+        }
+        maxWidth="sm"
+      >
+        {confirmMandatoryTarget && (
+          <div className="space-y-4">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {confirmMandatoryTarget.is_mandatory
+                ? 'Clients on older builds will no longer be blocked from continuing without installing this release.'
+                : 'This release is currently active in production. Marking it Mandatory will require users on older versions to update before continuing.'}
+            </p>
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setConfirmMandatoryTarget(null)}
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={busyReleaseId === confirmMandatoryTarget.id}
+                onClick={async () => {
+                  const target = confirmMandatoryTarget;
+                  setConfirmMandatoryTarget(null);
+                  await handleToggleReleaseField(target, 'is_mandatory');
+                }}
+                className={cn(
+                  'min-h-[44px] h-auto py-2.5 px-5 rounded-xl text-white text-xs font-semibold',
+                  confirmMandatoryTarget.is_mandatory
+                    ? 'bg-slate-800 hover:bg-slate-700 dark:bg-slate-700'
+                    : 'bg-rose-600 hover:bg-rose-500'
+                )}
+              >
+                {confirmMandatoryTarget.is_mandatory ? 'Make Optional' : 'Confirm Mandatory'}
               </Button>
             </div>
           </div>

@@ -5,6 +5,7 @@ import { getAllClasses, getAllUsers, createClass, updateClass, deleteClass } fro
 import {
   Users, BookOpen, Plus, LayoutGrid, Table as TableIcon,
   GraduationCap, ArrowRight, Trash2, AlertTriangle, Edit2,
+  Search, X, Calendar, BookCheck,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Link } from 'react-router-dom';
@@ -30,6 +31,9 @@ interface ClassRow {
 export function PrincipalClasses() {
   const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sectionFilter, setSectionFilter] = useState('ALL');
+  const [occupancyFilter, setOccupancyFilter] = useState<'ALL' | 'high' | 'mid' | 'low' | 'empty'>('ALL');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<Class | null>(null);
   const [formData, setFormData] = useState<{ name: string; section: string }>({
@@ -160,24 +164,52 @@ export function PrincipalClasses() {
     [users]
   );
 
-  // Flattened Data for Table
-  const tableData: ClassRow[] = useMemo(() => {
-    return classes.map((cls) => {
-      const studentCount = students.filter((s) => s.classId === cls.id).length;
-      const max = cls.maxStudents || 40;
-      const occupancyRate = Math.min(100, Math.round((studentCount / max) * 100));
-      return {
-        id: cls.id,
-        name: cls.name,
-        section: cls.section,
-        studentCount,
-        maxStudents: max,
-        defaultMonthlyFee: cls.defaultMonthlyFee,
-        occupancyRate,
-        rawClass: cls,
-      };
+  const availableSections = useMemo(() => {
+    const set = new Set<string>();
+    classes.forEach((c) => {
+      if (c.section?.trim()) set.add(c.section.trim());
     });
-  }, [classes, students]);
+    return Array.from(set).sort();
+  }, [classes]);
+
+  // Flattened Data with live occupancy, filtered by Search, Section & Occupancy for both Grid and Table
+  const tableData: ClassRow[] = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return classes
+      .map((cls) => {
+        const studentCount = students.filter((s) => s.classId === cls.id).length;
+        const max = cls.maxStudents || 40;
+        const occupancyRate = Math.min(100, Math.round((studentCount / max) * 100));
+        return {
+          id: cls.id,
+          name: cls.name,
+          section: cls.section,
+          studentCount,
+          maxStudents: max,
+          defaultMonthlyFee: cls.defaultMonthlyFee,
+          occupancyRate,
+          rawClass: cls,
+        };
+      })
+      .filter((row) => {
+        if (q) {
+          const match =
+            row.name.toLowerCase().includes(q) ||
+            row.section.toLowerCase().includes(q) ||
+            `class ${row.name} (${row.section})`.toLowerCase().includes(q) ||
+            `grade ${row.name}`.toLowerCase().includes(q);
+          if (!match) return false;
+        }
+        if (sectionFilter !== 'ALL' && (row.section || '').trim() !== sectionFilter) {
+          return false;
+        }
+        if (occupancyFilter === 'high' && row.occupancyRate < 75) return false;
+        if (occupancyFilter === 'mid' && (row.occupancyRate < 40 || row.occupancyRate >= 75)) return false;
+        if (occupancyFilter === 'low' && (row.studentCount === 0 || row.occupancyRate >= 40)) return false;
+        if (occupancyFilter === 'empty' && row.studentCount > 0) return false;
+        return true;
+      });
+  }, [classes, students, searchQuery, sectionFilter, occupancyFilter]);
 
   const totalSeats = useMemo(() => classes.reduce((sum, c) => sum + (c.maxStudents || 40), 0), [classes]);
   const totalEnrolled = students.length;
@@ -293,6 +325,14 @@ export function PrincipalClasses() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+              Academic Leadership
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Class Governance
+            </span>
+          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Academic Class Roster &amp; Capacity
           </h1>
@@ -301,72 +341,147 @@ export function PrincipalClasses() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {/* View Mode Toggle */}
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              className={cn(
-                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
-                viewMode === 'grid'
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-              )}
-              title="Grid View"
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              className={cn(
-                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
-                viewMode === 'table'
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-              )}
-              title="Table View"
-            >
-              <TableIcon className="h-4 w-4" />
-            </button>
-          </div>
-
-          <Button
-            onClick={openCreateClassModal}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
-          >
-            <Plus className="h-4 w-4 shrink-0" /> Add Classroom
-          </Button>
-        </div>
+        <Button
+          onClick={openCreateClassModal}
+          className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 w-full sm:w-auto shrink-0"
+        >
+          <Plus className="h-4 w-4 shrink-0" /> Add Classroom
+        </Button>
       </div>
 
       {/* Capacity Overview Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Classrooms</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{classes.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{classes.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active sections</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Enrolled Students</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{totalEnrolled}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">{totalEnrolled}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned to classes</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Capacity</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{totalSeats}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{totalSeats}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Max student capacity</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Occupancy Rate</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
             {totalSeats > 0 ? Math.round((totalEnrolled / totalSeats) * 100) : 0}%
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Overall utilization</p>
+        </div>
+      </div>
+
+      {/* Search & Filter Controls ABOVE the Grid | Table Switcher */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="relative sm:col-span-2 min-w-0">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              aria-label="Search classrooms"
+              placeholder="Search classrooms by grade or section..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-10 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-0 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          <select
+            aria-label="Filter by Section"
+            value={sectionFilter}
+            onChange={(e) => setSectionFilter(e.target.value)}
+            className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200"
+          >
+            <option value="ALL">All Sections</option>
+            {availableSections.map((sec) => (
+              <option key={sec} value={sec}>
+                Section {sec}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Occupancy"
+            value={occupancyFilter}
+            onChange={(e) =>
+              setOccupancyFilter(e.target.value as 'ALL' | 'high' | 'mid' | 'low' | 'empty')
+            }
+            className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200"
+          >
+            <option value="ALL">All Occupancy Levels</option>
+            <option value="high">High (&ge; 75% full)</option>
+            <option value="mid">Moderate (40–74%)</option>
+            <option value="low">Low (&lt; 40%)</option>
+            <option value="empty">Empty (0 students)</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-semibold tabular-nums">
+              Showing {tableData.length} of {classes.length} classroom(s)
+            </span>
+            {(searchQuery || sectionFilter !== 'ALL' || occupancyFilter !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSectionFilter('ALL');
+                  setOccupancyFilter('ALL');
+                }}
+                className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline"
+              >
+                Reset filters
+              </button>
+            )}
+          </div>
+
+          {/* Grid | Table View Switcher */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={cn(
+                'min-h-[44px] px-3 h-11 flex items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition-all',
+                viewMode === 'grid'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
+              )}
+              title="Grid View"
+            >
+              <LayoutGrid className="h-4 w-4" /> Grid
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={cn(
+                'min-h-[44px] px-3 h-11 flex items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition-all',
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
+              )}
+              title="Table View"
+            >
+              <TableIcon className="h-4 w-4" /> Table
+            </button>
+          </div>
         </div>
       </div>
 
@@ -389,12 +504,34 @@ export function PrincipalClasses() {
               }
             />
           </div>
+        ) : tableData.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+            <EmptyState
+              topic="classes"
+              icon={BookOpen}
+              title="No Matching Classrooms"
+              description="No classroom sections match your current search or filters."
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSectionFilter('ALL');
+                    setOccupancyFilter('ALL');
+                  }}
+                  className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+                >
+                  Clear Filters
+                </Button>
+              }
+            />
+          </div>
         ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
-          {classes.map((cls) => {
-            const studentCount = students.filter((s) => s.classId === cls.id).length;
-            const max = cls.maxStudents || 40;
-            const occupancyRate = Math.min(100, Math.round((studentCount / max) * 100));
+          {tableData.map((row) => {
+            const cls = row.rawClass;
+            const { studentCount, maxStudents: max, occupancyRate } = row;
 
             return (
               <div
@@ -417,8 +554,8 @@ export function PrincipalClasses() {
                   <div className="space-y-3 my-4">
                     <div className="flex justify-between items-center gap-2 text-xs">
                       <span className="text-slate-500 dark:text-slate-400 font-medium truncate">Enrollment</span>
-                      <span className="font-bold text-slate-900 dark:text-white shrink-0">
-                        {studentCount} / {max} students
+                      <span className="font-bold tabular-nums text-slate-900 dark:text-white shrink-0">
+                        {studentCount} / {max} students ({occupancyRate}%)
                       </span>
                     </div>
 
@@ -436,9 +573,37 @@ export function PrincipalClasses() {
                       />
                     </div>
                   </div>
+
+                  {/* Contextual Quick Links: Attendance, Students, Diaries */}
+                  <div className="grid grid-cols-3 gap-1.5 pt-2">
+                    <Link
+                      to={`/principal/attendance?classId=${encodeURIComponent(cls.id)}`}
+                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
+                      title="Open Class Attendance"
+                    >
+                      <Calendar className="h-3 w-3 shrink-0" />
+                      <span className="truncate">Attend</span>
+                    </Link>
+                    <Link
+                      to={`/principal/students?classId=${encodeURIComponent(cls.id)}`}
+                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-300 flex items-center justify-center gap-1 transition-colors"
+                      title="Open Class Students"
+                    >
+                      <Users className="h-3 w-3 shrink-0" />
+                      <span className="truncate">Students</span>
+                    </Link>
+                    <Link
+                      to={`/principal/diaries?classId=${encodeURIComponent(cls.id)}`}
+                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center justify-center gap-1 transition-colors"
+                      title="Open Class Diaries"
+                    >
+                      <BookCheck className="h-3 w-3 shrink-0" />
+                      <span className="truncate">Diaries</span>
+                    </Link>
+                  </div>
                 </div>
 
-                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5">
+                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5">
                   <Button
                     asChild
                     variant="outline"

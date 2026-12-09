@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Expense, User } from '@/types';
 import {
   getAllExpensesWithDeleted,
@@ -36,6 +37,8 @@ import {
   Download,
   AlertTriangle,
   CheckCircle2,
+  Clock,
+  ArrowRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
@@ -64,10 +67,12 @@ const CATEGORY_MAP: Record<string, { label: string; color: string }> = {
 
 export function AccountantExpenses() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [allExpensesRaw, setAllExpensesRaw] = useState<Expense[]>([]);
   const [teachers, setTeachers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [showTrash, setShowTrash] = useState(false);
+  const [pendingOnly, setPendingOnly] = useState(() => searchParams.get('filter') === 'pending');
   const [payrollAuditMsg, setPayrollAuditMsg] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -105,6 +110,17 @@ export function AccountantExpenses() {
 
   const expenses = useMemo(() => allExpensesRaw.filter((e) => !e.isDeleted), [allExpensesRaw]);
   const deletedExpenses = useMemo(() => allExpensesRaw.filter((e) => e.isDeleted), [allExpensesRaw]);
+  const pendingApprovalExpenses = useMemo(
+    () => expenses.filter((e) => e.approvedBy === 'Pending Approval'),
+    [expenses]
+  );
+
+  useEffect(() => {
+    if (searchParams.get('filter') === 'pending') {
+      setShowTrash(false);
+      setPendingOnly(true);
+    }
+  }, [searchParams]);
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -455,12 +471,13 @@ export function AccountantExpenses() {
   const activeList = useMemo(() => {
     const base = showTrash ? deletedExpenses : expenses;
     return base.filter((exp) => {
+      if (!showTrash && pendingOnly && exp.approvedBy !== 'Pending Approval') return false;
       const ymd = (exp.date || '').slice(0, 10);
       if (dateFrom && ymd < dateFrom) return false;
       if (dateTo && ymd > dateTo) return false;
       return true;
     });
-  }, [showTrash, deletedExpenses, expenses, dateFrom, dateTo]);
+  }, [showTrash, pendingOnly, deletedExpenses, expenses, dateFrom, dateTo]);
 
   const mobileFilteredExpenses = useMemo(() => {
     const q = mobileSearch.trim().toLowerCase();
@@ -612,7 +629,7 @@ export function AccountantExpenses() {
             <Button
               size="sm"
               onClick={() => handleRestore(row)}
-              className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
+              className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Restore
             </Button>
@@ -624,7 +641,7 @@ export function AccountantExpenses() {
               <Button
                 size="sm"
                 onClick={() => handleApproveOperationalExpense(row)}
-                className="min-h-[36px] px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold gap-1"
+                className="min-h-[44px] md:min-h-[32px] md:h-8 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold gap-1"
                 title="Approve High-Value Expense"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" /> Approve
@@ -634,7 +651,7 @@ export function AccountantExpenses() {
               size="sm"
               variant="ghost"
               onClick={() => handlePrintVoucher(row)}
-              className="min-h-[40px] min-w-[40px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
               title="Print Payment Voucher"
             >
               <Printer className="h-4 w-4" />
@@ -644,7 +661,7 @@ export function AccountantExpenses() {
                 size="sm"
                 variant="ghost"
                 onClick={() => openEditExpenseModal(row)}
-                className="min-h-[40px] min-w-[40px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
                 title="Edit Expense"
               >
                 <Edit2 className="h-4 w-4" />
@@ -654,7 +671,7 @@ export function AccountantExpenses() {
               size="sm"
               variant="ghost"
               onClick={() => setTrashTargetExpense(row)}
-              className="min-h-[40px] min-w-[40px] p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+              className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
               title="Soft-Delete Record"
             >
               <Trash2 className="h-4 w-4" />
@@ -682,19 +699,64 @@ export function AccountantExpenses() {
 
   return (
     <div className="space-y-6 pb-16">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div className="min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
+        <div className="min-w-0 flex-1">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Expense Registry &amp; Teacher Payroll
           </h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             Track operational expenses, utility bills, building rent, and teacher salary disbursements.
           </p>
+          <div className="flex flex-wrap items-center gap-2 mt-2.5">
+            <Link
+              to="/accountant/erp?tab=cash_bank"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors"
+            >
+              <span>Open ERP Cash/Vendors</span>
+              <ArrowRight className="h-3 w-3 shrink-0" />
+            </Link>
+            <Link
+              to="/accountant/erp?tab=payroll"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/70 transition-colors"
+            >
+              <span>Monthly Batch Payroll</span>
+              <ArrowRight className="h-3 w-3 shrink-0" />
+            </Link>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full xl:w-auto">
           <Button
-            onClick={() => setShowTrash((v) => !v)}
+            onClick={() => {
+              const next = !pendingOnly;
+              setShowTrash(false);
+              setPendingOnly(next);
+              setMobilePage(1);
+              if (!next && searchParams.get('filter') === 'pending') {
+                const nextParams = new URLSearchParams(searchParams);
+                nextParams.delete('filter');
+                setSearchParams(nextParams, { replace: true });
+              }
+            }}
+            variant={pendingOnly && !showTrash ? 'default' : 'outline'}
+            className={cn(
+              'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0',
+              pendingOnly && !showTrash
+                ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                : pendingApprovalExpenses.length > 0
+                  ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+            )}
+          >
+            <Clock className="h-4 w-4 shrink-0" />
+            <span>Pending Approval ({pendingApprovalExpenses.length})</span>
+          </Button>
+          <Button
+            onClick={() => {
+              setPendingOnly(false);
+              setShowTrash((v) => !v);
+              setMobilePage(1);
+            }}
             variant={showTrash ? 'default' : 'outline'}
             className={cn(
               'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0',
@@ -756,6 +818,37 @@ export function AccountantExpenses() {
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active ledger entries</p>
         </div>
       </div>
+
+      {pendingOnly && !showTrash && (
+        <div className="p-4 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 text-xs text-amber-900 dark:text-amber-200">
+            <Clock className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <div>
+              <p className="font-bold">
+                Pending Approval Filter Active ({pendingApprovalExpenses.length} unapproved &gt; Rs. {approvalThreshold.toLocaleString()} voucher{pendingApprovalExpenses.length === 1 ? '' : 's'})
+              </p>
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                {isAdminOrPrincipal
+                  ? 'Click Approve on any row to authorize and post.'
+                  : 'Admin or Principal authorization is required for these vouchers.'}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setPendingOnly(false);
+              const nextParams = new URLSearchParams(searchParams);
+              nextParams.delete('filter');
+              setSearchParams(nextParams, { replace: true });
+            }}
+            className="min-h-[44px] px-4 rounded-xl text-xs font-semibold border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 shrink-0"
+          >
+            Show All Expenses
+          </Button>
+        </div>
+      )}
 
       {showTrash && (
         <div className="p-4 rounded-2xl bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

@@ -22,6 +22,7 @@ import { BulkUserImportModal } from '@/components/admin/BulkUserImportModal';
 import {
   UserBulkToolbar,
   DirectoryFilters,
+  DirectoryQuickFlag,
   DEFAULT_DIRECTORY_FILTERS,
   filterDirectoryUsers,
 } from '@/components/admin/UserBulkToolbar';
@@ -38,11 +39,20 @@ import { listApprovalRequests } from '@/lib/security/rbacEngine';
 import { SchoolLeavingCertificateModal } from '@/components/reports/SchoolLeavingCertificateModal';
 import { Button } from '@/components/ui/button';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { EmptyState } from '@/components/ui/EmptyState';
+import {
   UserPlus, Edit2, Trash2, CheckCircle2, XCircle,
   GraduationCap, Users, ShieldAlert, Sparkles, FolderOpen,
   ChevronDown, ChevronRight, QrCode, Award, KeyRound, Send,
   Phone, MessageCircle, RefreshCw, AlertTriangle, Shield,
-  Upload, IdCard, Archive, ArchiveRestore, ClipboardCheck, Eye
+  Upload, IdCard, Archive, ArchiveRestore, ClipboardCheck, Eye,
+  MoreHorizontal, ChevronsUpDown
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -73,16 +83,84 @@ export function UserManagement() {
   const [directoryFilters, setDirectoryFilters] = useState<DirectoryFilters>(DEFAULT_DIRECTORY_FILTERS);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
+  const [hasInitializedExpansion, setHasInitializedExpansion] = useState(false);
+
+  // Bulk Assign Class Modal State
+  const [isBulkAssignClassOpen, setIsBulkAssignClassOpen] = useState(false);
+  const [bulkTargetClassId, setBulkTargetClassId] = useState('');
+  const [isAssigningClass, setIsAssigningClass] = useState(false);
 
   useEffect(() => {
     const tabParam = searchParams.get('tab') as ViewTab | null;
     if (tabParam && VALID_TABS.includes(tabParam)) {
       setActiveTab(tabParam);
     }
-  }, [searchParams]);
+
+    const next = new URLSearchParams(searchParams);
+    let mutated = false;
+
+    const searchParam = searchParams.get('search');
+    if (searchParam !== null) {
+      setDirectoryFilters((prev) => ({ ...prev, searchQuery: searchParam }));
+    }
+
+    const quickFlagParam = searchParams.get('quickFlag') as DirectoryQuickFlag | null;
+    const validFlags: DirectoryQuickFlag[] = [
+      'all',
+      'missing_docs',
+      'missing_photo',
+      'unlinked_parent',
+      'missing_whatsapp',
+    ];
+    if (quickFlagParam && validFlags.includes(quickFlagParam)) {
+      setDirectoryFilters((prev) => ({ ...prev, quickFlag: quickFlagParam }));
+    }
+
+    const classIdParam = searchParams.get('classId');
+    if (classIdParam) {
+      setActiveTab('by_class');
+      setDirectoryFilters((prev) => ({ ...prev, classFilter: classIdParam }));
+      setExpandedClasses((prev) => ({ ...prev, [classIdParam]: true }));
+    }
+
+    const actionParam = searchParams.get('action');
+    if (actionParam === 'admit') {
+      const quota = checkTenantQuota('students');
+      if (!quota.allowed) {
+        toast.error(
+          `Student enrollment quota reached (${quota.current}/${quota.max}) on your current SaaS plan. Upgrade plan or contact SuperAdmin.`
+        );
+      } else {
+        setAdmissionDefaultClassId('');
+        setIsAdmissionWizardOpen(true);
+      }
+      next.delete('action');
+      mutated = true;
+    } else if (actionParam === 'pin') {
+      setUserToShareCredentials(null);
+      setIsQuickPinModalOpen(true);
+      next.delete('action');
+      mutated = true;
+    }
+
+    if (mutated) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const handleTabChange = (tab: ViewTab) => {
     setActiveTab(tab);
+    setDirectoryFilters((prev) => ({
+      ...prev,
+      roleFilter:
+        tab === 'by_class' || tab === 'teachers' || tab === 'staff' || tab === 'parents'
+          ? 'all'
+          : prev.roleFilter,
+      statusFilter:
+        tab !== 'archived' && prev.statusFilter === 'archived'
+          ? 'all'
+          : prev.statusFilter,
+    }));
     const next = new URLSearchParams(searchParams);
     if (tab === 'by_class') {
       next.delete('tab');
@@ -182,11 +260,17 @@ export function UserManagement() {
       const [u, c] = await Promise.all([getAllUsers(), getAllClasses()]);
       setUsers(u);
       setClasses(c);
-      // Auto-expand all classes initially
-      const expandMap: Record<string, boolean> = {};
-      c.forEach((cls) => { expandMap[cls.id] = true; });
-      expandMap['unassigned'] = true;
-      setExpandedClasses(expandMap);
+      // Default expand only first 2 classes initially (avoid rendering 14+ open accordions on mount)
+      setExpandedClasses((prev) => {
+        if (hasInitializedExpansion && Object.keys(prev).length > 0) return prev;
+        const expandMap: Record<string, boolean> = {};
+        c.forEach((cls, idx) => {
+          expandMap[cls.id] = idx < 2;
+        });
+        expandMap['unassigned'] = false;
+        return expandMap;
+      });
+      setHasInitializedExpansion(true);
       const approvals = listApprovalRequests(authUser?.tenantId);
       setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
     } catch (error) {
@@ -209,10 +293,53 @@ export function UserManagement() {
   useEventListener(EVENTS.CLASS_CHANGE, fetchUsers);
   useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, refreshApprovalBadge);
 
-  const toggleSelectUser = (userId: string) => {
-    setSelectedUserIds((prev) =>
-      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+  const toggleSelectGroup = (ids: string[], shouldSelect: boolean) => {
+    setSelectedUserIds((prev) => {
+      const nextSet = new Set(prev);
+      for (const id of ids) {
+        if (shouldSelect) nextSet.add(id);
+        else nextSet.delete(id);
+      }
+      return Array.from(nextSet);
+    });
+  };
+
+  const handleConfirmBulkAssignClass = async () => {
+    if (!bulkTargetClassId) {
+      toast.error('Please select a target class.');
+      return;
+    }
+    const targetStudents = users.filter(
+      (u) => selectedUserIds.includes(u.id) && u.role === 'student' && !u.isArchived
     );
+    if (targetStudents.length === 0) {
+      toast.info('No active students found in the current selection.');
+      setIsBulkAssignClassOpen(false);
+      return;
+    }
+    setIsAssigningClass(true);
+    try {
+      let updated = 0;
+      for (const stu of targetStudents) {
+        await updateUser(stu.id, { classId: bulkTargetClassId });
+        updated += 1;
+      }
+      await recordActivityLog({
+        action: `Bulk assigned ${updated} student(s) to class`,
+        user: authUser?.name || 'Administrator',
+        role: authUser?.role || 'admin',
+        type: 'user_management',
+      });
+      toast.success(`Assigned ${updated} student(s) to the selected class.`);
+      setIsBulkAssignClassOpen(false);
+      setBulkTargetClassId('');
+      setSelectedUserIds([]);
+      fetchUsers();
+    } catch {
+      toast.error('Failed to assign class to selected students.');
+    } finally {
+      setIsAssigningClass(false);
+    }
   };
 
   const handlePrintIdCardsBatch = async (targetIds?: string[]) => {
@@ -554,6 +681,12 @@ export function UserManagement() {
     }
   };
 
+  const toggleSelectUser = (userId: string) => {
+    setSelectedUserIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
   const handleToggleStatus = async (user: User) => {
     try {
       const newStatus = user.status === 'active' ? 'inactive' : 'active';
@@ -662,62 +795,78 @@ export function UserManagement() {
       header: 'Actions',
       className: 'text-right md:whitespace-nowrap',
       cell: (student) => (
-        <div onClick={(e) => e.stopPropagation()} className="flex flex-wrap items-center justify-end gap-1">
+        <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
           <Button
             size="sm"
             variant="ghost"
             onClick={() => setProfileDrawerUser(student)}
-            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-11 min-h-[44px] px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1"
             title="Open 360° Student Profile"
           >
-            <Eye className="h-4 w-4" />
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => handleOpenSlip(student)}
-            className="h-11 min-h-[44px] px-3 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
-            title="Generate & Share Access Pass / QR"
-          >
-            <QrCode className="h-4 w-4 shrink-0" />
-            <span>Pass / QR</span>
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => handleOpenSlc(student)}
-            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-            title="Exit Settlement & School Leaving Certificate (SLC)"
-          >
-            <Award className="h-4 w-4" />
+            <Eye className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">View 360°</span>
           </Button>
           <Button
             size="sm"
             variant="ghost"
             onClick={() => handleOpenModal(student)}
-            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="h-11 min-h-[44px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold flex items-center gap-1"
             title="Edit Student"
           >
-            <Edit2 className="h-4 w-4" />
+            <Edit2 className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">Edit</span>
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => handleSoftArchiveSingle(student)}
-            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-            title="Soft Archive Student (Preserves Fees & Attendance)"
-          >
-            <Archive className="h-4 w-4" />
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => requestDelete(student)}
-            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-            title="Delete Student"
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`More actions for ${student.name}`}
+                className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem onClick={() => void handleOpenSlip(student)} className="gap-2 cursor-pointer">
+                <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <span>Pass / QR</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void handleOpenSlc(student)} className="gap-2 cursor-pointer">
+                <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span>SLC Certificate</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setSecurityModalUser(student)} className="gap-2 cursor-pointer">
+                <Shield className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+                <span>Security &amp; RBAC</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  setUserToShareCredentials(student);
+                  setIsQuickPinModalOpen(true);
+                }}
+                className="gap-2 cursor-pointer"
+              >
+                <Send className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                <span>Send PIN</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => void handleSoftArchiveSingle(student)}
+                className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400"
+              >
+                <Archive className="h-4 w-4" />
+                <span>Archive</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => requestDelete(student)}
+                className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Delete</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       ),
     },
@@ -865,96 +1014,109 @@ export function UserManagement() {
           user.schoolId === 'ADM001' ||
           user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
         return (
-          <div onClick={(e) => e.stopPropagation()} className="flex flex-wrap items-center justify-end gap-1">
+          <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
             <Button
               size="sm"
               variant="ghost"
               onClick={() => setProfileDrawerUser(user)}
-              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="h-11 min-h-[44px] px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1"
               title="Open 360° Profile Drawer"
             >
-              <Eye className="h-4 w-4" />
+              <Eye className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">View 360°</span>
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => handleOpenSlip(user)}
-              className="h-11 min-h-[44px] px-3 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
-              title="Generate & Share Access Pass / QR"
-            >
-              <QrCode className="h-4 w-4 shrink-0" />
-              <span>Pass / QR</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setSecurityModalUser(user)}
-              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40"
-              title="Permissions, Credential Reset & Force Logout"
-            >
-              <Shield className="h-4 w-4" />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setUserToShareCredentials(user);
-                setIsQuickPinModalOpen(true);
-              }}
-              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-              title="Send PIN / Login Access"
-            >
-              <Send className="h-4 w-4" />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => handleOpenModal(user)}
-              className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              title="Edit User"
-            >
-              <Edit2 className="h-4 w-4" />
-            </Button>
-            {isRootMaster ? (
-              <span
-                className="px-2 py-1 rounded text-[10px] font-bold uppercase bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border border-purple-200 dark:border-purple-800 cursor-not-allowed whitespace-nowrap"
-                title="Root Administrator account is immutable and protected."
-              >
-                🔒 Root Master
-              </span>
-            ) : user.isArchived ? (
+            {user.isArchived ? (
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => handleRestoreArchivedSingle(user)}
-                className="h-11 min-h-[44px] px-3 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                onClick={() => void handleRestoreArchivedSingle(user)}
+                className="h-11 min-h-[44px] px-2.5 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
                 title="Restore Archived User"
               >
                 <ArchiveRestore className="h-4 w-4 shrink-0" />
                 <span>Restore</span>
               </Button>
             ) : (
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => handleSoftArchiveSingle(user)}
-                  className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                  title="Soft Archive User"
-                >
-                  <Archive className="h-4 w-4" />
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => requestDelete(user)}
-                  className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                  title="Delete User"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => handleOpenModal(user)}
+                className="h-11 min-h-[44px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold flex items-center gap-1"
+                title="Edit User"
+              >
+                <Edit2 className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">Edit</span>
+              </Button>
             )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`More actions for ${user.name}`}
+                  className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onClick={() => void handleOpenSlip(user)} className="gap-2 cursor-pointer">
+                  <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Pass / QR</span>
+                </DropdownMenuItem>
+                {user.role === 'student' && (
+                  <DropdownMenuItem onClick={() => void handleOpenSlc(user)} className="gap-2 cursor-pointer">
+                    <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>SLC Certificate</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onClick={() => setSecurityModalUser(user)} className="gap-2 cursor-pointer">
+                  <Shield className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+                  <span>Security &amp; RBAC</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => {
+                    setUserToShareCredentials(user);
+                    setIsQuickPinModalOpen(true);
+                  }}
+                  className="gap-2 cursor-pointer"
+                >
+                  <Send className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                  <span>Send PIN</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {isRootMaster ? (
+                  <DropdownMenuItem disabled className="gap-2 text-purple-600 dark:text-purple-400">
+                    <span>🔒 Root Master (Protected)</span>
+                  </DropdownMenuItem>
+                ) : user.isArchived ? (
+                  <DropdownMenuItem
+                    onClick={() => void handleRestoreArchivedSingle(user)}
+                    className="gap-2 cursor-pointer text-emerald-600 dark:text-emerald-400"
+                  >
+                    <ArchiveRestore className="h-4 w-4" />
+                    <span>Restore</span>
+                  </DropdownMenuItem>
+                ) : (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => void handleSoftArchiveSingle(user)}
+                      className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400"
+                    >
+                      <Archive className="h-4 w-4" />
+                      <span>Archive</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => requestDelete(user)}
+                      className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      <span>Delete</span>
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         );
       },
@@ -1011,34 +1173,53 @@ export function UserManagement() {
   const teacherQuota = checkTenantQuota('teachers');
   const usageMetrics = getTenantUsageMetrics();
 
-  if (isLoading) {
-    return (
-      <div className="space-y-6 pb-12">
-        <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="flex gap-2 overflow-hidden">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <Skeleton key={i} className="h-11 w-36 rounded-xl shrink-0" />
-          ))}
-        </div>
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
-          <TableSkeleton />
-        </div>
-      </div>
-    );
-  }
+  const visibleSelectableIds = useMemo(() => {
+    if (activeTab === 'by_class') return filteredActiveStudents.map((u) => u.id);
+    if (activeTab === 'all') return filteredDirectoryUsers.map((u) => u.id);
+    if (activeTab === 'teachers') {
+      return filteredDirectoryUsers.filter((u) => u.role === 'teacher' && !u.isArchived).map((u) => u.id);
+    }
+    if (activeTab === 'staff') {
+      return filteredDirectoryUsers
+        .filter((u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived)
+        .map((u) => u.id);
+    }
+    if (activeTab === 'parents') {
+      return filteredDirectoryUsers.filter((u) => u.role === 'parent' && !u.isArchived).map((u) => u.id);
+    }
+    if (activeTab === 'archived') return filteredArchivedUsers.map((u) => u.id);
+    return [];
+  }, [activeTab, filteredActiveStudents, filteredDirectoryUsers, filteredArchivedUsers]);
+
+  const allClassesExpanded = useMemo(() => {
+    if (visibleClassesByFilter.length === 0) return false;
+    return visibleClassesByFilter.every((c) => Boolean(expandedClasses[c.id]));
+  }, [visibleClassesByFilter, expandedClasses]);
+
+  const handleToggleExpandAllClasses = () => {
+    const nextState = !allClassesExpanded;
+    const nextMap: Record<string, boolean> = { ...expandedClasses };
+    for (const c of visibleClassesByFilter) {
+      nextMap[c.id] = nextState;
+    }
+    if (visibleUnassignedStudents.length > 0) {
+      nextMap['unassigned'] = nextState;
+    }
+    setExpandedClasses(nextMap);
+  };
 
   return (
     <div className="space-y-6 pb-12">
-      {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-        <div className="min-w-0 space-y-1.5">
+      {/* Clean Page Header Card (kept visible during load) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4">
+        <div className="min-w-0 w-full space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
               {usageMetrics.tier.name}
             </span>
             <span
               className={cn(
-                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border',
+                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border tabular-nums',
                 studentQuota.allowed
                   ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                   : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800'
@@ -1048,7 +1229,7 @@ export function UserManagement() {
             </span>
             <span
               className={cn(
-                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border',
+                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border tabular-nums',
                 teacherQuota.allowed
                   ? 'bg-slate-50 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                   : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800'
@@ -1064,48 +1245,70 @@ export function UserManagement() {
             BLS Admission Wizard, 4-Digit PIN Account Generator, class rosters &amp; staff directory.
           </p>
         </div>
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full lg:w-auto shrink-0">
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full">
           <Button
             onClick={() => handleOpenAdmissionWizard('')}
-            className="col-span-2 sm:w-auto min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
           >
-            <GraduationCap className="h-4 w-4 shrink-0" /> <span>BLS Student Admission</span>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => setIsBulkImportOpen(true)}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2 text-center leading-snug"
-          >
-            <Upload className="h-4 w-4 shrink-0" /> <span>Bulk CSV Import</span>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => void handlePrintIdCardsBatch()}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 text-center leading-snug"
-          >
-            <IdCard className="h-4 w-4 shrink-0" />
-            <span>
-              A4 ID Cards{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
-            </span>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setUserToShareCredentials(null);
-              setIsQuickPinModalOpen(true);
-            }}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-2 text-center leading-snug"
-          >
-            <KeyRound className="h-4 w-4 shrink-0" /> <span>Quick PIN Account</span>
+            <GraduationCap className="h-4 w-4 shrink-0" /> <span>+ Admit Student</span>
           </Button>
           <Button
             onClick={() => handleOpenModal()}
             className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
           >
-            <UserPlus className="h-4 w-4 shrink-0" /> <span>Add User Account</span>
+            <UserPlus className="h-4 w-4 shrink-0" /> <span>+ Add User Account</span>
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                <span>More Actions</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-56">
+              <DropdownMenuItem onClick={() => setIsBulkImportOpen(true)} className="gap-2 cursor-pointer">
+                <Upload className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span>Bulk CSV Import</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  setUserToShareCredentials(null);
+                  setIsQuickPinModalOpen(true);
+                }}
+                className="gap-2 cursor-pointer"
+              >
+                <KeyRound className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <span>Quick PIN Account</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => void handlePrintIdCardsBatch()} className="gap-2 cursor-pointer">
+                <IdCard className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                <span>
+                  Print A4 ID Cards{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
+
+      {isLoading ? (
+        <div className="space-y-6">
+          <div className="flex gap-2 overflow-hidden">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <Skeleton key={i} className="h-11 w-36 rounded-xl shrink-0" />
+            ))}
+          </div>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+            <TableSkeleton />
+          </div>
+        </div>
+      ) : (
+        <>
 
       {/* Directory Section Navigation Tabs (Scrollable on mobile, wrapping on md+) */}
       <div className="relative">
@@ -1213,6 +1416,21 @@ export function UserManagement() {
           filters={directoryFilters}
           onFiltersChange={setDirectoryFilters}
           selectedUserIds={selectedUserIds}
+          hideRoleFilter={
+            activeTab === 'by_class' ||
+            activeTab === 'teachers' ||
+            activeTab === 'staff' ||
+            activeTab === 'parents'
+          }
+          hideArchivedChip={activeTab !== 'all'}
+          hideStatusChips={activeTab === 'archived'}
+          visibleSelectableIds={visibleSelectableIds}
+          onToggleSelectAllVisible={() => {
+            const allSelected =
+              visibleSelectableIds.length > 0 &&
+              visibleSelectableIds.every((id) => selectedUserIds.includes(id));
+            toggleSelectGroup(visibleSelectableIds, !allSelected);
+          }}
           onPrintIdCards={(ids) => void handlePrintIdCardsBatch(ids)}
           onBulkActivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'active')}
           onBulkDeactivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'inactive')}
@@ -1228,6 +1446,23 @@ export function UserManagement() {
             setUserToShareCredentials(selectedList[0]);
             setIsQuickPinModalOpen(true);
           }}
+          onBulkResetPass={(ids) => {
+            const target = users.find((u) => ids.includes(u.id));
+            if (!target) return;
+            if (ids.length > 1) {
+              toast.info(`Opening Security & Password Reset for ${target.name} (1 of ${ids.length} selected).`);
+            }
+            setSecurityModalUser(target);
+          }}
+          onBulkAssignClass={(ids) => {
+            const hasStudent = users.some((u) => ids.includes(u.id) && u.role === 'student' && !u.isArchived);
+            if (!hasStudent) {
+              toast.info('Select at least one active student to assign a classroom.');
+              return;
+            }
+            setBulkTargetClassId(classes[0]?.id || '');
+            setIsBulkAssignClassOpen(true);
+          }}
           onExportCsv={handleBulkExportCsv}
           onClearSelection={() => setSelectedUserIds([])}
         />
@@ -1235,35 +1470,59 @@ export function UserManagement() {
 
       {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
       {activeTab === 'by_class' && (
-        <div className="space-y-6">
-          {classes.length === 0 ? (
-            <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
-              <FolderOpen className="h-10 w-10 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">No classes created yet</p>
-              <p className="text-xs text-slate-400 mt-1">Please create classes in the Class Management module first.</p>
-            </div>
-          ) : visibleClassesByFilter.length === 0 && visibleUnassignedStudents.length === 0 ? (
-            <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
-              <FolderOpen className="h-10 w-10 text-slate-400 mx-auto" />
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                No active students match the current filters
-              </p>
-              <p className="text-xs text-slate-400">
-                Try clearing your search, class filter, or audit flags to view class rosters.
+        <div className="space-y-4">
+          {visibleClassesByFilter.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Showing {visibleClassesByFilter.length} class{visibleClassesByFilter.length === 1 ? '' : 'es'} ({filteredActiveStudents.length} active student{filteredActiveStudents.length === 1 ? '' : 's'})
               </p>
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setDirectoryFilters(DEFAULT_DIRECTORY_FILTERS)}
-                className="min-h-[44px] rounded-xl px-4 text-xs font-semibold"
+                size="sm"
+                onClick={handleToggleExpandAllClasses}
+                className="min-h-[44px] h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 gap-1.5"
               >
-                Reset Filters
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+                <span>{allClassesExpanded ? 'Collapse All' : 'Expand All'}</span>
               </Button>
+            </div>
+          )}
+          {classes.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <EmptyState
+                icon={FolderOpen}
+                topic="classes"
+                title="No Classes Created Yet"
+                description="Please create classes in Class Management before enrolling students."
+              />
+            </div>
+          ) : visibleClassesByFilter.length === 0 && visibleUnassignedStudents.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <EmptyState
+                icon={FolderOpen}
+                topic="users"
+                title="No Active Students Match Filters"
+                description="Try clearing your search, class filter, or audit flags to view class rosters."
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setDirectoryFilters(DEFAULT_DIRECTORY_FILTERS)}
+                    className="min-h-[44px] rounded-xl px-4 text-xs font-semibold"
+                  >
+                    Reset Filters
+                  </Button>
+                }
+              />
             </div>
           ) : (
             visibleClassesByFilter.map((cls) => {
               const classStudents = filteredActiveStudents.filter((s) => s.classId === cls.id);
-              const isExpanded = expandedClasses[cls.id] ?? true;
+              const isExpanded = hasActiveDirectoryFilter ? true : (expandedClasses[cls.id] ?? false);
+              const classStudentIds = classStudents.map((s) => s.id);
+              const allClassSelected =
+                classStudentIds.length > 0 && classStudentIds.every((id) => selectedUserIds.includes(id));
 
               return (
                 <div
@@ -1284,17 +1543,31 @@ export function UserManagement() {
                           <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
                             {cls.name} <span className="text-slate-400 font-normal">({cls.section})</span>
                           </h2>
-                          <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 shrink-0 whitespace-nowrap">
+                          <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 shrink-0 whitespace-nowrap tabular-nums">
                             {classStudents.length} Students
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">
+                        <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                           Capacity: {classStudents.length} / {cls.maxStudents || 40} students enrolled
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+                      {classStudentIds.length > 0 && (
+                        <label
+                          onClick={(e) => e.stopPropagation()}
+                          className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={allClassSelected}
+                            onChange={() => toggleSelectGroup(classStudentIds, !allClassSelected)}
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Select Class</span>
+                        </label>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"
@@ -1316,9 +1589,13 @@ export function UserManagement() {
                   {isExpanded && (
                     <div className="p-2.5 sm:p-4">
                       {classStudents.length === 0 ? (
-                        <div className="text-center py-8 text-slate-400 text-xs">
-                          No students enrolled in {cls.name} yet. Click "Add Student to {cls.name}" to register.
-                        </div>
+                        <EmptyState
+                          icon={GraduationCap}
+                          topic="users"
+                          title={`No Students in ${cls.name} (${cls.section})`}
+                          description={`Click "Add Student to ${cls.name}" to enroll a pupil into this section.`}
+                          className="py-6"
+                        />
                       ) : (
                         <DataTable
                           data={classStudents}
@@ -1358,11 +1635,15 @@ export function UserManagement() {
                   </div>
                 </div>
                 <div className="p-1 text-slate-400 shrink-0">
-                  {expandedClasses['unassigned'] ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+                  {hasActiveDirectoryFilter || expandedClasses['unassigned'] ? (
+                    <ChevronDown className="h-5 w-5" />
+                  ) : (
+                    <ChevronRight className="h-5 w-5" />
+                  )}
                 </div>
               </div>
 
-              {expandedClasses['unassigned'] && (
+              {(hasActiveDirectoryFilter || expandedClasses['unassigned']) && (
                 <div className="p-2.5 sm:p-4">
                   <DataTable
                     data={visibleUnassignedStudents}
@@ -1437,9 +1718,13 @@ export function UserManagement() {
           pageSize={10}
           onRowClick={(u) => setProfileDrawerUser(u)}
           emptyState={
-            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              No archived users in trash. Archived members retain all historical fee vouchers and attendance logs.
-            </div>
+            <EmptyState
+              icon={Archive}
+              topic="users"
+              title="No Archived Users in Trash"
+              description="Archived members retain all historical fee vouchers and attendance logs."
+              className="py-8"
+            />
           }
         />
       )}
@@ -2074,6 +2359,57 @@ export function UserManagement() {
         actorRole={authUser?.role || 'admin'}
         onUserUpdated={() => fetchUsers()}
       />
+
+      {/* Bulk Assign Class Modal */}
+      <AppModal
+        isOpen={isBulkAssignClassOpen}
+        onClose={() => !isAssigningClass && setIsBulkAssignClassOpen(false)}
+        title="Bulk Assign Classroom"
+        subtitle="Move selected active students into a target classroom section"
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="form-label" htmlFor="bulk-assign-class">
+              Target Classroom
+            </label>
+            <select
+              id="bulk-assign-class"
+              value={bulkTargetClassId}
+              onChange={(e) => setBulkTargetClassId(e.target.value)}
+              className="form-select"
+            >
+              <option value="">-- Select Target Class --</option>
+              {classes.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {cls.name} ({cls.section})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isAssigningClass}
+              onClick={() => setIsBulkAssignClassOpen(false)}
+              className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isAssigningClass || !bulkTargetClassId}
+              onClick={() => void handleConfirmBulkAssignClass()}
+              className="min-h-[44px] h-11 rounded-xl px-5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+            >
+              {isAssigningClass ? 'Assigning...' : 'Assign Classroom'}
+            </Button>
+          </div>
+        </div>
+      </AppModal>
+        </>
+      )}
     </div>
   );
 }

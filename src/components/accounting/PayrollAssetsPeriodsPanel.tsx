@@ -64,7 +64,8 @@ import {
 } from '@/components/ui/select';
 import type { useAccountingErp } from '@/components/accounting/useAccountingErp';
 
-type SubTabKey = 'payroll' | 'assets' | 'budgets' | 'periods';
+export type PayrollSubTabKey = 'payroll' | 'assets' | 'budgets' | 'periods';
+type SubTabKey = PayrollSubTabKey;
 
 interface PayrollDraftRow {
   employeeId: string;
@@ -89,7 +90,8 @@ const STAFF_ROLES = new Set(['teacher', 'principal', 'accountant', 'admin']);
 function formatAmount(amount: number, currency: string): string {
   const safe = roundMoney(sanitizeMoney(amount));
   const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  return `${currency} ${safe.toLocaleString('en-US', {
+  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
+  return `${displayCurrency} ${safe.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
   })}`;
@@ -117,9 +119,15 @@ function formatAuditDetails(values: Record<string, unknown> | null): string {
 
 export interface PayrollAssetsPeriodsPanelProps {
   erp: ReturnType<typeof useAccountingErp>;
+  activeSubTab?: PayrollSubTabKey;
+  onSubTabChange?: (tab: PayrollSubTabKey) => void;
 }
 
-export function PayrollAssetsPeriodsPanel({ erp }: PayrollAssetsPeriodsPanelProps) {
+export function PayrollAssetsPeriodsPanel({
+  erp,
+  activeSubTab,
+  onSubTabChange,
+}: PayrollAssetsPeriodsPanelProps) {
   const { user, activeTenant } = useAuth();
   const { bundle, refresh } = erp;
 
@@ -153,7 +161,15 @@ export function PayrollAssetsPeriodsPanel({ erp }: PayrollAssetsPeriodsPanelProp
   const safeJournalEntries = useMemo(() => bundle?.journalEntries ?? [], [bundle?.journalEntries]);
   const safeJournalLines = useMemo(() => bundle?.journalLines ?? [], [bundle?.journalLines]);
 
-  const [subTab, setSubTab] = useState<SubTabKey>('payroll');
+  const [internalSubTab, setInternalSubTab] = useState<SubTabKey>('payroll');
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = (next: SubTabKey) => {
+    if (onSubTabChange) {
+      onSubTabChange(next);
+    } else {
+      setInternalSubTab(next);
+    }
+  };
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // -------------------------------------------------------------------------
@@ -604,7 +620,7 @@ export function PayrollAssetsPeriodsPanel({ erp }: PayrollAssetsPeriodsPanelProp
               type="button"
               onClick={() => setSubTab(tab.key)}
               className={cn(
-                'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all',
+                'inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] md:min-h-[34px] rounded-xl text-xs font-semibold transition-all',
                 active
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
@@ -654,7 +670,13 @@ export function PayrollAssetsPeriodsPanel({ erp }: PayrollAssetsPeriodsPanelProp
                     className="h-9 w-36 text-xs"
                   />
                 </div>
-                <Button variant="outline" size="sm" onClick={loadStaff} disabled={loadingStaff}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[44px] md:min-h-[32px]"
+                  onClick={loadStaff}
+                  disabled={loadingStaff}
+                >
                   <RefreshCw className={cn('h-3.5 w-3.5 mr-1', loadingStaff && 'animate-spin')} />
                   Reload Staff
                 </Button>

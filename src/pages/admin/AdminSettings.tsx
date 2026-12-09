@@ -1,14 +1,15 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import {
   Save, Globe, Download, Upload, Trash2, RefreshCw,
-  CheckCircle2, AlertTriangle, Database, ShieldCheck, Layers
+  CheckCircle2, AlertTriangle, Database, ShieldCheck, Layers, Clock
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ProfileSettings } from '../shared/ProfileSettings';
 import { purgeAndBootstrapRootAdminOnly } from '../../lib/dummyDataSeeder';
-import { ALL_SYNCED_RESOURCES, pushMutationToSupabase } from '../../lib/supabase/supabaseSync';
+import { ALL_SYNCED_RESOURCES, getSupabaseSyncStatus, pushMutationToSupabase } from '../../lib/supabase/supabaseSync';
 import { isSupabaseConfigured } from '../../lib/supabase/client';
 import { reactiveStore } from '../../lib/reactiveStore';
 import { cn } from '../../lib/utils';
@@ -42,9 +43,39 @@ interface PendingBackupSummary {
   rawBackup: Record<string, any>;
 }
 
+type SettingsTab = 'profile' | 'school' | 'backup';
+const VALID_SETTINGS_TABS: SettingsTab[] = ['profile', 'school', 'backup'];
+const LAST_CLOUD_SYNC_KEY = 'bls_last_cloud_sync_at';
+const LAST_BACKUP_EXPORT_KEY = 'bls_last_backup_export_at';
+
+function formatTimestampLabel(iso?: string | null): string {
+  if (!iso) return 'Never';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return 'Never';
+  return parsed.toLocaleString();
+}
+
 export function AdminSettings() {
   const { activeTenant, activeTenantId, refreshTenantConfig } = useAuth();
-  const [activeTab, setActiveTab] = useState<'profile' | 'school' | 'backup'>('profile');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') as SettingsTab | null;
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    initialTab && VALID_SETTINGS_TABS.includes(initialTab) ? initialTab : 'profile'
+  );
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab') as SettingsTab | null;
+    if (tabParam && VALID_SETTINGS_TABS.includes(tabParam)) {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (tab: SettingsTab) => {
+    setActiveTab(tab);
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tab);
+    setSearchParams(next, { replace: true });
+  };
 
   // School Info State with Tenant & LocalStorage Persistence
   const [schoolName, setSchoolName] = useState(() => {
@@ -69,11 +100,18 @@ export function AdminSettings() {
     if (activeTenant.phone !== undefined) setSchoolPhone(formatPkPhone(activeTenant.phone || ''));
   }, [activeTenant]);
 
+  const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   const [isPurging, setIsPurging] = useState(false);
   const [purgeConfirm, setPurgeConfirm] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<PendingBackupSummary | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(() => {
+    return localStorage.getItem(LAST_CLOUD_SYNC_KEY) || getSupabaseSyncStatus().lastSyncedAt || null;
+  });
+  const [lastBackupExportAt, setLastBackupExportAt] = useState<string | null>(() => {
+    return localStorage.getItem(LAST_BACKUP_EXPORT_KEY) || null;
+  });
 
   const supabaseReady = isSupabaseConfigured();
   const usageMetrics = getTenantUsageMetrics();
@@ -149,6 +187,9 @@ export function AdminSettings() {
       a.download = `BLS_Database_Backup_${dateStr}.json`;
       a.click();
       URL.revokeObjectURL(url);
+      const exportTs = new Date().toISOString();
+      localStorage.setItem(LAST_BACKUP_EXPORT_KEY, exportTs);
+      setLastBackupExportAt(exportTs);
       toast.success('Database Backup Downloaded Successfully!');
     } catch {
       toast.error('Failed to create backup export');
@@ -252,6 +293,9 @@ export function AdminSettings() {
     setIsSyncing(true);
     try {
       await reactiveStore.initSupabaseCloudSync();
+      const syncTs = new Date().toISOString();
+      localStorage.setItem(LAST_CLOUD_SYNC_KEY, syncTs);
+      setLastCloudSyncAt(syncTs);
       toast.success('Full 17-table Supabase Cloud sync completed!');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Supabase sync failed. Please check your connection.');
@@ -277,6 +321,7 @@ export function AdminSettings() {
       await purgeAndBootstrapRootAdminOnly();
       toast.success('All Test Data Purged! Master Admin (ADM001) is ready.');
       setPurgeConfirm('');
+      setIsPurgeModalOpen(false);
       setTimeout(() => window.location.reload(), 1500);
     } catch {
       toast.error('Failed to purge data');
@@ -287,19 +332,17 @@ export function AdminSettings() {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500 pb-16 max-w-5xl mx-auto">
-      {/* Header Banner */}
+      {/* Consistent Header Banner across all 3 tabs */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-xs relative overflow-hidden">
         <div className="relative z-10 space-y-3">
-          {activeTab !== 'profile' && (
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                School Settings &amp; Database Registry
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-                Manage institutional profile, school identity, backup archives, and production cleanup.
-              </p>
-            </div>
-          )}
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Admin &amp; Institutional Settings
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Manage administrator credentials, campus identity &amp; SaaS plan limits, cloud backups, and factory reset.
+            </p>
+          </div>
 
           <div className="relative">
             <div className="flex flex-nowrap overflow-x-auto scroll-touch no-scrollbar gap-2 pt-1 pr-8">
@@ -311,7 +354,7 @@ export function AdminSettings() {
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
-                onClick={() => setActiveTab('profile')}
+                onClick={() => handleTabChange('profile')}
               >
                 Admin Profile
               </button>
@@ -323,7 +366,7 @@ export function AdminSettings() {
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
-                onClick={() => setActiveTab('school')}
+                onClick={() => handleTabChange('school')}
               >
                 School Identity &amp; SaaS Plan
               </button>
@@ -335,7 +378,7 @@ export function AdminSettings() {
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 )}
-                onClick={() => setActiveTab('backup')}
+                onClick={() => handleTabChange('backup')}
               >
                 Database &amp; Backups
               </button>
@@ -598,6 +641,10 @@ export function AdminSettings() {
                       ? 'Real-time cloud persistence across Users, Admissions, Attendance, Class Diaries, Fee Records & Reports.'
                       : 'Running in offline device-storage mode. Configure Supabase URL and anon key to enable cloud sync.'}
                   </p>
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1.5 inline-flex items-center gap-1.5 tabular-nums">
+                    <Clock className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                    <span>Last Cloud Sync: {formatTimestampLabel(lastCloudSyncAt)}</span>
+                  </p>
                 </div>
               </div>
               <Button
@@ -632,6 +679,10 @@ export function AdminSettings() {
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       Saves all students, staff, classes, fee challans, and attendance into a secure local file.
                     </p>
+                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-1.5 inline-flex items-center gap-1 tabular-nums">
+                      <Clock className="h-3 w-3 shrink-0" />
+                      <span>Last Backup Export: {formatTimestampLabel(lastBackupExportAt)}</span>
+                    </p>
                   </div>
                   <Button
                     type="button"
@@ -660,44 +711,32 @@ export function AdminSettings() {
             </div>
 
             {/* Red Zone: Factory Reset & Test Data Purge */}
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-rose-200 dark:border-rose-900/60 p-4 sm:p-6 md:p-8 shadow-xs space-y-4">
-              <div className="flex items-center gap-3">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-rose-200 dark:border-rose-900/60 p-4 sm:p-6 md:p-8 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950 text-rose-600 flex items-center justify-center shrink-0">
                   <AlertTriangle className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-base font-bold text-rose-700 dark:text-rose-400">
-                    Production Clean-Up: Purge All Test Records
+                    Factory Reset &amp; Production Clean-Up
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Removes all test students, sample classes, and dummy fee records. The Root Admin (<span className="font-mono font-bold">ADM001</span>) is preserved.
                   </p>
                 </div>
               </div>
-
-              <div className="p-4 bg-rose-50/50 dark:bg-rose-950/20 rounded-2xl border border-rose-200 dark:border-rose-800 space-y-3">
-                <p className="text-xs font-semibold text-rose-800 dark:text-rose-300">
-                  To confirm you want to wipe test data and start fresh for the real school term, please type <span className="font-mono font-bold bg-rose-100 dark:bg-rose-900 px-1.5 py-0.5 rounded text-rose-900 dark:text-white">PURGE</span> below:
-                </p>
-
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={purgeConfirm}
-                    onChange={(e) => setPurgeConfirm(e.target.value)}
-                    placeholder="Type PURGE here"
-                    className="flex-1 min-h-[44px] h-11 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 px-3 text-sm sm:text-xs font-mono font-bold text-rose-900 dark:text-white outline-none"
-                  />
-                  <Button
-                    type="button"
-                    onClick={handlePurgeData}
-                    disabled={isPurging || purgeConfirm !== 'PURGE'}
-                    className="min-h-[44px] h-11 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 w-full sm:w-auto disabled:opacity-50"
-                  >
-                    <Trash2 className="h-4 w-4 shrink-0" /> {isPurging ? 'Purging...' : 'Wipe Test Data & Reset'}
-                  </Button>
-                </div>
-              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setPurgeConfirm('');
+                  setIsPurgeModalOpen(true);
+                }}
+                className="min-h-[44px] h-11 px-5 rounded-xl border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                <span>Open Factory Reset...</span>
+              </Button>
             </div>
           </div>
         )}
@@ -781,6 +820,57 @@ export function AdminSettings() {
             </div>
           </div>
         )}
+      </AppModal>
+      {/* Factory Reset / PURGE Confirmation Modal */}
+      <AppModal
+        isOpen={isPurgeModalOpen}
+        onClose={() => !isPurging && setIsPurgeModalOpen(false)}
+        title="Confirm Factory Reset & Purge"
+        subtitle="Permanent removal of all campus records except Root Admin (ADM001)"
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <p>
+              This wipes all students, teachers, classes, fee vouchers, diaries, and attendance logs from local storage. Export a JSON backup first if you may need to recover data.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="purge-confirm-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+              Type <span className="font-mono font-bold text-rose-600 dark:text-rose-400">PURGE</span> to confirm:
+            </label>
+            <input
+              id="purge-confirm-input"
+              type="text"
+              value={purgeConfirm}
+              onChange={(e) => setPurgeConfirm(e.target.value)}
+              placeholder="Type PURGE here"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 px-3 text-sm sm:text-xs font-mono font-bold text-rose-900 dark:text-white outline-none focus:ring-2 focus:ring-rose-500"
+            />
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isPurging}
+              onClick={() => setIsPurgeModalOpen(false)}
+              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handlePurgeData}
+              disabled={isPurging || purgeConfirm !== 'PURGE'}
+              className="min-h-[44px] h-11 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <Trash2 className="h-4 w-4 shrink-0" /> {isPurging ? 'Purging...' : 'Wipe Test Data & Reset'}
+            </Button>
+          </div>
+        </div>
       </AppModal>
     </div>
   );

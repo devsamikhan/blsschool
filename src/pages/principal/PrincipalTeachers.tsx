@@ -6,6 +6,7 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import {
   Users, Mail, Phone, BookOpen, Plus, LayoutGrid,
   Table as TableIcon, Edit2, Trash2, CheckCircle2, AlertTriangle, KeyRound, Copy, Check,
+  Search, X,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
@@ -37,6 +38,9 @@ export function PrincipalTeachers() {
   const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [subjectFilter, setSubjectFilter] = useState('ALL');
+  const [assignmentFilter, setAssignmentFilter] = useState<'ALL' | 'assigned' | 'unassigned'>('ALL');
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -222,25 +226,59 @@ export function PrincipalTeachers() {
     }));
   };
 
-  // Table Data
-  const tableData: TeacherTableRow[] = useMemo(() => {
-    return teachers.map((t) => {
-      const tAssignments = assignments.filter(
-        (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === t.id
-      );
-      return {
-        id: t.id,
-        name: t.name,
-        schoolId: t.schoolId || 'ID',
-        email: t.email || '—',
-        phone: formatPkPhone(t.phone) || '—',
-        subjects: t.subjects || [],
-        assignedCount: tAssignments.length,
-        status: t.status || 'active',
-        rawTeacher: t,
-      };
+  const availableSubjects = useMemo(() => {
+    const set = new Set<string>(SUBJECT_LIST);
+    teachers.forEach((t) => {
+      (t.subjects || []).forEach((s) => {
+        if (s?.trim()) set.add(s.trim());
+      });
     });
-  }, [teachers, assignments]);
+    return Array.from(set).sort();
+  }, [teachers]);
+
+  // Filtered Teachers & Table Data (shared across Grid and Table modes)
+  const tableData: TeacherTableRow[] = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return teachers
+      .map((t) => {
+        const tAssignments = assignments.filter(
+          (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === t.id
+        );
+        const hasDirectClass = Boolean(t.classId);
+        const assignedCount = Math.max(tAssignments.length, hasDirectClass ? 1 : 0);
+        return {
+          id: t.id,
+          name: t.name,
+          schoolId: t.schoolId || 'ID',
+          email: t.email || '—',
+          phone: formatPkPhone(t.phone) || '—',
+          subjects: t.subjects || [],
+          assignedCount: tAssignments.length > 0 ? tAssignments.length : assignedCount,
+          status: t.status || 'active',
+          rawTeacher: t,
+        };
+      })
+      .filter((row) => {
+        if (q) {
+          const matchesText =
+            row.name.toLowerCase().includes(q) ||
+            row.email.toLowerCase().includes(q) ||
+            row.schoolId.toLowerCase().includes(q) ||
+            row.phone.toLowerCase().includes(q) ||
+            row.subjects.some((s) => s.toLowerCase().includes(q));
+          if (!matchesText) return false;
+        }
+        if (
+          subjectFilter !== 'ALL' &&
+          !row.subjects.some((s) => s.trim().toLowerCase() === subjectFilter.toLowerCase())
+        ) {
+          return false;
+        }
+        if (assignmentFilter === 'assigned' && row.assignedCount === 0) return false;
+        if (assignmentFilter === 'unassigned' && row.assignedCount > 0) return false;
+        return true;
+      });
+  }, [teachers, assignments, searchQuery, subjectFilter, assignmentFilter]);
 
   const columns: Column<TeacherTableRow>[] = [
     {
@@ -372,6 +410,14 @@ export function PrincipalTeachers() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+              Academic Leadership
+            </span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Faculty Governance
+            </span>
+          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Academic Faculty &amp; Teachers
           </h1>
@@ -380,57 +426,25 @@ export function PrincipalTeachers() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {/* View Mode Toggle */}
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              className={cn(
-                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
-                viewMode === 'grid'
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-              )}
-              title="Grid View"
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              className={cn(
-                'min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-lg transition-all',
-                viewMode === 'table'
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-              )}
-              title="Table View"
-            >
-              <TableIcon className="h-4 w-4" />
-            </button>
-          </div>
-
-          <Button
-            onClick={openCreateModal}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial"
-          >
-            <Plus className="h-4 w-4 shrink-0" /> Add Teacher
-          </Button>
-        </div>
+        <Button
+          onClick={openCreateModal}
+          className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 w-full sm:w-auto shrink-0"
+        >
+          <Plus className="h-4 w-4 shrink-0" /> Add Teacher
+        </Button>
       </div>
 
       {/* Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Faculty Teachers</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Teaching personnel</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Staff</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {teachers.filter((t) => t.status === 'active').length}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">In service</p>
@@ -438,14 +452,117 @@ export function PrincipalTeachers() {
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Class Allocations</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{assignments.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{assignments.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active subject assignments</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Classrooms</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Covered sections</p>
+        </div>
+      </div>
+
+      {/* Search & Filter Controls ABOVE the Grid | Table Switcher */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="relative sm:col-span-2 min-w-0">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              aria-label="Search faculty teachers"
+              placeholder="Search faculty by name, ID, phone, email, or subject..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-10 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-0 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          <select
+            aria-label="Filter by Subject"
+            value={subjectFilter}
+            onChange={(e) => setSubjectFilter(e.target.value)}
+            className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200"
+          >
+            <option value="ALL">All Subjects</option>
+            {availableSubjects.map((sub) => (
+              <option key={sub} value={sub}>
+                {sub}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Assignment Status"
+            value={assignmentFilter}
+            onChange={(e) => setAssignmentFilter(e.target.value as 'ALL' | 'assigned' | 'unassigned')}
+            className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200"
+          >
+            <option value="ALL">All Assignment Statuses</option>
+            <option value="assigned">Assigned (1+ Classes)</option>
+            <option value="unassigned">Unassigned (0 Classes)</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-semibold tabular-nums">
+              Showing {tableData.length} of {teachers.length} teacher(s)
+            </span>
+            {(searchQuery || subjectFilter !== 'ALL' || assignmentFilter !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSubjectFilter('ALL');
+                  setAssignmentFilter('ALL');
+                }}
+                className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline"
+              >
+                Reset filters
+              </button>
+            )}
+          </div>
+
+          {/* Grid | Table View Switcher */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={cn(
+                'min-h-[44px] px-3 h-11 flex items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition-all',
+                viewMode === 'grid'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
+              )}
+              title="Grid View"
+            >
+              <LayoutGrid className="h-4 w-4" /> Grid
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={cn(
+                'min-h-[44px] px-3 h-11 flex items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition-all',
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
+              )}
+              title="Table View"
+            >
+              <TableIcon className="h-4 w-4" /> Table
+            </button>
+          </div>
         </div>
       </div>
 
@@ -468,9 +585,33 @@ export function PrincipalTeachers() {
               }
             />
           </div>
+        ) : tableData.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+            <EmptyState
+              topic="teachers"
+              icon={Users}
+              title="No Matching Teachers"
+              description="No faculty members match your current search or subject/assignment filters."
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSubjectFilter('ALL');
+                    setAssignmentFilter('ALL');
+                  }}
+                  className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
+                >
+                  Clear Filters
+                </Button>
+              }
+            />
+          </div>
         ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-          {teachers.map((teacher) => {
+          {tableData.map((row) => {
+            const teacher = row.rawTeacher;
             const tAssignments = assignments.filter(
               (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === teacher.id
             );
