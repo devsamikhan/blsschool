@@ -20,6 +20,7 @@ import java.net.InetAddress
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.jar.JarFile
 import javax.net.ssl.HttpsURLConnection
 
 @CapacitorPlugin(name = "ApkUpdater")
@@ -269,7 +270,8 @@ class ApkUpdaterPlugin : Plugin() {
         val pm = context.packageManager
         val pkgName = context.packageName
         val signingFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         } else {
             @Suppress("DEPRECATION")
             PackageManager.GET_SIGNATURES
@@ -290,9 +292,14 @@ class ApkUpdaterPlugin : Plugin() {
         }
 
         val installedCertDigests = extractSignerDigests(installedInfo)
-        val archiveCertDigests = extractSignerDigests(archiveInfo)
-        if (installedCertDigests.isEmpty() || archiveCertDigests.isEmpty() || installedCertDigests != archiveCertDigests) {
-            return "APK signing certificate mismatch: refusing to install untrusted package."
+        var archiveCertDigests = extractSignerDigests(archiveInfo)
+        if (archiveCertDigests.isEmpty()) {
+            archiveCertDigests = readJarSignerDigests(apkFile)
+        }
+        if (installedCertDigests.isEmpty() || archiveCertDigests.isEmpty() || installedCertDigests.intersect(archiveCertDigests).isEmpty()) {
+            val instShort = installedCertDigests.firstOrNull()?.take(8) ?: "none"
+            val archShort = archiveCertDigests.firstOrNull()?.take(8) ?: "none"
+            return "APK signing certificate mismatch (installed=$instShort, downloaded=$archShort): please use Direct Download to install."
         }
 
         return null
@@ -327,7 +334,11 @@ class ApkUpdaterPlugin : Plugin() {
 
     private fun extractSignerDigests(pkgInfo: PackageInfo): Set<String> {
         val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            pkgInfo.signingInfo?.apkContentsSigners
+            val info = pkgInfo.signingInfo
+            val modern = info?.apkContentsSigners?.takeIf { it.isNotEmpty() }
+                ?: info?.signingCertificateHistory?.takeIf { it.isNotEmpty() }
+            @Suppress("DEPRECATION")
+            modern ?: pkgInfo.signatures
         } else {
             @Suppress("DEPRECATION")
             pkgInfo.signatures
@@ -338,6 +349,29 @@ class ApkUpdaterPlugin : Plugin() {
             md.reset()
             md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
         }.toSet()
+    }
+
+    private fun readJarSignerDigests(apkFile: File): Set<String> {
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            val digests = mutableSetOf<String>()
+            JarFile(apkFile, true).use { jar ->
+                val manifestEntry = jar.getJarEntry("AndroidManifest.xml") ?: return@use
+                jar.getInputStream(manifestEntry).use { stream ->
+                    val buf = ByteArray(8192)
+                    while (stream.read(buf) != -1) {
+                        // Drain stream so JarVerifier populates entry certificates
+                    }
+                }
+                manifestEntry.certificates?.forEach { cert ->
+                    md.reset()
+                    digests.add(md.digest(cert.encoded).joinToString("") { "%02x".format(it) })
+                }
+            }
+            digests
+        } catch (_: Exception) {
+            emptySet()
+        }
     }
 
     private fun emitProgress(downloadedBytes: Long, totalBytes: Long, percent: Int, stage: String) {

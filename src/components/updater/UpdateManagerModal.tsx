@@ -387,8 +387,13 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
 
             {/* Error Banner */}
             {errorMessage && (
-              <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive break-words">
-                {errorMessage}
+              <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive break-words space-y-1">
+                <p>{errorMessage}</p>
+                {platform === 'android' && /certificate|untrusted|failed/i.test(errorMessage) && (
+                  <p className="text-[11px] font-medium text-foreground/80">
+                    Tip: Tap &ldquo;Direct Download&rdquo; below to install the verified APK through Android&apos;s installer without data loss.
+                  </p>
+                )}
               </div>
             )}
           </div>
