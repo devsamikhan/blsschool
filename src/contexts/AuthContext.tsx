@@ -9,6 +9,7 @@ import {
 import { reactiveStore } from '../lib/reactiveStore';
 import { dispatchCustomEvent, EVENTS } from '../lib/events';
 import { Cookies } from '../lib/CookieManager';
+import { queryClient } from '../lib/queryClient';
 import { AuthContext } from './AuthContext/AuthContext';
 import { syncEngine } from '../lib/p2p/syncEngine';
 import { tauriP2PEngine } from '../lib/p2p/tauriP2P';
@@ -22,10 +23,19 @@ import {
   getDefaultTenantRecord,
   getEffectiveTenantStatus,
   getImpersonatedTenantId,
+  getPlatformSuperAdminTenant,
+  getTenantRecordById,
   normalizeTenantId,
   setActiveTenantId as persistActiveTenantId,
   setImpersonatedTenantId as persistImpersonatedTenantId,
 } from '../lib/saas/tenantManager';
+
+function isStudentActiveForParent(stu: User | undefined): boolean {
+  if (!stu) return false;
+  if (stu.isArchived || stu.status !== 'active') return false;
+  if (stu.studentLifecycleStatus && stu.studentLifecycleStatus !== 'Active') return false;
+  return true;
+}
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_SEAL_DOMAIN = 'bls-school-auth-seal-v1';
@@ -219,6 +229,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setActiveTenantIdState(DEFAULT_TENANT_ID);
     setActiveTenant(getDefaultTenantRecord(DEFAULT_TENANT_ID));
     clearSaasMetadataCache();
+    queryClient.clear();
+    syncEngine.stop();
     reactiveStore.resetTenantRuntime(DEFAULT_TENANT_ID);
     dispatchCustomEvent(EVENTS.USER_CHANGE);
   }, []);
@@ -240,11 +252,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setActiveTenantIdState(currentTenantId);
     setImpersonatedTenantIdState(currentImpersonated);
 
+    if (currentTenantId === SUPERADMIN_TENANT_ID) {
+      const platformTenant = getPlatformSuperAdminTenant();
+      setActiveTenant(platformTenant);
+      return platformTenant;
+    }
+
     try {
       const tenants = await fetchAllSaasTenants();
       const matched =
         tenants.find((t) => normalizeTenantId(t.id) === currentTenantId) ||
-        getActiveTenantRecord();
+        getTenantRecordById(currentTenantId);
       setActiveTenant(matched);
 
       const stored = localStorage.getItem('bls_user');
@@ -265,7 +283,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return matched;
     } catch {
-      const fallback = getActiveTenantRecord();
+      const fallback = getTenantRecordById(currentTenantId);
       setActiveTenant(fallback);
       return fallback;
     }
@@ -281,11 +299,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setImpersonatedTenantIdState(normalized);
       setActiveTenantIdState(normalized);
       clearSaasMetadataCache();
+      queryClient.clear();
       reactiveStore.resetTenantRuntime(normalized);
       await reactiveStore.initSupabaseCloudSync().catch(() => {});
       await refreshTenantConfig();
+      syncEngine.start(user.id, normalized);
+      tauriP2PEngine.init(
+        {
+          id: user.id,
+          role: user.role,
+          schoolId: user.schoolId || 'SUP001',
+          tenantId: normalized,
+          name: user.name,
+        },
+        normalized
+      );
+      dispatchCustomEvent(EVENTS.USER_CHANGE);
     },
-    [refreshTenantConfig, user?.role]
+    [refreshTenantConfig, user]
   );
 
   const exitImpersonation = useCallback(async () => {
@@ -295,10 +326,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user?.role === 'superadmin' ? SUPERADMIN_TENANT_ID : getActiveTenantId();
     setActiveTenantIdState(fallbackTenantId);
     clearSaasMetadataCache();
+    queryClient.clear();
     reactiveStore.resetTenantRuntime(fallbackTenantId);
-    await reactiveStore.initSupabaseCloudSync().catch(() => {});
+    if (user?.role === 'superadmin') {
+      syncEngine.stop();
+    } else {
+      await reactiveStore.initSupabaseCloudSync().catch(() => {});
+      if (user) {
+        syncEngine.start(user.id, fallbackTenantId);
+        tauriP2PEngine.init(
+          {
+            id: user.id,
+            role: user.role,
+            schoolId: user.schoolId || 'SCH001',
+            tenantId: fallbackTenantId,
+            name: user.name,
+          },
+          fallbackTenantId
+        );
+      }
+    }
     await refreshTenantConfig();
-  }, [refreshTenantConfig, user?.role]);
+    dispatchCustomEvent(EVENTS.USER_CHANGE);
+  }, [refreshTenantConfig, user]);
 
   useEffect(() => {
     const initAuth = async () => {
@@ -340,13 +390,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const activeSessionIat = sessionCheck.iat;
 
           // Resolve active tenant before starting Supabase Realtime sync
+          let resolvedSessionTenantId = SUPERADMIN_TENANT_ID;
+          let isImpersonatingOnBoot = false;
           if (parsed.role === 'superadmin') {
             const imp = getImpersonatedTenantId();
-            const resolvedId = imp || SUPERADMIN_TENANT_ID;
+            isImpersonatingOnBoot = Boolean(imp);
+            resolvedSessionTenantId = imp || SUPERADMIN_TENANT_ID;
             setImpersonatedTenantIdState(imp);
-            setActiveTenantIdState(resolvedId);
+            setActiveTenantIdState(resolvedSessionTenantId);
           } else {
             const userTenantId = normalizeTenantId(parsed.tenantId);
+            resolvedSessionTenantId = userTenantId;
             persistImpersonatedTenantId(null);
             persistActiveTenantId(userTenantId);
             setImpersonatedTenantIdState(null);
@@ -381,9 +435,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          await reactiveStore.initSupabaseCloudSync().catch(() => {});
+          if (parsed.role !== 'superadmin' || isImpersonatingOnBoot) {
+            await reactiveStore.initSupabaseCloudSync().catch(() => {});
+          }
 
           // Background Integrity Check: Sync latest user status from Supabase Cloud DB (or local store)
+          let sessionInvalidated = false;
           try {
             const targetSyncTenant =
               parsed.role === 'superadmin'
@@ -402,15 +459,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 const isRevokedSession =
                   Boolean(latestUser.sessionRevokedBefore) &&
                   activeSessionIat < Number(latestUser.sessionRevokedBefore);
+                const linkedChildIds = Array.isArray(latestUser.studentIds)
+                  ? latestUser.studentIds
+                  : [];
+                const activeLinkedChildren =
+                  latestUser.role === 'parent'
+                    ? linkedChildIds.filter((sid) =>
+                        isStudentActiveForParent(authoritativeUsers.find((u) => u.id === sid))
+                      ).length
+                    : 1;
                 if (
                   latestUser.isArchived ||
                   latestUser.status !== 'active' ||
                   latestUser.role !== parsed.role ||
-                  isRevokedSession
+                  isRevokedSession ||
+                  (latestUser.role === 'parent' && activeLinkedChildren === 0)
                 ) {
                   if (isRevokedSession) {
                     toast.error('Your active session was revoked by Administrator.');
+                  } else if (latestUser.role === 'parent' && activeLinkedChildren === 0) {
+                    toast.error(
+                      'No active linked student remains on your guardian account. You have been signed out.'
+                    );
                   }
+                  sessionInvalidated = true;
                   logout();
                 } else {
                   const clean = sanitizeUser({
@@ -433,16 +505,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   activeSessionIat < Number(linkedStu?.sessionRevokedBefore);
                 if (
                   parsed.role !== 'parent' ||
-                  !linkedStu ||
-                  linkedStu.isArchived ||
-                  linkedStu.status !== 'active' ||
-                  (linkedStu.studentLifecycleStatus &&
-                    linkedStu.studentLifecycleStatus !== 'Active') ||
+                  !isStudentActiveForParent(linkedStu) ||
                   isLinkedStudentRevoked
                 ) {
+                  if (isLinkedStudentRevoked) {
+                    toast.error('Your active session was revoked by Administrator.');
+                  } else {
+                    toast.error(
+                      'Linked student profile is no longer active. Guardian session signed out.'
+                    );
+                  }
+                  sessionInvalidated = true;
                   logout();
                 }
               } else if (latestUsers.length > 0) {
+                sessionInvalidated = true;
                 logout();
               }
             }
@@ -450,13 +527,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // Offline fallback — local session stays active
           }
 
-          syncEngine.start(parsed.id);
-          tauriP2PEngine.init({
-            id: parsed.id,
-            role: parsed.role,
-            schoolId: parsed.schoolId || 'SCH001',
-            name: parsed.name,
-          });
+          if (!sessionInvalidated && (parsed.role !== 'superadmin' || isImpersonatingOnBoot)) {
+            syncEngine.start(parsed.id, resolvedSessionTenantId);
+            tauriP2PEngine.init(
+              {
+                id: parsed.id,
+                role: parsed.role,
+                schoolId: parsed.schoolId || 'SCH001',
+                tenantId: resolvedSessionTenantId,
+                name: parsed.name,
+              },
+              resolvedSessionTenantId
+            );
+          }
         } catch (e) {
           console.error('Session Integrity Corrupted', e);
           logout();
@@ -500,14 +583,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (fresh) {
           const isRevokedSession = isSessionRevoked(fresh.sessionRevokedBefore);
+          const linkedChildIds = Array.isArray(fresh.studentIds) ? fresh.studentIds : [];
+          const activeLinkedChildren =
+            fresh.role === 'parent'
+              ? linkedChildIds.filter((sid) =>
+                  isStudentActiveForParent(tenantUsers.find((u) => u.id === sid))
+                ).length
+              : 1;
           if (
             fresh.isArchived ||
             fresh.status !== 'active' ||
             fresh.role !== parsed.role ||
-            isRevokedSession
+            isRevokedSession ||
+            (fresh.role === 'parent' && activeLinkedChildren === 0)
           ) {
             if (isRevokedSession) {
               toast.error('Your active session was revoked by Administrator.');
+            } else if (fresh.role === 'parent' && activeLinkedChildren === 0) {
+              toast.error(
+                'No active linked student remains on your guardian account. You have been signed out.'
+              );
             }
             logout();
             return;
@@ -525,16 +620,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const linkedStuId = parsed.id.replace(/^parent-/, '');
           const linkedStu = tenantUsers.find((u) => u.id === linkedStuId);
           const isLinkedStudentRevoked = isSessionRevoked(linkedStu?.sessionRevokedBefore);
-          if (
-            !linkedStu ||
-            linkedStu.isArchived ||
-            linkedStu.status !== 'active' ||
-            (linkedStu.studentLifecycleStatus &&
-              linkedStu.studentLifecycleStatus !== 'Active') ||
-            isLinkedStudentRevoked
-          ) {
+          if (!isStudentActiveForParent(linkedStu) || isLinkedStudentRevoked) {
             if (isLinkedStudentRevoked) {
               toast.error('Your active session was revoked by Administrator.');
+            } else {
+              toast.error(
+                'Linked student profile is no longer active. Guardian session signed out.'
+              );
             }
             logout();
             return;
@@ -577,18 +669,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (nextTenantId !== previousTenantId) {
       clearSaasMetadataCache();
+      queryClient.clear();
       reactiveStore.resetTenantRuntime(nextTenantId);
     }
-    await reactiveStore.initSupabaseCloudSync().catch(() => {});
+    if (loggedInUser.role !== 'superadmin') {
+      await reactiveStore.initSupabaseCloudSync().catch(() => {});
+      syncEngine.start(loggedInUser.id, nextTenantId);
+      tauriP2PEngine.init(
+        {
+          id: loggedInUser.id,
+          role: loggedInUser.role,
+          schoolId: loggedInUser.schoolId || 'SCH001',
+          tenantId: nextTenantId,
+          name: loggedInUser.name,
+        },
+        nextTenantId
+      );
+    } else {
+      syncEngine.stop();
+    }
     await refreshTenantConfig().catch(() => null);
-
-    syncEngine.start(loggedInUser.id);
-    tauriP2PEngine.init({
-      id: loggedInUser.id,
-      role: loggedInUser.role,
-      schoolId: loggedInUser.schoolId || 'SCH001',
-      name: loggedInUser.name,
-    });
     dispatchCustomEvent(EVENTS.USER_CHANGE);
   };
 

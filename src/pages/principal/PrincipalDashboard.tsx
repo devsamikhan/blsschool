@@ -12,6 +12,9 @@ import {
 import { User, Class, ExamResult, AttendanceRecord, Homework, FeeRecord, TeacherClass } from '../../types';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { AppModal } from '../../components/common/AppModal';
+import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
+import { hasModuleEnabled } from '@/lib/saas/tenantManager';
+import { listApprovalRequests } from '@/lib/security/rbacEngine';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Cell,
 } from 'recharts';
@@ -60,8 +63,9 @@ function AcademicChartTooltip({
 }
 
 export function PrincipalDashboard() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const navigate = useNavigate();
+  const feesEnabled = hasModuleEnabled('fees', activeTenant);
   const [users, setUsers] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [examResults, setExamResults] = useState<ExamResult[]>([]);
@@ -72,6 +76,7 @@ export function PrincipalDashboard() {
   const [selectedTerm, setSelectedTerm] = useState<string>('ALL');
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [approvalTick, setApprovalTick] = useState(0);
 
   const fetchData = useCallback(async (silent = false) => {
     try {
@@ -82,7 +87,7 @@ export function PrincipalDashboard() {
         getAllExamResults(),
         getAllAttendance(),
         getAllHomework(),
-        getAllFeeRecords(),
+        feesEnabled ? getAllFeeRecords() : Promise.resolve([] as FeeRecord[]),
         getAllTeacherClasses(),
       ]);
       setUsers(u);
@@ -92,12 +97,13 @@ export function PrincipalDashboard() {
       setHomeworks(hw);
       setFeeRecords(fees);
       setTeacherClasses(tcs);
+      setApprovalTick((t) => t + 1);
     } catch (error) {
       console.error(error);
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [feesEnabled]);
 
   const fetchAttendanceOnly = useCallback(async () => {
     try {
@@ -114,10 +120,20 @@ export function PrincipalDashboard() {
 
   useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchAttendanceOnly);
   useEventListener(EVENTS.HOMEWORK_CHANGE, () => fetchData(true));
-  useEventListener(EVENTS.FEE_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.FEE_CHANGE, () => {
+    if (feesEnabled) fetchData(true);
+  });
   useEventListener(EVENTS.EXAM_RESULT_CHANGE, () => fetchData(true));
   useEventListener(EVENTS.USER_CHANGE, () => fetchData(true));
   useEventListener(EVENTS.CLASS_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, () => setApprovalTick((t) => t + 1));
+
+  const pendingApprovalsCount = useMemo(() => {
+    void approvalTick;
+    return listApprovalRequests(activeTenant?.id ?? user?.tenantId).filter(
+      (r) => r.status === 'pending'
+    ).length;
+  }, [activeTenant?.id, user?.tenantId, approvalTick]);
 
   const todayDate = useMemo(() => new Date().toLocaleDateString('en-CA'), []);
 
@@ -182,14 +198,36 @@ export function PrincipalDashboard() {
     };
   }, [attendanceRecords, classes, todayDate]);
 
-  // Diaries Readiness for Today
+  // Diaries Readiness for Today (aligned with PrincipalDiaries allSubjectsCollected check)
   const diariesSummary = useMemo(() => {
+    const unwrapId = (val: unknown, key: 'classId' | 'teacherId'): string => {
+      if (typeof val === 'object' && val !== null) {
+        const obj = val as Record<string, unknown>;
+        return String(obj[key] ?? obj.id ?? '');
+      }
+      return typeof val === 'string' ? val : '';
+    };
+
+    const getRequiredSubjectsForClass = (cls: Class): string[] => {
+      if (cls.subjects && cls.subjects.length > 0) {
+        return cls.subjects;
+      }
+      const assignedSubs = teacherClasses
+        .filter((tc) => unwrapId(tc.classId, 'classId') === cls.id && tc.subject && tc.subject !== 'All Subjects')
+        .map((tc) => tc.subject);
+      if (assignedSubs.length > 0) {
+        return Array.from(new Set(assignedSubs));
+      }
+      return [...BLS_OFFICIAL_SUBJECTS];
+    };
+
     let approvedAndSentClasses = 0;
     let pendingReviewClasses = 0;
     let missingDiaryClasses = 0;
     let pendingEntries = 0;
 
     classes.forEach((cls) => {
+      const requiredSubjects = getRequiredSubjectsForClass(cls);
       const entries = homeworks.filter((hw) => {
         if (hw.classId !== cls.id || hw.approvalStatus === 'rejected') return false;
         const hwDate =
@@ -203,10 +241,16 @@ export function PrincipalDashboard() {
         missingDiaryClasses += 1;
         return;
       }
+      const collectedSet = new Set(entries.map((hw) => hw.subject.trim().toLowerCase()));
+      const missingCount = requiredSubjects.filter(
+        (subj) => !collectedSet.has(subj.trim().toLowerCase())
+      ).length;
+      const allSubjectsCollected =
+        requiredSubjects.length > 0 && missingCount === 0 && entries.length > 0;
       const unapproved = entries.filter(
         (hw) => hw.approvalStatus !== 'approved' || !hw.publishedToParents
       );
-      if (unapproved.length === 0) {
+      if (allSubjectsCollected && unapproved.length === 0) {
         approvedAndSentClasses += 1;
       } else {
         pendingReviewClasses += 1;
@@ -222,7 +266,7 @@ export function PrincipalDashboard() {
       pendingEntries,
       totalClasses: classes.length,
     };
-  }, [classes, homeworks, todayDate]);
+  }, [classes, homeworks, teacherClasses, todayDate]);
 
   // Attention Required Today: Unsubmitted Attendance (with teacher & WA), Pending Diaries, Repeat Absences (>= 3)
   const attentionFlags = useMemo(() => {
@@ -317,18 +361,34 @@ export function PrincipalDashboard() {
   const studentsCount = activeStudents.length;
   const teachersCount = activeTeachers.length;
 
+  const activeStudentClassMap = useMemo(() => {
+    const map = new Map<string, string>();
+    activeStudents.forEach((s) => map.set(s.id, s.classId));
+    return map;
+  }, [activeStudents]);
+
+  const activeExamResults = useMemo(
+    () =>
+      examResults.filter((r) => {
+        if (!activeStudentClassMap.has(r.studentId)) return false;
+        const currentClassId = activeStudentClassMap.get(r.studentId);
+        return !r.classId || !currentClassId || r.classId === currentClassId;
+      }),
+    [examResults, activeStudentClassMap]
+  );
+
   const availableTerms = useMemo(() => {
     const set = new Set<string>();
-    examResults.forEach((r) => {
+    activeExamResults.forEach((r) => {
       if (r.session?.trim()) set.add(r.session.trim());
     });
     return Array.from(set);
-  }, [examResults]);
+  }, [activeExamResults]);
 
   const termFilteredResults = useMemo(() => {
-    if (selectedTerm === 'ALL') return examResults;
-    return examResults.filter((r) => (r.session || '').trim() === selectedTerm);
-  }, [examResults, selectedTerm]);
+    if (selectedTerm === 'ALL') return activeExamResults;
+    return activeExamResults.filter((r) => (r.session || '').trim() === selectedTerm);
+  }, [activeExamResults, selectedTerm]);
 
   const getExamResultPercentage = useCallback((r: ExamResult): number | null => {
     const exams = r.exams || [];
@@ -450,7 +510,7 @@ export function PrincipalDashboard() {
             <Button
               asChild
               variant="outline"
-              className="col-span-2 lg:col-span-1 min-h-[44px] h-auto py-2 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 w-full lg:w-auto justify-center whitespace-normal text-center leading-tight"
+              className="min-h-[44px] h-auto py-2 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 w-full lg:w-auto justify-center whitespace-normal text-center leading-tight"
             >
               <Link to="/principal/reports">
                 <FileText className="h-4 w-4 mr-1.5 text-slate-500 shrink-0" /> Academic Reports
@@ -512,7 +572,7 @@ export function PrincipalDashboard() {
       </div>
 
       {/* CEO Operational Pulse: Attendance Rate %, Diaries Readiness, Fee Defaulter Risk */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+      <div className={cn('grid grid-cols-1 gap-3 sm:gap-4', feesEnabled ? 'md:grid-cols-3' : 'md:grid-cols-2')}>
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-3 min-w-0">
           <div className="flex items-center justify-between gap-3 min-w-0">
             <div className="min-w-0 space-y-1">
@@ -595,6 +655,7 @@ export function PrincipalDashboard() {
           </div>
         </div>
 
+        {feesEnabled && (
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-3 min-w-0">
           <div className="flex items-center justify-between gap-3 min-w-0">
             <div className="min-w-0 space-y-1">
@@ -636,6 +697,7 @@ export function PrincipalDashboard() {
             </Link>
           </div>
         </div>
+        )}
       </div>
 
       {/* Attention Required Today Red-Flag Strip */}
@@ -1004,6 +1066,37 @@ export function PrincipalDashboard() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Link
+              to="/principal/approvals"
+              className="sm:col-span-2 p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/25 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/40 transition-all flex items-center justify-between gap-3 group min-h-[56px] min-w-0"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="p-2 rounded-lg shrink-0 text-indigo-600 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800">
+                  <ShieldCheck className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">
+                    Maker-Checker Approvals Queue
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                    Review concessions, payroll changes &amp; strike-off requests
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={cn(
+                    'px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums border',
+                    pendingApprovalsCount > 0
+                      ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700'
+                      : 'bg-white text-slate-600 border-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700'
+                  )}
+                >
+                  {pendingApprovalsCount} Pending
+                </span>
+                <ChevronRight className="h-4 w-4 text-indigo-500 shrink-0" />
+              </div>
+            </Link>
             {[
               { title: 'Faculty Directory', desc: 'Manage teachers and subject specializations', href: '/principal/teachers', icon: Users, color: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30' },
               { title: 'Student Records', desc: 'Browse all student profiles and classes', href: '/principal/students', icon: GraduationCap, color: 'text-blue-600 bg-blue-50 dark:bg-blue-900/30' },

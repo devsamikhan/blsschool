@@ -18,7 +18,7 @@ import {
   LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { hasModuleEnabled } from '@/lib/saas/tenantManager';
+import { hasModuleEnabled, SUPERADMIN_TENANT_ID } from '@/lib/saas/tenantManager';
 import { cn } from '../../lib/utils';
 import type { SaaSModuleKey, UserRole } from '@/types';
 
@@ -31,6 +31,7 @@ interface BottomNavItem {
   href: string;
   icon: LucideIcon;
   moduleKey?: SaaSModuleKey;
+  moduleKeys?: SaaSModuleKey[];
 }
 
 const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
@@ -62,7 +63,7 @@ const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
     { label: 'Home', href: '/accountant/dashboard', icon: LayoutDashboard },
     { label: 'Fees', href: '/accountant/fees', icon: CreditCard, moduleKey: 'fees' },
     { label: 'Expenses', href: '/accountant/expenses', icon: DollarSign, moduleKey: 'fees' },
-    { label: 'ERP Hub', href: '/accountant/erp', icon: BookOpen, moduleKey: 'fees' },
+    { label: 'ERP Hub', href: '/accountant/erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
     { label: 'Reports', href: '/accountant/reports', icon: PieChart, moduleKey: 'fees' },
   ],
   parent: [
@@ -74,7 +75,7 @@ const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
 };
 
 export function MobileBottomNav({ onOpenSidebar }: MobileBottomNavProps) {
-  const { user, activeTenant } = useAuth();
+  const { user, activeTenant, impersonatedTenantId } = useAuth();
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   useEffect(() => {
@@ -133,11 +134,20 @@ export function MobileBottomNav({ onOpenSidebar }: MobileBottomNavProps) {
 
   if (!user || user.role === 'student' || isKeyboardOpen) return null;
 
-  const role = user.role as Exclude<UserRole, 'student'>;
+  const isSuperAdminImpersonating = Boolean(
+    user.role === 'superadmin' &&
+      impersonatedTenantId &&
+      impersonatedTenantId !== SUPERADMIN_TENANT_ID
+  );
+  const role = (isSuperAdminImpersonating ? 'admin' : user.role) as Exclude<UserRole, 'student'>;
   const rawTabs = ROLE_TABS[role] || [];
 
   const visibleTabs = rawTabs.filter((tab) => {
-    if (role === 'superadmin' || !tab.moduleKey) return true;
+    if (role === 'superadmin') return true;
+    if (tab.moduleKeys?.length) {
+      return tab.moduleKeys.some((key) => hasModuleEnabled(key, activeTenant));
+    }
+    if (!tab.moduleKey) return true;
     return hasModuleEnabled(tab.moduleKey, activeTenant);
   });
 

@@ -1,8 +1,10 @@
-import React, { useId, useMemo, useRef, useState } from 'react';
+import React, { useContext, useId, useMemo, useRef, useState } from 'react';
 import { Button } from '../ui/button';
 import { FileDown, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import blsLogo from '../../assets/logo-bls.jpeg';
+import { AuthContext } from '@/contexts/AuthContext/AuthContext';
+import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
 import {
   type A4ReportPayload,
   type A4ReportSection,
@@ -31,6 +33,19 @@ export function ReportTemplate({
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
 
   const printActor = useMemo(() => resolveCurrentPrintActor(), []);
+  const authContext = useContext(AuthContext);
+  const schoolName = useMemo(
+    () =>
+      authContext?.activeTenant?.schoolName ||
+      getActiveTenantRecord()?.schoolName ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+      'BLS School System',
+    [authContext?.activeTenant?.schoolName]
+  );
+  const schoolAddress = useMemo(
+    () => authContext?.activeTenant?.address || getActiveTenantRecord()?.address || 'Mianwali, Punjab, Pakistan',
+    [authContext?.activeTenant?.address]
+  );
 
   const handlePrint = () => {
     window.print();
@@ -51,9 +66,7 @@ export function ReportTemplate({
   const handleDownloadPythonA4Pdf = async () => {
     setIsGeneratingPdf(true);
     try {
-      const schoolName =
-        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
-        'BLS ISAKHEL';
+      const effectiveSchoolName = reportData?.schoolName || schoolName;
 
       let extractedHeaders: string[] | undefined = reportData?.headers;
       let extractedRows: Array<Array<string | number>> | undefined = reportData?.rows;
@@ -95,7 +108,7 @@ export function ReportTemplate({
           title,
           subtitle,
           docRef: docRef || `ADM-REF: ${currentYear}`,
-          schoolName,
+          schoolName: effectiveSchoolName,
           printedBy: printActor.label,
           printedByName: printActor.name,
           printedByRole: printActor.roleLabel,
@@ -273,7 +286,7 @@ export function ReportTemplate({
         </div>
 
         <div ref={paperRef} className="a4-paper font-sans bg-white text-slate-900">
-          <div className="watermark-bg">BLS SCHOOL</div>
+          <div className="watermark-bg">{schoolName}</div>
 
           <table className="w-full border-collapse a4-table">
             <thead>
@@ -283,7 +296,7 @@ export function ReportTemplate({
                     <div className="flex flex-col items-center gap-2 min-w-0">
                       <img src={blsLogo} alt="Logo" className="h-10 w-auto mb-1" />
                       <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight uppercase underline underline-offset-8 decoration-slate-900 break-words">
-                        BLS ISAKHEL
+                        {schoolName}
                       </h1>
                       <p className="text-[10px] font-bold text-slate-500 uppercase tracking-[0.15em] sm:tracking-[0.4em] mt-1 italic break-words">
                         Knowledge is Power • Established Excellence
@@ -338,7 +351,7 @@ export function ReportTemplate({
                   </div>
 
                   <div className="flex flex-wrap justify-between items-center gap-2 text-[8px] font-bold text-slate-600 pt-3 mt-4 border-t border-slate-200 uppercase tracking-tight">
-                    <p>Institutional Record • Mianwali, Punjab, Pakistan • BLS Registry • Digital Archive</p>
+                    <p>Institutional Record • {schoolAddress} • {schoolName} • Digital Archive</p>
                     <p className="font-mono">
                       Printed By: {printActor.label} • {printedTimestamp} • CID: {cid}
                     </p>

@@ -1,14 +1,17 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { User, Class, ExamResult } from '../../types';
+import { AttendanceRecord, User, Class, ExamResult } from '../../types';
 import {
   getAllUsers,
   getAllClasses,
   getAllExamResults,
+  getAllAttendance,
   getExamResultsByStudent,
   createExamResult,
   updateExamResult,
+  deleteExamResult,
   createParentNotification,
 } from '../../lib/api';
+import { updateActiveTenantMetadata } from '@/lib/saas/tenantManager';
 import { EVENTS, dispatchCustomEvent, useEventListener } from '../../lib/events';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import {
@@ -49,6 +52,7 @@ interface SubjectMarkDraft {
   subject: string;
   obtainedMarks: string;
   totalMarks: string;
+  isAbsent?: boolean;
 }
 
 const DEFAULT_SESSIONS = ['Mid Term 2026', 'Final Term 2026', 'Annual 2026'];
@@ -91,22 +95,38 @@ function getStandingDisplay(standing: ExamResult['standing'] | null | undefined)
   };
 }
 
-function readLockedTerms(): Record<string, { lockedAt: string; lockedBy: string }> {
+function readLockedTerms(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(EXAM_LOCKS_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v) out[k] = true;
+    }
+    return out;
   } catch {
     return {};
   }
 }
 
+async function syncExamLocksToTenant(nextLocks: Record<string, boolean>): Promise<void> {
+  try {
+    localStorage.setItem(EXAM_LOCKS_STORAGE_KEY, JSON.stringify(nextLocks));
+  } catch {
+    // Ignore storage quota errors offline
+  }
+  await updateActiveTenantMetadata({ examTermLocks: nextLocks });
+}
+
 export function PrincipalExamResults() {
-  const { user } = useAuth();
+  const { user, activeTenant, refreshTenantConfig } = useAuth();
   const [students, setStudents] = useState<User[]>([]);
+  const [parents, setParents] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [allExamResults, setAllExamResults] = useState<ExamResult[]>([]);
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [selectedStudent, setSelectedStudent] = useState<User | null>(null);
   const [studentResults, setStudentResults] = useState<ExamResult[]>([]);
   const [selectedTerm, setSelectedTerm] = useState<string>('ALL');
@@ -134,10 +154,18 @@ export function PrincipalExamResults() {
   const [marksRemarks, setMarksRemarks] = useState('');
   const [isSavingMarks, setIsSavingMarks] = useState(false);
 
-  // Publish / Lock Term Modal State
-  const [lockedTerms, setLockedTerms] = useState<Record<string, { lockedAt: string; lockedBy: string }>>(
-    () => readLockedTerms()
-  );
+  // Publish / Lock Term Modal State (synced via tenant metadata + localStorage offline mirror)
+  const [lockedTerms, setLockedTerms] = useState<Record<string, boolean>>(() => {
+    const metaLocks = activeTenant?.metadata?.examTermLocks as Record<string, boolean> | undefined;
+    if (metaLocks && typeof metaLocks === 'object' && !Array.isArray(metaLocks)) {
+      const normalized: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(metaLocks)) {
+        if (v) normalized[k] = true;
+      }
+      return normalized;
+    }
+    return readLockedTerms();
+  });
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
   const [publishSession, setPublishSession] = useState('Final Term 2026');
   const [publishClassId, setPublishClassId] = useState('ALL');
@@ -145,13 +173,32 @@ export function PrincipalExamResults() {
 
   const printActor = useMemo(() => resolveCurrentPrintActor(), []);
 
+  useEffect(() => {
+    const metaLocks = activeTenant?.metadata?.examTermLocks as Record<string, boolean> | undefined;
+    if (metaLocks && typeof metaLocks === 'object' && !Array.isArray(metaLocks)) {
+      const normalized: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(metaLocks)) {
+        if (v) normalized[k] = true;
+      }
+      setLockedTerms(normalized);
+      try {
+        localStorage.setItem(EXAM_LOCKS_STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // Ignore offline storage errors
+      }
+    } else {
+      setLockedTerms(readLockedTerms());
+    }
+  }, [activeTenant?.id, activeTenant?.metadata?.examTermLocks]);
+
   const fetchData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [u, c, r] = await Promise.all([
+      const [u, c, r, att] = await Promise.all([
         getAllUsers(),
         getAllClasses(),
         getAllExamResults(),
+        getAllAttendance(),
       ]);
       setStudents(
         u.filter(
@@ -162,8 +209,10 @@ export function PrincipalExamResults() {
             (!usr.studentLifecycleStatus || usr.studentLifecycleStatus === 'Active')
         )
       );
+      setParents(u.filter((usr) => usr.role === 'parent' && !usr.isArchived));
       setClasses(c);
       setAllExamResults(r);
+      setAttendanceRecords(att);
     } catch {
       toast.error('Failed to load examination registry.');
     } finally {
@@ -176,6 +225,7 @@ export function PrincipalExamResults() {
   }, [fetchData]);
 
   useEventListener(EVENTS.EXAM_RESULT_CHANGE, fetchData);
+  useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchData);
 
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
@@ -225,7 +275,31 @@ export function PrincipalExamResults() {
     setStudentResults(allExamResults.filter((r) => r.studentId === selectedStudent.id));
   }, [allExamResults, selectedStudent]);
 
-  // Compute student percentage & class rank map from filteredExamResults
+  const activeStudentClassMap = useMemo(() => {
+    const map = new Map<string, string>();
+    students.forEach((s) => map.set(s.id, s.classId));
+    return map;
+  }, [students]);
+
+  const computeStudentAttendancePct = useCallback(
+    (studentId: string, classId?: string): number => {
+      let totalDays = 0;
+      let presentDays = 0;
+      attendanceRecords.forEach((rec) => {
+        if (classId && rec.classId && rec.classId !== classId) return;
+        const entry = (rec.records || []).find((r) => r.studentId === studentId);
+        if (!entry) return;
+        totalDays += 1;
+        if (entry.status === 'present' || entry.status === 'late') {
+          presentDays += 1;
+        }
+      });
+      return totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : 0;
+    },
+    [attendanceRecords]
+  );
+
+  // Compute student percentage & class rank map from filteredExamResults (strict studentId+classId, competition ranking 1,1,3, require specific term for rank)
   const studentMetricsMap = useMemo(() => {
     const byStudent = new Map<
       string,
@@ -233,13 +307,17 @@ export function PrincipalExamResults() {
     >();
 
     filteredExamResults.forEach((res) => {
+      if (!activeStudentClassMap.has(res.studentId)) return;
+      const currentClassId = activeStudentClassMap.get(res.studentId);
+      if (currentClassId && res.classId && res.classId !== currentClassId) return;
+
       const exams = res.exams || [];
       const resTotal = exams.reduce((s, ex) => s + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.totalMarks) : 0), 0);
       const resObt = exams.reduce((s, ex) => s + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.obtainedMarks) || 0 : 0), 0);
       const prev = byStudent.get(res.studentId) || {
         obtained: 0,
         total: 0,
-        classId: res.classId,
+        classId: currentClassId || res.classId,
         standing: res.standing,
         subjectsCount: 0,
         savedRank: res.rank,
@@ -247,30 +325,36 @@ export function PrincipalExamResults() {
       byStudent.set(res.studentId, {
         obtained: prev.obtained + resObt,
         total: prev.total + resTotal,
-        classId: res.classId || prev.classId,
+        classId: currentClassId || res.classId || prev.classId,
         standing: res.standing || prev.standing,
         subjectsCount: prev.subjectsCount + exams.length,
         savedRank: res.rank && res.rank !== 'N/A' ? res.rank : prev.savedRank,
       });
     });
 
-    // Group by classId to assign live class rank
-    const byClass = new Map<string, Array<{ studentId: string; pct: number }>>();
-    byStudent.forEach((val, studentId) => {
-      if (val.total <= 0) return;
-      const pct = (val.obtained / val.total) * 100;
-      const arr = byClass.get(val.classId) || [];
-      arr.push({ studentId, pct });
-      byClass.set(val.classId, arr);
-    });
-
+    // Group by classId to assign live competition class rank (only when a specific term is selected)
     const rankMap = new Map<string, string>();
-    byClass.forEach((list) => {
-      list.sort((a, b) => b.pct - a.pct);
-      list.forEach((entry, idx) => {
-        rankMap.set(entry.studentId, `#${idx + 1}`);
+    if (activeTermFilter) {
+      const byClass = new Map<string, Array<{ studentId: string; pct: number }>>();
+      byStudent.forEach((val, studentId) => {
+        if (val.total <= 0) return;
+        const pct = (val.obtained / val.total) * 100;
+        const arr = byClass.get(val.classId) || [];
+        arr.push({ studentId, pct });
+        byClass.set(val.classId, arr);
       });
-    });
+
+      byClass.forEach((list) => {
+        list.sort((a, b) => b.pct - a.pct);
+        let currentRank = 1;
+        list.forEach((entry, idx) => {
+          if (idx > 0 && Math.abs(entry.pct - list[idx - 1].pct) > 1e-6) {
+            currentRank = idx + 1;
+          }
+          rankMap.set(entry.studentId, `#${currentRank}`);
+        });
+      });
+    }
 
     const out = new Map<
       string,
@@ -282,18 +366,21 @@ export function PrincipalExamResults() {
         val.standing || (pct !== null ? (pct >= 40 ? 'PROMOTED' : 'HELD') : null);
       out.set(studentId, {
         percentage: pct,
-        classRank: rankMap.get(studentId) || val.savedRank || '—',
+        classRank: activeTermFilter ? (rankMap.get(studentId) || val.savedRank || '—') : '—',
         standing: derivedStanding,
         subjectsCount: val.subjectsCount,
       });
     });
 
     return out;
-  }, [filteredExamResults]);
+  }, [filteredExamResults, activeStudentClassMap, activeTermFilter]);
 
   const examKpis = useMemo(() => {
-    const activeStudentIds = new Set(students.map((s) => s.id));
-    const activeResults = filteredExamResults.filter((res) => activeStudentIds.has(res.studentId));
+    const activeResults = filteredExamResults.filter((res) => {
+      if (!activeStudentClassMap.has(res.studentId)) return false;
+      const currentClassId = activeStudentClassMap.get(res.studentId);
+      return !currentClassId || !res.classId || res.classId === currentClassId;
+    });
     if (activeResults.length === 0) {
       return { evaluatedCount: 0, averageScore: '0.0%', passRate: '0.0%', hasData: false };
     }
@@ -329,7 +416,7 @@ export function PrincipalExamResults() {
       passRate: `${passRate.toFixed(1)}%`,
       hasData: true,
     };
-  }, [filteredExamResults, students]);
+  }, [filteredExamResults, activeStudentClassMap]);
 
   const visibleStudentResults = useMemo(() => {
     if (!activeTermFilter) return studentResults;
@@ -366,6 +453,22 @@ export function PrincipalExamResults() {
     return { total, obtained, percentage: percentage.toFixed(1) };
   };
 
+  const getDefaultSubjectDraftsForStudent = useCallback(
+    (student?: User): SubjectMarkDraft[] => {
+      const cls = student ? classes.find((c) => c.id === student.classId) : undefined;
+      const classSubjects = cls?.subjects?.filter(Boolean) || [];
+      const initialSubjects =
+        classSubjects.length > 0 ? classSubjects.slice(0, 5) : ['English', 'Urdu', 'Mathematics'];
+      return initialSubjects.map((sub) => ({
+        subject: sub,
+        obtainedMarks: '',
+        totalMarks: '100',
+        isAbsent: false,
+      }));
+    },
+    [classes]
+  );
+
   const openMarksEditor = (student?: User) => {
     const target = student || selectedStudent || students[0];
     if (!target) {
@@ -377,51 +480,62 @@ export function PrincipalExamResults() {
     setMarksSession(defaultSession);
 
     const existing = allExamResults.find(
-      (r) => r.studentId === target.id && r.session.trim().toLowerCase() === defaultSession.toLowerCase()
+      (r) =>
+        r.studentId === target.id &&
+        (!target.classId || !r.classId || r.classId === target.classId) &&
+        r.session.trim().toLowerCase() === defaultSession.toLowerCase()
     );
     if (existing && existing.exams && existing.exams.length > 0) {
       setSubjectDrafts(
-        existing.exams.map((ex) => ({
-          subject: ex.subject,
-          obtainedMarks: String(ex.obtainedMarks),
-          totalMarks: String(ex.totalMarks),
-        }))
+        existing.exams.map((ex) => {
+          const isAb = ex.grade?.trim().toUpperCase() === 'AB';
+          return {
+            subject: ex.subject,
+            obtainedMarks: isAb ? '0' : String(ex.obtainedMarks),
+            totalMarks: String(ex.totalMarks),
+            isAbsent: isAb,
+          };
+        })
       );
       setMarksStanding(existing.standing || 'PROMOTED');
       setMarksRemarks(existing.remarks || '');
     } else {
-      const cls = classes.find((c) => c.id === target.classId);
-      const classSubjects = cls?.subjects?.filter(Boolean) || [];
-      const initialSubjects =
-        classSubjects.length > 0 ? classSubjects.slice(0, 5) : ['English', 'Urdu', 'Mathematics'];
-      setSubjectDrafts(
-        initialSubjects.map((sub) => ({ subject: sub, obtainedMarks: '', totalMarks: '100' }))
-      );
+      setSubjectDrafts(getDefaultSubjectDraftsForStudent(target));
       setMarksStanding('PROMOTED');
       setMarksRemarks('');
     }
     setIsMarksModalOpen(true);
   };
 
-  // Sync draft rows when changing student or session inside the modal
+  // Sync draft rows when changing student or session inside the modal (reset cleanly when no record exists)
   const handleModalStudentOrSessionChange = (nextStudentId: string, nextSession: string) => {
     setMarksStudentId(nextStudentId);
     setMarksSession(nextSession);
+    const nextStu = students.find((s) => s.id === nextStudentId);
     const existing = allExamResults.find(
       (r) =>
         r.studentId === nextStudentId &&
+        (!nextStu?.classId || !r.classId || r.classId === nextStu.classId) &&
         r.session.trim().toLowerCase() === nextSession.trim().toLowerCase()
     );
     if (existing && existing.exams && existing.exams.length > 0) {
       setSubjectDrafts(
-        existing.exams.map((ex) => ({
-          subject: ex.subject,
-          obtainedMarks: String(ex.obtainedMarks),
-          totalMarks: String(ex.totalMarks),
-        }))
+        existing.exams.map((ex) => {
+          const isAb = ex.grade?.trim().toUpperCase() === 'AB';
+          return {
+            subject: ex.subject,
+            obtainedMarks: isAb ? '0' : String(ex.obtainedMarks),
+            totalMarks: String(ex.totalMarks),
+            isAbsent: isAb,
+          };
+        })
       );
       setMarksStanding(existing.standing || 'PROMOTED');
       setMarksRemarks(existing.remarks || '');
+    } else {
+      setSubjectDrafts(getDefaultSubjectDraftsForStudent(nextStu));
+      setMarksStanding('PROMOTED');
+      setMarksRemarks('');
     }
   };
 
@@ -455,7 +569,8 @@ export function PrincipalExamResults() {
     const classStudentIds = new Set(matrixClassStudents.map((s) => s.id));
     const existingForClassAndTerm = allExamResults.filter(
       (r) =>
-        (r.classId === matrixClassId || classStudentIds.has(r.studentId)) &&
+        r.classId === matrixClassId &&
+        classStudentIds.has(r.studentId) &&
         r.session.trim().toLowerCase() === normSession
     );
 
@@ -482,7 +597,8 @@ export function PrincipalExamResults() {
         } else if (ex.totalMarks) {
           subjectTotalMap.set(subName, String(ex.totalMarks));
         }
-        stuScores[subName] = String(ex.obtainedMarks);
+        stuScores[subName] =
+          ex.grade?.trim().toUpperCase() === 'AB' ? 'AB' : String(ex.obtainedMarks);
       });
       nextScores[res.studentId] = stuScores;
     });
@@ -569,6 +685,7 @@ export function PrincipalExamResults() {
 
     const operations: Array<Promise<unknown>> = [];
     let savedStudentsCount = 0;
+    let clearedStudentsCount = 0;
 
     for (const stu of matrixClassStudents) {
       const stuRow = matrixScores[stu.id] || {};
@@ -577,10 +694,19 @@ export function PrincipalExamResults() {
       for (const sub of matrixSubjects) {
         const raw = (stuRow[sub.name] ?? '').trim();
         if (raw === '') continue;
-        const obt = Number(raw);
         const tot = Number(sub.totalMarks);
+        if (raw.toUpperCase() === 'AB') {
+          formattedExams.push({
+            subject: sub.name,
+            totalMarks: tot,
+            obtainedMarks: 0,
+            grade: 'AB',
+          });
+          continue;
+        }
+        const obt = Number(raw);
         if (!Number.isFinite(obt) || obt < 0 || obt > tot) {
-          toast.error(`Invalid marks for ${stu.name} in ${sub.name}: must be between 0 and ${tot}.`);
+          toast.error(`Invalid marks for ${stu.name} in ${sub.name}: must be between 0 and ${tot} (or AB).`);
           return;
         }
         formattedExams.push({
@@ -591,7 +717,21 @@ export function PrincipalExamResults() {
         });
       }
 
-      if (formattedExams.length === 0) continue;
+      const stuClassId = stu.classId || matrixClassId;
+      const existing = allExamResults.find(
+        (r) =>
+          r.studentId === stu.id &&
+          r.classId === stuClassId &&
+          r.session.trim().toLowerCase() === cleanSession.toLowerCase()
+      );
+
+      if (formattedExams.length === 0) {
+        if (existing) {
+          clearedStudentsCount += 1;
+          operations.push(deleteExamResult(existing.id));
+        }
+        continue;
+      }
 
       savedStudentsCount += 1;
       const totSum = formattedExams.reduce((acc, ex) => acc + ex.totalMarks, 0);
@@ -599,19 +739,15 @@ export function PrincipalExamResults() {
       const pct = totSum > 0 ? (obtSum / totSum) * 100 : 0;
       const derivedStanding: ExamResult['standing'] =
         matrixStandings[stu.id] || (pct >= 40 ? 'PROMOTED' : 'HELD');
-
-      const existing = allExamResults.find(
-        (r) =>
-          r.studentId === stu.id &&
-          r.session.trim().toLowerCase() === cleanSession.toLowerCase()
-      );
+      const realAttendance = computeStudentAttendancePct(stu.id, stuClassId);
 
       if (existing) {
         operations.push(
           updateExamResult(existing.id, {
-            classId: stu.classId || existing.classId || matrixClassId,
+            classId: stuClassId,
             session: cleanSession,
             exams: formattedExams,
+            attendance: realAttendance,
             standing: derivedStanding,
             remarks: existing.remarks || 'Evaluated by Principal Office',
           })
@@ -620,10 +756,10 @@ export function PrincipalExamResults() {
         operations.push(
           createExamResult({
             studentId: stu.id,
-            classId: stu.classId || matrixClassId,
+            classId: stuClassId,
             session: cleanSession,
             exams: formattedExams,
-            attendance: 95,
+            attendance: realAttendance,
             rank: 'N/A',
             standing: derivedStanding,
             remarks: 'Evaluated by Principal Office',
@@ -633,7 +769,7 @@ export function PrincipalExamResults() {
       }
     }
 
-    if (savedStudentsCount === 0) {
+    if (savedStudentsCount === 0 && clearedStudentsCount === 0) {
       toast.error('Enter marks for at least one student before saving.');
       return;
     }
@@ -642,7 +778,11 @@ export function PrincipalExamResults() {
     try {
       await Promise.all(operations);
       dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
-      toast.success(`Saved marks matrix for ${savedStudentsCount} student(s) in ${cleanSession}.`);
+      toast.success(
+        clearedStudentsCount > 0 && savedStudentsCount === 0
+          ? `Cleared marks for ${clearedStudentsCount} student(s) in ${cleanSession}.`
+          : `Saved marks matrix for ${savedStudentsCount} student(s)${clearedStudentsCount > 0 ? ` and cleared ${clearedStudentsCount}` : ''} in ${cleanSession}.`
+      );
       await fetchData();
     } catch {
       toast.error('Failed to save Class Marks Matrix.');
@@ -668,20 +808,53 @@ export function PrincipalExamResults() {
       return;
     }
 
-    const validRows = subjectDrafts.filter((d) => d.subject.trim() && d.obtainedMarks.trim() !== '');
+    const existing = allExamResults.find(
+      (r) =>
+        r.studentId === stu.id &&
+        (!stu.classId || !r.classId || r.classId === stu.classId) &&
+        r.session.trim().toLowerCase() === cleanSession.toLowerCase()
+    );
+
+    const validRows = subjectDrafts.filter(
+      (d) => d.subject.trim() && (d.isAbsent || d.obtainedMarks.trim() !== '')
+    );
     if (validRows.length === 0) {
-      toast.error('Enter obtained marks for at least one subject.');
+      if (existing) {
+        setIsSavingMarks(true);
+        try {
+          await deleteExamResult(existing.id);
+          dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
+          toast.success(`Cleared exam marks for ${stu.name} (${cleanSession}).`);
+          setIsMarksModalOpen(false);
+          await fetchData();
+        } catch {
+          toast.error('Failed to clear exam marks.');
+        } finally {
+          setIsSavingMarks(false);
+        }
+        return;
+      }
+      toast.error('Enter obtained marks (or mark AB) for at least one subject.');
       return;
     }
 
     const formattedExams: ExamResult['exams'] = [];
     for (const row of validRows) {
-      const obt = Number(row.obtainedMarks);
       const tot = Number(row.totalMarks);
       if (!Number.isFinite(tot) || tot <= 0) {
         toast.error(`Total marks for ${row.subject} must be greater than 0.`);
         return;
       }
+      if (row.isAbsent) {
+        formattedExams.push({
+          subject: row.subject.trim(),
+          totalMarks: tot,
+          obtainedMarks: 0,
+          grade: 'AB',
+        });
+        continue;
+      }
+      const obt = Number(row.obtainedMarks);
       if (!Number.isFinite(obt) || obt < 0 || obt > tot) {
         toast.error(`Obtained marks for ${row.subject} must be between 0 and ${tot}.`);
         return;
@@ -696,14 +869,13 @@ export function PrincipalExamResults() {
 
     setIsSavingMarks(true);
     try {
-      const existing = allExamResults.find(
-        (r) => r.studentId === stu.id && r.session.trim().toLowerCase() === cleanSession.toLowerCase()
-      );
+      const realAttendance = computeStudentAttendancePct(stu.id, stu.classId);
       if (existing) {
         await updateExamResult(existing.id, {
           classId: stu.classId || existing.classId,
           session: cleanSession,
           exams: formattedExams,
+          attendance: realAttendance,
           standing: marksStanding,
           remarks: marksRemarks.trim() || existing.remarks || 'Evaluated by Principal Office',
         });
@@ -713,7 +885,7 @@ export function PrincipalExamResults() {
           classId: stu.classId || '',
           session: cleanSession,
           exams: formattedExams,
-          attendance: 95,
+          attendance: realAttendance,
           rank: 'N/A',
           standing: marksStanding,
           remarks: marksRemarks.trim() || 'Evaluated by Principal Office',
@@ -741,29 +913,40 @@ export function PrincipalExamResults() {
     const lockKey = `${norm}::${publishClassId}`;
 
     if (lockedTerms[lockKey]) {
-      const next = { ...lockedTerms };
-      delete next[lockKey];
-      localStorage.setItem(EXAM_LOCKS_STORAGE_KEY, JSON.stringify(next));
-      setLockedTerms(next);
-      toast.success(`Unlocked "${cleanSession}" results for editing.`);
-      setIsPublishModalOpen(false);
+      setIsPublishingTerm(true);
+      try {
+        const next = { ...lockedTerms };
+        delete next[lockKey];
+        await syncExamLocksToTenant(next);
+        await refreshTenantConfig().catch(() => null);
+        setLockedTerms(next);
+        toast.success(`Unlocked "${cleanSession}" results for editing.`);
+        setIsPublishModalOpen(false);
+      } catch {
+        toast.error('Failed to unlock term results.');
+      } finally {
+        setIsPublishingTerm(false);
+      }
       return;
     }
 
     const targetResults = allExamResults.filter((r) => {
       if (r.session.trim().toLowerCase() !== norm) return false;
+      if (!activeStudentClassMap.has(r.studentId)) return false;
+      const stuClassId = activeStudentClassMap.get(r.studentId);
+      if (stuClassId && r.classId && r.classId !== stuClassId) return false;
       if (publishClassId !== 'ALL' && r.classId !== publishClassId) return false;
       return true;
     });
 
     if (targetResults.length === 0) {
-      toast.error(`No exam marks recorded for "${cleanSession}" yet.`);
+      toast.error(`No active exam marks recorded for "${cleanSession}" yet.`);
       return;
     }
 
     setIsPublishingTerm(true);
     try {
-      // Group by class to compute Class Ranks
+      // Group by class to compute competition Class Ranks (1, 1, 3)
       const byClass = new Map<string, Array<{ res: ExamResult; pct: number }>>();
       targetResults.forEach((res) => {
         const tot = (res.exams || []).reduce((s, ex) => s + (Number(ex.totalMarks) || 0), 0);
@@ -777,8 +960,12 @@ export function PrincipalExamResults() {
       const updates: Promise<unknown>[] = [];
       byClass.forEach((list) => {
         list.sort((a, b) => b.pct - a.pct);
+        let currentRank = 1;
         list.forEach(({ res, pct }, idx) => {
-          const rank = `#${idx + 1}`;
+          if (idx > 0 && Math.abs(pct - list[idx - 1].pct) > 1e-6) {
+            currentRank = idx + 1;
+          }
+          const rank = `#${currentRank}`;
           const standing: ExamResult['standing'] = res.standing || (pct >= 40 ? 'PROMOTED' : 'HELD');
           updates.push(updateExamResult(res.id, { rank, standing }));
           const stu = students.find((s) => s.id === res.studentId);
@@ -806,11 +993,12 @@ export function PrincipalExamResults() {
       });
 
       await Promise.all(updates);
-      const next = {
+      const next: Record<string, boolean> = {
         ...lockedTerms,
-        [lockKey]: { lockedAt: new Date().toISOString(), lockedBy: user?.name || 'Principal' },
+        [lockKey]: true,
       };
-      localStorage.setItem(EXAM_LOCKS_STORAGE_KEY, JSON.stringify(next));
+      await syncExamLocksToTenant(next);
+      await refreshTenantConfig().catch(() => null);
       setLockedTerms(next);
       dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
       toast.success(`Published & locked ${targetResults.length} student transcript(s) for ${cleanSession}!`);
@@ -827,6 +1015,7 @@ export function PrincipalExamResults() {
     if (!selectedStudent) return null;
     const summaryStats = calculateTotal();
     const schoolName =
+      activeTenant?.schoolName ||
       (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
       'BLS School System';
     const cls = classes.find((c) => c.id === selectedStudent.classId);
@@ -847,21 +1036,22 @@ export function PrincipalExamResults() {
         { label: 'Obtained Marks', value: summaryStats.obtained },
         { label: 'Total Marks', value: summaryStats.total },
         { label: 'Overall %', value: `${summaryStats.percentage}%` },
-        { label: 'Class Rank', value: metrics?.classRank || '—' },
+        { label: 'Class Rank', value: selectedTerm === 'ALL' ? 'Select Term' : metrics?.classRank || '—' },
         ...(standingInfo ? [{ label: 'Standing', value: standingInfo.label }] : []),
       ],
       headers: ['Subject', 'Term / Session', 'Obtained', 'Total', 'Grade', 'Status'],
       rows: combinedExams.map((ex) => {
         const tot = Number(ex.totalMarks) || 0;
         const obt = Number(ex.obtainedMarks) || 0;
-        const pass = tot > 0 && obt / tot >= 0.4;
+        const isAb = ex.grade?.trim().toUpperCase() === 'AB';
+        const pass = !isAb && tot > 0 && obt / tot >= 0.4;
         return [
           ex.subject,
           ex.session || '—',
-          obt,
+          isAb ? 'AB (0)' : obt,
           tot,
-          ex.grade || calculateGrade(obt, tot),
-          pass ? 'Passed' : 'Retake',
+          isAb ? 'AB' : ex.grade || calculateGrade(obt, tot),
+          isAb ? 'Absent' : pass ? 'Passed' : 'Retake',
         ];
       }),
     };
@@ -888,7 +1078,14 @@ export function PrincipalExamResults() {
     if (!payload) return;
     setIsDownloadingPdf(true);
     try {
-      const phone = formatPkPhone(selectedStudent.whatsappPhone || selectedStudent.phone || '');
+      const linkedParent = parents.find((p) => p.studentIds?.includes(selectedStudent.id));
+      const phone = formatPkPhone(
+        selectedStudent.whatsappPhone ||
+          selectedStudent.phone ||
+          linkedParent?.whatsappPhone ||
+          linkedParent?.phone ||
+          ''
+      );
       const res = await shareA4PdfViaWhatsApp('report', payload, payload.filename, {
         title: `Academic Transcript - ${selectedStudent.name}`,
         text: `Official Academic Transcript for ${selectedStudent.name} (${selectedStudent.schoolId}). Overall: ${calculateTotal().percentage}%.`,
@@ -961,16 +1158,22 @@ export function PrincipalExamResults() {
       ),
     },
     {
-      header: 'Rank & Score',
+      header: selectedTerm === 'ALL' ? 'Summary Score' : 'Rank & Score',
       accessorKey: 'percentage',
       sortable: true,
       cell: (row) => (
         <div className="flex items-center gap-1.5 flex-wrap">
           {row.percentage !== null ? (
             <>
-              <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-mono">
-                {row.classRank}
-              </span>
+              {selectedTerm !== 'ALL' ? (
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-mono">
+                  {row.classRank}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                  Summary
+                </span>
+              )}
               <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                 {row.percentage}%
               </span>
@@ -1303,7 +1506,7 @@ export function PrincipalExamResults() {
                   <table className="min-w-full border-collapse text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800/90 border-b border-slate-200 dark:border-slate-700">
                       <tr>
-                        <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 px-3 py-3 font-bold uppercase text-[10px] tracking-wider text-slate-600 dark:text-slate-300 min-w-[170px] border-r border-slate-200 dark:border-slate-700">
+                        <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 px-3 py-3 font-bold uppercase text-[10px] tracking-wider text-slate-600 dark:text-slate-300 min-w-[128px] sm:min-w-[170px] border-r border-slate-200 dark:border-slate-700">
                           Student (UID)
                         </th>
                         {matrixSubjects.map((sub, cIdx) => (
@@ -1341,7 +1544,7 @@ export function PrincipalExamResults() {
                                     )
                                   );
                                 }}
-                                className="w-14 h-6 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-1.5 text-[10px] font-mono tabular-nums text-slate-800 dark:text-slate-200"
+                                className="w-16 min-h-[44px] h-11 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-1.5 text-[10px] font-mono tabular-nums text-slate-800 dark:text-slate-200"
                               />
                             </div>
                           </th>
@@ -1371,7 +1574,8 @@ export function PrincipalExamResults() {
                           const raw = (rowScores[sub.name] ?? '').trim();
                           if (raw !== '') {
                             filledCount += 1;
-                            obtSum += Number(raw) || 0;
+                            const isAb = raw.toUpperCase() === 'AB';
+                            obtSum += isAb ? 0 : Number(raw) || 0;
                             totSum += Number(sub.totalMarks) || 0;
                           }
                         });
@@ -1388,8 +1592,8 @@ export function PrincipalExamResults() {
 
                         return (
                           <tr key={stu.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                            <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 px-3 py-2 border-r border-slate-200 dark:border-slate-700 min-w-[170px]">
-                              <div className="font-semibold text-slate-900 dark:text-white truncate max-w-[160px]">
+                            <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 px-2.5 sm:px-3 py-2 border-r border-slate-200 dark:border-slate-700 min-w-[128px] sm:min-w-[170px]">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate max-w-[118px] sm:max-w-[160px]">
                                 {rIdx + 1}. {stu.name}
                               </div>
                               <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
@@ -1399,43 +1603,72 @@ export function PrincipalExamResults() {
 
                             {matrixSubjects.map((sub, cIdx) => {
                               const cellVal = rowScores[sub.name] ?? '';
+                              const isAb = cellVal.trim().toUpperCase() === 'AB';
                               const maxNum = Number(sub.totalMarks) || 100;
+                              const numVal = Number(cellVal);
                               const isInvalid =
                                 cellVal.trim() !== '' &&
-                                (Number(cellVal) < 0 || Number(cellVal) > maxNum);
+                                !isAb &&
+                                (!Number.isFinite(numVal) || numVal < 0 || numVal > maxNum);
                               return (
                                 <td
                                   key={sub.name}
                                   className="px-2 py-1.5 border-r border-slate-100 dark:border-slate-800"
                                 >
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={maxNum}
-                                    step="any"
-                                    disabled={locked}
-                                    data-matrix-cell={`${rIdx}-${cIdx}`}
-                                    aria-label={`${stu.name} ${sub.name} marks`}
-                                    placeholder="—"
-                                    value={cellVal}
-                                    onKeyDown={(e) => handleMatrixCellKeyDown(e, rIdx, cIdx)}
-                                    onChange={(e) => {
-                                      const v = e.target.value;
-                                      setMatrixScores((prev) => ({
-                                        ...prev,
-                                        [stu.id]: {
-                                          ...(prev[stu.id] || {}),
-                                          [sub.name]: v,
-                                        },
-                                      }));
-                                    }}
-                                    className={cn(
-                                      'w-full min-h-[40px] h-10 rounded-lg border px-2 text-xs font-mono tabular-nums text-center focus:ring-2 focus:ring-emerald-500 outline-none',
-                                      isInvalid
-                                        ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
-                                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white'
-                                    )}
-                                  />
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="text"
+                                      inputMode="decimal"
+                                      disabled={locked || isAb}
+                                      data-matrix-cell={`${rIdx}-${cIdx}`}
+                                      aria-label={`${stu.name} ${sub.name} marks`}
+                                      placeholder="—"
+                                      value={cellVal}
+                                      onKeyDown={(e) => handleMatrixCellKeyDown(e, rIdx, cIdx)}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setMatrixScores((prev) => ({
+                                          ...prev,
+                                          [stu.id]: {
+                                            ...(prev[stu.id] || {}),
+                                            [sub.name]: v,
+                                          },
+                                        }));
+                                      }}
+                                      className={cn(
+                                        'w-full min-w-[54px] min-h-[44px] h-11 rounded-lg border px-2 text-xs font-mono tabular-nums text-center focus:ring-2 focus:ring-emerald-500 outline-none',
+                                        isAb
+                                          ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-bold'
+                                          : isInvalid
+                                          ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white'
+                                      )}
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={locked}
+                                      aria-pressed={isAb}
+                                      aria-label={`Mark ${stu.name} ${sub.name} Absent (AB)`}
+                                      title="Toggle Absent (AB)"
+                                      onClick={() => {
+                                        setMatrixScores((prev) => ({
+                                          ...prev,
+                                          [stu.id]: {
+                                            ...(prev[stu.id] || {}),
+                                            [sub.name]: isAb ? '' : 'AB',
+                                          },
+                                        }));
+                                      }}
+                                      className={cn(
+                                        'min-h-[44px] min-w-[36px] px-1.5 rounded-lg border text-[10px] font-extrabold uppercase shrink-0 transition-colors',
+                                        isAb
+                                          ? 'bg-amber-500 text-white border-amber-600'
+                                          : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-amber-400 hover:text-amber-600'
+                                      )}
+                                    >
+                                      AB
+                                    </button>
+                                  </div>
                                 </td>
                               );
                             })}
@@ -1476,7 +1709,7 @@ export function PrincipalExamResults() {
                                     }))
                                   }
                                   className={cn(
-                                    'min-h-[36px] rounded-lg border px-2 text-[10px] font-bold uppercase',
+                                    'min-h-[44px] h-11 rounded-lg border px-2 text-[10px] font-bold uppercase',
                                     standingVal === 'PROMOTED'
                                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                                       : standingVal === 'PROBATION'
@@ -1545,8 +1778,12 @@ export function PrincipalExamResults() {
 
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
-                        <span className="text-[10px] font-semibold uppercase text-slate-500">Class Rank</span>
-                        <p className="font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400 mt-0.5">{row.classRank}</p>
+                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                          {selectedTerm === 'ALL' ? 'Term Mode' : 'Class Rank'}
+                        </span>
+                        <p className="font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400 mt-0.5">
+                          {selectedTerm === 'ALL' ? 'Select Term' : row.classRank}
+                        </p>
                       </div>
                       <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
                         <span className="text-[10px] font-semibold uppercase text-slate-500">Overall Score</span>
@@ -1656,7 +1893,8 @@ export function PrincipalExamResults() {
                       {combinedExams.map((exam, idx) => {
                         const totalMarks = Number(exam.totalMarks) || 0;
                         const obtainedMarks = Number(exam.obtainedMarks) || 0;
-                        const pass = totalMarks > 0 && obtainedMarks / totalMarks >= 0.4;
+                        const isAb = exam.grade?.trim().toUpperCase() === 'AB';
+                        const pass = !isAb && totalMarks > 0 && obtainedMarks / totalMarks >= 0.4;
                         return (
                           <div
                             key={idx}
@@ -1674,17 +1912,19 @@ export function PrincipalExamResults() {
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                                {obtainedMarks}/{totalMarks}
+                                {isAb ? `AB (0/${totalMarks})` : `${obtainedMarks}/${totalMarks}`}
                               </span>
                               <span
                                 className={cn(
                                   'px-1.5 py-0.5 rounded text-[10px] font-bold uppercase',
-                                  pass
+                                  isAb
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                                    : pass
                                     ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
                                     : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
                                 )}
                               >
-                                {pass ? 'Pass' : 'Retake'}
+                                {isAb ? 'Absent' : pass ? 'Pass' : 'Retake'}
                               </span>
                             </div>
                           </div>
@@ -1811,7 +2051,8 @@ export function PrincipalExamResults() {
                               {combinedExams.map((exam, idx) => {
                                 const totalMarks = Number(exam.totalMarks) || 0;
                                 const obtainedMarks = Number(exam.obtainedMarks) || 0;
-                                const pass = totalMarks > 0 && (obtainedMarks / totalMarks) >= 0.4;
+                                const isAb = exam.grade?.trim().toUpperCase() === 'AB';
+                                const pass = !isAb && totalMarks > 0 && (obtainedMarks / totalMarks) >= 0.4;
                                 return (
                                   <tr key={idx} className="hover:bg-slate-50/70">
                                     <td className="px-3 sm:px-4 py-3 font-bold text-slate-900 whitespace-nowrap">
@@ -1821,22 +2062,24 @@ export function PrincipalExamResults() {
                                       )}
                                     </td>
                                     <td className="px-3 sm:px-4 py-3 text-center font-semibold text-slate-800 whitespace-nowrap">
-                                      {obtainedMarks}
+                                      {isAb ? 'AB (0)' : obtainedMarks}
                                     </td>
                                     <td className="px-3 sm:px-4 py-3 text-center text-slate-600 whitespace-nowrap">{totalMarks}</td>
                                     <td className="px-3 sm:px-4 py-3 text-center font-bold text-slate-800 whitespace-nowrap">
-                                      {exam.grade || calculateGrade(obtainedMarks, totalMarks)}
+                                      {isAb ? 'AB' : exam.grade || calculateGrade(obtainedMarks, totalMarks)}
                                     </td>
                                     <td className="px-3 sm:px-4 py-3 text-right whitespace-nowrap">
                                       <span
                                         className={cn(
                                           'px-2 py-0.5 rounded text-[10px] font-bold uppercase border',
-                                          pass
+                                          isAb
+                                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                            : pass
                                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                             : 'bg-rose-50 text-rose-700 border-rose-200'
                                         )}
                                       >
-                                        {pass ? 'Passed' : 'Retake Required'}
+                                        {isAb ? 'Absent (AB)' : pass ? 'Passed' : 'Retake Required'}
                                       </span>
                                     </td>
                                   </tr>
@@ -1861,14 +2104,27 @@ export function PrincipalExamResults() {
       )}
 
       {/* Enter / Edit Exam Marks Modal */}
+      {(() => {
+        const modalStudent = students.find((s) => s.id === marksStudentId);
+        const isModalTermLocked = isSessionLocked(marksSession, modalStudent?.classId);
+        return (
       <AppModal
         isOpen={isMarksModalOpen}
         onClose={() => !isSavingMarks && setIsMarksModalOpen(false)}
         title="Enter / Edit Student Exam Marks"
-        subtitle="Record subject-wise obtained & total marks, standing, and remarks."
+        subtitle="Record subject-wise obtained & total marks, absent (AB) status, standing, and remarks."
         maxWidth="lg"
       >
         <form onSubmit={handleSaveExamMarks} className="space-y-4">
+          {isModalTermLocked && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>
+                <strong>{marksSession}</strong> is currently published &amp; locked. Inputs are disabled until unlocked.
+              </span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1920,10 +2176,11 @@ export function PrincipalExamResults() {
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={isModalTermLocked}
                 onClick={() =>
                   setSubjectDrafts((prev) => [
                     ...prev,
-                    { subject: BLS_OFFICIAL_SUBJECTS[0] || 'English', obtainedMarks: '', totalMarks: '100' },
+                    { subject: BLS_OFFICIAL_SUBJECTS[0] || 'English', obtainedMarks: '', totalMarks: '100', isAbsent: false },
                   ])
                 }
                 className="min-h-[44px] h-auto py-1.5 px-3 rounded-xl text-xs font-semibold"
@@ -1938,53 +2195,85 @@ export function PrincipalExamResults() {
                   key={idx}
                   className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700"
                 >
-                  <div className="col-span-12 sm:col-span-5">
+                  <div className="col-span-12 sm:col-span-4">
                     <input
                       type="text"
                       list="principal-subject-list"
                       placeholder="Subject"
+                      disabled={isModalTermLocked}
                       value={row.subject}
                       onChange={(e) =>
                         setSubjectDrafts((prev) =>
                           prev.map((item, i) => (i === idx ? { ...item, subject: e.target.value } : item))
                         )
                       }
-                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-semibold text-slate-900 dark:text-white"
+                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-60"
                     />
                   </div>
-                  <div className="col-span-5 sm:col-span-3">
+                  <div className="col-span-4 sm:col-span-3">
                     <input
                       type="number"
                       min="0"
-                      placeholder="Obtained"
-                      value={row.obtainedMarks}
+                      placeholder={row.isAbsent ? 'AB' : 'Obtained'}
+                      disabled={isModalTermLocked || Boolean(row.isAbsent)}
+                      value={row.isAbsent ? '0' : row.obtainedMarks}
                       onChange={(e) =>
                         setSubjectDrafts((prev) =>
                           prev.map((item, i) => (i === idx ? { ...item, obtainedMarks: e.target.value } : item))
                         )
                       }
-                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-mono text-slate-900 dark:text-white"
+                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-mono text-slate-900 dark:text-white disabled:opacity-60"
                     />
                   </div>
-                  <div className="col-span-5 sm:col-span-3">
+                  <div className="col-span-4 sm:col-span-2">
                     <input
                       type="number"
                       min="1"
                       placeholder="Total"
+                      disabled={isModalTermLocked}
                       value={row.totalMarks}
                       onChange={(e) =>
                         setSubjectDrafts((prev) =>
                           prev.map((item, i) => (i === idx ? { ...item, totalMarks: e.target.value } : item))
                         )
                       }
-                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-mono text-slate-900 dark:text-white"
+                      className="w-full min-h-[44px] h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-mono text-slate-900 dark:text-white disabled:opacity-60"
                     />
+                  </div>
+                  <div className="col-span-2 sm:col-span-2">
+                    <button
+                      type="button"
+                      disabled={isModalTermLocked}
+                      aria-pressed={Boolean(row.isAbsent)}
+                      aria-label={`Mark ${row.subject || 'subject'} Absent (AB)`}
+                      onClick={() =>
+                        setSubjectDrafts((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? {
+                                  ...item,
+                                  isAbsent: !item.isAbsent,
+                                  obtainedMarks: !item.isAbsent ? '0' : '',
+                                }
+                              : item
+                          )
+                        )
+                      }
+                      className={cn(
+                        'w-full min-h-[44px] h-11 rounded-lg border text-[11px] font-extrabold uppercase transition-colors disabled:opacity-60',
+                        row.isAbsent
+                          ? 'bg-amber-500 text-white border-amber-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-400'
+                      )}
+                    >
+                      AB
+                    </button>
                   </div>
                   <div className="col-span-2 sm:col-span-1 flex justify-end">
                     <Button
                       type="button"
                       variant="ghost"
-                      disabled={subjectDrafts.length <= 1}
+                      disabled={isModalTermLocked || subjectDrafts.length <= 1}
                       onClick={() =>
                         setSubjectDrafts((prev) => prev.filter((_, i) => i !== idx))
                       }
@@ -2010,9 +2299,10 @@ export function PrincipalExamResults() {
                 Academic Standing
               </label>
               <select
+                disabled={isModalTermLocked}
                 value={marksStanding}
                 onChange={(e) => setMarksStanding(e.target.value as ExamResult['standing'])}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-60"
               >
                 <option value="PROMOTED">PROMOTED</option>
                 <option value="PROBATION">REVIEW (Probation)</option>
@@ -2025,10 +2315,11 @@ export function PrincipalExamResults() {
               </label>
               <input
                 type="text"
+                disabled={isModalTermLocked}
                 placeholder="e.g. Excellent progress"
                 value={marksRemarks}
                 onChange={(e) => setMarksRemarks(e.target.value)}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white disabled:opacity-60"
               />
             </div>
           </div>
@@ -2045,14 +2336,16 @@ export function PrincipalExamResults() {
             </Button>
             <Button
               type="submit"
-              disabled={isSavingMarks}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
+              disabled={isSavingMarks || isModalTermLocked}
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
             >
               {isSavingMarks ? 'Saving...' : 'Save Exam Marks'}
             </Button>
           </div>
         </form>
       </AppModal>
+        );
+      })()}
 
       {/* Publish / Lock Term Results Modal */}
       <AppModal

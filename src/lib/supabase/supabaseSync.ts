@@ -63,6 +63,11 @@ export function resolveActiveTenantIdFromStorage(): string {
 
     if (rawUser) {
       const parsed = JSON.parse(rawUser) as { role?: string; tenantId?: string };
+      if (parsed?.role === 'superadmin') {
+        resolved = SUPERADMIN_TENANT_ID;
+        cachedTenantLookup = { impersonated, rawUser, active, rawCfg, resolved };
+        return resolved;
+      }
       if (parsed && parsed.role !== 'superadmin' && parsed.tenantId) {
         const normalized = normalizeTenantId(parsed.tenantId);
         if (normalized !== SUPERADMIN_TENANT_ID) {
@@ -962,6 +967,109 @@ export async function flushSupabaseOutbox(tenantIdOverride?: string): Promise<nu
   return flushPromise;
 }
 
+const PARENT_BLOCKED_SYNC_RESOURCES = new Set([
+  'expenses',
+  'dailyClosings',
+  'admissions',
+  'contactInquiries',
+  'inventory',
+  'activityLogs',
+]);
+
+const PARENT_STUDENT_SCOPED_RESOURCES = new Set([
+  'feeRecords',
+  'submissions',
+  'examResults',
+  'parentNotifications',
+]);
+
+const SENSITIVE_SYNC_FIELDS = [
+  'password',
+  'passwordHash',
+  'pin',
+  'pinHash',
+  'parentAccessPassword',
+] as const;
+
+interface ActiveSyncUserContext {
+  id: string;
+  role: string;
+  studentIds: string[];
+}
+
+function getActiveSyncUserFromStorage(): ActiveSyncUserContext | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('bls_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { id?: unknown; role?: unknown; studentIds?: unknown };
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.role !== 'string') return null;
+    return {
+      id: typeof parsed.id === 'string' ? parsed.id : '',
+      role: parsed.role,
+      studentIds: Array.isArray(parsed.studentIds)
+        ? parsed.studentIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function stripSensitiveFieldsFromSyncRecord(row: SyncRecord): SyncRecord {
+  let copy: SyncRecord | null = null;
+  for (const key of SENSITIVE_SYNC_FIELDS) {
+    if (key in row) {
+      if (!copy) copy = { ...row };
+      delete copy[key];
+    }
+  }
+  return copy ?? row;
+}
+
+function filterSyncedRowsForParent(
+  resource: string,
+  rows: SyncRecord[],
+  parentUser: ActiveSyncUserContext
+): SyncRecord[] {
+  if (PARENT_BLOCKED_SYNC_RESOURCES.has(resource)) {
+    return [];
+  }
+
+  const allowedStudentIds = new Set(parentUser.studentIds);
+
+  if (resource === 'users') {
+    return rows
+      .filter((r) => {
+        const id = typeof r.id === 'string' ? r.id : '';
+        return id === parentUser.id || allowedStudentIds.has(id);
+      })
+      .map(stripSensitiveFieldsFromSyncRecord);
+  }
+
+  if (PARENT_STUDENT_SCOPED_RESOURCES.has(resource)) {
+    return rows.filter(
+      (r) => typeof r.studentId === 'string' && allowedStudentIds.has(r.studentId)
+    );
+  }
+
+  if (resource === 'attendance') {
+    const scoped: SyncRecord[] = [];
+    for (const r of rows) {
+      const recs = Array.isArray(r.records) ? (r.records as SyncRecord[]) : [];
+      const childRecs = recs.filter(
+        (entry) => typeof entry?.studentId === 'string' && allowedStudentIds.has(entry.studentId)
+      );
+      if (childRecs.length > 0) {
+        scoped.push({ ...r, records: childRecs });
+      }
+    }
+    return scoped;
+  }
+
+  return rows.map(stripSensitiveFieldsFromSyncRecord);
+}
+
 /**
  * Fetch a table from Supabase scoped to a single tenant
  * (or cross-tenant ONLY when tenantIdOverride is '*'/'ALL' AND options.allowCrossTenant === true).
@@ -975,6 +1083,11 @@ export async function fetchResourceFromSupabase(
   const client = getSupabaseClient();
   const table = RESOURCE_TO_TABLE[resource];
   if (!client || !table) return null;
+
+  const activeSyncUser = getActiveSyncUserFromStorage();
+  if (activeSyncUser?.role === 'parent' && PARENT_BLOCKED_SYNC_RESOURCES.has(resource)) {
+    return [];
+  }
 
   const wantsCrossTenant = tenantIdOverride === '*' || tenantIdOverride === 'ALL';
   if (wantsCrossTenant && options?.allowCrossTenant !== true) {
@@ -1015,7 +1128,11 @@ export async function fetchResourceFromSupabase(
     statusState.connected = true;
     statusState.lastSyncedAt = new Date().toISOString();
     statusState.lastError = null;
-    return allRows.map(entityFromSupabaseRow);
+    const mapped = allRows.map(entityFromSupabaseRow);
+    if (activeSyncUser?.role === 'parent') {
+      return filterSyncedRowsForParent(resource, mapped, activeSyncUser);
+    }
+    return mapped;
   } catch (err: unknown) {
     statusState.connected = false;
     statusState.lastError = getErrorDetails(err).message;
@@ -1069,6 +1186,14 @@ export async function syncSingleResource<T extends object = SyncRecord>(
   options?: { forceFullSync?: boolean }
 ): Promise<T[]> {
   const targetTenantId = normalizeTenantId(tenantIdOverride || resolveActiveTenantIdFromStorage());
+  if (targetTenantId === SUPERADMIN_TENANT_ID) {
+    return getLocal();
+  }
+  const activeSyncUser = getActiveSyncUserFromStorage();
+  if (activeSyncUser?.role === 'parent' && PARENT_BLOCKED_SYNC_RESOURCES.has(resource)) {
+    setLocal([] as T[]);
+    return [];
+  }
   const cursorKey = `${targetTenantId}:${resource}`;
   const sinceIso = options?.forceFullSync ? undefined : resourceSyncCursors.get(cursorKey);
   const isIncremental = Boolean(sinceIso);
@@ -1304,9 +1429,24 @@ async function syncResourcesInChunks(
   tenantId: string,
   options?: { forceFullSync?: boolean }
 ): Promise<void> {
+  if (tenantId === SUPERADMIN_TENANT_ID) {
+    return;
+  }
+  const activeSyncUser = getActiveSyncUserFromStorage();
+  const isParent = activeSyncUser?.role === 'parent';
+  const resourcesToSync = isParent
+    ? PRIORITIZED_SYNC_RESOURCES.filter((r) => {
+        if (PARENT_BLOCKED_SYNC_RESOURCES.has(r)) {
+          setCollection(r, []);
+          return false;
+        }
+        return true;
+      })
+    : PRIORITIZED_SYNC_RESOURCES;
+
   const partialErrors: string[] = [];
-  for (let i = 0; i < PRIORITIZED_SYNC_RESOURCES.length; i += SYNC_CONCURRENCY_LIMIT) {
-    const chunk = PRIORITIZED_SYNC_RESOURCES.slice(i, i + SYNC_CONCURRENCY_LIMIT);
+  for (let i = 0; i < resourcesToSync.length; i += SYNC_CONCURRENCY_LIMIT) {
+    const chunk = resourcesToSync.slice(i, i + SYNC_CONCURRENCY_LIMIT);
     const results = await Promise.allSettled(
       chunk.map((resource) =>
         syncSingleResource(
@@ -1338,6 +1478,9 @@ function triggerSyncAllResources(
   const currentHandlers = realtimeHandlers;
   if (!currentHandlers) return Promise.resolve();
   const normalizedTenant = normalizeTenantId(tenantId);
+  if (normalizedTenant === SUPERADMIN_TENANT_ID) {
+    return Promise.resolve();
+  }
   if (syncAllInFlight && syncAllInFlight.tenantId === normalizedTenant && !options?.forceFullSync) {
     return syncAllInFlight.promise;
   }
@@ -1476,6 +1619,10 @@ function subscribeLmsRealtimeChannel(
           const tbl = payload.table || table;
           const resource = TABLE_TO_RESOURCE[tbl];
           if (!resource) return;
+          const activeSyncUser = getActiveSyncUserFromStorage();
+          if (activeSyncUser?.role === 'parent' && PARENT_BLOCKED_SYNC_RESOURCES.has(resource)) {
+            return;
+          }
 
           if (payload.eventType === 'DELETE') {
             const oldId = payload.old?.id;
@@ -1487,6 +1634,14 @@ function subscribeLmsRealtimeChannel(
               : activeTenantId;
             if (eventTenantId !== activeTenantId) return;
             if (oldId) {
+              if (
+                activeSyncUser?.role === 'parent' &&
+                resource === 'users' &&
+                String(oldId) !== activeSyncUser.id &&
+                !activeSyncUser.studentIds.includes(String(oldId))
+              ) {
+                return;
+              }
               if (isSelfEchoRealtimeEvent(resource, String(oldId), 'DELETE')) {
                 return;
               }
@@ -1503,6 +1658,12 @@ function subscribeLmsRealtimeChannel(
             if (record.tenantId !== activeTenantId) return;
             const type = payload.eventType === 'INSERT' ? 'INSERT' : 'UPDATE';
             if (isSelfEchoRealtimeEvent(resource, String(record.id), type, record.updatedAt)) {
+              return;
+            }
+            if (activeSyncUser?.role === 'parent') {
+              const filtered = filterSyncedRowsForParent(resource, [record], activeSyncUser);
+              if (filtered.length === 0) return;
+              currentHandlers.onRemoteDelta(resource, type, filtered[0]);
               return;
             }
             currentHandlers.onRemoteDelta(resource, type, record);
@@ -1596,6 +1757,11 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
 
   realtimeHandlers = handlers;
   const activeTenantId = normalizeTenantId(handlers.tenantId || resolveActiveTenantIdFromStorage());
+
+  if (activeTenantId === SUPERADMIN_TENANT_ID) {
+    await stopSupabaseRealtimeEngine();
+    return;
+  }
 
   if (realtimeChannel && activeRealtimeTenantId !== activeTenantId) {
     await stopSupabaseRealtimeEngine();
@@ -1759,28 +1925,28 @@ export async function upsertAppRelease(
     updatedAt: nowIso,
   };
 
+  const client = getSupabaseClient();
+  if (client) {
+    const { data, error } = await client
+      .from('app_releases')
+      .upsert(appReleaseToRow(full), { onConflict: 'id' })
+      .select()
+      .single();
+    if (error) {
+      throw new Error(error.message || 'Failed to publish app release to cloud database.');
+    }
+    if (!data) {
+      throw new Error('Cloud database returned no app release record after upsert.');
+    }
+    const mapped = appReleaseFromRow(data);
+    const cached = readReleasesCache();
+    writeReleasesCache([mapped, ...cached.filter((r) => r.id !== mapped.id)]);
+    return mapped;
+  }
+
   const cached = readReleasesCache();
   const nextCache = [full, ...cached.filter((r) => r.id !== id)];
   writeReleasesCache(nextCache);
-
-  const client = getSupabaseClient();
-  if (client) {
-    try {
-      const { data, error } = await client
-        .from('app_releases')
-        .upsert(appReleaseToRow(full), { onConflict: 'id' })
-        .select()
-        .single();
-      if (!error && data) {
-        const mapped = appReleaseFromRow(data);
-        writeReleasesCache([mapped, ...cached.filter((r) => r.id !== mapped.id)]);
-        return mapped;
-      }
-    } catch {
-      /* offline cache remains updated */
-    }
-  }
-
   return full;
 }
 

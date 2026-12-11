@@ -166,7 +166,7 @@ export function TeacherAssignment() {
         teacherName: teacher?.name || 'Unknown Faculty',
         teacherSchoolId: teacher?.schoolId || '—',
         classId: rawClassId,
-        className: cls ? `${cls.name} (${cls.section})` : 'Unknown Class',
+        className: cls ? `${cls.name} (${cls.section})` : 'Unassigned Class',
         subject: a.subject || 'All Subjects',
       };
     });

@@ -16,6 +16,7 @@ import {
   buildWhatsAppReminderUrl,
   computeDualWalletStats,
   isAdvanceFeeRecord,
+  roundMoney,
   sanitizeMoney,
   todayLocalYmd,
 } from '@/lib/financeEngine';
@@ -109,9 +110,45 @@ export function AccountantReports() {
 
   useEventListener(EVENTS.FEE_CHANGE, loadReport);
   useEventListener(EVENTS.EXPENSE_CHANGE, loadReport);
+  useEventListener(EVENTS.USER_CHANGE, loadReport);
+  useEventListener(EVENTS.CLASS_CHANGE, loadReport);
 
   const dualWallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
   const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
+
+  const revenueSummary = useMemo(() => {
+    const totalInvoiced = roundMoney(
+      billableFees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0)
+    );
+    const totalPending = roundMoney(
+      billableFees.reduce((s, f) => s + sanitizeMoney(f.balance), 0)
+    );
+    const cashBankCollected = computeDualWalletStats(billableFees, []).totalIncome;
+    let advanceSettled = 0;
+    for (const f of billableFees) {
+      if (f.payments && f.payments.length > 0) {
+        for (const p of f.payments) {
+          if (p.method === 'advance') {
+            advanceSettled += sanitizeMoney(p.amount);
+          }
+        }
+      }
+    }
+    const rAdvanceSettled = roundMoney(advanceSettled);
+    const totalSettled = roundMoney(cashBankCollected + rAdvanceSettled);
+    const cashBankRatePct =
+      totalInvoiced > 0
+        ? Math.min(100, Number(((cashBankCollected / totalInvoiced) * 100).toFixed(1)))
+        : 0;
+    return {
+      totalInvoiced,
+      totalPending,
+      cashBankCollected,
+      advanceSettled: rAdvanceSettled,
+      totalSettled,
+      cashBankRatePct,
+    };
+  }, [billableFees]);
 
   const classRecoveryRows = useMemo(() => {
     return classes.map((cls) => {
@@ -304,9 +341,12 @@ export function AccountantReports() {
           printedByRole: printActor.roleLabel,
           printedAt: printedTimestamp,
           summary: [
-            { label: 'Total Invoiced', value: `Rs. ${(report?.total_invoiced || 0).toLocaleString()}` },
-            { label: 'Recovered Fees', value: `Rs. ${(report?.total_collected || 0).toLocaleString()}` },
-            { label: 'Outstanding Dues', value: `Rs. ${(report?.total_pending || 0).toLocaleString()}` },
+            { label: 'Total Invoiced', value: `Rs. ${revenueSummary.totalInvoiced.toLocaleString()}` },
+            { label: 'Cash/Bank Collected', value: `Rs. ${revenueSummary.cashBankCollected.toLocaleString()}` },
+            ...(revenueSummary.advanceSettled > 0
+              ? [{ label: 'Advance-Settled', value: `Rs. ${revenueSummary.advanceSettled.toLocaleString()}` }]
+              : []),
+            { label: 'Outstanding Dues', value: `Rs. ${revenueSummary.totalPending.toLocaleString()}` },
             { label: 'Cash + Bank Net', value: `Rs. ${dualWallet.netBalance.toLocaleString()}` },
           ],
           sections: [
@@ -363,10 +403,12 @@ export function AccountantReports() {
     if (!report) return;
     const headers = ['Financial Metric', 'Value'];
     const rows = [
-      ['Total Invoiced Revenue', `Rs. ${report.total_invoiced.toLocaleString()}`],
-      ['Total Collected Amount', `Rs. ${report.total_collected.toLocaleString()}`],
-      ['Total Outstanding Dues', `Rs. ${report.total_pending.toLocaleString()}`],
-      ['Fee Recovery Rate', `${report.collection_rate_pct}%`],
+      ['Total Invoiced Revenue', `Rs. ${revenueSummary.totalInvoiced.toLocaleString()}`],
+      ['Cash/Bank Collected (Billable)', `Rs. ${revenueSummary.cashBankCollected.toLocaleString()}`],
+      ['Advance-Settled Revenue', `Rs. ${revenueSummary.advanceSettled.toLocaleString()}`],
+      ['Total Settled (Cash/Bank + Advance)', `Rs. ${revenueSummary.totalSettled.toLocaleString()}`],
+      ['Total Outstanding Dues', `Rs. ${revenueSummary.totalPending.toLocaleString()}`],
+      ['Cash/Bank Recovery Rate', `${revenueSummary.cashBankRatePct}%`],
       ['Cash Box Balance (Net)', `Rs. ${dualWallet.cashBalance.toLocaleString()}`],
       ['Bank Balance (Net)', `Rs. ${dualWallet.bankBalance.toLocaleString()}`],
       ['Pure Expenses (Excl. Contra)', `Rs. ${dualWallet.totalExpense.toLocaleString()}`],
@@ -530,7 +572,7 @@ export function AccountantReports() {
             <Receipt className="h-4 w-4 text-indigo-600 dark:text-indigo-400 print:text-indigo-700 shrink-0" />
           </div>
           <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2 tabular-nums">
-            Rs. {(report?.total_invoiced || 0).toLocaleString()}
+            Rs. {revenueSummary.totalInvoiced.toLocaleString()}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5">Total Billed Fees</p>
         </div>
@@ -541,10 +583,13 @@ export function AccountantReports() {
             <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400 print:text-emerald-700 shrink-0" />
           </div>
           <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-emerald-600 dark:text-emerald-400 print:text-emerald-700 mt-2 tabular-nums">
-            Rs. {(report?.total_collected || 0).toLocaleString()}
+            Rs. {revenueSummary.cashBankCollected.toLocaleString()}
           </h3>
           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold mt-0.5 tabular-nums">
-            {report?.collection_rate_pct || 0}% Recovery Rate
+            {revenueSummary.cashBankRatePct}% Cash/Bank Recovery
+            {revenueSummary.advanceSettled > 0
+              ? ` • +Rs. ${revenueSummary.advanceSettled.toLocaleString()} Advance`
+              : ''}
           </p>
         </div>
 
@@ -554,7 +599,7 @@ export function AccountantReports() {
             <TrendingDown className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700 shrink-0" />
           </div>
           <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 mt-2 tabular-nums">
-            Rs. {(report?.total_pending || 0).toLocaleString()}
+            Rs. {revenueSummary.totalPending.toLocaleString()}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 tabular-nums">{defaultersList.length} Pending Students</p>
         </div>
@@ -584,77 +629,8 @@ export function AccountantReports() {
           <span className="text-xs text-slate-500 dark:text-slate-400 print:text-slate-600 tabular-nums">{visibleClassRecoveryRows.length} Classes</span>
         </div>
 
-        {/* Batch Defaulter Action Bar */}
-        {selectedDefaulters.length > 0 && (
-          <div className="sticky top-2 z-20 p-3 sm:p-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 print:hidden">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold tabular-nums">
-                {selectedDefaulters.length} Selected
-              </span>
-              <span className="text-slate-200 font-medium tabular-nums">
-                Total Due: <strong>Rs. {selectedDefaultersTotal.toLocaleString()}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedDefaulterIds([])}
-                className="text-[11px] text-slate-300 hover:text-white underline ml-1"
-              >
-                Clear
-              </button>
-            </div>
-            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void handleCopySelectedDefaultersSummary()}
-                className="min-h-[44px] md:min-h-[34px] px-3 rounded-lg border-slate-600 bg-slate-800/80 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Copy className="h-3.5 w-3.5 shrink-0" />
-                <span>Copy Selected Defaulters Summary</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={isSendingBatchPush}
-                onClick={() => void handleQueueBatchAppPushReminder()}
-                className="min-h-[44px] md:min-h-[34px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <BellRing className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {isSendingBatchPush
-                    ? 'Queuing Reminders...'
-                    : 'Queue Batch App Push Reminder'}
-                </span>
-              </Button>
-            </div>
-          </div>
-        )}
-
         {/* Mobile Stacked Cards */}
         <div className="md:hidden print:hidden space-y-2.5">
-          {filteredDefaulters.length > 0 && (
-            <div className="flex items-center justify-between gap-2 px-1">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer min-h-[36px]">
-                <input
-                  type="checkbox"
-                  checked={allFilteredSelected}
-                  onChange={toggleSelectAllFiltered}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Select all matching ({filteredDefaulters.length})</span>
-              </label>
-              {selectedDefaulters.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedDefaulterIds([])}
-                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 underline"
-                >
-                  Clear ({selectedDefaulters.length})
-                </button>
-              )}
-            </div>
-          )}
           {visibleClassRecoveryRows.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
               No classes available yet.
@@ -1088,77 +1064,30 @@ export function AccountantReports() {
           </span>
         </div>
 
-        {/* Batch Defaulter Action Bar */}
-        {selectedDefaulters.length > 0 && (
-          <div className="sticky top-2 z-20 p-3 sm:p-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 print:hidden">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold tabular-nums">
-                {selectedDefaulters.length} Selected
-              </span>
-              <span className="text-slate-200 font-medium tabular-nums">
-                Total Due: <strong>Rs. {selectedDefaultersTotal.toLocaleString()}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedDefaulterIds([])}
-                className="text-[11px] text-slate-300 hover:text-white underline ml-1"
-              >
-                Clear
-              </button>
-            </div>
-            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void handleCopySelectedDefaultersSummary()}
-                className="min-h-[44px] md:min-h-[34px] px-3 rounded-lg border-slate-600 bg-slate-800/80 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Copy className="h-3.5 w-3.5 shrink-0" />
-                <span>Copy Selected Defaulters Summary</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={isSendingBatchPush}
-                onClick={() => void handleQueueBatchAppPushReminder()}
-                className="min-h-[44px] md:min-h-[34px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <BellRing className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {isSendingBatchPush
-                    ? 'Queuing Reminders...'
-                    : 'Queue Batch App Push Reminder'}
-                </span>
-              </Button>
-            </div>
+        {/* Cash/Bank vs Advance Reconciliation Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+          <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 flex items-center justify-between gap-2">
+            <span className="font-semibold text-emerald-800 dark:text-emerald-300">Cash/Bank Collected</span>
+            <span className="font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
+              Rs. {revenueSummary.cashBankCollected.toLocaleString()}
+            </span>
           </div>
-        )}
+          <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-900/50 flex items-center justify-between gap-2">
+            <span className="font-semibold text-indigo-800 dark:text-indigo-300">Advance-Settled Revenue</span>
+            <span className="font-extrabold text-indigo-700 dark:text-indigo-300 tabular-nums whitespace-nowrap">
+              Rs. {revenueSummary.advanceSettled.toLocaleString()}
+            </span>
+          </div>
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">Total Settled (Cash/Bank + Adv.)</span>
+            <span className="font-extrabold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
+              Rs. {revenueSummary.totalSettled.toLocaleString()}
+            </span>
+          </div>
+        </div>
 
         {/* Mobile Stacked Cards */}
         <div className="md:hidden print:hidden space-y-2.5">
-          {filteredDefaulters.length > 0 && (
-            <div className="flex items-center justify-between gap-2 px-1">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer min-h-[36px]">
-                <input
-                  type="checkbox"
-                  checked={allFilteredSelected}
-                  onChange={toggleSelectAllFiltered}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Select all matching ({filteredDefaulters.length})</span>
-              </label>
-              {selectedDefaulters.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedDefaulterIds([])}
-                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 underline"
-                >
-                  Clear ({selectedDefaulters.length})
-                </button>
-              )}
-            </div>
-          )}
           {report?.fee_status_breakdown && report.fee_status_breakdown.length > 0 ? (
             report.fee_status_breakdown.map((row) => (
               <div

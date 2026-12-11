@@ -8,7 +8,6 @@ Renders crisp 150 DPI A4 pages:
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import os
 import re
@@ -17,7 +16,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import qrcode
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from qrcode.constants import ERROR_CORRECT_M
 
 # 150 DPI A4 dimensions
 A4_PORTRAIT_SIZE: Tuple[int, int] = (1240, 1754)
@@ -1902,57 +1903,52 @@ def _paste_rounded_avatar(
     draw.text((x + (w - tw) / 2, y + h * 0.31), initials, fill=accent_hex, font=f_init)
 
 
-def _draw_verification_matrix(
+def _draw_qr_matrix(
     draw: ImageDraw.ImageDraw,
     x: int,
     y: int,
     size: int,
     seed_text: str,
-    fg_color: str,
+    fg_color: str = SLATE_900,
 ) -> None:
-    """Draw a crisp deterministic 15x15 QR-style verification matrix."""
+    """Draw a real scannable ISO-18004 QR Code with a crisp 2-module quiet zone."""
     draw.rounded_rectangle([x, y, x + size, y + size], radius=6, fill=WHITE, outline=SLATE_300, width=1)
-    pad = 5
-    grid_n = 15
-    cell = max(2, (size - pad * 2) // grid_n)
-    ox = x + (size - cell * grid_n) // 2
-    oy = y + (size - cell * grid_n) // 2
+    qr_value = _safe_str(seed_text, "BLS")
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=ERROR_CORRECT_M,
+        box_size=1,
+        border=0,
+    )
+    qr.add_data(qr_value)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    grid_n = len(matrix)
+    if grid_n <= 0:
+        return
 
-    digest = hashlib.sha256(seed_text.encode("utf-8")).digest()
+    quiet = 2
+    total_modules = grid_n + quiet * 2
+    pad = 4
+    inner_size = max(total_modules, size - pad * 2)
+    cell = max(1, inner_size // total_modules)
+    actual_px = cell * total_modules
+    ox = x + (size - actual_px) // 2
+    oy = y + (size - actual_px) // 2
 
-    def in_finder(r: int, c: int) -> Optional[bool]:
-        corners = ((0, 0), (0, grid_n - 5), (grid_n - 5, 0))
-        for cr, cc in corners:
-            if cr <= r < cr + 5 and cc <= c < cc + 5:
-                dr, dc = r - cr, c - cc
-                if dr in (0, 4) or dc in (0, 4):
-                    return True
-                if dr == 2 and dc == 2:
-                    return True
-                return False
-        # Quiet separator around finder
-        if (r == 5 and c <= 5) or (c == 5 and r <= 5):
-            return False
-        if (r == 5 and c >= grid_n - 6) or (c == grid_n - 6 and r <= 5):
-            return False
-        if (r == grid_n - 6 and c <= 5) or (c == 5 and r >= grid_n - 6):
-            return False
-        return None
+    # Ensure crisp white quiet-zone canvas behind modules
+    draw.rectangle([ox, oy, ox + actual_px - 1, oy + actual_px - 1], fill=WHITE)
+    module_fill = fg_color or SLATE_900
 
-    bit_idx = 0
-    for r in range(grid_n):
-        for c in range(grid_n):
-            finder_val = in_finder(r, c)
-            if finder_val is not None:
-                filled = finder_val
-            else:
-                byte_val = digest[(bit_idx // 8) % len(digest)]
-                filled = bool((byte_val >> (bit_idx % 8)) & 1)
-                bit_idx += 1
-            if filled:
-                cx0 = ox + c * cell
-                cy0 = oy + r * cell
-                draw.rectangle([cx0, cy0, cx0 + cell - 1, cy0 + cell - 1], fill=fg_color)
+    for r, row in enumerate(matrix):
+        for c, is_dark in enumerate(row):
+            if is_dark:
+                cx0 = ox + (c + quiet) * cell
+                cy0 = oy + (r + quiet) * cell
+                draw.rectangle([cx0, cy0, cx0 + cell - 1, cy0 + cell - 1], fill=module_fill)
+
+
+_draw_verification_matrix = _draw_qr_matrix
 
 
 def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
@@ -1962,6 +1958,7 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
     school_name = _safe_str(data.get("schoolName") or data.get("institutionName"), "BLS School System")
     school_sub = _safe_str(data.get("schoolSubtitle"), "Esakhel Campus • Official Identity Card")
     academic_year = _safe_str(data.get("academicYear"), "2026-2027")
+    default_validity = _safe_str(data.get("validityLabel"), "Valid from 2026 - 2028")
     logo_path = _safe_str(data.get("logoPath"), "") or None
     audit = _extract_audit_info(data)
     printed_by_stamp = _format_printed_by_stamp(data, audit)
@@ -1996,11 +1993,11 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
     f_card_school = _load_font(13, bold=True)
     f_card_sub = _load_font(9, bold=False)
     f_role_badge = _load_font(10, bold=True)
-    f_name = _load_font(18, bold=True)
-    f_label = _load_font(10, bold=True)
+    f_name = _load_font(17, bold=True)
+    f_label = _load_font(9, bold=True)
     f_val = _load_font(12, bold=True)
     f_mono = _load_font(12, bold=True, mono=True)
-    f_qr_lbl = _load_font(8, bold=True)
+    f_qr_lbl = _load_font(10, bold=True, mono=True)
     f_footer = _load_font(11, bold=False)
     f_footer_b = _load_font(12, bold=True)
 
@@ -2051,23 +2048,31 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
                 role_key, ("#0D47A1", "#EFF6FF", role_key.upper() or "MEMBER")
             )
 
+            class_or_desig_val = _safe_str(
+                card.get("classLabel")
+                or card.get("className")
+                or card.get("designation")
+                or ("Campus Student" if role_key == "student" else role_label.title()),
+                role_label.title(),
+            )
+
             # Outer CR80 card frame
             d.rounded_rectangle([cx0, cy0, cx1, cy1], radius=14, fill=WHITE, outline=SLATE_300, width=2)
 
             # Top accent header bar
-            hdr_h = 58
+            hdr_h = 54
             d.rounded_rectangle([cx0, cy0, cx1, cy0 + hdr_h], radius=14, fill=accent_hex)
-            d.rectangle([cx0, cy0 + 28, cx1, cy0 + hdr_h], fill=accent_hex)
+            d.rectangle([cx0, cy0 + 26, cx1, cy0 + hdr_h], fill=accent_hex)
 
-            _paste_school_logo(page, d, cx0 + 14, cy0 + 10, 38, SLATE_900, logo_path=logo_path)
+            _paste_school_logo(page, d, cx0 + 14, cy0 + 8, 38, SLATE_900, logo_path=logo_path)
             d.text(
-                (cx0 + 62, cy0 + 11),
-                _truncate_text(d, school_name.upper(), f_card_school, card_w - 190),
+                (cx0 + 62, cy0 + 9),
+                _truncate_text(d, class_or_desig_val, f_card_school, card_w - 190),
                 fill=WHITE,
                 font=f_card_school,
             )
             d.text(
-                (cx0 + 62, cy0 + 31),
+                (cx0 + 62, cy0 + 29),
                 _truncate_text(d, school_sub, f_card_sub, card_w - 190),
                 fill="#E2E8F0",
                 font=f_card_sub,
@@ -2076,14 +2081,14 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
             # Role badge pill on header right
             badge_w = int(_text_width(d, role_label, f_role_badge)) + 20
             bx0 = cx1 - badge_w - 14
-            by0 = cy0 + 15
+            by0 = cy0 + 14
             d.rounded_rectangle([bx0, by0, cx1 - 14, by0 + 26], radius=13, fill=soft_hex)
             d.text((bx0 + 10, by0 + 6), role_label, fill=accent_hex, font=f_role_badge)
 
             # Body Area
-            body_y = cy0 + hdr_h + 16
-            avatar_x = cx0 + 16
-            avatar_w, avatar_h = 98, 118
+            body_y = cy0 + hdr_h + 14
+            avatar_x = cx0 + 14
+            avatar_w, avatar_h = 88, 108
             full_name = _safe_str(card.get("name"), "Campus Member")
             avatar_img = _decode_avatar_image(
                 card.get("profilePic") or card.get("avatar") or card.get("photo"),
@@ -2093,7 +2098,7 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
                 page,
                 d,
                 avatar_x,
-                body_y,
+                body_y + 4,
                 avatar_w,
                 avatar_h,
                 avatar_img,
@@ -2102,72 +2107,66 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
                 soft_hex,
             )
 
-            # Right Details Column
-            info_x = avatar_x + avatar_w + 16
-            qr_size = 76
-            qr_x = cx1 - qr_size - 16
+            # Right QR & RegNo Column
+            info_x = avatar_x + avatar_w + 14
+            qr_size = 96
+            qr_x = cx1 - qr_size - 14
             info_max_w = qr_x - info_x - 10
 
             d.text(
                 (info_x, body_y),
-                _truncate_text(d, full_name, f_name, cx1 - info_x - 16),
+                _truncate_text(d, full_name, f_name, info_max_w),
                 fill=SLATE_900,
                 font=f_name,
             )
 
-            school_id = _safe_str(card.get("schoolId"), "N/A")
+            school_id = _safe_str(card.get("schoolId"), "")
             reg_no = _safe_str(card.get("regNo"), "")
-            id_line = f"{school_id}  •  {reg_no}" if reg_no and reg_no != school_id else school_id
+            primary_reg = reg_no or school_id or _safe_str(card.get("id"), "N/A")
+            qr_payload = reg_no or school_id or _safe_str(card.get("id"), "BLS")
 
-            class_or_desig_label = "CLASS / SECTION" if role_key in ("student", "parent") else "DESIGNATION"
-            class_or_desig_val = _safe_str(
-                card.get("classLabel")
-                or card.get("className")
-                or card.get("designation")
-                or ("Campus Student" if role_key == "student" else role_label.title()),
-                role_label.title(),
-            )
+            father_val = _safe_str(card.get("fatherName"), "")
+            secondary_lbl = "FATHER NAME" if (role_key == "student" or father_val) else "DESIGNATION"
+            secondary_val = (father_val or "Guardian") if (role_key == "student" or father_val) else class_or_desig_val
+
             emergency_phone = _format_pk_phone_py(
                 card.get("emergencyPhone") or card.get("whatsappPhone") or card.get("phone")
             )
+            validity_label = _safe_str(card.get("validityLabel"), default_validity)
 
-            dy = body_y + 30
-            d.text((info_x, dy), "SCHOOL ID / REG NO", fill=SLATE_500, font=f_label)
-            d.text((info_x, dy + 14), _truncate_text(d, id_line, f_mono, info_max_w), fill=accent_hex, font=f_mono)
+            dy = body_y + 28
+            d.text((info_x, dy), secondary_lbl, fill=SLATE_500, font=f_label)
+            d.text((info_x, dy + 13), _truncate_text(d, secondary_val, f_val, info_max_w), fill=SLATE_800, font=f_val)
 
-            dy += 40
-            d.text((info_x, dy), class_or_desig_label, fill=SLATE_500, font=f_label)
-            d.text((info_x, dy + 14), _truncate_text(d, class_or_desig_val, f_val, info_max_w), fill=SLATE_800, font=f_val)
+            dy += 37
+            d.text((info_x, dy), "CONTACT", fill=SLATE_500, font=f_label)
+            d.text((info_x, dy + 13), _truncate_text(d, emergency_phone, f_mono, info_max_w), fill=SLATE_900, font=f_mono)
 
-            dy += 40
-            d.text((info_x, dy), "EMERGENCY PHONE", fill=SLATE_500, font=f_label)
-            d.text((info_x, dy + 14), _truncate_text(d, emergency_phone, f_mono, info_max_w), fill=SLATE_900, font=f_mono)
+            dy += 37
+            d.text((info_x, dy), "VALIDITY", fill=SLATE_500, font=f_label)
+            d.text((info_x, dy + 13), _truncate_text(d, validity_label, f_val, info_max_w), fill=accent_hex, font=f_val)
 
-            # Verification QR Matrix on right
-            qr_y = body_y + 32
-            seed_str = f"{school_id}|{reg_no}|{full_name}|{role_key}"
-            _draw_verification_matrix(d, qr_x, qr_y, qr_size, seed_str, accent_hex)
-            d.text((qr_x + 11, qr_y + qr_size + 4), "SCAN VERIFY", fill=SLATE_500, font=f_qr_lbl)
+            # Real ISO-18004 QR Code on right encoding ONLY regNo || schoolId
+            qr_y = body_y + 10
+            _draw_qr_matrix(d, qr_x, qr_y, qr_size, qr_payload, SLATE_900)
+            reg_lbl = _truncate_text(d, primary_reg, f_qr_lbl, qr_size + 12)
+            rw = _text_width(d, reg_lbl, f_qr_lbl)
+            d.text((qr_x + (qr_size - rw) / 2, qr_y + qr_size + 6), reg_lbl, fill=accent_hex, font=f_qr_lbl)
 
-            # Card Bottom Strip
-            strip_y = cy1 - 44
+            # Card Bottom Strip: School Name
+            strip_y = cy1 - 42
             d.rounded_rectangle([cx0 + 2, strip_y, cx1 - 2, cy1 - 2], radius=12, fill=soft_hex)
             d.rectangle([cx0 + 2, strip_y, cx1 - 2, strip_y + 16], fill=soft_hex)
             d.line([(cx0 + 2, strip_y), (cx1 - 2, strip_y)], fill=SLATE_200, width=1)
-            father_or_valid = (
-                f"S/D of: {_safe_str(card.get('fatherName'), 'Guardian')}"
-                if role_key == "student" and _safe_str(card.get("fatherName"))
-                else f"Valid Session: {academic_year}"
-            )
             d.text(
-                (cx0 + 16, strip_y + 13),
-                _truncate_text(d, father_or_valid, f_card_sub, card_w // 2),
-                fill=SLATE_700,
-                font=f_card_sub,
+                (cx0 + 16, strip_y + 12),
+                _truncate_text(d, school_name, f_val, card_w - 130),
+                fill=SLATE_900,
+                font=f_val,
             )
-            auth_txt = "Authorized Campus ID"
+            auth_txt = "Official ID"
             aw = _text_width(d, auth_txt, f_role_badge)
-            d.text((cx1 - aw - 16, strip_y + 12), auth_txt, fill=accent_hex, font=f_role_badge)
+            d.text((cx1 - aw - 16, strip_y + 13), auth_txt, fill=accent_hex, font=f_role_badge)
 
         # Sheet Footer
         fy = h - 78

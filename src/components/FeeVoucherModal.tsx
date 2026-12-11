@@ -2,7 +2,7 @@ import { useState, useMemo, useContext } from 'react';
 import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
 import { FileDown, FileText, MessageCircle, Printer, Receipt, Share2 } from 'lucide-react';
-import { convertNumberToWords } from '@/lib/financeEngine';
+import { convertNumberToWords, isFeeOverdue } from '@/lib/financeEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
 import { AppModal } from './common/AppModal';
@@ -87,14 +87,26 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         printMode === 'a4receipt' ||
         printMode === 'thermal');
 
-    const effectiveName = rawReceiver || printActor.name;
+    if (paymentsList.length === 0 && !rawReceiver) {
+      return {
+        isPaidOrReceipt,
+        name: 'Unpaid / Counter Pending',
+        role: 'Pending',
+        label: 'Unpaid / Counter Pending',
+      };
+    }
+
+    const actorIsViewer = ['parent', 'student'].includes(
+      (printActor.role || '').toLowerCase()
+    );
+    const effectiveName = rawReceiver || (actorIsViewer ? 'Accounts Office' : printActor.name);
     const matchedUser = allUsers.find(
       (u) => u.name === effectiveName || u.schoolId === effectiveName || u.id === effectiveName
     );
     const resolvedName = matchedUser?.name || effectiveName;
     const resolvedRole =
       matchedUser?.role ||
-      (effectiveName === printActor.name ? printActor.role : 'accountant');
+      (!actorIsViewer && effectiveName === printActor.name ? printActor.role : 'accountant');
     const roleLabel = formatRoleLabel(resolvedRole);
     return {
       isPaidOrReceipt,
@@ -119,9 +131,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const payableByDueDate = Math.max(0, printableAmount - appliedLateFine);
   const payableAfterDueDate = payableByDueDate + standardLateFine;
   const isAlreadyOverdue = fee
-    ? fee.status === 'overdue' ||
-      appliedLateFine > 0 ||
-      (Boolean(fee.dueDate) && new Date(fee.dueDate) < new Date())
+    ? fee.status === 'overdue' || appliedLateFine > 0 || isFeeOverdue(fee)
     : false;
   const primaryPayableAmount = fee
     ? computedBalance > 0
@@ -461,10 +471,24 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       const caption = `Assalam-o-Alaikum, ${fee.studentName} (${regNoLabel}) ka ${fee.month} ${fee.year} ${
         cfg.endpoint === 'challan' ? 'Fee Challan' : 'Fee Receipt'
       } (${cfg.voucherNo}) — Amount: Rs. ${primaryPayableAmount.toLocaleString()}.`;
+      const actorRoleLower = (authCtx?.user?.role || printActor.role || '').toLowerCase();
+      const isParentOrStudentViewer =
+        actorRoleLower === 'parent' || actorRoleLower === 'student';
+      const selfWaDigits = normalizeWaDigits(
+        authCtx?.user?.whatsappPhone || authCtx?.user?.phone || ''
+      );
+      const studentWaDigits = normalizeWaDigits(contactLabel);
+      const targetPhone = isParentOrStudentViewer
+        ? activeTenant?.phone
+          ? accountsPhoneFormatted
+          : undefined
+        : contactLabel && (!selfWaDigits || studentWaDigits !== selfWaDigits)
+          ? contactLabel
+          : undefined;
       const res = await shareA4PdfViaWhatsApp(cfg.endpoint, cfg.payload, cfg.filename, {
         title: `${fee.studentName} - ${cfg.voucherNo}`,
         text: caption,
-        phone: contactLabel,
+        phone: targetPhone,
       });
       if (res.ok) {
         toast.success('PDF prepared for WhatsApp / Native Share!');

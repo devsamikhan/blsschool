@@ -18,6 +18,7 @@ import {
   fetchAccountingBundle,
   type ErpAccountingBundle,
 } from '../../lib/accounting/erpService';
+import { hasAccountingPermission } from '../../lib/accounting/erpTypes';
 import {
   computeDualWalletStats,
   calculateDailyClosingState,
@@ -211,7 +212,7 @@ export function AccountantDashboard() {
     }
 
     for (const exp of expenses) {
-      if (exp.isDeleted || sanitizeMoney(exp.amount) <= 0) continue;
+      if (exp.isDeleted || exp.approvedBy === 'Rejected' || sanitizeMoney(exp.amount) <= 0) continue;
       const key = `op-exp-${exp.receiptNo || exp.id}`;
       if (!postedKeys.has(key) && !syncedOpExpenseIds.has(exp.id)) {
         unposted += 1;
@@ -386,9 +387,16 @@ export function AccountantDashboard() {
     }
   };
 
+  const canReopenDailyClosing = Boolean(
+    user &&
+      user.status !== 'inactive' &&
+      !user.isArchived &&
+      hasAccountingPermission(user.role, 'accounting.periods.close', user.permissions)
+  );
+
   const handleReopenDay = async () => {
-    if (!user || user.role !== 'admin') {
-      toast.error('Only Root Admin / Admin can reopen a closed day.');
+    if (!user || !canReopenDailyClosing) {
+      toast.error('Permission denied: Only Admin, Principal, or SuperAdmin can reopen a closed day.');
       return;
     }
     try {
@@ -797,7 +805,7 @@ export function AccountantDashboard() {
               >
                 <Lock className="h-4 w-4 shrink-0" /> <span>Sign &amp; Close Day + Backup</span>
               </Button>
-            ) : user?.role === 'admin' ? (
+            ) : canReopenDailyClosing ? (
               <Button
                 type="button"
                 variant="outline"

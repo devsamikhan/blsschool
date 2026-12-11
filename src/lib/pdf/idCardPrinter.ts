@@ -1,6 +1,7 @@
 import { Class, User, UserRole } from '@/types';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
+import { buildRealQrSvg } from '@/lib/pdf/qrMatrix';
 import {
   PYTHON_PDF_ENGINE_URL,
   PYTHON_PDF_GENERATION_TIMEOUT_MS,
@@ -11,6 +12,8 @@ import {
   resolveCurrentPrintActor,
   triggerPdfBlobDownload,
 } from '@/lib/pdf/pythonPrintClient';
+
+export const DEFAULT_CARD_VALIDITY_LABEL = 'Valid from 2026 - 2028';
 
 export interface IdCardData {
   id: string;
@@ -23,12 +26,14 @@ export interface IdCardData {
   fatherName?: string;
   emergencyPhone: string;
   profilePic?: string;
+  validityLabel?: string;
 }
 
 export interface IdCardPrintOptions {
   schoolName?: string;
   schoolSubtitle?: string;
   academicYear?: string;
+  validityLabel?: string;
   printedByName?: string;
   printedByRole?: string;
   filename?: string;
@@ -79,11 +84,16 @@ function isUserRecord(input: IdCardData | User): input is User {
 /**
  * Converts `User[]` and `Class[]` into normalized ID Card payloads with `+923...` emergency phones.
  */
-export function mapUsersToIdCards(users: User[], classes: Class[] = []): IdCardData[] {
+export function mapUsersToIdCards(
+  users: User[],
+  classes: Class[] = [],
+  validityLabel?: string
+): IdCardData[] {
   const classMap = new Map<string, Class>();
   for (const cls of classes) {
     classMap.set(cls.id, cls);
   }
+  const resolvedValidity = (validityLabel || '').trim() || DEFAULT_CARD_VALIDITY_LABEL;
 
   return users.map((u) => {
     const cls = u.classId ? classMap.get(u.classId) : undefined;
@@ -106,90 +116,37 @@ export function mapUsersToIdCards(users: User[], classes: Class[] = []): IdCardD
       fatherName: u.fatherName,
       emergencyPhone: normalizedEmergency,
       profilePic: u.profilePic,
+      validityLabel: resolvedValidity,
     };
   });
 }
 
-function hashSeed(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i += 1) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
 /**
- * Builds a deterministic 15x15 QR-style SVG verification badge for an ID card.
+ * Builds a real scannable ISO-18004 QR Code SVG encoding the exact RegNo / ID.
  */
-function buildVerificationQrSvg(seedText: string, color: string): string {
-  const grid = 15;
-  const cell = 3;
-  const pad = 3;
-  const size = grid * cell + pad * 2;
-  let state = hashSeed(seedText);
-
-  const nextBit = () => {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    return (state >>> 0) & 1;
-  };
-
-  const inFinder = (r: number, c: number): boolean | null => {
-    const corners: Array<[number, number]> = [
-      [0, 0],
-      [0, grid - 5],
-      [grid - 5, 0],
-    ];
-    for (const [cr, cc] of corners) {
-      if (r >= cr && r < cr + 5 && c >= cc && c < cc + 5) {
-        const dr = r - cr;
-        const dc = c - cc;
-        if (dr === 0 || dr === 4 || dc === 0 || dc === 4) return true;
-        if (dr === 2 && dc === 2) return true;
-        return false;
-      }
-    }
-    if ((r === 5 && c <= 5) || (c === 5 && r <= 5)) return false;
-    if ((r === 5 && c >= grid - 6) || (c === grid - 6 && r <= 5)) return false;
-    if ((r === grid - 6 && c <= 5) || (c === 5 && r >= grid - 6)) return false;
-    return null;
-  };
-
-  const rects: string[] = [];
-  for (let r = 0; r < grid; r += 1) {
-    for (let c = 0; c < grid; c += 1) {
-      const finder = inFinder(r, c);
-      const filled = finder !== null ? finder : nextBit() === 1;
-      if (filled) {
-        rects.push(
-          `<rect x="${pad + c * cell}" y="${pad + r * cell}" width="${cell}" height="${cell}" fill="${color}"/>`
-        );
-      }
-    }
-  }
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="52" height="52" aria-label="Verification QR">${rects.join('')}</svg>`;
+function buildVerificationQrSvg(qrValue: string, color = '#0F172A'): string {
+  return buildRealQrSvg(qrValue, color, 56);
 }
 
 /**
  * Generates standardized Portrait A4 HTML (8 CR80 cards per sheet in a 2x4 grid)
  * with `@page { size: A4 portrait; margin: 8mm; }`, `break-inside: avoid`,
- * QR verification SVG badges, `+923...` phones, and `Printed By <Name> (<Role>)` footers.
+ * real ISO-18004 QR verification SVG badges, `+923...` phones, and `Printed By <Name> (<Role>)` footers.
  */
 export function buildIdCardPrintHtml(
   cardsInput: Array<IdCardData | User>,
   options: IdCardPrintOptions = {}
 ): string {
   const classes = options.classes || [];
+  const defaultValidity = (options.validityLabel || '').trim() || DEFAULT_CARD_VALIDITY_LABEL;
   const cards: IdCardData[] = cardsInput.map((item) => {
     if (isUserRecord(item)) {
-      return mapUsersToIdCards([item], classes)[0];
+      return mapUsersToIdCards([item], classes, defaultValidity)[0];
     }
     return {
       ...item,
       emergencyPhone: formatPkPhone(item.emergencyPhone) || item.emergencyPhone || 'N/A',
+      validityLabel: (item.validityLabel || '').trim() || defaultValidity,
     };
   });
 
@@ -220,21 +177,15 @@ export function buildIdCardPrintHtml(
             soft: '#EFF6FF',
             label: roleKey.toUpperCase() || 'MEMBER',
           };
-          const idLine =
-            card.regNo && card.regNo !== card.schoolId
-              ? `${card.schoolId} • ${card.regNo}`
-              : card.schoolId;
-          const classOrDesigLabel =
-            roleKey === 'student' || roleKey === 'parent' ? 'CLASS / SECTION' : 'DESIGNATION';
+          const primaryRegNo = (card.regNo || card.schoolId || card.id || 'N/A').trim();
           const classOrDesigVal =
             card.classLabel ||
             card.designation ||
             (roleKey === 'student' ? 'Assigned Class' : formatRoleLabel(roleKey));
           const emergency = formatPkPhone(card.emergencyPhone) || card.emergencyPhone || 'N/A';
-          const qrSvg = buildVerificationQrSvg(
-            `${card.schoolId}|${card.regNo || ''}|${card.name}|${roleKey}`,
-            theme.accent
-          );
+          const validityText = (card.validityLabel || '').trim() || defaultValidity;
+          const qrValue = (card.regNo || card.schoolId || card.id || '').trim() || 'BLS';
+          const qrSvg = buildVerificationQrSvg(qrValue, '#0F172A');
 
           const avatarHtml = card.profilePic
             ? `<img src="${escapeHtml(card.profilePic)}" alt="${escapeHtml(card.name)}" class="avatar-img" />`
@@ -242,16 +193,22 @@ export function buildIdCardPrintHtml(
                 getInitials(card.name)
               )}</div>`;
 
-          const bottomLeft =
-            roleKey === 'student' && card.fatherName
-              ? `S/D of: ${escapeHtml(card.fatherName)}`
-              : `Session: ${escapeHtml(academicYear)}`;
+          const secondaryLineLabel =
+            roleKey === 'student'
+              ? 'FATHER NAME'
+              : card.fatherName
+                ? 'FATHER NAME'
+                : 'DESIGNATION';
+          const secondaryLineVal =
+            roleKey === 'student' || card.fatherName
+              ? (card.fatherName || 'Guardian')
+              : classOrDesigVal;
 
           return `
             <article class="id-card" style="border-color:#cbd5e1;">
               <header class="card-header" style="background:${theme.accent};">
                 <div class="school-block">
-                  <div class="school-name">${escapeHtml(schoolName)}</div>
+                  <div class="school-name">${escapeHtml(classOrDesigVal)}</div>
                   <div class="school-sub">${escapeHtml(schoolSubtitle)}</div>
                 </div>
                 <span class="role-badge" style="background:${theme.soft};color:${theme.accent};">
@@ -263,26 +220,26 @@ export function buildIdCardPrintHtml(
                 <div class="details-col">
                   <div class="person-name">${escapeHtml(card.name)}</div>
                   <div class="meta-row">
-                    <span class="meta-label">SCHOOL ID / REG NO</span>
-                    <span class="meta-value mono" style="color:${theme.accent};">${escapeHtml(idLine)}</span>
+                    <span class="meta-label">${secondaryLineLabel}</span>
+                    <span class="meta-value">${escapeHtml(secondaryLineVal)}</span>
                   </div>
                   <div class="meta-row">
-                    <span class="meta-label">${classOrDesigLabel}</span>
-                    <span class="meta-value">${escapeHtml(classOrDesigVal)}</span>
-                  </div>
-                  <div class="meta-row">
-                    <span class="meta-label">EMERGENCY PHONE</span>
+                    <span class="meta-label">CONTACT</span>
                     <span class="meta-value mono">${escapeHtml(emergency)}</span>
+                  </div>
+                  <div class="meta-row">
+                    <span class="meta-label">VALIDITY</span>
+                    <span class="meta-value" style="color:${theme.accent};">${escapeHtml(validityText)}</span>
                   </div>
                 </div>
                 <div class="qr-col">
                   <div class="qr-box">${qrSvg}</div>
-                  <span class="qr-caption">SCAN VERIFY</span>
+                  <span class="qr-regno mono" style="color:${theme.accent};">${escapeHtml(primaryRegNo)}</span>
                 </div>
               </div>
               <footer class="card-footer" style="background:${theme.soft};">
-                <span>${bottomLeft}</span>
-                <span style="color:${theme.accent};font-weight:700;">Authorized Campus ID</span>
+                <span class="footer-school">${escapeHtml(schoolName)}</span>
+                <span style="color:${theme.accent};font-weight:700;white-space:nowrap;">Official ID</span>
               </footer>
             </article>
           `;
@@ -382,15 +339,15 @@ export function buildIdCardPrintHtml(
     }
     .card-body {
       flex: 1;
-      padding: 2.4mm 3mm;
+      padding: 2.2mm 2.8mm;
       display: grid;
-      grid-template-columns: 18mm 1fr 14.5mm;
-      gap: 2.5mm;
+      grid-template-columns: 16mm 1fr 18mm;
+      gap: 2.2mm;
       align-items: center;
     }
     .avatar-img, .avatar-monogram {
-      width: 18mm;
-      height: 22mm;
+      width: 16mm;
+      height: 20mm;
       border-radius: 2mm;
       object-fit: cover;
       border: 1.5px solid #cbd5e1;
@@ -399,27 +356,27 @@ export function buildIdCardPrintHtml(
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 800;
     }
     .details-col {
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 1.1mm;
+      gap: 1mm;
     }
     .person-name {
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 800;
       color: #0f172a;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .meta-row { display: flex; flex-direction: column; line-height: 1.15; }
-    .meta-label { font-size: 5.5px; font-weight: 700; color: #64748b; letter-spacing: 0.04em; }
+    .meta-row { display: flex; flex-direction: column; line-height: 1.12; }
+    .meta-label { font-size: 5.2px; font-weight: 700; color: #64748b; letter-spacing: 0.04em; }
     .meta-value {
-      font-size: 7.5px;
+      font-size: 7.4px;
       font-weight: 700;
       color: #1e293b;
       white-space: nowrap;
@@ -432,6 +389,7 @@ export function buildIdCardPrintHtml(
       flex-direction: column;
       align-items: center;
       gap: 0.8mm;
+      min-width: 0;
     }
     .qr-box {
       border: 1px solid #cbd5e1;
@@ -440,15 +398,31 @@ export function buildIdCardPrintHtml(
       background: #ffffff;
       line-height: 0;
     }
-    .qr-caption { font-size: 5px; font-weight: 700; color: #64748b; letter-spacing: 0.04em; }
+    .qr-regno {
+      font-size: 5.5px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      max-width: 18mm;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+    }
     .card-footer {
       padding: 1.5mm 3mm;
       border-top: 1px solid #e2e8f0;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 2mm;
       font-size: 6.5px;
-      color: #475569;
+      color: #1e293b;
+    }
+    .footer-school {
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .sheet-footer {
       border-top: 1px solid #cbd5e1;
@@ -470,7 +444,7 @@ export function buildIdCardPrintHtml(
 </html>`;
 }
 
-function buildIdCardsPayload(
+export function buildIdCardsPayload(
   cards: IdCardData[],
   options: IdCardPrintOptions
 ): Record<string, unknown> {
@@ -478,11 +452,18 @@ function buildIdCardsPayload(
   const printedByName = (options.printedByName || '').trim() || actor.name;
   const printedByRole = formatRoleLabel(options.printedByRole || actor.role);
   const printedBy = formatActorLabel(printedByName, printedByRole, actor);
+  const validityLabel = (options.validityLabel || '').trim() || DEFAULT_CARD_VALIDITY_LABEL;
+
+  const normalizedCards = cards.map((card) => ({
+    ...card,
+    validityLabel: (card.validityLabel || '').trim() || validityLabel,
+  }));
 
   return {
     schoolName: options.schoolName || 'BLS School System',
     schoolSubtitle: options.schoolSubtitle || 'Esakhel Campus • Official Identity Card',
     academicYear: options.academicYear || '2026-2027',
+    validityLabel,
     printedBy,
     printedByName,
     printedByRole,
@@ -490,7 +471,7 @@ function buildIdCardsPayload(
     paperSize: 'A4',
     orientation: 'portrait',
     filename: options.filename || 'bls-id-cards-a4.pdf',
-    cards,
+    cards: normalizedCards,
   };
 }
 
@@ -551,7 +532,7 @@ export async function downloadSmartIdCardsPdf(
   if (!users || users.length === 0) {
     return { ok: false, mode: 'failed', filename };
   }
-  const cards = mapUsersToIdCards(users, classes);
+  const cards = mapUsersToIdCards(users, classes, options.validityLabel);
   const payload = buildIdCardsPayload(cards, options);
   return downloadSmartA4Pdf('id-cards', payload, filename);
 }
@@ -570,7 +551,7 @@ export async function downloadOrPrintA4IdCards(
     return { ok: false, mode: 'empty', count: 0 };
   }
 
-  const cards = mapUsersToIdCards(users, classes);
+  const cards = mapUsersToIdCards(users, classes, options.validityLabel);
   const downloaded = await tryDownloadIdCardsPythonPdf(cards, options);
   if (downloaded) {
     return { ok: true, mode: 'python_pdf', count: cards.length };

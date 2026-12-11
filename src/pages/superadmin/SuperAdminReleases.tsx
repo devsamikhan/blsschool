@@ -44,6 +44,7 @@ import {
   upsertAppRelease,
   deleteAppRelease,
 } from '@/lib/supabase/supabaseSync';
+import { assertSuperAdminSessionOrHeadless } from '@/lib/saas/tenantManager';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { AppModal } from '@/components/common/AppModal';
@@ -281,6 +282,7 @@ export function SuperAdminReleases() {
     e.preventDefault();
     setIsPublishing(true);
     try {
+      assertSuperAdminSessionOrHeadless('publish app release');
       const res = await publishAppRelease({
         platform: relPlatform,
         channel: relChannel,
@@ -289,7 +291,8 @@ export function SuperAdminReleases() {
         min_supported_version: relMinSupported.trim() || '1.0.0',
         is_mandatory: relMandatory,
         is_active: relActive,
-        download_url: relDownloadUrl.trim(),
+        download_url:
+          relPlatform === 'pwa' ? relDownloadUrl.trim() || '/' : relDownloadUrl.trim(),
         updater_manifest_url: relManifestUrl.trim() || undefined,
         updater_signature: relSignature.trim() || undefined,
         sha256: relSha256.trim() || undefined,
@@ -325,6 +328,7 @@ export function SuperAdminReleases() {
   ) => {
     setBusyReleaseId(release.id);
     try {
+      assertSuperAdminSessionOrHeadless('update app release');
       const camel = toCamelRelease(release);
       if (field === 'is_active') {
         camel.isActive = !release.is_active;
@@ -350,6 +354,7 @@ export function SuperAdminReleases() {
     if (!deletingRelease) return;
     setIsDeleting(true);
     try {
+      assertSuperAdminSessionOrHeadless('delete app release');
       const ok = await deleteAppRelease(deletingRelease.id);
       if (!ok) {
         toast.error('Unable to delete release from Supabase.');
@@ -642,18 +647,24 @@ export function SuperAdminReleases() {
                   {/* Download URL & SHA-256 */}
                   <div className="space-y-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 p-3 border border-slate-100 dark:border-slate-800 text-xs">
                     <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-1 min-[420px]:gap-2 min-w-0">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 shrink-0">
+                      <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 shrink-0">
                         Download URL
                       </span>
-                      <a
-                        href={rel.download_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 min-h-[44px] px-1 text-indigo-600 dark:text-indigo-400 font-semibold truncate hover:underline min-w-0"
-                      >
-                        <span className="truncate">{rel.download_url}</span>
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                      </a>
+                      {rel.download_url && rel.download_url !== '/' ? (
+                        <a
+                          href={rel.download_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 min-h-[44px] px-1 text-indigo-600 dark:text-indigo-400 font-semibold truncate hover:underline min-w-0"
+                        >
+                          <span className="truncate">{rel.download_url}</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center min-h-[44px] px-1 text-slate-600 dark:text-slate-300 font-medium truncate">
+                          Web / PWA In-App Reload (/)
+                        </span>
+                      )}
                     </div>
 
                     {rel.sha256 && (
@@ -885,29 +896,42 @@ export function SuperAdminReleases() {
 
             <div className="sm:col-span-2">
               <label className="form-label" htmlFor="rel-url">
-                Download URL (.exe / .apk / Storage URL) *
+                {relPlatform === 'pwa'
+                  ? 'Download / Bundle URL (optional for Web/PWA, defaults to /)'
+                  : 'Download URL (.exe / .apk / Storage URL) *'}
               </label>
               <input
                 id="rel-url"
-                type="url"
-                required
+                type={relPlatform === 'pwa' ? 'text' : 'url'}
+                required={relPlatform !== 'pwa'}
                 value={relDownloadUrl}
                 onChange={(e) => setRelDownloadUrl(e.target.value)}
-                placeholder="https://github.com/org/repo/releases/download/v2.1.1/BLS-School-Setup.exe"
+                placeholder={
+                  relPlatform === 'pwa'
+                    ? '/ (or https://app.blsschool.edu.pk)'
+                    : 'https://github.com/org/repo/releases/download/v2.1.1/BLS-School-Setup.exe'
+                }
                 className="form-input"
               />
             </div>
 
             <div className="sm:col-span-2">
               <label className="form-label" htmlFor="rel-sha">
-                SHA-256 Checksum (auto-computed or paste hex)
+                {relPlatform === 'pwa'
+                  ? 'SHA-256 Checksum (optional for Web/PWA)'
+                  : 'SHA-256 Checksum (auto-computed or paste hex) *'}
               </label>
               <input
                 id="rel-sha"
                 type="text"
+                required={relPlatform !== 'pwa'}
                 value={relSha256}
                 onChange={(e) => setRelSha256(e.target.value)}
-                placeholder="64-character lowercase hex digest"
+                placeholder={
+                  relPlatform === 'pwa'
+                    ? 'Optional for PWA Service Worker releases'
+                    : '64-character lowercase hex digest'
+                }
                 className="form-input font-mono text-xs"
               />
             </div>
@@ -961,13 +985,13 @@ export function SuperAdminReleases() {
                   <label className="form-label" htmlFor="rel-sig">
                     Ed25519 Signature .sig
                   </label>
-                  <input
+                  <textarea
                     id="rel-sig"
-                    type="text"
+                    rows={3}
                     value={relSignature}
                     onChange={(e) => setRelSignature(e.target.value)}
-                    placeholder="Tauri v2 updater signature"
-                    className="form-input font-mono text-xs"
+                    placeholder="Paste Tauri v2 updater .sig signature"
+                    className="form-textarea h-24 font-mono text-xs"
                   />
                 </div>
               </div>

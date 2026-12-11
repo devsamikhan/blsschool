@@ -11,6 +11,7 @@
 import { reactiveStore } from '@/lib/reactiveStore';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { formatPkPhone } from '@/lib/phoneUtils';
+import { hashCredentialSecret } from '@/lib/security/credentialCrypto';
 import {
   DEFAULT_SCHOOL_CODE,
   DEFAULT_TENANT_ID,
@@ -169,8 +170,34 @@ export function getDefaultSaasPlans(): SaaSPlan[] {
   ];
 }
 
+export function getPlatformSuperAdminTenant(): SaaSTenant {
+  const nowIso = new Date().toISOString();
+  return {
+    id: SUPERADMIN_TENANT_ID,
+    schoolCode: 'PLATFORM-SAAS',
+    schoolName: 'BLS Platform Control Plane',
+    address: 'Global Multi-Tenant Control Plane',
+    phone: '',
+    email: 'superadmin@blsschool.edu.pk',
+    academicYear: '2026-2027',
+    planId: 'ai_enterprise',
+    status: 'active',
+    quotaOverrides: {},
+    enabledModules: { ...ALL_MODULES_ENABLED },
+    aiCallsThisMonth: 0,
+    aiQuotaResetMonth: nowIso.slice(0, 7),
+    cloudSyncMode: 'saas_postgres_gateway',
+    metadata: { syntheticPlatformAdmin: true },
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: nowIso,
+  };
+}
+
 export function getDefaultTenantRecord(tenantId: string = DEFAULT_TENANT_ID): SaaSTenant {
   const normalized = normalizeTenantId(tenantId);
+  if (normalized === SUPERADMIN_TENANT_ID) {
+    return getPlatformSuperAdminTenant();
+  }
   const nowIso = new Date().toISOString();
   return {
     id: normalized,
@@ -180,7 +207,7 @@ export function getDefaultTenantRecord(tenantId: string = DEFAULT_TENANT_ID): Sa
         ? 'BLS School System (Esakhel Campus)'
         : `Campus (${normalized})`,
     address: normalized === DEFAULT_TENANT_ID ? 'Esakhel, District Mianwali' : '',
-    phone: normalized === DEFAULT_TENANT_ID ? '+923000000000' : '',
+    phone: normalized === DEFAULT_TENANT_ID ? formatPkPhone('03000136840') : '',
     email: normalized === DEFAULT_TENANT_ID ? 'admin@blsschool.edu.pk' : '',
     academicYear: '2026-2027',
     planId: 'ai_enterprise',
@@ -208,7 +235,7 @@ export function clearSaasMetadataCache(): void {
   jsonMemoryCache.clear();
 }
 
-function assertSuperAdminSessionOrHeadless(action: string): void {
+export function assertSuperAdminSessionOrHeadless(action: string): void {
   if (typeof localStorage === 'undefined') return;
   let rawUser: string | null = null;
   try {
@@ -230,6 +257,49 @@ function assertSuperAdminSessionOrHeadless(action: string): void {
       `Permission denied (${action}): Platform SuperAdmin session is required (active role: "${parsed.role}").`
     );
   }
+}
+
+function getActiveStoredUserForTenant(): Partial<User> | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const rawUser = localStorage.getItem('bls_user');
+    if (!rawUser) return null;
+    const parsed = JSON.parse(rawUser) as Partial<User>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function assertTenantSelfWriteRoleOrHeadless(
+  allowedRoles: readonly User['role'][],
+  action: string
+): Partial<User> | null {
+  if (typeof localStorage === 'undefined') return null;
+  let rawUser: string | null = null;
+  try {
+    rawUser = localStorage.getItem('bls_user');
+  } catch {
+    return null;
+  }
+  if (!rawUser) return null;
+
+  let parsed: Partial<User> | null = null;
+  try {
+    parsed = JSON.parse(rawUser) as Partial<User>;
+  } catch {
+    throw new Error(`Permission denied (${action}): invalid active user session.`);
+  }
+  if (!parsed || !parsed.role) return null;
+  if (parsed.isArchived || parsed.status === 'inactive') {
+    throw new Error(`Permission denied (${action}): active user account is inactive or archived.`);
+  }
+  if (!allowedRoles.includes(parsed.role)) {
+    throw new Error(
+      `Permission denied (${action}): role "${parsed.role}" is not authorized.`
+    );
+  }
+  return parsed;
 }
 
 function readJsonCache<T>(key: string, fallback: T): T {
@@ -342,11 +412,20 @@ export function getEffectiveTenantStatus(tenant: SaaSTenant): TenantStatus {
       return 'suspended';
     }
   }
+  if (tenant.status === 'active' && tenant.subscriptionExpiresAt) {
+    const subEndMs = Date.parse(tenant.subscriptionExpiresAt);
+    if (!Number.isNaN(subEndMs) && subEndMs <= nowMs) {
+      return 'suspended';
+    }
+  }
   return tenant.status;
 }
 
 export function getTenantRecordById(tenantId: string): SaaSTenant {
   const normalized = normalizeTenantId(tenantId);
+  if (normalized === SUPERADMIN_TENANT_ID) {
+    return getPlatformSuperAdminTenant();
+  }
   const cachedTenants = readJsonCache<SaaSTenant[]>(TENANTS_CACHE_KEY, []);
   const matched = cachedTenants.find((t) => normalizeTenantId(t.id) === normalized);
   if (matched) return matched;
@@ -368,6 +447,10 @@ export function getTenantRecordById(tenantId: string): SaaSTenant {
 }
 
 export function getActiveTenantRecord(): SaaSTenant {
+  const activeUser = getActiveStoredUserForTenant();
+  if (activeUser?.role === 'superadmin' && !getImpersonatedTenantId()) {
+    return getPlatformSuperAdminTenant();
+  }
   return getTenantRecordById(getActiveTenantId());
 }
 
@@ -512,7 +595,11 @@ export function checkTenantQuota(
     (u) =>
       assertTenantIsolation(u.tenantId, targetTenantId) &&
       u.role === targetRole &&
-      u.status !== 'inactive'
+      u.status !== 'inactive' &&
+      !u.isArchived &&
+      (targetRole !== 'student' ||
+        !u.studentLifecycleStatus ||
+        u.studentLifecycleStatus === 'Active')
   ).length;
 
   const statusAllowed = effectiveStatus !== 'suspended' && effectiveStatus !== 'archived';
@@ -582,9 +669,15 @@ export function getTenantUsageMetrics() {
   const users = reactiveStore.getCollection<User>('users', activeTenantId);
   const scopedUsers = users.filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
   const activeStudents = scopedUsers.filter(
-    (u) => u.role === 'student' && u.status === 'active'
+    (u) =>
+      u.role === 'student' &&
+      u.status === 'active' &&
+      !u.isArchived &&
+      (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
   ).length;
-  const teachers = scopedUsers.filter((u) => u.role === 'teacher').length;
+  const teachers = scopedUsers.filter(
+    (u) => u.role === 'teacher' && u.status !== 'inactive' && !u.isArchived
+  ).length;
 
   const maxStudents = Number(
     tenant.quotaOverrides?.maxStudents ?? plan?.maxStudents ?? spec.maxStudents
@@ -796,7 +889,8 @@ export async function fetchSaasPlans(): Promise<SaaSPlan[]> {
 export async function upsertSaasPlan(plan: Partial<SaaSPlan> & { id: string }): Promise<SaaSPlan> {
   assertSuperAdminSessionOrHeadless('upsert SaaS plan');
   const nowIso = new Date().toISOString();
-  const cached = readJsonCache<SaaSPlan[]>(PLANS_CACHE_KEY, getDefaultSaasPlans());
+  const rawPrevCache = readJsonCache<SaaSPlan[] | null>(PLANS_CACHE_KEY, null);
+  const cached = rawPrevCache || getDefaultSaasPlans();
   const existing = cached.find((p) => p.id === plan.id);
   const full: SaaSPlan = {
     name: plan.id,
@@ -819,6 +913,20 @@ export async function upsertSaasPlan(plan: Partial<SaaSPlan> & { id: string }): 
     : [...cached, full];
   writeJsonCache(PLANS_CACHE_KEY, nextCache);
 
+  const rollbackCache = () => {
+    if (rawPrevCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(PLANS_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(PLANS_CACHE_KEY, rawPrevCache);
+    }
+  };
+
   const client = getSupabaseClient();
   if (client) {
     try {
@@ -827,7 +935,11 @@ export async function upsertSaasPlan(plan: Partial<SaaSPlan> & { id: string }): 
         .upsert(planToRow(full), { onConflict: 'id' })
         .select()
         .single();
-      if (!error && data) {
+      if (error) {
+        rollbackCache();
+        throw new Error(error.message || 'Failed to upsert SaaS plan in Supabase.');
+      }
+      if (data) {
         const mapped = planFromRow(data);
         writeJsonCache(
           PLANS_CACHE_KEY,
@@ -835,8 +947,9 @@ export async function upsertSaasPlan(plan: Partial<SaaSPlan> & { id: string }): 
         );
         return mapped;
       }
-    } catch {
-      /* offline cache remains updated */
+    } catch (err) {
+      rollbackCache();
+      throw err instanceof Error ? err : new Error('Failed to upsert SaaS plan in Supabase.');
     }
   }
 
@@ -953,7 +1066,208 @@ export async function updateTenantStatus(
   const tenants = await fetchAllSaasTenants();
   const existing = tenants.find((t) => normalizeTenantId(t.id) === normalizedId);
   if (!existing) return null;
-  return upsertSaasTenant({ ...existing, id: normalizedId, status });
+  return upsertSaasTenant({ ...existing, id: normalizedId, status }, { throwOnCloudError: true });
+}
+
+export async function updateActiveTenantIdentity(patch: {
+  schoolName?: string;
+  schoolCode?: string;
+  address?: string;
+  phone?: string;
+  academicYear?: string;
+}): Promise<SaaSTenant> {
+  const actor = assertTenantSelfWriteRoleOrHeadless(
+    ['admin', 'principal', 'superadmin'],
+    'update active tenant identity'
+  );
+  const activeId =
+    actor?.role && actor.role !== 'superadmin' && actor.tenantId
+      ? normalizeTenantId(actor.tenantId)
+      : getActiveTenantId();
+
+  const nowIso = new Date().toISOString();
+  const rawPrevCache = readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null);
+  const cached = rawPrevCache || [getDefaultTenantRecord(DEFAULT_TENANT_ID)];
+  const existing = cached.find((t) => normalizeTenantId(t.id) === activeId);
+  const base = existing || getTenantRecordById(activeId);
+
+  const nextSchoolName =
+    patch.schoolName !== undefined && patch.schoolName.trim() !== ''
+      ? patch.schoolName.trim()
+      : base.schoolName;
+  const nextSchoolCode =
+    patch.schoolCode !== undefined && patch.schoolCode.trim() !== ''
+      ? patch.schoolCode.trim().toUpperCase()
+      : base.schoolCode;
+  const nextAddress = patch.address !== undefined ? patch.address.trim() : base.address || '';
+  const nextPhone =
+    patch.phone !== undefined ? formatPkPhone(patch.phone) : formatPkPhone(base.phone);
+  const nextAcademicYear =
+    patch.academicYear !== undefined && patch.academicYear.trim() !== ''
+      ? patch.academicYear.trim()
+      : base.academicYear;
+
+  const updated: SaaSTenant = {
+    ...base,
+    id: activeId,
+    schoolName: nextSchoolName,
+    schoolCode: nextSchoolCode,
+    address: nextAddress,
+    phone: nextPhone,
+    academicYear: nextAcademicYear,
+    updatedAt: nowIso,
+  };
+
+  const nextCache = existing
+    ? cached.map((t) => (normalizeTenantId(t.id) === activeId ? updated : t))
+    : [...cached, updated];
+  writeJsonCache(TENANTS_CACHE_KEY, nextCache);
+  saveTenantConfig({
+    tenantId: activeId,
+    schoolName: updated.schoolName,
+    schoolCode: updated.schoolCode,
+  });
+
+  const rollbackCache = () => {
+    if (rawPrevCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(TENANTS_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(TENANTS_CACHE_KEY, rawPrevCache);
+    }
+    saveTenantConfig({
+      tenantId: activeId,
+      schoolName: base.schoolName,
+      schoolCode: base.schoolCode,
+    });
+  };
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('saas_tenants')
+        .update({
+          school_name: updated.schoolName,
+          school_code: updated.schoolCode,
+          address: updated.address,
+          phone: updated.phone,
+          academic_year: updated.academicYear,
+          updated_at: nowIso,
+        })
+        .eq('id', activeId)
+        .select()
+        .single();
+      if (error) {
+        rollbackCache();
+        throw new Error(error.message || 'Failed to update campus identity in Supabase.');
+      }
+      if (data) {
+        const mapped = tenantFromRow(data);
+        writeJsonCache(
+          TENANTS_CACHE_KEY,
+          nextCache.map((t) => (normalizeTenantId(t.id) === mapped.id ? mapped : t))
+        );
+        saveTenantConfig({
+          tenantId: mapped.id,
+          schoolName: mapped.schoolName,
+          schoolCode: mapped.schoolCode,
+        });
+        return mapped;
+      }
+    } catch (err) {
+      rollbackCache();
+      throw err instanceof Error ? err : new Error('Failed to update campus identity in Supabase.');
+    }
+  }
+
+  return updated;
+}
+
+export async function updateActiveTenantMetadata(
+  patch: Record<string, unknown>
+): Promise<SaaSTenant> {
+  const actor = assertTenantSelfWriteRoleOrHeadless(
+    ['admin', 'principal', 'superadmin'],
+    'update active tenant metadata'
+  );
+  const activeId =
+    actor?.role && actor.role !== 'superadmin' && actor.tenantId
+      ? normalizeTenantId(actor.tenantId)
+      : getActiveTenantId();
+
+  const nowIso = new Date().toISOString();
+  const rawPrevCache = readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null);
+  const cached = rawPrevCache || [getDefaultTenantRecord(DEFAULT_TENANT_ID)];
+  const existing = cached.find((t) => normalizeTenantId(t.id) === activeId);
+  const base = existing || getTenantRecordById(activeId);
+
+  const nextMetadata: Record<string, unknown> = {
+    ...(base.metadata || {}),
+    ...patch,
+  };
+  const updated: SaaSTenant = {
+    ...base,
+    id: activeId,
+    metadata: nextMetadata,
+    updatedAt: nowIso,
+  };
+
+  const nextCache = existing
+    ? cached.map((t) => (normalizeTenantId(t.id) === activeId ? updated : t))
+    : [...cached, updated];
+  writeJsonCache(TENANTS_CACHE_KEY, nextCache);
+
+  const rollbackCache = () => {
+    if (rawPrevCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(TENANTS_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(TENANTS_CACHE_KEY, rawPrevCache);
+    }
+  };
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('saas_tenants')
+        .update({
+          metadata: nextMetadata,
+          updated_at: nowIso,
+        })
+        .eq('id', activeId)
+        .select()
+        .single();
+      if (error) {
+        rollbackCache();
+        throw new Error(error.message || 'Failed to update campus metadata in Supabase.');
+      }
+      if (data) {
+        const mapped = tenantFromRow(data);
+        writeJsonCache(
+          TENANTS_CACHE_KEY,
+          nextCache.map((t) => (normalizeTenantId(t.id) === mapped.id ? mapped : t))
+        );
+        return mapped;
+      }
+    } catch (err) {
+      rollbackCache();
+      throw err instanceof Error ? err : new Error('Failed to update campus metadata in Supabase.');
+    }
+  }
+
+  return updated;
 }
 
 export async function fetchSaasInvoices(tenantId?: string): Promise<SaaSInvoice[]> {
@@ -1004,8 +1318,23 @@ export async function createSaasInvoice(
     updatedAt: nowIso,
   };
 
-  const cached = readJsonCache<SaaSInvoice[]>(INVOICES_CACHE_KEY, []);
+  const rawPrevCache = readJsonCache<SaaSInvoice[] | null>(INVOICES_CACHE_KEY, null);
+  const cached = rawPrevCache || [];
   writeJsonCache(INVOICES_CACHE_KEY, [full, ...cached.filter((i) => i.id !== id)]);
+
+  const rollbackCache = () => {
+    if (rawPrevCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(INVOICES_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(INVOICES_CACHE_KEY, rawPrevCache);
+    }
+  };
 
   const client = getSupabaseClient();
   if (client) {
@@ -1015,13 +1344,18 @@ export async function createSaasInvoice(
         .upsert(invoiceToRow(full), { onConflict: 'id' })
         .select()
         .single();
-      if (!error && data) {
+      if (error) {
+        rollbackCache();
+        throw new Error(error.message || 'Failed to create SaaS invoice in Supabase.');
+      }
+      if (data) {
         const mapped = invoiceFromRow(data);
         writeJsonCache(INVOICES_CACHE_KEY, [mapped, ...cached.filter((i) => i.id !== mapped.id)]);
         return mapped;
       }
-    } catch {
-      /* offline cache remains updated */
+    } catch (err) {
+      rollbackCache();
+      throw err instanceof Error ? err : new Error('Failed to create SaaS invoice in Supabase.');
     }
   }
 
@@ -1035,7 +1369,8 @@ export async function updateSaasInvoiceStatus(
 ): Promise<SaaSInvoice | null> {
   assertSuperAdminSessionOrHeadless('update SaaS invoice status');
   const nowIso = new Date().toISOString();
-  const cached = readJsonCache<SaaSInvoice[]>(INVOICES_CACHE_KEY, []);
+  const rawPrevCache = readJsonCache<SaaSInvoice[] | null>(INVOICES_CACHE_KEY, null);
+  const cached = rawPrevCache || [];
   const existing = cached.find((i) => i.id === invoiceId);
   if (!existing && !getSupabaseClient()) return null;
 
@@ -1061,6 +1396,20 @@ export async function updateSaasInvoiceStatus(
     ...cached.filter((i) => i.id !== invoiceId),
   ]);
 
+  const rollbackCache = () => {
+    if (rawPrevCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(INVOICES_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(INVOICES_CACHE_KEY, rawPrevCache);
+    }
+  };
+
   const client = getSupabaseClient();
   if (client) {
     try {
@@ -1077,7 +1426,11 @@ export async function updateSaasInvoiceStatus(
         .eq('id', invoiceId)
         .select()
         .single();
-      if (!error && data) {
+      if (error) {
+        rollbackCache();
+        throw new Error(error.message || 'Failed to update SaaS invoice status in Supabase.');
+      }
+      if (data) {
         const mapped = invoiceFromRow(data);
         writeJsonCache(INVOICES_CACHE_KEY, [
           mapped,
@@ -1085,8 +1438,11 @@ export async function updateSaasInvoiceStatus(
         ]);
         return mapped;
       }
-    } catch {
-      /* offline cache updated */
+    } catch (err) {
+      rollbackCache();
+      throw err instanceof Error
+        ? err
+        : new Error('Failed to update SaaS invoice status in Supabase.');
     }
   }
 
@@ -1104,6 +1460,8 @@ export async function onboardNewSchool(
     address?: string;
     phone?: string;
     academicYear?: string;
+    status?: 'active' | 'trial';
+    trialEndsAt?: string | null;
   },
   options?: { throwOnCloudError?: boolean }
 ): Promise<{ tenant: SaaSTenant; adminUser: User }> {
@@ -1156,6 +1514,11 @@ export async function onboardNewSchool(
     getDefaultSaasPlans()[2];
 
   const nowIso = new Date().toISOString();
+  const initialStatus = input.status === 'trial' ? 'trial' : 'active';
+  const trialEndsAt =
+    initialStatus === 'trial'
+      ? input.trialEndsAt || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString()
+      : null;
   const previousTenantsCache = readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null);
 
   const tenant = await upsertSaasTenant(
@@ -1168,7 +1531,8 @@ export async function onboardNewSchool(
       email: input.adminEmail.trim(),
       academicYear: input.academicYear?.trim() || '2026-2027',
       planId: selectedPlan.id,
-      status: 'active',
+      status: initialStatus,
+      trialEndsAt,
       enabledModules: { ...ALL_MODULES_ENABLED, ...(selectedPlan.defaultModules || {}) },
       aiCallsThisMonth: 0,
       aiQuotaResetMonth: nowIso.slice(0, 7),
@@ -1179,12 +1543,17 @@ export async function onboardNewSchool(
     { throwOnCloudError }
   );
 
+  const passwordHash = await hashCredentialSecret(input.adminPassword);
+
   const adminUser: User = {
     id: `user-admin-${tenantId}`,
     name: input.adminName.trim(),
     role: 'admin',
     schoolId: 'ADM001',
-    password: input.adminPassword,
+    password: '',
+    passwordHash,
+    mustChangePassword: true,
+    passwordUpdatedAt: nowIso,
     email: input.adminEmail.trim(),
     phone: formatPkPhone(input.phone),
     address: input.address?.trim() || input.schoolName.trim(),

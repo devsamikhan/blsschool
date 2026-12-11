@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Class, User } from '../../types';
 import { getAllClasses, getAllUsers, createClass, updateClass, deleteClass } from '../../lib/api';
+import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   Users, BookOpen, Plus, LayoutGrid, Table as TableIcon,
   GraduationCap, ArrowRight, Trash2, AlertTriangle, Edit2,
@@ -29,6 +30,8 @@ interface ClassRow {
 }
 
 export function PrincipalClasses() {
+  const { user } = useAuth();
+  const canManageClasses = user?.role === 'principal' || user?.role === 'admin' || user?.role === 'superadmin';
   const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,6 +114,10 @@ export function PrincipalClasses() {
 
   const handleSaveClass = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageClasses) {
+      toast.error('Only Principal or Administrator accounts can manage classrooms.');
+      return;
+    }
     const parsedMax = parseInt(maxStudentsInput, 10);
     if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 200) {
       toast.error('Maximum student capacity must be between 1 and 200.');
@@ -144,8 +151,32 @@ export function PrincipalClasses() {
     }
   };
 
+  const students = useMemo(
+    () =>
+      users.filter(
+        (u) =>
+          u.role === 'student' &&
+          !u.isArchived &&
+          u.status !== 'inactive' &&
+          (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
+      ),
+    [users]
+  );
+
   const handleConfirmDeleteClass = async () => {
     if (!deleteTarget) return;
+    if (!canManageClasses) {
+      toast.error('Only Principal or Administrator accounts can delete classrooms.');
+      return;
+    }
+    const activeEnrolledCount = students.filter((s) => s.classId === deleteTarget.id).length;
+    if (activeEnrolledCount > 0 || deleteTarget.studentCount > 0) {
+      const count = activeEnrolledCount || deleteTarget.studentCount;
+      toast.error(
+        `Cannot delete ${deleteTarget.name}: ${count} active student${count === 1 ? '' : 's'} are still enrolled. Reassign or archive them first.`
+      );
+      return;
+    }
     setIsDeleting(true);
     try {
       await deleteClass(deleteTarget.id);
@@ -158,11 +189,6 @@ export function PrincipalClasses() {
       setIsDeleting(false);
     }
   };
-
-  const students = useMemo(
-    () => users.filter((u) => u.role === 'student' && !u.isArchived),
-    [users]
-  );
 
   const availableSections = useMemo(() => {
     const set = new Set<string>();
@@ -574,8 +600,8 @@ export function PrincipalClasses() {
                     </div>
                   </div>
 
-                  {/* Contextual Quick Links: Attendance, Students, Diaries */}
-                  <div className="grid grid-cols-3 gap-1.5 pt-2">
+                  {/* Contextual Quick Links: Attendance, Students, Diaries, Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-2">
                     <Link
                       to={`/principal/attendance?classId=${encodeURIComponent(cls.id)}`}
                       className="min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
@@ -599,6 +625,13 @@ export function PrincipalClasses() {
                     >
                       <BookCheck className="h-3 w-3 shrink-0" />
                       <span className="truncate">Diaries</span>
+                    </Link>
+                    <Link
+                      to={`/principal/student-cards?classId=${encodeURIComponent(cls.id)}`}
+                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
+                      title="Open Class Student ID Cards"
+                    >
+                      <span className="truncate">ID Cards</span>
                     </Link>
                   </div>
                 </div>
@@ -835,9 +868,18 @@ export function PrincipalClasses() {
                 Are you sure you want to delete <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
               </p>
               {deleteTarget && deleteTarget.studentCount > 0 && (
-                <p className="font-bold text-rose-700 dark:text-rose-300">
-                  Warning: {deleteTarget.studentCount} enrolled student{deleteTarget.studentCount === 1 ? '' : 's'} are currently assigned to this classroom and will need reassignment.
-                </p>
+                <div className="space-y-1.5">
+                  <p className="font-bold text-rose-700 dark:text-rose-300">
+                    Deletion blocked: {deleteTarget.studentCount} active student{deleteTarget.studentCount === 1 ? '' : 's'} are currently assigned to this classroom. Reassign or archive all students before deleting to prevent orphaned rosters.
+                  </p>
+                  <Link
+                    to={`/principal/students?classId=${encodeURIComponent(deleteTarget.id)}`}
+                    onClick={() => setDeleteTarget(null)}
+                    className="inline-flex items-center gap-1 font-bold text-indigo-700 dark:text-indigo-300 hover:underline"
+                  >
+                    Manage Class Students <ArrowRight className="h-3 w-3" />
+                  </Link>
+                </div>
               )}
             </div>
           </div>
@@ -853,9 +895,9 @@ export function PrincipalClasses() {
             </Button>
             <Button
               type="button"
-              disabled={isDeleting}
+              disabled={isDeleting || !canManageClasses || (deleteTarget?.studentCount ?? 0) > 0}
               onClick={handleConfirmDeleteClass}
-              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
               {isDeleting ? 'Deleting...' : 'Delete Classroom'}
             </Button>

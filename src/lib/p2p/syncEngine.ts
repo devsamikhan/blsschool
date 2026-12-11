@@ -54,6 +54,16 @@ class SyncEngine {
     console.log(`[SyncEngine] Started P2P Sync Engine for user ${userId} (Tenant: ${resolvedTenantId})`);
   }
 
+  public reinitialize(userId: string, role?: string, tenantId: string = getActiveTenantId()) {
+    this.stop();
+    if (!userId) return;
+    const resolvedTenantId = normalizeTenantId(tenantId || getActiveTenantId());
+    if (role === 'superadmin' && resolvedTenantId === 'platform-superadmin') {
+      return;
+    }
+    this.start(userId, resolvedTenantId);
+  }
+
   public stop() {
     if (this.payloadHandler) {
       webrtcManager.offPayload(this.payloadHandler);
@@ -111,7 +121,7 @@ class SyncEngine {
       case 'ANNOUNCEMENT_BROADCAST':
         if (scopedData && scopedData.id) {
           await saveToCache(STORES.ANNOUNCEMENTS, scopedData);
-          window.dispatchEvent(new CustomEvent('bls_announcement_change'));
+          window.dispatchEvent(new CustomEvent(EVENTS.ANNOUNCEMENT_CHANGE));
         }
         break;
 
@@ -153,3 +163,11 @@ class SyncEngine {
 }
 
 export const syncEngine = new SyncEngine();
+
+export function reinitializeSyncEngine(
+  userId: string,
+  role?: string,
+  tenantId: string = getActiveTenantId()
+): void {
+  syncEngine.reinitialize(userId, role, tenantId);
+}

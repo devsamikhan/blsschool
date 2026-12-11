@@ -8,6 +8,7 @@ import {
   getAllUsers,
   getAttendanceByDate,
   createAttendance,
+  updateAttendance,
   createParentNotification,
 } from '../../lib/api';
 import {
@@ -33,9 +34,11 @@ import {
   Clock,
   BellRing,
   X,
+  QrCode,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
+import { QrAttendanceScannerModal } from '../../components/attendance/QrAttendanceScannerModal';
 import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 
@@ -46,10 +49,13 @@ export function TeacherAttendance() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [classes, setClasses] = useState<Class[]>([]);
+  const [allCampusClasses, setAllCampusClasses] = useState<Class[]>([]);
   const [usingAllClassesFallback, setUsingAllClassesFallback] = useState(false);
   const [students, setStudents] = useState<User[]>([]);
+  const [allCampusUsers, setAllCampusUsers] = useState<User[]>([]);
   const [dateRecords, setDateRecords] = useState<AttendanceRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   // Two-step workflow state: '' = Class Selection View, non-empty = Class Register View
   const [selectedClassId, setSelectedClassId] = useState(() => searchParams.get('classId') || '');
@@ -64,9 +70,13 @@ export function TeacherAttendance() {
   const [attendanceState, setAttendanceState] = useState<Record<string, StudentAttendance>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
+  const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
   const [focusedStudentId, setFocusedStudentId] = useState<string | null>(null);
 
+  const assignedClassIds = useMemo(() => classes.map((c) => c.id), [classes]);
+
   const hasAutoSkippedRef = useRef(false);
+  const wasQrSessionKeysRef = useRef<Set<string>>(new Set());
   const rowRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const urlClassId = searchParams.get('classId') || '';
@@ -98,13 +108,63 @@ export function TeacherAttendance() {
     if (
       !isLoading &&
       selectedClassId &&
-      classes.length > 0 &&
       !classes.some((c) => c.id === selectedClassId)
     ) {
       setSelectedClassId('');
+      setSearchQuery('');
+      setStatusFilter('all');
+      setViewMode('interactive');
+      setIsConfirmModalOpen(false);
       setSearchParams({}, { replace: true });
+      toast.error('You are not assigned to that classroom.');
     }
   }, [isLoading, selectedClassId, classes, setSearchParams]);
+
+  // Match MobileBottomNav soft-keyboard visibility so sticky action bar has zero floating gap
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isTextInputElement = (el: Element | null): boolean => {
+      if (!el || !(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = (el as HTMLInputElement).type?.toLowerCase() || 'text';
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'hidden'].includes(type);
+      }
+      return false;
+    };
+    let blurTimer: number | undefined;
+    const evaluateKeyboard = () => {
+      if (window.innerWidth >= 1024) {
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const isCoarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const vv = window.visualViewport;
+      const viewportShrunk = vv ? window.innerHeight - vv.height > 140 : false;
+      setIsKeyboardOpen(viewportShrunk || (isCoarse && isTextInputElement(document.activeElement)));
+    };
+    const onFocusIn = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      evaluateKeyboard();
+    };
+    const onFocusOut = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(evaluateKeyboard, 100);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    window.addEventListener('resize', evaluateKeyboard);
+    window.visualViewport?.addEventListener('resize', evaluateKeyboard);
+    return () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('resize', evaluateKeyboard);
+      window.visualViewport?.removeEventListener('resize', evaluateKeyboard);
+    };
+  }, []);
 
   const handleSelectClass = (cid: string) => {
     setSearchQuery('');
@@ -138,6 +198,8 @@ export function TeacherAttendance() {
         usingAllClassesFallback: isFallback,
       } = resolveTeacherClassesAndActiveStudents(user, allC, tc, allU);
 
+      setAllCampusClasses(allC);
+      setAllCampusUsers(allU);
       setClasses(assignedClasses);
       setUsingAllClassesFallback(isFallback);
       setStudents(allActiveStudents);
@@ -184,6 +246,16 @@ export function TeacherAttendance() {
 
     if (record) {
       setExistingRecord(record);
+      const sessionKey = `${selectedClassId}:${date}`;
+      const hasQrScans = record.records.some(
+        (r) => r.scanMethod === 'qr' || r.scanMethod === 'usb'
+      );
+      if (record.isLocked === false && (hasQrScans || record.records.length === 0)) {
+        wasQrSessionKeysRef.current.add(sessionKey);
+      }
+      const isLiveQrSession =
+        record.isLocked === false &&
+        (hasQrScans || record.records.length === 0 || wasQrSessionKeysRef.current.has(sessionKey));
       record.records.forEach((r) => {
         const matchedStudent = classStudents.find((s) => s.id === r.studentId);
         nextState[r.studentId] = {
@@ -201,7 +273,7 @@ export function TeacherAttendance() {
             regNo: s.regNo || s.schoolId || '',
             phone: s.phone || '',
             whatsappPhone: s.whatsappPhone || s.phone || '',
-            status: 'present',
+            status: isLiveQrSession ? 'absent' : 'present',
           };
         }
       });
@@ -223,7 +295,7 @@ export function TeacherAttendance() {
     setAttendanceState(nextState);
   }, [selectedClassId, date, students, dateRecords]);
 
-  const isLocked = Boolean(existingRecord?.isLocked || existingRecord);
+  const isLocked = Boolean(existingRecord && existingRecord.isLocked !== false);
 
   const handleStatusChange = useCallback(
     (studentId: string, status: 'present' | 'absent' | 'late') => {
@@ -435,6 +507,8 @@ export function TeacherAttendance() {
         phone: entry.phone || matched?.phone || '',
         whatsappPhone: entry.whatsappPhone || matched?.whatsappPhone || matched?.phone || '',
         status: entry.status,
+        ...(entry.checkInTime ? { checkInTime: entry.checkInTime } : {}),
+        ...(entry.scanMethod ? { scanMethod: entry.scanMethod } : {}),
       };
     });
 
@@ -452,17 +526,27 @@ export function TeacherAttendance() {
       setIsSaving(true);
       const nowIso = new Date().toISOString();
 
-      await createAttendance({
-        classId: selectedClassId,
-        className: classLabel,
-        date,
-        records: recordsToSave,
-        markedBy: user.id,
-        markedByName: user.name,
-        isLocked: true,
-        submittedAt: nowIso,
-        createdAt: nowIso,
-      });
+      if (existingRecord && existingRecord.isLocked === false) {
+        await updateAttendance(existingRecord.id, {
+          records: recordsToSave,
+          markedBy: user.id,
+          markedByName: user.name,
+          isLocked: true,
+          submittedAt: nowIso,
+        });
+      } else {
+        await createAttendance({
+          classId: selectedClassId,
+          className: classLabel,
+          date,
+          records: recordsToSave,
+          markedBy: user.id,
+          markedByName: user.name,
+          isLocked: true,
+          submittedAt: nowIso,
+          createdAt: nowIso,
+        });
+      }
 
       const absentStudents = recordsToSave.filter((r) => r.status === 'absent');
       const notifResults = await Promise.allSettled(
@@ -521,6 +605,36 @@ export function TeacherAttendance() {
     );
   }
 
+  const handleOpenQrScanner = () => {
+    const today = getLocalDateString();
+    if (date !== today) {
+      setDate(today);
+      toast.info(`Switched date to today (${today}) for live QR attendance.`);
+    }
+    setIsQrScannerOpen(true);
+  };
+
+  const qrScannerModal = user ? (
+    <QrAttendanceScannerModal
+      isOpen={isQrScannerOpen}
+      onClose={() => setIsQrScannerOpen(false)}
+      classes={allCampusClasses.length > 0 ? allCampusClasses : classes}
+      students={allCampusUsers.length > 0 ? allCampusUsers : students}
+      attendanceRecords={dateRecords}
+      actor={{ id: user.id, name: user.name, role: user.role }}
+      allowedClassIds={assignedClassIds}
+      targetClassId={selectedClassId || undefined}
+      date={getLocalDateString()}
+      onAttendanceUpdated={fetchDateRecords}
+      title="Student QR Attendance Scanner"
+      subtitle={
+        selectedClassId
+          ? `Scanning for your assigned class (${classes.find((c) => c.id === selectedClassId)?.name || 'Class'})`
+          : `Scoped to your ${classes.length} assigned classroom${classes.length === 1 ? '' : 's'}`
+      }
+    />
+  ) : null;
+
   // STEP 1: Class Selection View
   if (!selectedClassId) {
     return (
@@ -532,7 +646,7 @@ export function TeacherAttendance() {
               Daily Class Attendance
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-              Select a classroom to take roll call. All students default to Present (P).
+              Select a classroom to take roll call or scan Student ID QR cards for instant attendance.
             </p>
             {usingAllClassesFallback && classes.length > 0 && (
               <span className="inline-flex items-center gap-1.5 mt-2 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300">
@@ -541,17 +655,29 @@ export function TeacherAttendance() {
             )}
           </div>
 
-          <div className="w-full md:w-64 shrink-0">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
-              <CalendarIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Attendance Date
-            </label>
-            <input
-              type="date"
-              value={date}
-              max={getLocalDateString()}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
-            />
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 w-full md:w-auto shrink-0">
+            <div className="w-full sm:w-52">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
+                <CalendarIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Attendance Date
+              </label>
+              <input
+                type="date"
+                value={date}
+                max={getLocalDateString()}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <Button
+              type="button"
+              disabled={classes.length === 0}
+              onClick={handleOpenQrScanner}
+              className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm inline-flex items-center justify-center gap-2 shrink-0"
+            >
+              <QrCode className="h-4 w-4 shrink-0" />
+              <span>Scan Student QR</span>
+            </Button>
           </div>
         </div>
 
@@ -571,7 +697,8 @@ export function TeacherAttendance() {
             {classes.map((cls) => {
               const activeCount = students.filter((s) => s.classId === cls.id).length;
               const rec = dateRecords.find((r) => r.classId === cls.id);
-              const submitted = Boolean(rec?.isLocked || rec);
+              const submitted = Boolean(rec && rec.isLocked !== false);
+              const isLiveDraft = Boolean(rec && rec.isLocked === false);
               const recPresent = rec ? rec.records.filter((r) => r.status === 'present').length : 0;
               const recAbsent = rec ? rec.records.filter((r) => r.status === 'absent').length : 0;
               const recLate = rec ? rec.records.filter((r) => r.status === 'late').length : 0;
@@ -604,6 +731,11 @@ export function TeacherAttendance() {
                         <span className="sm:hidden">Locked</span>
                         <span className="hidden sm:inline">Locked / Submitted</span>
                       </span>
+                    ) : isLiveDraft ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                        <QrCode className="h-3 w-3" />
+                        <span>Live QR ({recPresent})</span>
+                      </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
                         <Clock className="h-3 w-3" />
@@ -634,6 +766,7 @@ export function TeacherAttendance() {
             })}
           </div>
         )}
+        {qrScannerModal}
       </div>
     );
   }
@@ -824,11 +957,22 @@ export function TeacherAttendance() {
                 {!isLocked && (
                   <Button
                     type="button"
+                    onClick={handleOpenQrScanner}
+                    disabled={isSaving}
+                    className="min-h-[44px] flex-1 sm:flex-initial px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm inline-flex items-center justify-center gap-1.5"
+                  >
+                    <QrCode className="h-3.5 w-3.5 shrink-0" />
+                    <span>Scan Student QR</span>
+                  </Button>
+                )}
+                {!isLocked && (
+                  <Button
+                    type="button"
                     variant="outline"
                     size="sm"
                     onClick={resetAllPresent}
                     disabled={isLocked || isSaving}
-                    className="min-h-[44px] flex-1 sm:flex-initial px-3.5 rounded-xl text-xs font-semibold text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
+                    className="min-h-[44px] flex-1 sm:flex-initial px-3.5 rounded-xl text-xs font-semibold border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400"
                   >
                     Mark All Present
                   </Button>
@@ -1003,8 +1147,13 @@ export function TeacherAttendance() {
                         <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white min-w-0 truncate sm:whitespace-normal sm:break-words leading-snug">
                           {student.studentName}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 min-w-0 truncate sm:whitespace-normal sm:break-words">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 min-w-0 truncate sm:whitespace-normal sm:break-words flex items-center gap-1.5 flex-wrap">
                           <span className="font-mono">{regDisplay}</span>
+                          {student.checkInTime && (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold text-[10px]">
+                              {student.scanMethod === 'usb' ? 'USB' : 'QR'} {student.checkInTime}
+                            </span>
+                          )}
                           {u?.fatherName ? (
                             <span className="hidden sm:inline"> &bull; S/D/O {u.fatherName}</span>
                           ) : null}
@@ -1147,7 +1296,14 @@ export function TeacherAttendance() {
 
       {/* Sticky Bottom Action Bar while marking */}
       {viewMode === 'interactive' && !isLocked && currentClassStudents.length > 0 && (
-        <div className="sticky bottom-[calc(3.5625rem+env(safe-area-inset-bottom,0px))] lg:bottom-3 z-20 print:hidden">
+        <div
+          className={cn(
+            'sticky lg:bottom-3 z-20 print:hidden',
+            isKeyboardOpen
+              ? 'bottom-2'
+              : 'bottom-[calc(3.5625rem+env(safe-area-inset-bottom,0px))]'
+          )}
+        >
           <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 rounded-2xl px-3.5 sm:px-4 py-3 shadow-lg flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
             <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 text-xs">
               <span className="font-semibold text-slate-600 dark:text-slate-300">
@@ -1295,6 +1451,7 @@ export function TeacherAttendance() {
           </div>
         </div>
       </AppModal>
+      {qrScannerModal}
     </div>
   );
 }

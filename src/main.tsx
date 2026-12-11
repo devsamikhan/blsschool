@@ -2,7 +2,8 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App.tsx'
 import './index.css'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { queryClient } from '@/lib/queryClient'
 import './lib/socket' // Force socket initialization
 import { registerSW } from 'virtual:pwa-register'
 import { capturePwaUpdateHook } from './lib/updater/updateService'
@@ -19,15 +20,7 @@ if (typeof window !== 'undefined') {
   });
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60 * 5, // 5 minutes
-      refetchOnWindowFocus: true,
-      retry: 2,
-    },
-  },
-})
+// Shared queryClient imported from @/lib/queryClient
 
 if (isTauriDesktop) {
   // Ensure desktop WebView2 never gets stuck on a stale Service Worker cache

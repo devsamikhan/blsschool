@@ -20,8 +20,15 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { fetchAPI } from '@/lib/api';
-import { convertNumberToWords, roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { fetchAPI, getFeeRecordsByStudent, updateFeeRecord } from '@/lib/api';
+import {
+  convertNumberToWords,
+  isAdvanceFeeRecord,
+  roundMoney,
+  sanitizeMoney,
+  todayLocalYmd,
+} from '@/lib/financeEngine';
+import { hasUserPermission } from '@/lib/security/rbacEngine';
 import {
   downloadA4ReportViaPythonOrPrint,
   downloadSmartA4Pdf,
@@ -39,13 +46,14 @@ import {
   issueFeeInvoice,
   issueFeeRefund,
 } from '@/lib/accounting/erpService';
-import type {
-  FeeInvoiceStatus,
-  PaymentMethod,
-  StudentFeeHistoryPayment,
-  StudentFeeHistoryResponse,
+import {
+  hasAccountingPermission,
+  type FeeInvoiceStatus,
+  type PaymentMethod,
+  type StudentFeeHistoryPayment,
+  type StudentFeeHistoryResponse,
 } from '@/lib/accounting/erpTypes';
-import type { User, UserRole } from '@/types';
+import type { FeeRecord, User, UserRole } from '@/types';
 import type { UseAccountingErpResult } from './useAccountingErp';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -136,6 +144,111 @@ function formatCurrency(amount: number, currency: string): string {
   })}`;
 }
 
+async function syncRefundToOperationalFeeRecords(params: {
+  studentId: string;
+  refundNo: string;
+  refundAmount: number;
+  refundFromAdvance: boolean;
+  reason: string;
+  linkedReceiptNo?: string | null;
+  linkedPaymentId?: string | null;
+}): Promise<void> {
+  const opFees = (await getFeeRecordsByStudent(params.studentId).catch(() => []))
+    .filter((f) => !f.isDeleted);
+  if (opFees.length === 0) return;
+
+  const candidates: FeeRecord[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (f: FeeRecord | undefined) => {
+    if (f && !seen.has(f.id) && sanitizeMoney(f.paid) > 0) {
+      seen.add(f.id);
+      candidates.push(f);
+    }
+  };
+
+  if (params.linkedPaymentId || params.linkedReceiptNo) {
+    for (const f of opFees) {
+      const matchesVoucher = params.linkedReceiptNo && f.voucherNo === params.linkedReceiptNo;
+      const matchesPayment = (f.payments || []).some(
+        (p) =>
+          (params.linkedPaymentId && p.id === params.linkedPaymentId) ||
+          (params.linkedReceiptNo && p.receiptNo === params.linkedReceiptNo)
+      );
+      if (matchesVoucher || matchesPayment) addCandidate(f);
+    }
+  }
+
+  if (params.refundFromAdvance) {
+    for (const f of opFees) {
+      if (
+        isAdvanceFeeRecord(f) &&
+        !(f.description || '').toLowerCase().includes('[applied')
+      ) {
+        addCandidate(f);
+      }
+    }
+  }
+
+  for (const f of opFees) {
+    if (!isAdvanceFeeRecord(f)) {
+      addCandidate(f);
+    }
+  }
+
+  let remaining = roundMoney(sanitizeMoney(params.refundAmount));
+  for (const target of candidates) {
+    if (remaining <= 0.005) break;
+    const currentPaid = roundMoney(sanitizeMoney(target.paid));
+    if (currentPaid <= 0) continue;
+
+    const deduct = roundMoney(Math.min(remaining, currentPaid));
+    const nextPaid = roundMoney(Math.max(0, currentPaid - deduct));
+    remaining = roundMoney(remaining - deduct);
+
+    const updatedPayments = Array.isArray(target.payments)
+      ? target.payments.map((p) => ({ ...p }))
+      : undefined;
+    if (updatedPayments && updatedPayments.length > 0) {
+      let toDeduct = deduct;
+      for (let i = updatedPayments.length - 1; i >= 0 && toDeduct > 0.005; i--) {
+        if (updatedPayments[i].method === 'advance') continue;
+        const pAmt = roundMoney(sanitizeMoney(updatedPayments[i].amount));
+        if (pAmt <= 0) continue;
+        const take = roundMoney(Math.min(toDeduct, pAmt));
+        updatedPayments[i].amount = roundMoney(pAmt - take);
+        toDeduct = roundMoney(toDeduct - take);
+      }
+    }
+
+    const refundTag = `[Refund ${params.refundNo}: Rs. ${deduct.toLocaleString()} (${params.reason})]`;
+    const nextDesc = target.description ? `${target.description} ${refundTag}` : refundTag;
+
+    if (isAdvanceFeeRecord(target)) {
+      await updateFeeRecord(target.id, {
+        baseFee: nextPaid,
+        totalFee: nextPaid,
+        paid: nextPaid,
+        balance: 0,
+        status: 'paid',
+        payments: updatedPayments,
+        description: nextDesc,
+      });
+    } else {
+      const totalFee = roundMoney(sanitizeMoney(target.totalFee));
+      const nextBalance = roundMoney(Math.max(0, totalFee - nextPaid));
+      const nextStatus: FeeRecord['status'] =
+        nextBalance <= 0.005 ? 'paid' : nextPaid > 0.005 ? 'partial' : 'pending';
+      await updateFeeRecord(target.id, {
+        paid: nextPaid,
+        balance: nextBalance,
+        status: nextStatus,
+        payments: updatedPayments,
+        description: nextDesc,
+      });
+    }
+  }
+}
+
 function invoiceStatusBadge(status: FeeInvoiceStatus): React.ReactNode {
   switch (status) {
     case 'paid':
@@ -168,6 +281,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const resolvedCurrentUserId = currentUserId || erp?.user?.schoolId || erp?.user?.id || 'ADM001';
   const resolvedOnRefresh = onRefresh ?? erp?.refresh ?? (async () => {});
   const activeCurrency = currency || resolvedBundle?.settings?.base_currency || 'PKR';
+  const resolvedRole = erp?.user?.role ?? currentUserRole;
+  const canIssueRefund = erp?.user
+    ? hasUserPermission(erp.user, 'fees.waive') ||
+      hasUserPermission(erp.user, 'approvals.review') ||
+      hasAccountingPermission(resolvedRole, 'accounting.transactions.reverse', erp.user.permissions)
+    : hasAccountingPermission(resolvedRole, 'accounting.transactions.reverse');
 
   const printActor = useMemo(() => {
     const fallback = resolveCurrentPrintActor();
@@ -834,6 +953,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
   // Open Issue Refund Modal
   const openRefundModal = (payment?: StudentFeeHistoryPayment) => {
+    if (!canIssueRefund) {
+      toast.error('Permission denied: Fee refund requires "fees.waive" or approval permission.');
+      return;
+    }
     if (!selectedStudent) {
       toast.error('Please select a student first.');
       return;
@@ -857,6 +980,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
   const handleIssueRefundSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canIssueRefund) {
+      toast.error('Permission denied: Fee refund requires "fees.waive" or approval permission.');
+      return;
+    }
     if (!selectedStudent) return;
     const amount = roundMoney(sanitizeMoney(refAmount));
     if (amount <= 0) {
@@ -881,6 +1008,20 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         reason: refReason.trim(),
         approvedBy: resolvedCurrentUserId,
         createdBy: resolvedCurrentUserId,
+      });
+      const linkedErpPayment = refPaymentId
+        ? history?.payments?.find((p) => p.id === refPaymentId)
+        : undefined;
+      await syncRefundToOperationalFeeRecords({
+        studentId: selectedStudent.id,
+        refundNo: rfd.refund_no,
+        refundAmount: amount,
+        refundFromAdvance: refFromAdvance,
+        reason: refReason.trim(),
+        linkedReceiptNo: linkedErpPayment?.receipt_no ?? null,
+        linkedPaymentId: refPaymentId,
+      }).catch((err) => {
+        console.warn('[StudentFeeHistoryPanel] Operational fee record refund sync warning:', err);
       });
       toast.success(`Refund ${rfd.refund_no} issued.`);
       setRefundModalOpen(false);

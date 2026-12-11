@@ -150,6 +150,7 @@ export function ApprovalQueuePanel({
   };
 
   const handleCreateDemoRequest = () => {
+    if (!import.meta.env.DEV) return;
     submitApprovalRequest({
       actionType: 'fee_concession_change',
       targetUserId: 'demo-student-1',
@@ -190,16 +191,18 @@ export function ApprovalQueuePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleCreateDemoRequest}
-            className="min-h-[44px] gap-1.5 text-xs"
-          >
-            <FilePlus2 className="h-4 w-4" />
-            Demo Request
-          </Button>
+          {import.meta.env.DEV && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleCreateDemoRequest}
+              className="min-h-[44px] gap-1.5 text-xs"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              Demo Request
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"

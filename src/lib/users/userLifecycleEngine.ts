@@ -162,6 +162,7 @@ export async function archiveUserRecord(
   }
 
   const archivedAt = new Date().toISOString();
+  const revokedAtMs = Date.now();
   const reason = options.reason?.trim() || 'Archived by Administrator';
   const patch: Partial<User> = {
     isArchived: true,
@@ -169,6 +170,7 @@ export async function archiveUserRecord(
     archivedAt,
     archivedBy: options.archivedBy,
     archiveReason: reason,
+    sessionRevokedBefore: revokedAtMs,
   };
 
   if (target.role === 'student') {
@@ -180,6 +182,33 @@ export async function archiveUserRecord(
   }
 
   const updated = await updateUser(userId, patch);
+
+  if (target.role === 'student') {
+    const allUsers = await getAllUsers();
+    const userById = new Map(allUsers.map((u) => [u.id, u]));
+    const linkedParents = allUsers.filter(
+      (u) =>
+        u.role === 'parent' &&
+        Array.isArray(u.studentIds) &&
+        u.studentIds.includes(userId)
+    );
+    for (const parent of linkedParents) {
+      const remainingActiveChildren = (parent.studentIds || []).filter((sid) => {
+        if (sid === userId) return false;
+        const child = userById.get(sid);
+        return Boolean(
+          child &&
+            child.role === 'student' &&
+            !child.isArchived &&
+            child.status !== 'inactive' &&
+            (!child.studentLifecycleStatus || child.studentLifecycleStatus === 'Active')
+        );
+      });
+      if (remainingActiveChildren.length === 0) {
+        await updateUser(parent.id, { sessionRevokedBefore: revokedAtMs });
+      }
+    }
+  }
 
   await recordActivityLog({
     action: `Soft-archived ${target.role} ${target.name} (${target.regNo || target.schoolId}) — ${reason}`,

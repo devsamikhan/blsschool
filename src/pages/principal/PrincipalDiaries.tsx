@@ -43,6 +43,7 @@ import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 
 const DEFAULT_REQUIRED_SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 const getLocalDateStr = () => new Date().toLocaleDateString('en-CA');
+type HomeworkWithAudit = Homework & { rejectionReason?: string; notifiedAt?: string };
 
 export function PrincipalDiaries() {
   const { user } = useAuth();
@@ -291,11 +292,13 @@ export function PrincipalDiaries() {
 
   const handlePublishClassDiary = async (
     pipeline: (typeof classPipelines)[number],
-    options?: { allowPartial?: boolean }
+    options?: { allowPartial?: boolean; skipFetch?: boolean; silentToast?: boolean }
   ) => {
     if (!user) return;
     if (pipeline.activeEntries.length === 0) {
-      toast.error(`No active subject homework entries available for Class ${pipeline.cls.name}.`);
+      if (!options?.silentToast) {
+        toast.error(`No active subject homework entries available for Class ${pipeline.cls.name}.`);
+      }
       return;
     }
     if (!pipeline.allSubjectsCollected && !options?.allowPartial) {
@@ -303,22 +306,37 @@ export function PrincipalDiaries() {
       return;
     }
 
+    const isAlreadyNotified = (hw: Homework) =>
+      Boolean(hw.publishedToParents && ((hw as HomeworkWithAudit).notifiedAt || hw.approvedAt));
+    const entriesToPublish = pipeline.activeEntries.filter(
+      (hw) => hw.approvalStatus !== 'approved' || !hw.publishedToParents || !(hw as HomeworkWithAudit).notifiedAt
+    );
+    if (entriesToPublish.length === 0) {
+      if (!options?.silentToast) {
+        toast.info(`All entries for Class ${pipeline.cls.name} are already approved and published.`);
+      }
+      return;
+    }
+
+    const hadPreviouslyNotifiedSubjects = pipeline.activeEntries.some(isAlreadyNotified);
+
     setIsPublishingId(pipeline.cls.id);
     try {
       const nowIso = new Date().toISOString();
       await Promise.all(
-        pipeline.activeEntries.map((hw) =>
+        entriesToPublish.map((hw) =>
           updateHomework(hw.id, {
             approvalStatus: 'approved',
             publishedToParents: true,
             approvedBy: user.name,
             approvedAt: nowIso,
+            notifiedAt: nowIso,
             aiSummary: hw.aiSummary?.trim() || hw.description?.trim() || hw.title,
-          })
+          } as Partial<HomeworkWithAudit>)
         )
       );
 
-      // Push live text diary alert to every active, non-archived student's parent in this class
+      // Push live text diary alert only when parents have not already been notified for this class/date
       const classStudents = users.filter(
         (u) =>
           u.role === 'student' &&
@@ -330,33 +348,43 @@ export function PrincipalDiaries() {
       const classLabel = `${pipeline.cls.name}${
         pipeline.cls.section ? ` (${pipeline.cls.section})` : ''
       }`;
-      await Promise.all(
-        classStudents.map((stu) =>
-          createParentNotification({
-            studentId: stu.id,
-            studentName: stu.name,
-            studentRegNo: stu.regNo,
-            classId: pipeline.cls.id,
-            className: classLabel,
-            title: `Daily Home Diary Published (${selectedDate})`,
-            message: `Principal ${user.name} approved & compiled ${pipeline.activeEntries.length} subject(s) for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
-            type: 'homework',
-            senderName: user.name,
-            senderRole: 'principal',
-            channel: 'push',
-            isRead: false,
-            createdAt: nowIso,
-          })
-        )
-      );
+      if (!hadPreviouslyNotifiedSubjects) {
+        await Promise.all(
+          classStudents.map((stu) =>
+            createParentNotification({
+              studentId: stu.id,
+              studentName: stu.name,
+              studentRegNo: stu.regNo,
+              classId: pipeline.cls.id,
+              className: classLabel,
+              title: `Daily Home Diary Published (${selectedDate})`,
+              message: `Principal ${user.name} approved & compiled ${entriesToPublish.length} subject(s) for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
+              type: 'homework',
+              senderName: user.name,
+              senderRole: 'principal',
+              channel: 'push',
+              isRead: false,
+              createdAt: nowIso,
+            })
+          )
+        );
+      }
 
-      toast.success(
-        `Daily Home Diary for Class ${classLabel} compiled in text & sent to ${classStudents.length} Parents!`
-      );
+      if (!options?.silentToast) {
+        toast.success(
+          hadPreviouslyNotifiedSubjects
+            ? `Approved ${entriesToPublish.length} additional subject(s) for Class ${classLabel} (parents already notified today).`
+            : `Daily Home Diary for Class ${classLabel} compiled in text & sent to ${classStudents.length} Parents!`
+        );
+      }
       setPartialPublishTarget(null);
-      fetchData();
+      if (!options?.skipFetch) {
+        await fetchData();
+      }
     } catch {
-      toast.error('Failed to publish compiled daily diary.');
+      if (!options?.silentToast) {
+        toast.error('Failed to publish compiled daily diary.');
+      }
     } finally {
       setIsPublishingId(null);
     }
@@ -370,9 +398,10 @@ export function PrincipalDiaries() {
     }
     setIsPublishingAll(true);
     try {
-      for (const p of readyList) {
-        await handlePublishClassDiary(p);
-      }
+      await Promise.all(
+        readyList.map((p) => handlePublishClassDiary(p, { skipFetch: true, silentToast: true }))
+      );
+      await fetchData();
       toast.success(`Published ${readyList.length} ready class diar${readyList.length === 1 ? 'y' : 'ies'} to Parents!`);
     } finally {
       setIsPublishingAll(false);
@@ -405,20 +434,11 @@ export function PrincipalDiaries() {
     setIsRejecting(true);
     try {
       const reasonNote = rejectionReason.trim();
-      const baseDesc = (rejectTarget.description || '').replace(/\n*\[Principal Revision Note\]:.*$/s, '').trim();
-      const updatedDescription = reasonNote
-        ? `${baseDesc ? `${baseDesc}\n\n` : ''}[Principal Revision Note]: ${reasonNote}`
-        : rejectTarget.description;
-      const baseSummary = (rejectTarget.aiSummary || '').replace(/^\[Returned by Principal:[^\]]*\]\s*/i, '').trim();
-      const updatedSummary = reasonNote
-        ? `[Returned by Principal: ${reasonNote}] ${baseSummary}`.trim()
-        : rejectTarget.aiSummary;
-
       await updateHomework(rejectTarget.id, {
         approvalStatus: 'rejected',
         publishedToParents: false,
-        ...(reasonNote ? { description: updatedDescription, aiSummary: updatedSummary } : {}),
-      });
+        ...(reasonNote ? { rejectionReason: reasonNote } : {}),
+      } as Partial<HomeworkWithAudit>);
       toast.success(`${rejectTarget.subject} returned to ${rejectTarget.teacherName} for revision.`);
       setRejectTarget(null);
       setRejectionReason('');
@@ -853,6 +873,12 @@ export function PrincipalDiaries() {
                                 <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line break-words">
                                   {hw.aiSummary?.trim() || hw.description}
                                 </p>
+
+                                {hw.approvalStatus === 'rejected' && (hw as HomeworkWithAudit).rejectionReason && (
+                                  <div className="p-2 rounded-lg bg-rose-100/70 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-800 dark:text-rose-200 break-words">
+                                    <strong>Revision Note:</strong> {(hw as HomeworkWithAudit).rejectionReason}
+                                  </div>
+                                )}
 
                                 {hw.imageAttachments && hw.imageAttachments.length > 0 && (
                                   <div className="flex flex-wrap gap-2 pt-1">

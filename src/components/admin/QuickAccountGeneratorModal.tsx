@@ -6,6 +6,8 @@ import { getAllClasses, getAllUsers, recordActivityLog, updateUser } from '@/lib
 import { createUserWithRelations } from '@/lib/DataManager';
 import { cn } from '@/lib/utils';
 import { normalizeWaDigits } from '@/lib/phoneUtils';
+import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -59,23 +61,33 @@ const getSecureRandomInt = (maxExclusive: number): number => {
 };
 
 const generateRandomPin = (existingUsers: User[] = []): string => {
-  const usedPins = new Set<string>(['0001']);
+  // Check optionally-available sanitized pins only if present; never rely on plaintext u.pin exposure
+  const knownPlainPins = new Set<string>();
   for (const u of existingUsers) {
-    if (u.pin !== undefined && u.pin !== null && String(u.pin).trim()) {
-      usedPins.add(String(u.pin).trim());
+    const maybePin = (u as User & { hasPin?: boolean }).pin;
+    if (maybePin !== undefined && maybePin !== null && String(maybePin).trim()) {
+      knownPlainPins.add(String(maybePin).trim());
     }
   }
-  for (let attempt = 0; attempt < 50; attempt++) {
+  for (let attempt = 0; attempt < 80; attempt++) {
     const candidate = String(1000 + getSecureRandomInt(9000));
-    if (!usedPins.has(candidate)) {
+    if (
+      validatePasswordStrength(candidate, 'pin').valid &&
+      !knownPlainPins.has(candidate)
+    ) {
       return candidate;
     }
   }
   for (let p = 1000; p <= 9999; p++) {
     const candidate = String(p);
-    if (!usedPins.has(candidate)) return candidate;
+    if (
+      validatePasswordStrength(candidate, 'pin').valid &&
+      !knownPlainPins.has(candidate)
+    ) {
+      return candidate;
+    }
   }
-  return String(1000 + getSecureRandomInt(9000));
+  return '4829';
 };
 
 export function QuickAccountGeneratorModal({
@@ -142,8 +154,11 @@ export function QuickAccountGeneratorModal({
           setLoadedClasses(classesRes);
           if (!initialUserToShare) {
             const collidesWithLoaded =
-              generatedInitialPin === '0001' ||
-              usersRes.some((u) => String(u.pin || '').trim() === generatedInitialPin);
+              !validatePasswordStrength(generatedInitialPin, 'pin').valid ||
+              usersRes.some((u) => {
+                const maybePin = u.pin ? String(u.pin).trim() : '';
+                return maybePin !== '' && maybePin === generatedInitialPin;
+              });
             if (collidesWithLoaded) {
               setPin(generateRandomPin(usersRes));
             }
@@ -171,7 +186,8 @@ export function QuickAccountGeneratorModal({
     return knownUsers.some((u) => u.email?.trim().toLowerCase() === cleanEmail);
   }, [cleanEmail, knownUsers]);
 
-  const isPinValid = /^\d{4}$/.test(pin);
+  const pinValidation = useMemo(() => validatePasswordStrength(pin, 'pin'), [pin]);
+  const isPinValid = pinValidation.valid;
   const supportsClassAssignment = role === 'teacher' || role === 'student';
 
   const handleRegeneratePin = () => {
@@ -205,8 +221,9 @@ export function QuickAccountGeneratorModal({
       setFormError('An account with this email address already exists.');
       return;
     }
-    if (!/^\d{4}$/.test(cleanPin)) {
-      setFormError('Access PIN must be exactly 4 numeric digits (1000–9999).');
+    const pinCheck = validatePasswordStrength(cleanPin, 'pin');
+    if (!pinCheck.valid) {
+      setFormError(pinCheck.reason || 'Access PIN must be 4 strong numeric digits.');
       return;
     }
 
@@ -257,13 +274,19 @@ export function QuickAccountGeneratorModal({
     return match ? `${match.name} ${match.section}`.trim() : '';
   }, [createdUser, availableClasses]);
 
+  const hasConfiguredPin = Boolean(
+    createdUser?.pin || (createdUser as (User & { hasPin?: boolean }) | null)?.hasPin
+  );
+
   const shareMessage = useMemo(() => {
     if (!createdUser) return '';
+    const schoolName = (getActiveTenantRecord().schoolName || 'BLS School').trim();
     const roleLabel = createdUser.role.charAt(0).toUpperCase() + createdUser.role.slice(1);
-    const displayPin = createdUser.pin || 'Not Set';
+    const displayPin =
+      createdUser.pin || (hasConfiguredPin ? 'Configured (Encrypted)' : 'Not Set');
 
     return [
-      '🎓 *BLENDED LEARNING SCHOOL (BLS ESAKHEL)*',
+      `🎓 *${schoolName}*`,
       '*Official Portal & Access Credentials*',
       '---------------------------------------',
       `Hello *${createdUser.name}*,`,
@@ -277,13 +300,13 @@ export function QuickAccountGeneratorModal({
       ...(assignedClassLabel ? [`• *Assigned Class:* ${assignedClassLabel}`] : []),
       '',
       '*How to Login:*',
-      '1. Open the BLS School Management App.',
+      `1. Open the ${schoolName} Management App.`,
       '2. Enter your School ID or Registered Email.',
       '3. Enter your 4-Digit Secret PIN (or Password).',
       '4. Keep your PIN secure and confidential.',
       '---------------------------------------',
     ].join('\n');
-  }, [createdUser, createdPassword, assignedClassLabel]);
+  }, [createdUser, createdPassword, assignedClassLabel, hasConfiguredPin]);
 
   const handleCopyCredentials = async () => {
     if (!shareMessage) return;
@@ -474,6 +497,11 @@ export function QuickAccountGeneratorModal({
                   Regenerate PIN
                 </Button>
               </div>
+              {pin.length > 0 && !pinValidation.valid && pinValidation.reason && (
+                <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                  {pinValidation.reason}
+                </p>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -582,7 +610,7 @@ export function QuickAccountGeneratorModal({
                 4-Digit Secret PIN
               </span>
               <span className="text-sm font-mono font-extrabold tracking-[0.2em] text-indigo-700 dark:text-indigo-300 select-all mt-0.5 block">
-                {createdUser.pin || '----'}
+                {createdUser.pin || (hasConfiguredPin ? '••••' : '----')}
               </span>
             </div>
           </div>

@@ -39,6 +39,8 @@ const ClassManagement = lazy(() => import('./pages/admin/ClassManagement').then(
 const TeacherAssignment = lazy(() => import('./pages/admin/TeacherAssignment').then(m => ({ default: m.TeacherAssignment })));
 const AdminSettings = lazy(() => import('./pages/admin/AdminSettings').then(m => ({ default: m.AdminSettings })));
 const AdminBulkOps = lazy(() => import('./pages/admin/AdminBulkOps').then(m => ({ default: m.AdminBulkOps })));
+const AdminQrAttendance = lazy(() => import('./pages/admin/AdminQrAttendance').then(m => ({ default: m.AdminQrAttendance })));
+const StudentCardsPage = lazy(() => import('./pages/shared/StudentCardsPage').then(m => ({ default: m.StudentCardsPage })));
 
 // Teacher Modules (Streamlined: Attendance & Class Diary)
 const TeacherDashboard = lazy(() => import('./pages/teacher/TeacherDashboard').then(m => ({ default: m.TeacherDashboard })));
@@ -57,6 +59,9 @@ const PrincipalExamResults = lazy(() => import('./pages/principal/PrincipalExamR
 const PrincipalAnnouncements = lazy(() => import('./pages/principal/PrincipalAnnouncements').then(m => ({ default: m.PrincipalAnnouncements })));
 const PrincipalNewsManage = lazy(() => import('./pages/principal/PrincipalNewsManage').then(m => ({ default: m.PrincipalNewsManage })));
 const PrincipalDiaries = lazy(() => import('./pages/principal/PrincipalDiaries').then(m => ({ default: m.PrincipalDiaries })));
+const ApprovalQueuePanel = lazy(() =>
+  import('./components/admin/ApprovalQueuePanel').then(m => ({ default: m.ApprovalQueuePanel }))
+);
 
 // Accountant Modules
 const AccountantDashboard = lazy(() => import('./pages/accountant/AccountantDashboard').then(m => ({ default: m.AccountantDashboard })));
@@ -90,6 +95,34 @@ function RequireAnyModule({ modules, children }: { modules: SaaSModuleKey[]; chi
     return <Navigate to={fallback} replace />;
   }
   return children;
+}
+
+function PrincipalApprovalsWrapper() {
+  const { user, activeTenant } = useAuth();
+  return (
+    <div className="space-y-6 pb-16 min-w-0">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2 mb-1.5">
+          <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
+            Academic Leadership
+          </span>
+          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            Maker-Checker Governance
+          </span>
+        </div>
+        <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+          Approvals &amp; Governance Queue
+        </h1>
+        <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+          Review and approve or reject sensitive campus actions including fee concessions, salary changes, strike-offs, and user archives.
+        </p>
+      </div>
+      <ApprovalQueuePanel
+        currentUser={user}
+        tenantId={activeTenant?.id ?? user?.tenantId}
+      />
+    </div>
+  );
 }
 
 function App() {
@@ -205,6 +238,8 @@ function AppContent() {
           <Route path="settings" element={<AdminSettings />} />
           <Route path="logs" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="bulk" element={<AdminBulkOps />} />
+          <Route path="student-cards" element={<StudentCardsPage />} />
+          <Route path="qr-attendance" element={<RequireModule module="attendance"><AdminQrAttendance /></RequireModule>} />
           <Route
             path="inventory"
             element={
@@ -241,6 +276,7 @@ function AppContent() {
           <Route path="dashboard" element={<PrincipalDashboard />} />
           <Route path="attendance" element={<RequireModule module="attendance"><PrincipalAttendance /></RequireModule>} />
           <Route path="classes" element={<PrincipalClasses />} />
+          <Route path="student-cards" element={<RequireModule module="pro_print"><StudentCardsPage /></RequireModule>} />
           <Route path="teachers" element={<PrincipalTeachers />} />
           <Route path="students" element={<PrincipalStudents />} />
           <Route path="reports" element={<PrincipalReports />} />
@@ -248,6 +284,7 @@ function AppContent() {
           <Route path="announcements" element={<PrincipalAnnouncements />} />
           <Route path="news-manage" element={<PrincipalNewsManage />} />
           <Route path="diaries" element={<RequireModule module="diaries"><PrincipalDiaries /></RequireModule>} />
+          <Route path="approvals" element={<PrincipalApprovalsWrapper />} />
         </Route>
 
         {/* Accountant Routes */}

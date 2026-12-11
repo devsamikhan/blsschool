@@ -31,6 +31,7 @@ import {
   updateSaasInvoiceStatus,
   fetchAllSaasTenants,
   getDefaultSaasPlans,
+  getEffectiveTenantStatus,
 } from '@/lib/saas/tenantManager';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
@@ -303,7 +304,10 @@ export function SuperAdminPlans() {
 
   const batchPreview = useMemo(() => {
     const period = batchPeriod.trim();
-    const activeCampuses = tenants.filter((t) => t.status === 'active');
+    const activeCampuses = tenants.filter((t) => {
+      const effectiveStatus = getEffectiveTenantStatus(t);
+      return effectiveStatus === 'active' || effectiveStatus === 'grace_period';
+    });
     const alreadyBilledIds = new Set(
       invoices
         .filter((inv) => (inv.billingPeriod || '').trim() === period)
@@ -581,7 +585,7 @@ export function SuperAdminPlans() {
       cell: (row) => (
         <div className="text-xs whitespace-nowrap">
           <p className="font-semibold text-slate-800 dark:text-slate-200">{row.billingPeriod || '—'}</p>
-          <p className="text-[11px] text-slate-400">Due: {row.dueDate || '—'}</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">Due: {row.dueDate || '—'}</p>
         </div>
       ),
     },
@@ -701,13 +705,13 @@ export function SuperAdminPlans() {
 
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 text-xs">
           <div>
-            <span className="text-[10px] font-bold uppercase text-slate-400 block">Amount</span>
+            <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Amount</span>
             <span className="text-base font-extrabold text-slate-900 dark:text-white">
               PKR {Number(inv.amountPkr || 0).toLocaleString()}
             </span>
           </div>
           <div className="text-left min-[360px]:text-right">
-            <span className="text-[10px] font-bold uppercase text-slate-400 block">Due Date</span>
+            <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Due Date</span>
             <span className="font-semibold text-slate-700 dark:text-slate-200">
               {inv.dueDate || '—'}
             </span>
@@ -838,7 +842,7 @@ export function SuperAdminPlans() {
             Active Tiers
           </p>
           <p className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
-            {billingStats.activePlansCount} <span className="text-xs font-semibold text-slate-400">/ {effectivePlans.length}</span>
+            {billingStats.activePlansCount} <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">/ {effectivePlans.length}</span>
           </p>
         </div>
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
@@ -952,7 +956,7 @@ export function SuperAdminPlans() {
                     <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800">
                       <GraduationCap className="h-4 w-4 text-indigo-500 shrink-0" />
                       <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 block">Max Students</span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Max Students</span>
                         <span className="font-bold text-slate-900 dark:text-white">
                           {plan.maxStudents.toLocaleString()}
                         </span>
@@ -961,7 +965,7 @@ export function SuperAdminPlans() {
                     <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800">
                       <Users className="h-4 w-4 text-emerald-500 shrink-0" />
                       <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 block">Max Teachers</span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Max Teachers</span>
                         <span className="font-bold text-slate-900 dark:text-white">
                           {plan.maxTeachers.toLocaleString()}
                         </span>
@@ -970,7 +974,7 @@ export function SuperAdminPlans() {
                     <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800">
                       <Wifi className="h-4 w-4 text-sky-500 shrink-0" />
                       <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 block">LAN Peers</span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block">LAN Peers</span>
                         <span className="font-bold text-slate-900 dark:text-white">
                           {plan.maxLanPeers.toLocaleString()}
                         </span>
@@ -979,7 +983,7 @@ export function SuperAdminPlans() {
                     <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800">
                       <Cpu className="h-4 w-4 text-violet-500 shrink-0" />
                       <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 block">AI Calls / Mo</span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block">AI Calls / Mo</span>
                         <span className="font-bold text-slate-900 dark:text-white">
                           {plan.aiMonthlyCallQuota.toLocaleString()}
                         </span>
@@ -1039,7 +1043,7 @@ export function SuperAdminPlans() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
                   <input
                     type="month"
                     aria-label="Batch billing month"
@@ -1051,14 +1055,14 @@ export function SuperAdminPlans() {
                     type="button"
                     variant="outline"
                     onClick={() => setIsBatchModalOpen(true)}
-                    className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+                    className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 whitespace-normal text-center"
                   >
                     <Sparkles className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                    Generate Monthly Invoices (All Active Campuses)
+                    <span>Generate Monthly Invoices (All Billable Campuses)</span>
                   </Button>
                 </div>
 
-                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                <div className="hidden md:flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                   <button
                     type="button"
                     onClick={() => setInvoiceViewMode('cards')}
@@ -1622,8 +1626,8 @@ export function SuperAdminPlans() {
       <AppModal
         isOpen={isBatchModalOpen}
         onClose={() => !isGeneratingBatch && setIsBatchModalOpen(false)}
-        title="Generate Monthly Invoices (All Active Campuses)"
-        subtitle="Automatically bill active campuses for the selected month while skipping campuses already billed."
+        title="Generate Monthly Invoices (All Billable Campuses)"
+        subtitle="Automatically bill active and grace-period campuses for the selected month while skipping campuses already billed."
         maxWidth="md"
       >
         <div className="space-y-4">
@@ -1642,7 +1646,7 @@ export function SuperAdminPlans() {
 
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2 text-xs tabular-nums">
             <div className="flex justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Active Campuses</span>
+              <span className="text-slate-500 dark:text-slate-400">Billable Campuses (Active / Grace)</span>
               <span className="font-bold text-slate-900 dark:text-white">{batchPreview.activeCount}</span>
             </div>
             <div className="flex justify-between gap-2">

@@ -1,5 +1,7 @@
 import { reactiveStore } from './reactiveStore';
 import { isAdvanceFeeRecord, roundMoney, sanitizeMoney } from './financeEngine';
+import { resolveActiveTenantIdFromStorage } from './supabase/supabaseSync';
+import { assertTenantIsolation } from './saas/tenantManager';
 import { Class, FeeRecord, Homework, User } from '@/types';
 
 export interface ClassBreakdown {
@@ -54,9 +56,16 @@ export interface StudentComprehensiveReport {
 }
 
 function computeAcademicSummaryFromStore(): AcademicSummaryReport {
-  const users = reactiveStore.getCollection<User>('users');
-  const classes = reactiveStore.getCollection<Class>('classes');
-  const homeworks = reactiveStore.getCollection<Homework>('homework');
+  const activeTenantId = resolveActiveTenantIdFromStorage();
+  const users = reactiveStore
+    .getCollection<User>('users', activeTenantId)
+    .filter((u) => assertTenantIsolation(u.tenantId, activeTenantId));
+  const classes = reactiveStore
+    .getCollection<Class>('classes', activeTenantId)
+    .filter((c) => assertTenantIsolation(c.tenantId, activeTenantId));
+  const homeworks = reactiveStore
+    .getCollection<Homework>('homework', activeTenantId)
+    .filter((h) => assertTenantIsolation(h.tenantId, activeTenantId));
 
   let totalStudents = 0;
   let activeStudents = 0;
@@ -65,14 +74,20 @@ function computeAcademicSummaryFromStore(): AcademicSummaryReport {
 
   for (const u of users) {
     if (u.role === 'student') {
-      totalStudents += 1;
-      if (u.status === 'active') {
+      if (!u.isArchived) {
+        totalStudents += 1;
+      }
+      const isActiveStudent =
+        !u.isArchived &&
+        u.status !== 'inactive' &&
+        (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active');
+      if (isActiveStudent) {
         activeStudents += 1;
         if (u.classId) {
           activeStudentsByClass.set(u.classId, (activeStudentsByClass.get(u.classId) ?? 0) + 1);
         }
       }
-    } else if (u.role === 'teacher' && u.status !== 'inactive') {
+    } else if (u.role === 'teacher' && !u.isArchived && u.status !== 'inactive') {
       totalTeachers += 1;
     }
   }

@@ -23,6 +23,8 @@ import {
   getAllParentNotifications,
   getAllAnnouncements,
   markParentNotificationRead,
+  createSubmission,
+  updateSubmission,
 } from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
 import {
@@ -56,6 +58,7 @@ import {
   MessageCircle,
   FileDown,
   ZoomIn,
+  Clock,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
@@ -69,7 +72,12 @@ import {
   isAndroidWebViewEnvironment,
 } from '../../lib/pdf/diaryPdfGenerator';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
-import { extractHomeworkMedia, todayLocalYmd } from '@/lib/teacher/teacherScope';
+import {
+  extractHomeworkMedia,
+  isActiveEnrolledStudent,
+  todayLocalYmd,
+} from '@/lib/teacher/teacherScope';
+import { calculateStudentAdvanceWallet, isAdvanceFeeRecord } from '@/lib/financeEngine';
 import { toast } from 'sonner';
 
 const PARENT_SELECTED_CHILD_KEY = 'bls_parent_selected_child';
@@ -129,6 +137,23 @@ interface ChildAttendanceLog {
   status: 'present' | 'absent' | 'late' | 'leave';
   className: string;
   markedByName: string;
+  checkInTime?: string;
+  scanMethod?: 'qr' | 'manual' | 'usb';
+}
+
+function formatCheckInBadgeText(log: Pick<ChildAttendanceLog, 'checkInTime' | 'scanMethod'>): string | null {
+  if (!log.checkInTime) return null;
+  if (log.scanMethod === 'usb') return `USB Check-In at ${log.checkInTime}`;
+  if (log.scanMethod === 'manual') return `Check-In at ${log.checkInTime}`;
+  return `QR Check-In at ${log.checkInTime}`;
+}
+
+function extractAbsentNotifDateKey(notif: ParentNotification): string {
+  const match = /\b(\d{4}-\d{2}-\d{2})\b/.exec(notif.message || '');
+  if (match) return match[1];
+  const parsed = new Date(notif.createdAt);
+  if (!Number.isNaN(parsed.getTime())) return todayLocalYmd(parsed);
+  return todayLocalYmd();
 }
 
 export function ParentDashboard() {
@@ -156,11 +181,14 @@ export function ParentDashboard() {
   const [examResults, setExamResults] = useState<ExamResult[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isSwitchingChild, setIsSwitchingChild] = useState(false);
   const [activePopup, setActivePopup] = useState<ParentPopupKey>(null);
   const [popupDiaryShowAll, setPopupDiaryShowAll] = useState(false);
+  const [showAllAnnouncements, setShowAllAnnouncements] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
+  const [doneByHomeworkId, setDoneByHomeworkId] = useState<Record<string, boolean>>({});
 
   const childrenSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -196,18 +224,37 @@ export function ParentDashboard() {
   const alertedNotifIdsRef = useRef<Set<string>>(new Set());
   const alertedAbsentKeysRef = useRef<Set<string>>(new Set());
   const selectedStudentRef = useRef<string | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   useEffect(() => {
     selectedStudentRef.current = selectedStudentId;
   }, [selectedStudentId]);
 
+  const clearChildScopedData = useCallback(() => {
+    setCls(null);
+    setAttendanceLogs([]);
+    setFeeRecords([]);
+    setChildHomeworks([]);
+    setChildSubmissions([]);
+    setExamResults([]);
+  }, []);
+
   const fetchData = useCallback(
     async (targetStudentId?: string, options?: { silent?: boolean }) => {
+      const reqId = ++requestSeqRef.current;
       const studentIds = user?.studentIds || [];
       const studentToFetch = targetStudentId || selectedStudentRef.current || studentIds[0];
 
-      if (!studentToFetch) {
+      if (!studentToFetch || studentIds.length === 0) {
+        setLinkedChildren([]);
+        setChildrenTodayStatus({});
+        setAllChildrenNotifications([]);
+        setParentAnnouncements([]);
+        setSelectedStudentId(null);
+        setStudent(null);
+        clearChildScopedData();
         setIsLoading(false);
+        setIsSwitchingChild(false);
         return;
       }
 
@@ -238,9 +285,15 @@ export function ParentDashboard() {
           getAllAnnouncements(),
         ]);
 
+        if (reqId !== requestSeqRef.current) return;
+
         setAllClassesList(allClasses);
-        const childrenList = allUsers.filter((u) => studentIds.includes(u.id));
+        const childrenList = allUsers.filter(
+          (u) => studentIds.includes(u.id) && isActiveEnrolledStudent(u)
+        );
         setLinkedChildren(childrenList);
+
+        const activeChildIds = new Set(childrenList.map((c) => c.id));
 
         const todayYmd = todayLocalYmd();
         const statusByChild: Record<string, 'present' | 'absent' | 'late' | 'leave' | 'unmarked'> = {};
@@ -250,16 +303,16 @@ export function ParentDashboard() {
         allAttendance.forEach((record: AttendanceRecord) => {
           if (record.date !== todayYmd) return;
           record.records?.forEach((r) => {
-            if (studentIds.includes(r.studentId)) {
+            if (activeChildIds.has(r.studentId)) {
               statusByChild[r.studentId] = r.status;
             }
           });
         });
         setChildrenTodayStatus(statusByChild);
 
-        const studentIdSet = new Set(studentIds);
+        // Exclude Principal WhatsApp click audit logs from In-App unread list & toast alerts
         const allMyNotifs = allParentNotifs
-          .filter((n) => studentIdSet.has(n.studentId))
+          .filter((n) => activeChildIds.has(n.studentId) && n.channel !== 'whatsapp')
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setAllChildrenNotifications(allMyNotifs);
 
@@ -291,18 +344,27 @@ export function ParentDashboard() {
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setParentAnnouncements(filteredAnnouncements);
 
-        const child = allUsers.find((u) => u.id === studentToFetch) || null;
+        const child =
+          childrenList.find((u) => u.id === studentToFetch) || childrenList[0] || null;
         setStudent(child);
 
         if (!child) {
-          setIsLoading(false);
+          setSelectedStudentId(null);
+          clearChildScopedData();
           return;
+        }
+
+        if (selectedStudentRef.current !== child.id) {
+          setSelectedStudentId(child.id);
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(PARENT_SELECTED_CHILD_KEY, child.id);
+          }
         }
 
         const childClass = allClasses.find((c) => c.id === child.classId) || null;
         setCls(childClass);
 
-        // Extract date-by-date attendance logs for this child
+        // Extract date-by-date attendance logs for this child (including QR checkInTime & scanMethod)
         const logs: ChildAttendanceLog[] = [];
         allAttendance.forEach((record: AttendanceRecord) => {
           const entry = record.records?.find((r) => r.studentId === child.id);
@@ -316,6 +378,8 @@ export function ParentDashboard() {
                 record.className ||
                 (matchedCls ? `${matchedCls.name} ${matchedCls.section}`.trim() : 'Class'),
               markedByName: record.markedByName || 'Class Teacher',
+              checkInTime: entry.checkInTime,
+              scanMethod: entry.scanMethod,
             });
           }
         });
@@ -356,19 +420,28 @@ export function ParentDashboard() {
         const studentNotifs = allMyNotifs.filter((n) => n.studentId === child.id);
 
         // Real-time push detection (seed per child once without resetting already-alerted refs)
+        // Deduplicate absent alerts by `${childId}-${date}` across ATTENDANCE_CHANGE and PARENT_NOTIFICATION_CHANGE
         if (!initializedStudentsRef.current.has(child.id)) {
-          studentNotifs.forEach((n) => alertedNotifIdsRef.current.add(n.id));
+          studentNotifs.forEach((n) => {
+            alertedNotifIdsRef.current.add(n.id);
+            if (n.type === 'absent') {
+              alertedAbsentKeysRef.current.add(`${child.id}-${extractAbsentNotifDateKey(n)}`);
+            }
+          });
           logs
             .filter((l) => l.status === 'absent')
-            .forEach((l) => alertedAbsentKeysRef.current.add(`${child.id}:${l.date}`));
+            .forEach((l) => alertedAbsentKeysRef.current.add(`${child.id}-${l.date}`));
           initializedStudentsRef.current.add(child.id);
         } else {
-          let firedAbsentNotif = false;
           for (const notif of studentNotifs) {
             if (!notif.isRead && !alertedNotifIdsRef.current.has(notif.id)) {
               alertedNotifIdsRef.current.add(notif.id);
               if (notif.type === 'absent') {
-                firedAbsentNotif = true;
+                const absentKey = `${child.id}-${extractAbsentNotifDateKey(notif)}`;
+                if (alertedAbsentKeysRef.current.has(absentKey)) {
+                  continue;
+                }
+                alertedAbsentKeysRef.current.add(absentKey);
               }
               triggerParentPushNotification({
                 title: notif.title,
@@ -380,16 +453,14 @@ export function ParentDashboard() {
 
           for (const log of logs) {
             if (log.status === 'absent') {
-              const key = `${child.id}:${log.date}`;
+              const key = `${child.id}-${log.date}`;
               if (!alertedAbsentKeysRef.current.has(key)) {
                 alertedAbsentKeysRef.current.add(key);
-                if (!firedAbsentNotif) {
-                  triggerParentPushNotification({
-                    title: `Absent Alert: ${child.name}`,
-                    message: `${child.name} was marked absent on ${formatLocalDate(log.date)}.`,
-                    type: 'absent',
-                  });
-                }
+                triggerParentPushNotification({
+                  title: `Absent Alert: ${child.name}`,
+                  message: `${child.name} was marked absent on ${formatLocalDate(log.date)}.`,
+                  type: 'absent',
+                });
               }
             }
           }
@@ -397,12 +468,15 @@ export function ParentDashboard() {
       } catch (error) {
         console.error('Failed to load parent dashboard', error);
       } finally {
-        if (!options?.silent) {
-          setIsLoading(false);
+        if (reqId === requestSeqRef.current) {
+          if (!options?.silent) {
+            setIsLoading(false);
+          }
+          setIsSwitchingChild(false);
         }
       }
     },
-    [user?.studentIds]
+    [user?.studentIds, clearChildScopedData]
   );
 
   // Initial load with persisted child selection (?studentId=... -> sessionStorage -> first linked child)
@@ -427,9 +501,17 @@ export function ParentDashboard() {
       }
       fetchData(initialId);
     } else {
+      setLinkedChildren([]);
+      setChildrenTodayStatus({});
+      setAllChildrenNotifications([]);
+      setParentAnnouncements([]);
+      setSelectedStudentId(null);
+      setStudent(null);
+      clearChildScopedData();
       setIsLoading(false);
+      setIsSwitchingChild(false);
     }
-  }, [user, urlStudentId, fetchData]);
+  }, [user, urlStudentId, fetchData, clearChildScopedData]);
 
   // Deep-link popup context (?studentId=...&popup=absent|fees|diary|attendance|results)
   useEffect(() => {
@@ -476,7 +558,11 @@ export function ParentDashboard() {
     setSearchParams({ studentId: id }, { replace: true });
     if (id === selectedStudentId) return;
     setSelectedStudentId(id);
+    setActivePopup(null);
     setPopupDiaryShowAll(false);
+    setStudent(null);
+    clearChildScopedData();
+    setIsSwitchingChild(true);
     fetchData(id, { silent: true });
   };
 
@@ -587,14 +673,25 @@ export function ParentDashboard() {
     [alertNotifications]
   );
 
+  const billableFeeRecords = useMemo(
+    () => feeRecords.filter((f) => !isAdvanceFeeRecord(f)),
+    [feeRecords]
+  );
+
   const feeStats = useMemo(() => {
-    const totalPaid = feeRecords.reduce((sum, f) => sum + (f.paid || 0), 0);
-    const totalPending = feeRecords.reduce(
+    const totalPaid = billableFeeRecords.reduce((sum, f) => sum + (f.paid || 0), 0);
+    const totalPending = billableFeeRecords.reduce(
       (sum, f) => sum + (f.balance ?? Math.max(0, (f.totalFee || 0) - (f.paid || 0))),
       0
     );
-    return { totalPaid, totalPending, count: feeRecords.length };
-  }, [feeRecords]);
+    const advanceBalance = calculateStudentAdvanceWallet(feeRecords).advanceBalance;
+    return {
+      totalPaid,
+      totalPending,
+      count: billableFeeRecords.length,
+      advanceBalance,
+    };
+  }, [billableFeeRecords, feeRecords]);
 
   const diarySummaryMeta = useMemo(() => {
     const todayStr = todayLocalYmd();
@@ -633,7 +730,11 @@ export function ParentDashboard() {
 
   const gradedFeedbackItems = useMemo(() => {
     return childSubmissions
-      .filter((s) => s.status === 'checked' || s.status === 'returned' || Boolean(s.feedback?.trim()))
+      .filter(
+        (s) =>
+          !s.id.startsWith('chk-') &&
+          (s.status === 'checked' || s.status === 'returned' || Boolean(s.feedback?.trim()))
+      )
       .map((sub) => {
         const hw = childHomeworks.find((h) => h.id === sub.homeworkId);
         return { sub, hw };
@@ -644,6 +745,89 @@ export function ParentDashboard() {
           new Date(a.sub.checkedAt || a.sub.submittedAt).getTime()
       );
   }, [childSubmissions, childHomeworks]);
+
+  // Sync Home Diary checklist state from localStorage + cloud `chk-` submissions
+  useEffect(() => {
+    const activeId = student?.id || selectedStudentId || '';
+    if (!activeId) {
+      setDoneByHomeworkId({});
+      return;
+    }
+    const merged: Record<string, boolean> = {};
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(`bls_parent_hw_done_${activeId}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            Object.entries(parsed as Record<string, unknown>).forEach(([k, v]) => {
+              if (typeof v === 'boolean') merged[k] = v;
+            });
+          }
+        }
+      } catch {
+        // ignore corrupted localStorage
+      }
+    }
+    childSubmissions
+      .filter((s) => s.studentId === activeId && s.id.startsWith('chk-'))
+      .forEach((s) => {
+        merged[s.homeworkId] = s.status === 'checked';
+      });
+    setDoneByHomeworkId(merged);
+  }, [student?.id, selectedStudentId, childSubmissions]);
+
+  const togglePopupHomeworkDone = useCallback(
+    async (hw: Homework) => {
+      const activeId = student?.id || '';
+      if (!activeId) return;
+      const nextDone = !doneByHomeworkId[hw.id];
+      setDoneByHomeworkId((prev) => {
+        const next = { ...prev, [hw.id]: nextDone };
+        if (typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(`bls_parent_hw_done_${activeId}`, JSON.stringify(next));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return next;
+      });
+
+      const chkId = `chk-${activeId}-${hw.id}`;
+      const nowIso = new Date().toISOString();
+      const existingChk = childSubmissions.find((s) => s.id === chkId);
+      try {
+        if (existingChk) {
+          await updateSubmission(chkId, {
+            status: nextDone ? 'checked' : 'pending',
+            checkedAt: nextDone ? nowIso : '',
+            checkedBy: user?.name || 'Parent',
+            submissionText: nextDone ? 'Completed at home' : 'Pending',
+          });
+        } else {
+          await createSubmission({
+            id: chkId,
+            homeworkId: hw.id,
+            studentId: activeId,
+            studentName: student?.name || 'Student',
+            submissionText: nextDone ? 'Completed at home' : 'Pending',
+            attachments: [],
+            submittedAt: nowIso,
+            status: nextDone ? 'checked' : 'pending',
+            marks: null,
+            totalMarks: hw.totalMarks ?? null,
+            feedback: '',
+            checkedAt: nextDone ? nowIso : '',
+            checkedBy: user?.name || 'Parent',
+          } as Omit<Submission, 'id'>);
+        }
+      } catch {
+        toast.error('Saved locally — cloud sync will retry when online.');
+      }
+    },
+    [student?.id, student?.name, doneByHomeworkId, childSubmissions, user?.name]
+  );
 
   const latestResult = examResults[0] || null;
 
@@ -687,7 +871,7 @@ export function ParentDashboard() {
     );
   }
 
-  if (!user?.studentIds || user.studentIds.length === 0 || !student) {
+  if (!user?.studentIds || user.studentIds.length === 0 || linkedChildren.length === 0 || (!student && !isSwitchingChild)) {
     return (
       <div className="max-w-2xl mx-auto py-12 animate-in fade-in duration-500">
         <Card className="p-8 sm:p-10 text-center border-slate-200 dark:border-slate-800 rounded-3xl space-y-4">
@@ -895,6 +1079,39 @@ export function ParentDashboard() {
         </div>
       )}
 
+      {/* Serene Minimalist Hero Strip & Body (Skeleton while switching sibling) */}
+      {isSwitchingChild || !student ? (
+        <div className="space-y-6">
+          <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0 flex-1">
+                <Skeleton className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl shrink-0" />
+                <div className="space-y-2 min-w-0 flex-1">
+                  <Skeleton className="h-4 w-36 max-w-full rounded-full" />
+                  <Skeleton className="h-7 w-full max-w-[13rem] rounded-lg" />
+                  <Skeleton className="h-4 w-full max-w-[11rem] rounded-lg" />
+                </div>
+              </div>
+              <Skeleton className="h-10 w-full sm:w-44 rounded-xl shrink-0" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className={cn(
+                  'p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-5',
+                  idx < 3 ? 'lg:col-span-2' : idx === 3 ? 'lg:col-span-3' : 'sm:col-span-2 lg:col-span-3'
+                )}
+              >
+                <Skeleton className="w-14 h-11 rounded-xl" />
+                <Skeleton className="h-5 w-40 max-w-full rounded-md" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Serene Minimalist Hero Strip */}
       <div
         ref={linkedChildren.length <= 1 ? childrenSectionRef : undefined}
@@ -1028,16 +1245,16 @@ export function ParentDashboard() {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => setActivePopup('absent')}
-                className="min-h-[36px] px-3 rounded-xl text-xs font-semibold"
+                onClick={() => setShowAllAnnouncements((v) => !v)}
+                className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold"
               >
-                View All ({parentAnnouncements.length})
+                {showAllAnnouncements ? 'Show Less' : `View All (${parentAnnouncements.length})`}
               </Button>
             )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {parentAnnouncements.slice(0, 2).map((ann) => {
+            {parentAnnouncements.slice(0, showAllAnnouncements ? undefined : 2).map((ann) => {
               const targetClsIds = (ann.targetClasses || []).filter((c) => c && c !== 'all');
               const targetLabel =
                 targetClsIds.length === 0
@@ -1090,7 +1307,7 @@ export function ParentDashboard() {
             asChild
             size="sm"
             variant="outline"
-            className="min-h-[38px] px-3 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/40 shrink-0"
+            className="min-h-[44px] px-3.5 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/40 shrink-0"
           >
             <Link to={`/parent/diary${student?.id ? `?studentId=${encodeURIComponent(student.id)}` : ''}`}>
               Open Full Diary &amp; PDF &rarr;
@@ -1113,11 +1330,19 @@ export function ParentDashboard() {
                 {todayBadge.label}
               </span>
             </div>
-            <p className="text-xs text-slate-700 dark:text-slate-200 font-medium break-words">
-              {attendanceStats.todayLog
-                ? `${attendanceStats.todayLog.className} • Marked by ${attendanceStats.todayLog.markedByName}`
-                : 'Awaiting today’s classroom roll call'}
-            </p>
+            <div className="space-y-1">
+              <p className="text-xs text-slate-700 dark:text-slate-200 font-medium break-words">
+                {attendanceStats.todayLog
+                  ? `${attendanceStats.todayLog.className} • Marked by ${attendanceStats.todayLog.markedByName}`
+                  : 'Awaiting today’s classroom roll call'}
+              </p>
+              {attendanceStats.todayLog && formatCheckInBadgeText(attendanceStats.todayLog) && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold">
+                  <Clock className="h-3 w-3 shrink-0" />
+                  {formatCheckInBadgeText(attendanceStats.todayLog)}
+                </span>
+              )}
+            </div>
           </button>
 
           {/* Today's / Latest Diary Subject Preview */}
@@ -1137,7 +1362,7 @@ export function ParentDashboard() {
                     setPopupDiaryShowAll(false);
                     setActivePopup('diary');
                   }}
-                  className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                  className="min-h-[44px] inline-flex items-center px-2.5 rounded-lg text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
                 >
                   Quick View ({diarySummaryMeta.latestDayEntries.length})
                 </button>
@@ -1292,15 +1517,20 @@ export function ParentDashboard() {
               {feeStats.totalPending > 0 ? `Rs ${feeStats.totalPending.toLocaleString()} Due` : 'All Clear'}
             </span>
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 space-y-1">
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
               <span className="truncate">Fee Summary</span>
               <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-500 transition-all" />
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
               Paid Rs {feeStats.totalPaid.toLocaleString()} &bull; {feeStats.count}{' '}
               {feeStats.count === 1 ? 'voucher' : 'vouchers'}
             </p>
+            {feeStats.advanceBalance > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold">
+                Advance Wallet: Rs {feeStats.advanceBalance.toLocaleString()}
+              </span>
+            )}
           </div>
         </Card>
 
@@ -1456,14 +1686,16 @@ export function ParentDashboard() {
               </div>
             ) : (
               <div className="space-y-2 sm:max-h-72 sm:overflow-y-auto sm:pr-1">
-                {attendanceLogs.map((log) => (
+                {attendanceLogs.map((log) => {
+                  const checkInText = formatCheckInBadgeText(log);
+                  return (
                   <div
                     key={`${log.id}-${log.date}`}
                     className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
                         <p className="text-xs font-bold text-slate-900 dark:text-white">
                           {formatLocalDate(log.date, {
                             weekday: 'short',
@@ -1475,6 +1707,12 @@ export function ParentDashboard() {
                         <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                           {log.className} &bull; {log.markedByName}
                         </p>
+                        {checkInText && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            {checkInText}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <span
@@ -1493,7 +1731,8 @@ export function ParentDashboard() {
                       {log.status}
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1712,17 +1951,33 @@ export function ParentDashboard() {
             </div>
           </div>
 
+          {feeStats.advanceBalance > 0 && (
+            <div className="p-3.5 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                  Advance Wallet Credit
+                </p>
+                <p className="text-[11px] text-indigo-600/90 dark:text-indigo-300/90">
+                  Available credit balance (excluded from paid tuition total)
+                </p>
+              </div>
+              <span className="text-base font-extrabold text-indigo-800 dark:text-indigo-200 shrink-0">
+                Rs {feeStats.advanceBalance.toLocaleString()}
+              </span>
+            </div>
+          )}
+
           <div className="space-y-2.5">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Monthly Vouchers / Challans
             </h4>
-            {feeRecords.length === 0 ? (
+            {billableFeeRecords.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                 No fee vouchers generated for this student yet.
               </div>
             ) : (
               <div className="space-y-2.5">
-                {feeRecords.map((fee) => {
+                {billableFeeRecords.map((fee) => {
                   const remaining =
                     fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0));
                   return (
@@ -1865,7 +2120,7 @@ export function ParentDashboard() {
                   type="button"
                   onClick={() => setPopupDiaryShowAll(false)}
                   className={cn(
-                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    'min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                     !popupDiaryShowAll
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300'
@@ -1877,7 +2132,7 @@ export function ParentDashboard() {
                   type="button"
                   onClick={() => setPopupDiaryShowAll(true)}
                   className={cn(
-                    'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                    'min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                     popupDiaryShowAll
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300'
@@ -1898,7 +2153,10 @@ export function ParentDashboard() {
             </div>
           ) : (
             popupDiaryEntries.map((hw) => {
-              const sub = childSubmissions.find((s) => s.homeworkId === hw.id);
+              const sub = childSubmissions.find(
+                (s) => s.homeworkId === hw.id && !s.id.startsWith('chk-')
+              );
+              const isHomeDone = Boolean(doneByHomeworkId[hw.id]);
               const entryDateKey = diarySummaryMeta.getEntryDate(hw);
               const isTodayEntry = entryDateKey === todayLocalYmd();
               const displayBody = hw.aiSummary?.trim() || hw.description;
@@ -1987,7 +2245,7 @@ export function ParentDashboard() {
                               download={file.name}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold text-indigo-700 dark:text-indigo-300 border border-slate-200 dark:border-slate-700"
+                              className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold text-indigo-700 dark:text-indigo-300 border border-slate-200 dark:border-slate-700"
                             >
                               <FileDown className="h-3.5 w-3.5 shrink-0" />
                               <span className="truncate max-w-[180px]">{file.name}</span>
@@ -1998,12 +2256,35 @@ export function ParentDashboard() {
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-100 dark:border-slate-800 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800 min-w-0">
                     <span className="inline-flex items-center gap-1 min-w-0 break-words">
                       <BookOpen className="h-3 w-3 shrink-0" /> {hw.teacherName}
                       {hw.approvedBy ? ` • Verified by ${hw.approvedBy}` : ''}
+                      {' • '}Due: {formatLocalDate(hw.dueDate)}
                     </span>
-                    <span className="shrink-0">Due: {formatLocalDate(hw.dueDate)}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void togglePopupHomeworkDone(hw)}
+                        aria-pressed={isHomeDone}
+                        className={cn(
+                          'min-h-[44px] px-3 rounded-xl text-[11px] font-bold border inline-flex items-center gap-1.5 transition-all active:scale-[0.98]',
+                          isHomeDone
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                        )}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        {isHomeDone ? 'Done' : 'Mark Done'}
+                      </button>
+                      <Link
+                        to={`/parent/diary${student?.id ? `?studentId=${encodeURIComponent(student.id)}` : ''}#hw-${encodeURIComponent(hw.id)}`}
+                        onClick={() => setActivePopup(null)}
+                        className="min-h-[44px] px-3 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-indigo-100 dark:hover:bg-indigo-900/40"
+                      >
+                        Checklist <ChevronRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
                   </div>
                 </div>
               );
@@ -2036,7 +2317,7 @@ export function ParentDashboard() {
                 const exams = res.exams || [];
                 const totalMax = exams.reduce((s, e) => s + (e.totalMarks || 0), 0);
                 const totalObt = exams.reduce((s, e) => s + (e.obtainedMarks || 0), 0);
-                const pct = totalMax > 0 ? Math.round((totalObt / totalMax) * 100) : 0;
+                const pct = totalMax > 0 ? ((totalObt / totalMax) * 100).toFixed(1) : '0.0';
 
                 return (
                   <div
@@ -2277,6 +2558,8 @@ export function ParentDashboard() {
         fee={activeVoucher}
         student={student}
       />
+        </>
+      )}
     </div>
   );
 }

@@ -24,6 +24,7 @@ import {
   calculateStudentAdvanceWallet,
   computeDualWalletStats,
   computeLateFineSuggestion,
+  convertNumberToWords,
   recalculateFeeWithDiscountAndFine,
   getDueDateForMonth,
   groupStudentsByFamily,
@@ -39,6 +40,16 @@ import { exportToCSV } from '@/lib/rustReports';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
+import { hasUserPermission } from '@/lib/security/rbacEngine';
+import { isActiveEnrolledStudent } from '@/lib/teacher/teacherScope';
+import {
+  resolveCurrentPrintActor,
+  shareA4PdfViaWhatsApp,
+} from '@/lib/pdf/pythonPrintClient';
+import {
+  hasActivePostedJournalForSource,
+  reverseOperationalSourceJournals,
+} from '@/lib/accounting/erpService';
 import {
   Printer,
   FileDown,
@@ -47,6 +58,7 @@ import {
   Users,
   Layers,
   MessageCircle,
+  Share2,
   Trash2,
   Bot,
   RotateCcw,
@@ -111,6 +123,7 @@ export function AccountantFees() {
   const [studentAdvanceBalance, setStudentAdvanceBalance] = useState<number>(0);
   const [useAdvanceCredit, setUseAdvanceCredit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSharingPdf, setIsSharingPdf] = useState(false);
 
   // Post-Payment Receipt Success Modal
   const [receiptSuccess, setReceiptSuccess] = useState<ReceiptSuccessInfo | null>(null);
@@ -195,11 +208,16 @@ export function AccountantFees() {
   }, [fetchData]);
 
   useEventListener(EVENTS.FEE_CHANGE, fetchData);
+  useEventListener(EVENTS.USER_CHANGE, fetchData);
+  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
 
-  const families = useMemo(() => groupStudentsByFamily(students), [students]);
+  const families = useMemo(
+    () => groupStudentsByFamily(students.filter(isActiveEnrolledStudent)),
+    [students]
+  );
 
   const missingCurrentMonthCount = useMemo(() => {
-    const activeStus = students.filter((s) => s.status === 'active');
+    const activeStus = students.filter(isActiveEnrolledStudent);
     return activeStus.filter(
       (stu) =>
         !fees.some(
@@ -214,7 +232,8 @@ export function AccountantFees() {
 
   const bulkScopeStats = useMemo(() => {
     const scopedStudents = students.filter(
-      (s) => s.status === 'active' && (bulkClassId === '__ALL__' || s.classId === bulkClassId)
+      (s) =>
+        isActiveEnrolledStudent(s) && (bulkClassId === '__ALL__' || s.classId === bulkClassId)
     );
     const needGenerationCount = scopedStudents.filter(
       (stu) =>
@@ -286,16 +305,17 @@ export function AccountantFees() {
   }, [selectedFee?.id]);
 
   const checkStudentPolicyAndArrears = useCallback(
-    (studentId: string): number => {
+    (studentId: string, feeConcessionType?: string): number => {
       const currentStudent = students.find((s) => s.id === studentId);
       if (!currentStudent) {
+        setSelectedDiscountPolicy(feeConcessionType || 'None');
         setConcessionAvailable(null);
         setArrearsSummary({ arrearsAmount: 0, unpaidMonths: [] });
         setStudentAdvanceBalance(0);
         return 0;
       }
 
-      const policy = currentStudent.discountType || 'None';
+      const policy = feeConcessionType || currentStudent.discountType || 'None';
       setSelectedDiscountPolicy(policy);
 
       const stuFees = fees.filter((f) => f.studentId === studentId);
@@ -345,12 +365,27 @@ export function AccountantFees() {
     const initialFine = existingFine > 0 ? existingFine : fineCheck.suggestedFine;
     setLateFineInput(initialFine);
     setIsFineSuggested(existingFine === 0 && fineCheck.isPastDue && fineCheck.suggestedFine > 0);
-    const advBal = checkStudentPolicyAndArrears(fee.studentId);
+    const advBal = checkStudentPolicyAndArrears(fee.studentId, fee.concessionType);
     setUseAdvanceCredit(advBal > 0);
+  };
+
+  const handleDiscountPolicyChange = (nextPolicy: string) => {
+    if (!selectedFee) return;
+    const currentStu = students.find((s) => s.id === selectedFee.studentId);
+    const baselinePolicy = selectedFee.concessionType || currentStu?.discountType || 'None';
+    if (nextPolicy !== baselinePolicy && !hasUserPermission(user, 'fees.waive')) {
+      toast.error('Permission denied: Only authorized users with "fees.waive" can override concession policies.');
+      return;
+    }
+    setSelectedDiscountPolicy(nextPolicy);
   };
 
   const handleToggleWaiveFine = async () => {
     if (!selectedFee) return;
+    if (!hasUserPermission(user, 'fees.waive')) {
+      toast.error('Permission denied: Only authorized users with "fees.waive" can waive or alter late fines.');
+      return;
+    }
     if (!isFineWaived) {
       const prevFine = lateFineInput;
       setLateFineInput(0);
@@ -373,6 +408,15 @@ export function AccountantFees() {
   const submitPayment = async (openPrintAfter: boolean = false) => {
     if (!selectedFee || !liveCollectBreakdown) return;
     if (paymentAmount === '' && advanceApplied <= 0) return;
+
+    const currentStu = students.find((s) => s.id === selectedFee.studentId);
+    const baselinePolicy = selectedFee.concessionType || currentStu?.discountType || 'None';
+    const isDiscountOverride =
+      selectedFee.feeType === 'monthly' && selectedDiscountPolicy !== baselinePolicy;
+    if ((isDiscountOverride || isFineWaived) && !hasUserPermission(user, 'fees.waive')) {
+      toast.error('Permission denied: "fees.waive" permission is required for concession overrides or fine waivers.');
+      return;
+    }
 
     const amountNum = paymentAmount === '' ? 0 : Number(paymentAmount);
     if (isNaN(amountNum) || amountNum < 0 || (amountNum === 0 && advanceApplied <= 0)) {
@@ -401,17 +445,6 @@ export function AccountantFees() {
           method: 'advance',
           receiptNo,
           receivedBy: user?.name || 'Accountant',
-        });
-      }
-      if (appliedAdvance > 0) {
-        void recordFeeCollectionToErp({
-          fee: updatedFee,
-          amount: appliedAdvance,
-          method: 'advance',
-          receiptNo: `${receiptNo}-ADV-APP`,
-          paymentDate: todayLocalYmd(),
-          receivedBy: user?.name || 'Accountant',
-          idempotencyKey: `op-fee-apply-adv-${receiptNo}-${selectedFee.id}`,
         });
       }
       if (cashOrBankApplied > 0) {
@@ -738,7 +771,7 @@ export function AccountantFees() {
 
       const studentsByClassId = new Map<string, User[]>();
       for (const s of students) {
-        if (s.status !== 'active' || !s.classId) continue;
+        if (!isActiveEnrolledStudent(s) || !s.classId) continue;
         const list = studentsByClassId.get(s.classId);
         if (list) list.push(s);
         else studentsByClassId.set(s.classId, [s]);
@@ -864,10 +897,13 @@ export function AccountantFees() {
         cls?.defaultLateFine ?? 300
       );
       const existingFine = Number(f.lateFine || 0);
-      const rowFine = existingFine === 0 && fineCheck.isPastDue ? fineCheck.suggestedFine : 0;
+      const rowFine =
+        existingFine > 0 ? existingFine : fineCheck.isPastDue ? fineCheck.suggestedFine : 0;
+      const baseExclFine = Math.max(0, (f.totalFee || 0) - existingFine);
+      const payAmt = Math.max(0, baseExclFine + rowFine - (f.paid || 0));
       return {
         fee: f,
-        payAmount: f.balance + rowFine,
+        payAmount: payAmt,
         lateFine: rowFine,
       };
     });
@@ -894,7 +930,8 @@ export function AccountantFees() {
         const row = activeRows[idx];
         const payNum = Math.max(0, Number(row.payAmount) || 0);
         const fineNum = Math.max(0, Number(row.lateFine) || 0);
-        const adjTotal = row.fee.totalFee + fineNum;
+        const priorFine = Math.max(0, Number(row.fee.lateFine) || 0);
+        const adjTotal = Math.max(0, row.fee.totalFee - priorFine) + fineNum;
         const dueForRow = Math.max(0, adjTotal - (row.fee.paid || 0));
         const appliedToRow = Math.min(payNum, dueForRow);
         const rowExcess = Math.max(0, payNum - dueForRow);
@@ -918,7 +955,7 @@ export function AccountantFees() {
 
         const updatedRowFee = await updateFeeRecord(row.fee.id, {
           totalFee: adjTotal,
-          lateFine: (row.fee.lateFine || 0) + fineNum,
+          lateFine: fineNum,
           paid: newPaid,
           balance: newBalance,
           status: newStatus,
@@ -1037,7 +1074,8 @@ export function AccountantFees() {
 
       for (let idx = 0; idx < stuPending.length; idx++) {
         const f = stuPending[idx];
-        await updateFeeRecord(f.id, {
+        const settledAmount = sanitizeMoney(f.balance);
+        const updatedSettled = await updateFeeRecord(f.id, {
           paid: f.totalFee,
           balance: 0,
           status: 'paid',
@@ -1048,7 +1086,7 @@ export function AccountantFees() {
             ...(f.payments || []),
             {
               id: `exit_${Date.now()}_${idx}_${f.id}`,
-              amount: f.balance,
+              amount: settledAmount,
               date: new Date().toISOString(),
               method: exitPayMode,
               receiptNo: exitVoucher,
@@ -1056,11 +1094,22 @@ export function AccountantFees() {
             },
           ],
         });
+        if (settledAmount > 0) {
+          void recordFeeCollectionToErp({
+            fee: updatedSettled,
+            amount: settledAmount,
+            method: exitPayMode,
+            receiptNo: exitVoucher,
+            paymentDate: todayLocalYmd(),
+            receivedBy: user?.name || 'Accountant',
+            idempotencyKey: `op-fee-${exitVoucher}-${f.id}`,
+          });
+        }
       }
 
       if (slcAmt > 0) {
         const cls = classes.find((c) => c.id === stu.classId);
-        await createFeeRecord({
+        const slcFee = await createFeeRecord({
           studentId: stu.id,
           studentName: stu.name,
           classId: stu.classId,
@@ -1089,6 +1138,15 @@ export function AccountantFees() {
           recordedBy: user?.name || 'Accountant',
           description: 'School Leaving Certificate (SLC) Exit Settlement',
           createdAt: new Date().toISOString(),
+        });
+        void recordFeeCollectionToErp({
+          fee: slcFee,
+          amount: slcAmt,
+          method: exitPayMode,
+          receiptNo: exitVoucher,
+          paymentDate: todayLocalYmd(),
+          receivedBy: user?.name || 'Accountant',
+          idempotencyKey: `op-fee-${exitVoucher}-${slcFee.id}`,
         });
       }
 
@@ -1120,6 +1178,13 @@ export function AccountantFees() {
     try {
       setIsDeletingFee(true);
       await softDeleteFeeRecord(trashTargetFee.id);
+      const tenantId = user?.tenantId || trashTargetFee.tenantId || 'bls-esakhel-main';
+      await reverseOperationalSourceJournals(
+        tenantId,
+        trashTargetFee.id,
+        user?.name || 'Accountant',
+        `Soft-deleted Fee Voucher ${trashTargetFee.voucherNo || trashTargetFee.id}`
+      ).catch(() => 0);
       await recordActivityLog({
         action: `Soft-deleted Fee Voucher ${trashTargetFee.voucherNo || trashTargetFee.id} (${trashTargetFee.studentName}: Rs. ${trashTargetFee.totalFee})`,
         user: user?.name || 'Accountant',
@@ -1137,7 +1202,40 @@ export function AccountantFees() {
   };
 
   const handleRestoreRecord = async (row: FeeRecord) => {
-    await restoreFeeRecord(row.id);
+    const restored = await restoreFeeRecord(row.id);
+    const tenantId = user?.tenantId || row.tenantId || 'bls-esakhel-main';
+    const hasPosted = await hasActivePostedJournalForSource(tenantId, row.id).catch(() => false);
+    if (!hasPosted) {
+      const ts = Date.now();
+      if (restored.payments && restored.payments.length > 0) {
+        for (const p of restored.payments) {
+          if (sanitizeMoney(p.amount) <= 0 || (p.method === 'advance' && isAdvanceFeeRecord(restored))) {
+            continue;
+          }
+          await recordFeeCollectionToErp({
+            tenantId,
+            fee: restored,
+            amount: p.amount,
+            method: p.method,
+            receiptNo: p.receiptNo || restored.voucherNo || restored.id,
+            paymentDate: (p.date || restored.createdAt || '').slice(0, 10) || todayLocalYmd(),
+            receivedBy: p.receivedBy || user?.name || 'Accountant',
+            idempotencyKey: `op-fee-restore-${p.id}-${restored.id}-${ts}`,
+          });
+        }
+      } else if (sanitizeMoney(restored.paid) > 0) {
+        await recordFeeCollectionToErp({
+          tenantId,
+          fee: restored,
+          amount: restored.paid,
+          method: restored.paymentMode === 'bank' ? 'bank' : 'cash',
+          receiptNo: restored.voucherNo || restored.id,
+          paymentDate: (restored.createdAt || '').slice(0, 10) || todayLocalYmd(),
+          receivedBy: restored.recordedBy || user?.name || 'Accountant',
+          idempotencyKey: `op-fee-restore-${restored.id}-${ts}`,
+        });
+      }
+    }
     await recordActivityLog({
       action: `Restored Fee Voucher ${row.voucherNo || row.id} (${row.studentName}) from trash`,
       user: user?.name || 'Accountant',
@@ -1146,6 +1244,79 @@ export function AccountantFees() {
     });
     toast.success(`Restored fee record for ${row.studentName}.`);
     fetchData();
+  };
+
+  const handleSharePostPaymentPdf = async (info: ReceiptSuccessInfo) => {
+    setIsSharingPdf(true);
+    try {
+      const schoolName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')?.trim()) ||
+        'BLS School System';
+      const printActor = resolveCurrentPrintActor();
+      const stu = info.student;
+      const rawContact = stu?.whatsappPhone || stu?.phone || '';
+      const contactFormatted = formatPkPhone(rawContact) || rawContact || '';
+      const regNoLabel = stu?.regNo || stu?.schoolId || 'N/A';
+      const concessionDisplay = Number(info.fee.concessionAmount ?? 0) || 0;
+      const appliedLateFine = Number(info.fee.lateFine ?? 0) || 0;
+      const baseDisplayFee =
+        info.fee.baseFee !== undefined && info.fee.baseFee !== null
+          ? Number(info.fee.baseFee) || 0
+          : Math.max(0, (Number(info.fee.totalFee) || 0) + concessionDisplay - appliedLateFine);
+      const safeSlug = (info.fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+      const safeVoucher = (info.receiptNo || info.fee.id.slice(0, 8)).replace(/[^a-zA-Z0-9_-]+/g, '');
+      const filename = `BLS_receipt_${safeSlug}_${safeVoucher}.pdf`;
+      const caption = `Assalam-o-Alaikum, Fee Receipt ${info.receiptNo}: Received Rs. ${info.amountCollected.toLocaleString()} for ${info.fee.studentName} (${info.fee.month} ${info.fee.year}). Remaining Balance: Rs. ${info.fee.balance.toLocaleString()}.`;
+      const payload = {
+        schoolName,
+        mode: 'a4receipt',
+        orientation: 'portrait',
+        voucherNo: info.receiptNo,
+        receiptNo: info.receiptNo,
+        studentId: info.fee.studentId,
+        studentName: info.fee.studentName,
+        fatherName: stu?.fatherName || 'Guardian',
+        regNo: regNoLabel,
+        contact: contactFormatted || 'N/A',
+        className: info.fee.className,
+        month: info.fee.month,
+        year: info.fee.year,
+        dueDate: info.fee.dueDate,
+        status: info.fee.status,
+        feeType: info.fee.feeType,
+        baseFee: baseDisplayFee,
+        concessionAmount: concessionDisplay,
+        concessionType: info.fee.concessionType || 'Policy',
+        lateFine: appliedLateFine,
+        totalFee: info.fee.totalFee,
+        amount: info.amountCollected,
+        paid: info.fee.paid || 0,
+        balance: info.fee.balance || 0,
+        amountInWords: convertNumberToWords(info.amountCollected),
+        payments: info.fee.payments || [],
+        paymentDate: todayLocalYmd(),
+        paymentMethod: info.method,
+        printedBy: printActor.label,
+        printedByName: printActor.name,
+        printedByRole: printActor.roleLabel,
+        receivedBy: printActor.label,
+        receivedByName: printActor.name,
+        receivedByRole: printActor.roleLabel,
+        printedAt: new Date().toLocaleString('en-GB'),
+      };
+      const res = await shareA4PdfViaWhatsApp('receipt', payload, filename, {
+        title: `${info.fee.studentName} - ${info.receiptNo}`,
+        text: caption,
+        phone: contactFormatted || undefined,
+      });
+      if (res.ok) {
+        toast.success('PDF receipt prepared for sharing!');
+      } else {
+        toast.error('Unable to generate PDF receipt for sharing.');
+      }
+    } finally {
+      setIsSharingPdf(false);
+    }
   };
 
   const handleRunDefaulterAgent = () => {
@@ -1963,7 +2134,7 @@ export function AccountantFees() {
                         <select
                           disabled={selectedFee.feeType !== 'monthly'}
                           value={selectedDiscountPolicy}
-                          onChange={(e) => setSelectedDiscountPolicy(e.target.value)}
+                          onChange={(e) => handleDiscountPolicyChange(e.target.value)}
                           className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
                         >
                           {DISCOUNT_POLICIES.map((p) => (
@@ -2069,7 +2240,7 @@ export function AccountantFees() {
                             type="button"
                             onClick={() => setPaymentAmount(netDueAfterCredit)}
                             className={cn(
-                              'px-2.5 py-1 min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
+                              'px-2.5 py-1 min-h-[44px] md:min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
                               Number(paymentAmount) === netDueAfterCredit
                                 ? 'bg-emerald-600 text-white border-emerald-600'
                                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
@@ -2081,7 +2252,7 @@ export function AccountantFees() {
                             type="button"
                             onClick={() => setPaymentAmount(halfTarget)}
                             className={cn(
-                              'px-2.5 py-1 min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
+                              'px-2.5 py-1 min-h-[44px] md:min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
                               Number(paymentAmount) === halfTarget && halfTarget !== netDueAfterCredit
                                 ? 'bg-emerald-600 text-white border-emerald-600'
                                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
@@ -2094,7 +2265,7 @@ export function AccountantFees() {
                               type="button"
                               onClick={() => setPaymentAmount(clearArrearsTarget)}
                               className={cn(
-                                'px-2.5 py-1 min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
+                                'px-2.5 py-1 min-h-[44px] md:min-h-[34px] rounded-lg text-[11px] font-semibold border transition-colors tabular-nums',
                                 Number(paymentAmount) === clearArrearsTarget && clearArrearsTarget > netDueAfterCredit
                                   ? 'bg-amber-600 text-white border-amber-600'
                                   : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
@@ -2218,6 +2389,16 @@ export function AccountantFees() {
             </div>
 
             <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSharingPdf}
+                onClick={() => void handleSharePostPaymentPdf(receiptSuccess)}
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-bold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 flex items-center justify-center gap-1.5 whitespace-normal text-center"
+              >
+                <Share2 className="h-4 w-4 shrink-0" />
+                {isSharingPdf ? 'Preparing PDF...' : 'Share PDF Receipt'}
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -2450,7 +2631,9 @@ export function AccountantFees() {
 
             <div className="space-y-2.5 max-h-[45dvh] sm:max-h-72 overflow-y-auto pr-1">
               {activeFamilyBundle.rows.map((r, idx) => {
-                const totalRowDue = r.fee.balance + (Number(r.lateFine) || 0);
+                const priorFine = Math.max(0, Number(r.fee.lateFine) || 0);
+                const baseDueExclFine = Math.max(0, (r.fee.totalFee || 0) - priorFine - (r.fee.paid || 0));
+                const totalRowDue = baseDueExclFine + (Number(r.lateFine) || 0);
                 return (
                   <div
                     key={r.fee.id}
@@ -2462,7 +2645,7 @@ export function AccountantFees() {
                         {r.fee.month} {r.fee.year}
                       </p>
                       <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mt-1 tabular-nums">
-                        Base Due: Rs {r.fee.balance.toLocaleString()} + Fine: Rs {(Number(r.lateFine) || 0).toLocaleString()} ={' '}
+                        Base Due: Rs {baseDueExclFine.toLocaleString()} + Fine: Rs {(Number(r.lateFine) || 0).toLocaleString()} ={' '}
                         <span className="text-rose-600 dark:text-rose-400 font-bold whitespace-nowrap">
                           Total Due: Rs {totalRowDue.toLocaleString()}
                         </span>
@@ -2524,11 +2707,15 @@ export function AccountantFees() {
                             prev
                               ? {
                                   ...prev,
-                                  rows: prev.rows.map((row, i) =>
-                                    i === idx
-                                      ? { ...row, lateFine: val, payAmount: row.fee.balance + val }
-                                      : row
-                                  ),
+                                  rows: prev.rows.map((row, i) => {
+                                    if (i !== idx) return row;
+                                    const rowPriorFine = Math.max(0, Number(row.fee.lateFine) || 0);
+                                    const rowBaseDue = Math.max(
+                                      0,
+                                      (row.fee.totalFee || 0) - rowPriorFine - (row.fee.paid || 0)
+                                    );
+                                    return { ...row, lateFine: val, payAmount: rowBaseDue + val };
+                                  }),
                                 }
                               : null
                           );
@@ -2730,7 +2917,7 @@ export function AccountantFees() {
             >
               <option value="">— Choose Student —</option>
               {students
-                .filter((s) => s.status === 'active')
+                .filter(isActiveEnrolledStudent)
                 .map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.regNo || s.schoolId})

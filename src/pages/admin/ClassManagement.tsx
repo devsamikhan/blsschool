@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Class, TeacherClass, User } from '../../types';
-import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, getAllTeacherClasses, bulkPromoteClassWithRollover } from '../../lib/api';
+import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, getAllTeacherClasses, removeTeacherFromClass, bulkPromoteClassWithRollover } from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
@@ -121,6 +121,10 @@ export function ClassManagement() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (duplicateClassExists) {
+      toast.error(`Class ${formData.name} (${formData.section}) already exists in this campus.`);
+      return;
+    }
     const parsedMax = Math.min(100, Math.max(1, parseInt(formData.maxStudents, 10) || 30));
     const parsedDueDay = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
     const payload = {
@@ -169,9 +173,19 @@ export function ClassManagement() {
     if (!deleteTarget) return;
     try {
       setIsDeleting(true);
+      const matchingAllocations = teacherClasses.filter((tc: any) => {
+        const rawClassId = typeof tc.classId === 'object' ? tc.classId?.classId : tc.classId;
+        return rawClassId === deleteTarget.id && Boolean(tc.id);
+      });
+      if (matchingAllocations.length > 0) {
+        await Promise.all(
+          matchingAllocations.map((tc) => removeTeacherFromClass(tc.id))
+        );
+      }
       await deleteClass(deleteTarget.id);
       toast.success(`Class ${deleteTarget.name} (${deleteTarget.section}) deleted`);
       setDeleteTarget(null);
+      await fetchData();
     } catch {
       toast.error('Failed to delete class');
     } finally {
@@ -398,12 +412,19 @@ export function ClassManagement() {
                   </div>
                 </div>
 
-                <div className="px-4 sm:px-5 pb-4">
+                <div className="px-4 sm:px-5 pb-4 grid grid-cols-2 gap-2">
                   <Link
                     to={`/admin/users?classId=${encodeURIComponent(cls.id)}`}
-                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:border-indigo-200 dark:hover:border-indigo-800 text-xs font-semibold text-indigo-600 dark:text-indigo-400 flex items-center justify-center gap-1.5 transition-colors"
+                    className="min-h-[44px] px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:border-indigo-200 dark:hover:border-indigo-800 text-xs font-semibold text-indigo-600 dark:text-indigo-400 flex items-center justify-center gap-1 transition-colors"
                   >
-                    <span>View Class Roster</span>
+                    <span className="truncate">Roster</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                  </Link>
+                  <Link
+                    to={`/admin/student-cards?classId=${encodeURIComponent(cls.id)}`}
+                    className="min-h-[44px] px-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
+                  >
+                    <span className="truncate">ID Cards</span>
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
                   </Link>
                 </div>
@@ -546,7 +567,7 @@ export function ClassManagement() {
 
           <div className="flex flex-wrap justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)} className="rounded-xl min-h-[44px] h-11 px-5 font-semibold">Cancel</Button>
-            <Button type="submit" disabled={isSaving} className="rounded-xl min-h-[44px] h-11 px-6 bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-lg shadow-indigo-600/20">
+            <Button type="submit" disabled={isSaving || duplicateClassExists} className="rounded-xl min-h-[44px] h-11 px-6 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold shadow-lg shadow-indigo-600/20">
               {isSaving ? 'Saving...' : 'Save Class'}
             </Button>
           </div>
@@ -565,9 +586,16 @@ export function ClassManagement() {
           <div className="space-y-4">
             <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <p>
-                Are you sure you want to delete <span className="font-bold">{deleteTarget.name} ({deleteTarget.section})</span>? This action cannot be undone.
-              </p>
+              <div className="space-y-1">
+                <p>
+                  Are you sure you want to delete <span className="font-bold">{deleteTarget.name} ({deleteTarget.section})</span>? This action cannot be undone.
+                </p>
+                {(classAllocationMap.get(deleteTarget.id)?.subjectCount || 0) > 0 && (
+                  <p className="font-semibold">
+                    Existing faculty subject allocations for this class will also be unlinked cleanly.
+                  </p>
+                )}
+              </div>
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
               <div className="flex justify-between gap-2">

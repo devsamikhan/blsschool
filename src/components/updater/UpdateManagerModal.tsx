@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Laptop,
@@ -12,6 +14,7 @@ import {
   Globe,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   Dialog,
   DialogContent,
@@ -57,6 +60,7 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
   const [checkResult, setCheckResult] = useState<UpdateCheckResult | null>(null);
   const [progress, setProgress] = useState<UpdateInstallProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copiedSha, setCopiedSha] = useState(false);
 
   const isControlled = controlledOpen !== undefined;
   const isOpen = isControlled ? Boolean(controlledOpen) : internalOpen;
@@ -131,6 +135,17 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
     setChannelState(nextChannel);
     setUpdateChannel(nextChannel);
     void runUpdateCheck({ channelOverride: nextChannel });
+  };
+
+  const handleCopyFullSha = async (sha: string) => {
+    try {
+      await navigator.clipboard.writeText(sha);
+      setCopiedSha(true);
+      toast.success('Full SHA-256 checksum copied.');
+      window.setTimeout(() => setCopiedSha(false), 2000);
+    } catch {
+      toast.error('Clipboard access denied.');
+    }
   };
 
   const handleInstall = async () => {
@@ -340,9 +355,32 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
                 )}
 
                 {latest.sha256 && (
-                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground font-mono break-all">
-                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                    <span>SHA-256: {latest.sha256.slice(0, 16)}...{latest.sha256.slice(-12)}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground font-mono">
+                    <div className="flex items-center gap-1.5 min-w-0 break-all">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      <span>
+                        SHA-256: {latest.sha256.slice(0, 16)}...{latest.sha256.slice(-12)}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleCopyFullSha(latest.sha256 || '')}
+                      className="min-h-[36px] h-auto px-2.5 py-1 rounded-lg text-[11px] font-sans font-semibold shrink-0"
+                    >
+                      {copiedSha ? (
+                        <>
+                          <Check className="h-3 w-3 mr-1 text-emerald-500" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3 mr-1" />
+                          Copy Full SHA-256
+                        </>
+                      )}
+                    </Button>
                   </div>
                 )}
               </div>
@@ -389,11 +427,15 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
             {errorMessage && (
               <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive break-words space-y-1">
                 <p>{errorMessage}</p>
-                {platform === 'android' && /certificate|untrusted|failed/i.test(errorMessage) && (
-                  <p className="text-[11px] font-medium text-foreground/80">
-                    Tip: Tap &ldquo;Direct Download&rdquo; below to install the verified APK through Android&apos;s installer without data loss.
-                  </p>
-                )}
+                {platform === 'android' &&
+                  /certificate|signature|sign|mismatch|untrusted|failed/i.test(errorMessage) && (
+                    <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      Warning: Android blocks in-place updates if the APK signing certificate
+                      differs from the installed build. Sync or back up your campus data before
+                      uninstalling an older mismatched build, or install an APK signed with the
+                      same release keystore.
+                    </p>
+                  )}
               </div>
             )}
           </div>

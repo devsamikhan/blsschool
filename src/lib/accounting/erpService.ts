@@ -7,41 +7,47 @@ import {
   SUPERADMIN_TENANT_ID,
 } from '@/lib/saas/tenantManager';
 import { reactiveStore } from '@/lib/reactiveStore';
-import type { User } from '@/types';
-import type {
-  AccountingAuditLog,
-  AccountingPeriod,
-  AccountingSettings,
-  BankAccount,
-  BankReconciliation,
-  BankTransaction,
-  Budget,
-  BudgetLine,
-  ChartOfAccount,
-  DepreciationEntry,
-  ExpenseEntry,
-  ExpensePaymentMethod,
-  FeeInvoice,
-  FeeInvoiceItem,
-  FeeStructure,
-  FinancialStatementsResponse,
-  FiscalYear,
-  FixedAsset,
-  IncomeEntry,
-  JournalEntry,
-  JournalLine,
-  Payment,
-  PaymentAllocation,
-  PaymentMethod,
-  PayrollItem,
-  PayrollRun,
-  PeriodStatus,
-  Refund,
-  StudentFeeHistoryPayment,
-  StudentFeeHistoryResponse,
-  Vendor,
-  VendorBill,
-  VendorPayment,
+import {
+  assertActivePermission,
+  assertActiveRoleOrHeadless,
+  hasUserPermission,
+} from '@/lib/security/rbacEngine';
+import type { Expense, User } from '@/types';
+import {
+  hasAccountingPermission,
+  type AccountingAuditLog,
+  type AccountingPeriod,
+  type AccountingSettings,
+  type BankAccount,
+  type BankReconciliation,
+  type BankTransaction,
+  type Budget,
+  type BudgetLine,
+  type ChartOfAccount,
+  type DepreciationEntry,
+  type ExpenseEntry,
+  type ExpensePaymentMethod,
+  type FeeInvoice,
+  type FeeInvoiceItem,
+  type FeeStructure,
+  type FinancialStatementsResponse,
+  type FiscalYear,
+  type FixedAsset,
+  type IncomeEntry,
+  type JournalEntry,
+  type JournalLine,
+  type Payment,
+  type PaymentAllocation,
+  type PaymentMethod,
+  type PayrollItem,
+  type PayrollRun,
+  type PeriodStatus,
+  type Refund,
+  type StudentFeeHistoryPayment,
+  type StudentFeeHistoryResponse,
+  type Vendor,
+  type VendorBill,
+  type VendorPayment,
 } from './erpTypes';
 import {
   buildDefaultCoa,
@@ -1418,6 +1424,16 @@ export async function issueFeeRefund(
   params: IssueFeeRefundParams
 ): Promise<Refund> {
   assertErpTenantWritable(tenantId);
+  const activeUser = getActiveAuthUserFromStorage();
+  if (activeUser) {
+    const canRefund =
+      hasUserPermission(activeUser as User, 'fees.waive') ||
+      hasUserPermission(activeUser as User, 'approvals.review') ||
+      hasAccountingPermission(activeUser.role, 'accounting.transactions.reverse', activeUser.permissions);
+    if (!canRefund) {
+      throw new Error('Permission denied: Fee refund requires waiver or transaction reversal approval permission.');
+    }
+  }
   const amount = roundMoney(sanitizeMoney(params.amount));
   if (amount <= 0) {
     throw new Error('Refund amount must be greater than zero.');
@@ -2007,6 +2023,21 @@ export async function rejectExpenseEntry(
   updateLocalBundle(tenantId, (cur) => ({
     ...cur,
     expenseEntries: cur.expenseEntries.map((e) => (e.id === expenseId ? updatedExp : e)),
+    auditLogs: [
+      {
+        id: createId('aud-rej'),
+        tenant_id: tenantId,
+        user_id: reviewerId,
+        user_name: reviewerId,
+        action: 'expense_rejected',
+        entity_type: 'expense_entry',
+        entity_id: expenseId,
+        old_values: { approval_status: exp.approval_status },
+        new_values: { approval_status: 'rejected', reason: cleanReason },
+        created_at: now,
+      },
+      ...(cur.auditLogs ?? []),
+    ],
   }));
 
   return updatedExp;
@@ -2634,6 +2665,7 @@ export async function runMonthlyPayroll(
   params: RunMonthlyPayrollParams
 ): Promise<PayrollRun> {
   assertErpTenantWritable(tenantId);
+  assertActivePermission('salary.disburse', 'runMonthlyPayroll');
   const normalizedMonth = String(params.payrollMonth || '').trim();
   if (!normalizedMonth) {
     throw new Error('Payroll month is required.');
@@ -2831,6 +2863,7 @@ export async function payPayrollRun(
   paidBy: string
 ): Promise<PayrollRun> {
   assertErpTenantWritable(tenantId);
+  assertActivePermission('salary.disburse', 'payPayrollRun');
   const salaryPayableCoaId = await resolveCoaAccountId(tenantId, '2110');
   const creditCoaId = await resolveCashOrBankCoaId(tenantId, paymentMethod, bankAccountId);
   const now = nowIso();
@@ -3372,6 +3405,7 @@ export async function updateAccountingSettings(
   settings: Partial<Omit<AccountingSettings, 'id' | 'tenant_id' | 'created_at' | 'updated_at'>>
 ): Promise<AccountingSettings> {
   assertErpTenantWritable(tenantId);
+  assertActiveRoleOrHeadless(['admin', 'superadmin', 'principal'], 'updateAccountingSettings');
   const now = nowIso();
   const currentLocal = getOrInitLocalBundle(tenantId).settings ?? buildDefaultSettings(tenantId);
   const merged: AccountingSettings = {
@@ -3440,4 +3474,288 @@ export async function fetchFinancialStatements(
     fromDate,
     toDate
   );
+}
+
+// ============================================================================
+// 11. Operational <-> ERP GL Lifecycle Sync & Reversal Helpers
+// ============================================================================
+
+function resolveOperationalExpenseCoaCode(category?: string): string {
+  switch ((category || '').trim().toLowerCase()) {
+    case 'salary':
+    case 'teachers_pay':
+      return '5100';
+    case 'building_rent':
+      return '5200';
+    case 'electricity':
+    case 'water':
+    case 'utilities':
+      return '5300';
+    case 'maintenance':
+      return '5400';
+    case 'entertainment':
+    case 'events':
+      return '5500';
+    case 'supplies':
+      return '5600';
+    case 'transport':
+      return '5700';
+    default:
+      return '5500';
+  }
+}
+
+function toOpEntryYmd(rawDate?: string): string {
+  if (!rawDate) return todayIso();
+  const trimmed = String(rawDate).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? todayIso() : todayLocalYmd(parsed);
+}
+
+export async function hasActivePostedJournalForSource(
+  tenantId: string,
+  sourceId: string
+): Promise<boolean> {
+  if (!sourceId) return false;
+  const bundle = await fetchAccountingBundle(tenantId);
+  return bundle.journalEntries.some(
+    (je) =>
+      je.source_id === sourceId &&
+      je.status === 'posted' &&
+      je.source_type !== 'reversal'
+  );
+}
+
+export async function reverseOperationalSourceJournals(
+  tenantId: string,
+  sourceId: string,
+  reversedBy: string,
+  reason: string
+): Promise<number> {
+  if (!sourceId) return 0;
+  const bundle = await fetchAccountingBundle(tenantId);
+  const targets = bundle.journalEntries.filter(
+    (je) =>
+      je.source_id === sourceId &&
+      je.status === 'posted' &&
+      je.source_type !== 'reversal'
+  );
+
+  let reversedCount = 0;
+  for (const je of targets) {
+    await reverseJournalEntry(tenantId, je.id, reversedBy, reason);
+    reversedCount += 1;
+  }
+
+  // Cancel any unposted pending expense_entries linked to this operational expense
+  const pendingOpEntries = bundle.expenseEntries.filter(
+    (ee) => ee.approval_status === 'pending' && ee.description?.includes(`[op:${sourceId}]`)
+  );
+  if (pendingOpEntries.length > 0) {
+    const supabase = getSupabaseClient();
+    const now = nowIso();
+    for (const pe of pendingOpEntries) {
+      const nextDesc = `${pe.description} [Cancelled: ${reason}]`;
+      if (supabase) {
+        await supabase
+          .from('expense_entries')
+          .update({
+            approval_status: 'rejected',
+            approved_by: reversedBy,
+            approved_at: now,
+            description: nextDesc,
+          })
+          .eq('tenant_id', tenantId)
+          .eq('id', pe.id);
+      } else {
+        updateLocalBundle(tenantId, (cur) => ({
+          ...cur,
+          expenseEntries: cur.expenseEntries.map((entry) =>
+            entry.id === pe.id
+              ? {
+                  ...entry,
+                  approval_status: 'rejected',
+                  approved_by: reversedBy,
+                  approved_at: now,
+                  description: nextDesc,
+                  updated_at: now,
+                }
+              : entry
+          ),
+        }));
+      }
+    }
+  }
+
+  return reversedCount;
+}
+
+async function postApprovedOperationalExpenseJournal(
+  tenantId: string,
+  expense: Expense,
+  actorName: string,
+  idempotencyKey: string
+): Promise<void> {
+  const amt = roundMoney(sanitizeMoney(expense.amount));
+  if (amt <= 0) return;
+
+  const bundle = await fetchAccountingBundle(tenantId);
+  const entryDate = toOpEntryYmd(expense.date);
+  const expCode = resolveOperationalExpenseCoaCode(expense.category);
+  const expAcc =
+    bundle.accounts.find((a) => a.code === expCode && a.is_active) ||
+    bundle.accounts.find((a) => a.account_type === 'expense' && a.is_active);
+  const creditCode = expense.paymentMethod === 'cash' ? '1110' : '1120';
+  const creditAcc =
+    bundle.accounts.find((a) => a.code === creditCode && a.is_active) ||
+    bundle.accounts.find((a) => a.account_type === 'asset' && a.is_active);
+  if (!expAcc || !creditAcc) return;
+
+  await postJournalEntry(tenantId, {
+    entryDate,
+    sourceType: 'expense',
+    sourceId: expense.id,
+    description: `Expense ${expense.receiptNo || ''}: ${expense.description}`.trim(),
+    reference: expense.receiptNo || '',
+    createdBy: actorName || expense.recordedBy || 'Accountant',
+    idempotencyKey,
+    lines: [
+      {
+        account_id: expAcc.id,
+        debit: amt,
+        credit: 0,
+        description: `${expense.paidTo || 'Payee'} - ${expense.description}`,
+      },
+      {
+        account_id: creditAcc.id,
+        debit: 0,
+        credit: amt,
+        description: `Paid via ${expense.paymentMethod}`,
+      },
+    ],
+  });
+}
+
+export async function approveOperationalExpenseInErp(
+  tenantId: string,
+  expense: Expense,
+  approverId: string,
+  approverName: string
+): Promise<void> {
+  if (!expense || expense.isDeleted) return;
+  const bundle = await fetchAccountingBundle(tenantId);
+  const pendingEntry = bundle.expenseEntries.find(
+    (ee) => ee.approval_status === 'pending' && ee.description?.includes(`[op:${expense.id}]`)
+  );
+
+  if (pendingEntry) {
+    await approveExpenseEntry(tenantId, pendingEntry.id, approverId || approverName);
+    return;
+  }
+
+  const alreadyPosted = await hasActivePostedJournalForSource(tenantId, expense.id);
+  if (!alreadyPosted) {
+    await postApprovedOperationalExpenseJournal(
+      tenantId,
+      expense,
+      approverName,
+      `op-exp-app-${expense.receiptNo || expense.id}-${Date.now()}`
+    );
+  }
+}
+
+export async function syncUpdatedOperationalExpenseToErp(
+  tenantId: string,
+  oldExpense: Expense,
+  updatedExpense: Expense,
+  actorId: string,
+  actorName: string
+): Promise<void> {
+  await reverseOperationalSourceJournals(
+    tenantId,
+    oldExpense.id,
+    actorName,
+    `Updated operational expense ${oldExpense.receiptNo || oldExpense.id}`
+  );
+
+  if (updatedExpense.isDeleted) return;
+  const approvedLower = (updatedExpense.approvedBy || '').trim().toLowerCase();
+  if (approvedLower === 'rejected') return;
+
+  if (approvedLower === 'pending approval') {
+    const bundle = await fetchAccountingBundle(tenantId);
+    const expCode = resolveOperationalExpenseCoaCode(updatedExpense.category);
+    const expAcc =
+      bundle.accounts.find((a) => a.code === expCode && a.is_active) ||
+      bundle.accounts.find((a) => a.account_type === 'expense' && a.is_active);
+    if (!expAcc) return;
+    await recordExpenseWithJournal(tenantId, {
+      expenseDate: toOpEntryYmd(updatedExpense.date),
+      expenseAccountId: expAcc.id,
+      amount: roundMoney(sanitizeMoney(updatedExpense.amount)),
+      paymentMethod: updatedExpense.paymentMethod === 'cash' ? 'cash' : 'bank',
+      title: `${updatedExpense.paidTo || updatedExpense.category}: ${updatedExpense.description}`.slice(0, 120),
+      description: `${updatedExpense.description} [op:${updatedExpense.id}]`,
+      createdBy: actorId || updatedExpense.recordedBy || 'Accountant',
+      isAdmin: false,
+      forcePending: true,
+    });
+    return;
+  }
+
+  await postApprovedOperationalExpenseJournal(
+    tenantId,
+    updatedExpense,
+    actorName,
+    `op-exp-edit-${updatedExpense.id}-${Date.now()}`
+  );
+}
+
+export async function restoreOperationalExpenseToErp(
+  tenantId: string,
+  expense: Expense,
+  actorId: string,
+  actorName: string
+): Promise<void> {
+  if (!expense) return;
+  const approvedLower = (expense.approvedBy || '').trim().toLowerCase();
+  if (approvedLower === 'rejected') return;
+
+  if (approvedLower === 'pending approval') {
+    const bundle = await fetchAccountingBundle(tenantId);
+    const hasPending = bundle.expenseEntries.some(
+      (ee) => ee.approval_status === 'pending' && ee.description?.includes(`[op:${expense.id}]`)
+    );
+    if (!hasPending) {
+      const expCode = resolveOperationalExpenseCoaCode(expense.category);
+      const expAcc =
+        bundle.accounts.find((a) => a.code === expCode && a.is_active) ||
+        bundle.accounts.find((a) => a.account_type === 'expense' && a.is_active);
+      if (expAcc) {
+        await recordExpenseWithJournal(tenantId, {
+          expenseDate: toOpEntryYmd(expense.date),
+          expenseAccountId: expAcc.id,
+          amount: roundMoney(sanitizeMoney(expense.amount)),
+          paymentMethod: expense.paymentMethod === 'cash' ? 'cash' : 'bank',
+          title: `${expense.paidTo || expense.category}: ${expense.description}`.slice(0, 120),
+          description: `${expense.description} [op:${expense.id}]`,
+          createdBy: actorId || expense.recordedBy || 'Accountant',
+          isAdmin: false,
+          forcePending: true,
+        });
+      }
+    }
+    return;
+  }
+
+  const alreadyPosted = await hasActivePostedJournalForSource(tenantId, expense.id);
+  if (!alreadyPosted) {
+    await postApprovedOperationalExpenseJournal(
+      tenantId,
+      expense,
+      actorName,
+      `op-exp-restore-${expense.id}-${Date.now()}`
+    );
+  }
 }

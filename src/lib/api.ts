@@ -8,6 +8,7 @@ import {
   Expense,
   Announcement,
   AttendanceRecord,
+  StudentAttendance,
   ExamResult,
   AdmissionApplication,
   ContactInquiry,
@@ -36,7 +37,7 @@ import {
   type ErpAccountingBundle,
 } from './accounting/erpService';
 import { hashCredentialSecret, verifyCredentialSecret } from './security/credentialCrypto';
-import { detectCurrentDeviceInfo, recordUserSessionLogin } from './security/rbacEngine';
+import { detectCurrentDeviceInfo, hasUserPermission, recordUserSessionLogin } from './security/rbacEngine';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:3001';
 
@@ -204,6 +205,26 @@ const RESTRICTED_PARENT_STUDENT_WRITE_RESOURCES = new Set([
   'examResults',
   'announcements',
   'news',
+  'homework',
+  'parentNotifications',
+  'admissions',
+  'contactInquiries',
+  'inventory',
+  'dailyClosings',
+  'activityLogs',
+]);
+
+const RESTRICTED_TEACHER_WRITE_RESOURCES = new Set([
+  'feeRecords',
+  'expenses',
+  'dailyClosings',
+  'inventory',
+  'users',
+  'classes',
+  'teacherClasses',
+  'admissions',
+  'announcements',
+  'news',
 ]);
 
 function getActiveAuthUser(): Partial<User> | null {
@@ -218,13 +239,197 @@ function getActiveAuthUser(): Partial<User> | null {
   }
 }
 
-function assertWriteRoleAllowed(resource: string): void {
+function resolveTeacherAssignedClassIds(
+  teacher: Partial<User>,
+  tenantId: string = getActiveTenantId()
+): Set<string> {
+  const assigned = new Set<string>();
+  const teacherIds = new Set(
+    [teacher.id, teacher.schoolId].filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+  );
+
+  const teacherClasses = reactiveStore
+    .getCollection<any>('teacherClasses', tenantId)
+    .filter((tc) => assertTenantIsolation(tc?.tenantId, tenantId));
+  for (const tc of teacherClasses) {
+    const rawTId = typeof tc?.teacherId === 'object' ? tc.teacherId?.teacherId : tc?.teacherId;
+    const rawCId = typeof tc?.classId === 'object' ? tc.classId?.classId : tc?.classId;
+    if (typeof rawTId === 'string' && teacherIds.has(rawTId) && typeof rawCId === 'string' && rawCId) {
+      assigned.add(rawCId);
+    }
+  }
+
+  const classes = reactiveStore
+    .getCollection<Class>('classes', tenantId)
+    .filter((c) => assertTenantIsolation(c?.tenantId, tenantId));
+  for (const cls of classes) {
+    if (cls.teacherId && teacherIds.has(cls.teacherId)) {
+      assigned.add(cls.id);
+    }
+  }
+
+  if (typeof teacher.classId === 'string' && teacher.classId.trim()) {
+    assigned.add(teacher.classId.trim());
+  }
+
+  const users = reactiveStore
+    .getCollection<User>('users', tenantId)
+    .filter((u) => assertTenantIsolation(u?.tenantId, tenantId));
+  const storedTeacher = users.find((u) => teacherIds.has(u.id) || (u.schoolId && teacherIds.has(u.schoolId)));
+  if (storedTeacher?.classId?.trim()) {
+    assigned.add(storedTeacher.classId.trim());
+  }
+
+  return assigned;
+}
+
+interface WriteRoleContext {
+  method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  payload?: Record<string, any>;
+  resourceId?: string;
+}
+
+function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): void {
   const activeUser = getActiveAuthUser();
   if (!activeUser) return;
+  if (activeUser.isArchived || activeUser.status === 'inactive') {
+    throw new Error('Access denied: active user account is inactive or archived.');
+  }
+
+  const normalized = normalizeResource(resource);
+  const activeTenantId = getActiveTenantId();
+
   if (activeUser.role === 'parent' || activeUser.role === 'student') {
-    const normalized = normalizeResource(resource);
-    if (RESTRICTED_PARENT_STUDENT_WRITE_RESOURCES.has(normalized)) {
-      throw new Error(`Access denied: ${activeUser.role} accounts cannot mutate ${normalized}.`);
+    if (activeUser.role === 'parent' && normalized === 'submissions' && context?.method) {
+      const allowedStudentIds = Array.isArray(activeUser.studentIds) ? activeUser.studentIds : [];
+      const targetId = String(context.resourceId || context.payload?.id || '');
+
+      if (context.method === 'POST') {
+        const studentId = context.payload?.studentId;
+        if (
+          targetId.startsWith('chk-') &&
+          typeof studentId === 'string' &&
+          allowedStudentIds.includes(studentId)
+        ) {
+          return;
+        }
+      } else if (context.method === 'PATCH' || context.method === 'PUT' || context.method === 'DELETE') {
+        const existingSub = reactiveStore
+          .getCollection<Submission>('submissions', activeTenantId)
+          .find((s) => s.id === targetId && assertTenantIsolation(s.tenantId, activeTenantId));
+        const nextStudentId = context.payload?.studentId;
+        if (
+          targetId.startsWith('chk-') &&
+          existingSub &&
+          allowedStudentIds.includes(existingSub.studentId) &&
+          (nextStudentId === undefined || allowedStudentIds.includes(String(nextStudentId)))
+        ) {
+          return;
+        }
+      }
+    }
+
+    throw new Error(`Access denied: ${activeUser.role} accounts cannot mutate ${normalized}.`);
+  }
+
+  if (activeUser.role === 'teacher') {
+    if (RESTRICTED_TEACHER_WRITE_RESOURCES.has(normalized)) {
+      throw new Error(`Access denied: teacher accounts cannot mutate ${normalized}.`);
+    }
+
+    if (normalized === 'homework' && context?.method) {
+      const assignedClassIds = resolveTeacherAssignedClassIds(activeUser, activeTenantId);
+      const matchesTeacherOwner = (ownerId: unknown): boolean =>
+        typeof ownerId === 'string' &&
+        (ownerId === activeUser.id || (Boolean(activeUser.schoolId) && ownerId === activeUser.schoolId));
+
+      if (context.method === 'POST') {
+        const classId = context.payload?.classId;
+        if (typeof classId !== 'string' || !assignedClassIds.has(classId)) {
+          throw new Error('Access denied: Teachers can only create homework for assigned classes.');
+        }
+        if (context.payload?.createdBy !== undefined && !matchesTeacherOwner(context.payload.createdBy)) {
+          throw new Error('Access denied: Homework createdBy must match your teacher account.');
+        }
+        if (context.payload?.teacherId !== undefined && !matchesTeacherOwner(context.payload.teacherId)) {
+          throw new Error('Access denied: Homework teacherId must match your teacher account.');
+        }
+        if (context.payload?.approvalStatus === 'approved' || context.payload?.publishedToParents === true) {
+          throw new Error('Access denied: Teachers cannot self-approve or publish homework directly.');
+        }
+      } else {
+        const targetId = String(context.resourceId || context.payload?.id || '');
+        const existingHw = reactiveStore
+          .getCollection<Homework & { teacherId?: string }>('homework', activeTenantId)
+          .find((h) => h.id === targetId && assertTenantIsolation(h.tenantId, activeTenantId));
+        if (existingHw) {
+          if (!assignedClassIds.has(existingHw.classId)) {
+            throw new Error('Access denied: Teachers can only modify homework for assigned classes.');
+          }
+          if (
+            context.payload?.classId !== undefined &&
+            !assignedClassIds.has(String(context.payload.classId))
+          ) {
+            throw new Error('Access denied: Teachers cannot move homework to an unassigned class.');
+          }
+          if (!matchesTeacherOwner(existingHw.createdBy) && !matchesTeacherOwner(existingHw.teacherId)) {
+            throw new Error('Access denied: Teachers can only modify homework they created.');
+          }
+          if (existingHw.approvalStatus === 'approved') {
+            throw new Error('Access denied: Approved homework cannot be modified or deleted by a teacher.');
+          }
+          if (
+            context.method !== 'DELETE' &&
+            (context.payload?.approvalStatus === 'approved' || context.payload?.publishedToParents === true)
+          ) {
+            throw new Error('Access denied: Teachers cannot self-approve or publish homework directly.');
+          }
+        }
+      }
+    }
+
+    if (normalized === 'attendance' && context?.method) {
+      const assignedClassIds = resolveTeacherAssignedClassIds(activeUser, activeTenantId);
+      if (context.method === 'POST') {
+        const classId = context.payload?.classId;
+        if (typeof classId !== 'string' || !assignedClassIds.has(classId)) {
+          throw new Error('Access denied: Teachers can only mark attendance for assigned classes.');
+        }
+      } else {
+        const targetId = String(context.resourceId || context.payload?.id || '');
+        const existingAtt = reactiveStore
+          .getCollection<AttendanceRecord>('attendance', activeTenantId)
+          .find((a) => a.id === targetId && assertTenantIsolation(a.tenantId, activeTenantId));
+        if (existingAtt) {
+          if (existingAtt.isLocked) {
+            const canUnlock = hasUserPermission(activeUser as User, 'attendance.unlock');
+            if (!(context.method !== 'DELETE' && context.payload?.isLocked === false && canUnlock)) {
+              throw new Error('Attendance has already been submitted and locked. It cannot be edited.');
+            }
+          }
+          if (!assignedClassIds.has(existingAtt.classId)) {
+            throw new Error('Access denied: Teachers can only update attendance for assigned classes.');
+          }
+          if (
+            context.payload?.classId !== undefined &&
+            !assignedClassIds.has(String(context.payload.classId))
+          ) {
+            throw new Error('Access denied: Teachers cannot move attendance to an unassigned class.');
+          }
+        }
+      }
+    }
+  }
+
+  if (activeUser.role === 'principal' && (normalized === 'expenses' || normalized === 'dailyClosings')) {
+    const hasFinanceRights =
+      hasUserPermission(activeUser as User, 'fees.collect') ||
+      hasUserPermission(activeUser as User, 'salary.disburse') ||
+      hasUserPermission(activeUser as User, 'fees.waive');
+    if (!hasFinanceRights) {
+      throw new Error(
+        `Access denied: principal accounts require finance permissions to mutate ${normalized}.`
+      );
     }
   }
 }
@@ -264,7 +469,7 @@ export function executeLocalWrite<T>(
 ): T {
   const resource = normalizeResource(rawResource);
   const activeTenantId = getActiveTenantId();
-  assertWriteRoleAllowed(resource);
+  assertWriteRoleAllowed(resource, { method, payload, resourceId });
 
   if (import.meta.env.VITE_ENABLE_LOCAL_API === 'true') {
     const ep = resourceId ? `/${resource}/${resourceId}` : `/${resource}`;
@@ -428,14 +633,20 @@ function triggerAutoSyncEvent(resource: string) {
   }
 }
 
-// Security Helper: Strip password, plaintext pin, and salted credential hashes before returning user objects to UI
+// Security Helper: Strip password, plaintext pin, parent access password, and salted credential hashes before returning user objects to UI
 export const sanitizeUser = (user: User): User => {
-  const sanitized = { ...user };
+  const existingFlags = user as User & { hasPin?: boolean; hasParentPin?: boolean };
+  const sanitized = {
+    ...user,
+    hasPin: Boolean(user.pin || user.pinHash || existingFlags.hasPin),
+    hasParentPin: Boolean(user.parentAccessPassword || existingFlags.hasParentPin),
+  };
   const mutable = sanitized as Partial<User>;
   delete mutable.password;
   delete mutable.passwordHash;
   delete mutable.pin;
   delete mutable.pinHash;
+  delete mutable.parentAccessPassword;
   return sanitized;
 };
 
@@ -627,6 +838,9 @@ export const createUser = async (user: Omit<User, 'id'>) => {
     payload.password = '';
   }
   const rawPin = payload.pin ? String(payload.pin).trim() : '';
+  const rawParentPass = payload.parentAccessPassword
+    ? String(payload.parentAccessPassword).trim()
+    : '';
   if (rawPin !== '' && !payload.pinHash) {
     payload.pinHash = await hashCredentialSecret(rawPin);
     payload.pin = '';
@@ -638,6 +852,9 @@ export const createUser = async (user: Omit<User, 'id'>) => {
   const result = sanitizeUser(saved);
   if (rawPin) {
     result.pin = rawPin;
+  }
+  if (rawParentPass) {
+    result.parentAccessPassword = rawParentPass;
   }
   return result;
 };
@@ -853,9 +1070,19 @@ export const deleteUser = async (id: string) => {
   executeLocalWrite<void>('users', 'DELETE', undefined, id);
 };
 
+const isActiveStudentRecord = (s?: Partial<User> | null): boolean =>
+  Boolean(
+    s &&
+      s.role === 'student' &&
+      !s.isArchived &&
+      s.status !== 'inactive' &&
+      (!s.studentLifecycleStatus || s.studentLifecycleStatus === 'Active')
+  );
+
 /**
  * Resolves a Student record or Student token into the linked Parent Portal session.
  * Keeps student data attached via `studentIds` & `regNo` while always logging into `'parent'`.
+ * Discovers active non-archived siblings sharing the same householdId or guardian phone.
  */
 export const resolveStudentToParentSession = (
   student: Partial<User> | undefined,
@@ -875,11 +1102,57 @@ export const resolveStudentToParentSession = (
     );
   }
   const resolvedTenantId = normalizeTenantId(student?.tenantId || getActiveTenantId());
+  const tenantUsers = allUsers.filter((u) => assertTenantIsolation(u.tenantId, resolvedTenantId));
+
+  const studentPhoneKeys = new Set(
+    [normalizePhoneKey(student?.phone), normalizePhoneKey(student?.whatsappPhone)].filter(
+      (k) => k.length >= 10
+    )
+  );
+  const studentHousehold = student?.householdId?.trim() || '';
+
+  const activeSiblings = tenantUsers.filter((u) => {
+    if (!isActiveStudentRecord(u)) return false;
+    if (student?.id && u.id === student.id) return true;
+    if (studentHousehold && u.householdId?.trim() === studentHousehold) return true;
+    if (studentPhoneKeys.size > 0) {
+      const uPhone = normalizePhoneKey(u.phone);
+      const uWa = normalizePhoneKey(u.whatsappPhone);
+      if ((uPhone && studentPhoneKeys.has(uPhone)) || (uWa && studentPhoneKeys.has(uWa))) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  const activeTenantStudentIds = new Set(
+    tenantUsers.filter(isActiveStudentRecord).map((s) => s.id)
+  );
+  const knownStudentIds = new Set(
+    tenantUsers.filter((u) => u.role === 'student').map((s) => s.id)
+  );
+
+  const filterActiveChildIds = (ids: string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (!id || seen.has(id)) continue;
+      const isValid =
+        (Boolean(student?.id) && id === student?.id) ||
+        activeTenantStudentIds.has(id) ||
+        (!knownStudentIds.has(id) && tenantUsers.length === 0);
+      if (isValid) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  };
+
   const linkedParents = student?.id
-    ? allUsers.filter(
+    ? tenantUsers.filter(
         (u) =>
           u.role === 'parent' &&
-          assertTenantIsolation(u.tenantId, resolvedTenantId) &&
           Array.isArray(u.studentIds) &&
           u.studentIds.includes(student.id!)
       )
@@ -889,13 +1162,22 @@ export const resolveStudentToParentSession = (
     throw new Error('Parent account has been deactivated by Administrator.');
   }
   if (activeLinkedParent && student?.id) {
+    const mergedStudentIds = filterActiveChildIds([
+      ...(activeLinkedParent.studentIds || []),
+      student.id,
+      ...activeSiblings.map((s) => s.id),
+    ]);
     return sanitizeUser({
       ...activeLinkedParent,
-      studentIds: Array.from(new Set([...(activeLinkedParent.studentIds || []), student.id])),
+      studentIds: mergedStudentIds,
       regNo: student.regNo || activeLinkedParent.regNo,
       tenantId: student.tenantId || activeLinkedParent.tenantId || resolvedTenantId,
     });
   }
+  const virtualStudentIds = filterActiveChildIds([
+    ...(student?.id ? [student.id] : []),
+    ...activeSiblings.map((s) => s.id),
+  ]);
   const safeIdBase = (student?.id || fallbackSchoolId || 'student')
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, '-');
@@ -912,7 +1194,7 @@ export const resolveStudentToParentSession = (
     whatsappPhone: student?.whatsappPhone || student?.phone || '',
     address: student?.address || '',
     classId: student?.classId || '',
-    studentIds: student?.id ? [student.id] : [],
+    studentIds: virtualStudentIds,
     subjects: [],
     profilePic: student?.profilePic || '',
     status: 'active',
@@ -922,6 +1204,10 @@ export const resolveStudentToParentSession = (
 };
 
 async function findSuperAdminRecord(): Promise<User | null> {
+  const isDevOrTestEnv =
+    typeof import.meta !== 'undefined' &&
+    Boolean(import.meta.env?.DEV || import.meta.env?.MODE === 'test');
+
   const client = getSupabaseClient();
   if (client) {
     try {
@@ -932,6 +1218,10 @@ async function findSuperAdminRecord(): Promise<User | null> {
         .maybeSingle();
       if (!error && data) {
         const payload = data.data && typeof data.data === 'object' ? data.data : {};
+        const hasHashedOrUpdatedCreds = Boolean(
+          payload.passwordHash || payload.pinHash || payload.passwordUpdatedAt
+        );
+        const allowBootstrapFallback = !hasHashedOrUpdatedCreds && isDevOrTestEnv;
         return {
           ...payload,
           id: data.id,
@@ -939,8 +1229,8 @@ async function findSuperAdminRecord(): Promise<User | null> {
           name: data.name || payload.name || 'Platform Super Admin',
           email: data.email || payload.email || 'superadmin@blsschool.edu.pk',
           role: 'superadmin',
-          password: data.password || payload.password || 'superadmin123',
-          pin: data.pin || payload.pin || '0001',
+          password: data.password || payload.password || (allowBootstrapFallback ? 'superadmin123' : ''),
+          pin: data.pin || payload.pin || (allowBootstrapFallback ? '0001' : ''),
           status: data.status || payload.status || 'active',
           tenantId: SUPERADMIN_TENANT_ID,
           classId: '',
@@ -1078,7 +1368,14 @@ export const loginUser = async (
       recordFailedLoginAttempt(rateLimitKey);
       throw new Error('Platform SuperAdmin account is not configured.');
     }
-    const expectedPass = superAdmin.password || 'superadmin123';
+    const hasSuperAdminCreds = Boolean(
+      superAdmin.passwordHash || superAdmin.pinHash || superAdmin.passwordUpdatedAt
+    );
+    const isDevOrTestEnv =
+      typeof import.meta !== 'undefined' &&
+      Boolean(import.meta.env?.DEV || import.meta.env?.MODE === 'test');
+    const expectedPass =
+      superAdmin.password || (!hasSuperAdminCreds && isDevOrTestEnv ? 'superadmin123' : '');
     const expectedPin = superAdmin.pin ? String(superAdmin.pin).trim() : '';
     const passCheck = await verifyCredentialSecret(cleanPass, superAdmin.passwordHash, expectedPass);
     const pinCheck =
@@ -1302,6 +1599,8 @@ export const loginUser = async (
   );
   if (matchingStudents.length > 0) {
     let blockedSiblingError: string | null = null;
+    const verifiedMatches: Array<{ student: User; linkedParent?: User }> = [];
+
     for (const studentCandidate of matchingStudents) {
       const linkedParents = rawUsers.filter(
         (u) => u.role === 'parent' && Array.isArray(u.studentIds) && u.studentIds.includes(studentCandidate.id)
@@ -1360,7 +1659,29 @@ export const loginUser = async (
         continue;
       }
 
+      verifiedMatches.push({ student: studentCandidate, linkedParent: matchedLinkedParent });
+    }
+
+    if (verifiedMatches.length > 0) {
+      const primaryStudent = verifiedMatches[0].student;
+      const matchedLinkedParent = verifiedMatches.find((m) => m.linkedParent)?.linkedParent;
+      const activeStudentIdSet = new Set(
+        rawUsers.filter(isActiveStudentRecord).map((s) => s.id)
+      );
+      const verifiedSiblingIds = verifiedMatches.map((m) => m.student.id);
+
       if (matchedLinkedParent) {
+        const baseSession = resolveStudentToParentSession(
+          { ...primaryStudent, tenantId: primaryStudent.tenantId || resolvedTenantId },
+          rawUsers
+        );
+        const mergedActiveIds = Array.from(
+          new Set([
+            ...(matchedLinkedParent.studentIds || []).filter((id) => activeStudentIdSet.has(id)),
+            ...(baseSession.studentIds || []).filter((id) => activeStudentIdSet.has(id)),
+            ...verifiedSiblingIds,
+          ])
+        );
         const nowIso = new Date().toISOString();
         const device = detectCurrentDeviceInfo();
         recordUserSessionLogin(matchedLinkedParent.id, Date.now(), resolvedTenantId);
@@ -1375,24 +1696,34 @@ export const loginUser = async (
           ...matchedLinkedParent,
           lastLoginAt: nowIso,
           lastLoginDevice: device.deviceLabel,
-          studentIds: Array.from(new Set([...(matchedLinkedParent.studentIds || []), studentCandidate.id])),
-          regNo: studentCandidate.regNo,
-          tenantId: studentCandidate.tenantId || matchedLinkedParent.tenantId || resolvedTenantId,
+          studentIds: mergedActiveIds,
+          regNo: primaryStudent.regNo,
+          tenantId: primaryStudent.tenantId || matchedLinkedParent.tenantId || resolvedTenantId,
         });
       }
 
       try {
         const parentSession = resolveStudentToParentSession(
-          { ...studentCandidate, tenantId: studentCandidate.tenantId || resolvedTenantId },
+          { ...primaryStudent, tenantId: primaryStudent.tenantId || resolvedTenantId },
           rawUsers
+        );
+        const mergedActiveIds = Array.from(
+          new Set([
+            ...(parentSession.studentIds || []).filter((id) => activeStudentIdSet.has(id)),
+            ...verifiedSiblingIds,
+          ])
         );
         resetLoginRateLimit(rateLimitKey);
         setActiveTenantId(resolvedTenantId);
-        return parentSession;
+        return sanitizeUser({
+          ...parentSession,
+          studentIds: mergedActiveIds,
+        });
       } catch (err) {
         blockedSiblingError = err instanceof Error ? err.message : 'Parent account is disabled.';
       }
     }
+
     if (blockedSiblingError) {
       throw new Error(blockedSiblingError);
     }
@@ -1432,6 +1763,19 @@ export const loginUser = async (
     if (found.role === 'student') {
       throw new Error('Student portal is disabled. Please login with your Parent account (Child RegNo / Phone & PIN).');
     }
+    let resolvedParentStudentIds: string[] | undefined;
+    if (found.role === 'parent') {
+      const linkedIds = Array.isArray(found.studentIds) ? found.studentIds : [];
+      const activeLinkedIds = linkedIds.filter((sid) =>
+        isActiveStudentRecord(rawUsers.find((u) => u.id === sid))
+      );
+      if (activeLinkedIds.length === 0) {
+        throw new Error(
+          'Parent portal access is disabled because no active enrolled student remains linked to this account.'
+        );
+      }
+      resolvedParentStudentIds = activeLinkedIds;
+    }
     const nowIso = new Date().toISOString();
     const device = detectCurrentDeviceInfo();
     const loginPatch: Partial<User> = {
@@ -1451,6 +1795,7 @@ export const loginUser = async (
     setActiveTenantId(resolvedTenantId);
     return sanitizeUser({
       ...found,
+      ...(resolvedParentStudentIds ? { studentIds: resolvedParentStudentIds } : {}),
       lastLoginAt: nowIso,
       lastLoginDevice: device.deviceLabel,
       tenantId: resolvedTenantId,
@@ -1479,7 +1824,19 @@ export const getHomeworkByClass = async (classId: string) => {
   const list = await fetchAPI<Homework[]>('/homework');
   return list.filter(h => h.classId === classId);
 };
-export const createHomework = async (data: Omit<Homework, 'id'>) => executeLocalWrite<Homework>('homework', 'POST', data);
+export const createHomework = async (data: Omit<Homework, 'id'>) => {
+  const activeUser = getActiveAuthUser();
+  const payload =
+    activeUser?.role === 'teacher'
+      ? {
+          ...data,
+          createdBy: data.createdBy || activeUser.id || '',
+          approvalStatus: data.approvalStatus || ('pending_principal' as const),
+          publishedToParents: false,
+        }
+      : data;
+  return executeLocalWrite<Homework>('homework', 'POST', payload);
+};
 
 // Submissions API
 export const getAllSubmissions = () => fetchAPI<Submission[]>('/submissions');
@@ -1554,6 +1911,7 @@ export const assignClassToTeacher = async (
   classId?: string,
   subject?: string
 ) => {
+  assertWriteRoleAllowed('teacherClasses');
   let tId = '';
   let cId = '';
   let sub = 'All Subjects';
@@ -1568,7 +1926,7 @@ export const assignClassToTeacher = async (
     sub = teacherIdOrObj.subject || 'All Subjects';
   }
 
-  // Auto-sync classId directly to teacher user account!
+  // Only set primary User.classId if empty; teacherClasses is the multi-class source of truth.
   if (tId && cId) {
     try {
       const activeTenantId = getActiveTenantId();
@@ -1581,10 +1939,11 @@ export const assignClassToTeacher = async (
         const updatedSubjects = existingSubjects.includes(sub)
           ? existingSubjects
           : [...existingSubjects, sub].filter(Boolean);
+        const shouldAssignPrimaryClass = !targetUser.classId || targetUser.classId.trim() === '';
 
         reactiveStore.mutate('users', 'UPDATE', {
-          ...targetUser,
-          classId: cId,
+          id: targetUser.id,
+          ...(shouldAssignPrimaryClass ? { classId: cId } : {}),
           subjects: updatedSubjects,
         });
       }
@@ -1663,8 +2022,51 @@ export const getFeeRecordsByStudent = async (studentId: string) => {
   const list = await getAllFeeRecords();
   return list.filter(f => f.studentId === studentId);
 };
-export const createFeeRecord = async (data: Omit<FeeRecord, 'id'>) => executeLocalWrite<FeeRecord>('feeRecords', 'POST', data);
-export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => executeLocalWrite<FeeRecord>('feeRecords', 'PATCH', data, id);
+function assertLedgerDateOpenForTenant(
+  dateYmd: string,
+  tenantId: string = getActiveTenantId()
+): void {
+  const closings = reactiveStore
+    .getCollection<DailyClosing>('dailyClosings', tenantId)
+    .filter((c) => assertTenantIsolation(c.tenantId, tenantId));
+  assertDateNotClosed(dateYmd, closings);
+}
+
+export const createFeeRecord = async (data: Omit<FeeRecord, 'id'>) => {
+  assertWriteRoleAllowed('feeRecords', { method: 'POST', payload: data });
+  const targetYmd = toLocalYmd(data.payments?.[0]?.date || data.createdAt || todayLocalYmd());
+  assertLedgerDateOpenForTenant(targetYmd);
+  return executeLocalWrite<FeeRecord>('feeRecords', 'POST', data);
+};
+
+export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => {
+  assertWriteRoleAllowed('feeRecords', { method: 'PATCH', payload: data, resourceId: id });
+  const activeTenantId = getActiveTenantId();
+  const existing = reactiveStore
+    .getCollection<FeeRecord>('feeRecords', activeTenantId)
+    .find((f) => f.id === id && assertTenantIsolation(f.tenantId, activeTenantId));
+
+  if (data.payments && data.payments.length > 0) {
+    const latestPay = data.payments[data.payments.length - 1];
+    assertLedgerDateOpenForTenant(toLocalYmd(latestPay?.date || todayLocalYmd()), activeTenantId);
+  } else if (data.isDeleted === true) {
+    assertLedgerDateOpenForTenant(todayLocalYmd(), activeTenantId);
+    if (existing) {
+      const latestExistingPay =
+        existing.payments && existing.payments.length > 0
+          ? existing.payments[existing.payments.length - 1]
+          : undefined;
+      assertLedgerDateOpenForTenant(
+        toLocalYmd(latestExistingPay?.date || existing.createdAt),
+        activeTenantId
+      );
+    }
+  } else {
+    assertLedgerDateOpenForTenant(todayLocalYmd(), activeTenantId);
+  }
+
+  return executeLocalWrite<FeeRecord>('feeRecords', 'PATCH', data, id);
+};
 export const addPaymentToFeeRecord = async (
   feeId: string,
   amount: number,
@@ -2165,9 +2567,43 @@ export const getAllExpenses = async () => {
   return list.filter(e => !e.isDeleted);
 };
 export const getAllExpensesWithDeleted = () => fetchAPI<Expense[]>('/expenses');
-export const createExpense = async (data: Omit<Expense, 'id'>) => executeLocalWrite<Expense>('expenses', 'POST', data);
-export const updateExpense = async (id: string, data: Partial<Expense>) => executeLocalWrite<Expense>('expenses', 'PATCH', data, id);
-export const deleteExpense = async (id: string) => executeLocalWrite<void>('expenses', 'DELETE', undefined, id);
+export const createExpense = async (data: Omit<Expense, 'id'>) => {
+  assertWriteRoleAllowed('expenses', { method: 'POST', payload: data });
+  assertLedgerDateOpenForTenant(toLocalYmd(data.date || data.createdAt || todayLocalYmd()));
+  return executeLocalWrite<Expense>('expenses', 'POST', data);
+};
+export const updateExpense = async (id: string, data: Partial<Expense>) => {
+  assertWriteRoleAllowed('expenses', { method: 'PATCH', payload: data, resourceId: id });
+  const activeTenantId = getActiveTenantId();
+  const existing = reactiveStore
+    .getCollection<Expense>('expenses', activeTenantId)
+    .find((e) => e.id === id && assertTenantIsolation(e.tenantId, activeTenantId));
+
+  assertLedgerDateOpenForTenant(
+    toLocalYmd(data.date || existing?.date || existing?.createdAt || todayLocalYmd()),
+    activeTenantId
+  );
+  if (data.date && existing?.date && toLocalYmd(data.date) !== toLocalYmd(existing.date)) {
+    assertLedgerDateOpenForTenant(toLocalYmd(existing.date), activeTenantId);
+  }
+  if (data.isDeleted === true) {
+    assertLedgerDateOpenForTenant(todayLocalYmd(), activeTenantId);
+  }
+
+  return executeLocalWrite<Expense>('expenses', 'PATCH', data, id);
+};
+export const deleteExpense = async (id: string) => {
+  assertWriteRoleAllowed('expenses', { method: 'DELETE', resourceId: id });
+  const activeTenantId = getActiveTenantId();
+  const existing = reactiveStore
+    .getCollection<Expense>('expenses', activeTenantId)
+    .find((e) => e.id === id && assertTenantIsolation(e.tenantId, activeTenantId));
+  assertLedgerDateOpenForTenant(
+    toLocalYmd(existing?.date || existing?.createdAt || todayLocalYmd()),
+    activeTenantId
+  );
+  return executeLocalWrite<void>('expenses', 'DELETE', undefined, id);
+};
 export const softDeleteExpense = (id: string) => updateExpense(id, { isDeleted: true });
 export const restoreExpense = (id: string) => updateExpense(id, { isDeleted: false });
 
@@ -2212,8 +2648,25 @@ export const recordContraTransfer = async (data: {
 export const getAllDailyClosings = () => fetchAPI<DailyClosing[]>('/dailyClosings');
 export const saveDailyClosing = async (data: DailyClosing) =>
   executeLocalWrite<DailyClosing>('dailyClosings', 'POST', data);
-export const reopenDailyClosing = async (id: string) =>
-  executeLocalWrite<DailyClosing>('dailyClosings', 'PATCH', { isClosed: false }, id);
+export const reopenDailyClosing = async (id: string) => {
+  assertWriteRoleAllowed('dailyClosings', {
+    method: 'PATCH',
+    payload: { isClosed: false },
+    resourceId: id,
+  });
+  const activeUser = getActiveAuthUser();
+  if (
+    activeUser &&
+    activeUser.role !== 'admin' &&
+    activeUser.role !== 'superadmin' &&
+    activeUser.role !== 'principal'
+  ) {
+    throw new Error(
+      'Access denied: Only Admin, Principal, or SuperAdmin can reopen a closed daily register.'
+    );
+  }
+  return executeLocalWrite<DailyClosing>('dailyClosings', 'PATCH', { isClosed: false }, id);
+};
 
 // Activity Logs API
 export const getAllActivityLogs = () => fetchAPI<ActivityLogEntry[]>('/activityLogs');
@@ -2232,30 +2685,84 @@ export const bulkPromoteClassWithRollover = async (params: {
   recordedBy: string;
   direction?: 'promote' | 'demote';
 }) => {
+  assertWriteRoleAllowed('users');
   const direction = params.direction ?? 'promote';
   const isDemote = direction === 'demote';
   const allUsers = await getAllUsers();
   const students = allUsers.filter(
-    (u) => u.role === 'student' && u.classId === params.sourceClassId && u.status === 'active'
+    (u) =>
+      u.role === 'student' &&
+      u.classId === params.sourceClassId &&
+      u.status === 'active' &&
+      !u.isArchived &&
+      (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
   );
   const allClasses = await getAllClasses();
   const sourceClass = allClasses.find((c) => c.id === params.sourceClassId);
   const targetClass = allClasses.find((c) => c.id === params.targetClassId);
   const shouldBillAnnual = !isDemote && Boolean(params.applyAnnualCharges);
 
+  const targetClassLabel = targetClass
+    ? targetClass.section
+      ? `${targetClass.name} (${targetClass.section})`
+      : targetClass.name
+    : isDemote
+      ? 'Demoted Class'
+      : 'Promoted Class';
+
+  const allFeeRecords = await getAllFeeRecords();
+  const pendingFeesByStudentId = new Map<string, FeeRecord[]>();
+  for (const fee of allFeeRecords) {
+    if (fee.isDeleted || isAdvanceFeeRecord(fee)) continue;
+    if (fee.status === 'pending' || fee.status === 'overdue' || fee.status === 'partial') {
+      const list = pendingFeesByStudentId.get(fee.studentId);
+      if (list) list.push(fee);
+      else pendingFeesByStudentId.set(fee.studentId, [fee]);
+    }
+  }
+
+  const targetDefaultFee =
+    targetClass?.defaultMonthlyFee !== undefined &&
+    targetClass.defaultMonthlyFee !== null &&
+    Number.isFinite(Number(targetClass.defaultMonthlyFee))
+      ? Number(targetClass.defaultMonthlyFee)
+      : undefined;
+  const sourceDefaultFee =
+    sourceClass?.defaultMonthlyFee !== undefined &&
+    sourceClass.defaultMonthlyFee !== null &&
+    Number.isFinite(Number(sourceClass.defaultMonthlyFee))
+      ? Number(sourceClass.defaultMonthlyFee)
+      : undefined;
+
   for (const s of students) {
-    await updateUser(s.id, { classId: params.targetClassId });
+    const userPatch: Partial<User> = { classId: params.targetClassId };
+    if (targetDefaultFee !== undefined) {
+      if (s.monthlyFee == null || (sourceDefaultFee !== undefined && Number(s.monthlyFee) === sourceDefaultFee)) {
+        userPatch.monthlyFee = targetDefaultFee;
+      } else if (sourceDefaultFee && sourceDefaultFee > 0 && Number.isFinite(Number(s.monthlyFee))) {
+        const ratio = Number(s.monthlyFee) / sourceDefaultFee;
+        userPatch.monthlyFee = Math.round(targetDefaultFee * ratio);
+      }
+    }
+    await updateUser(s.id, userPatch);
+
+    const pendingStudentFees = pendingFeesByStudentId.get(s.id) || [];
+    for (const fee of pendingStudentFees) {
+      if (fee.classId !== params.targetClassId || fee.className !== targetClassLabel) {
+        await updateFeeRecord(fee.id, {
+          classId: params.targetClassId,
+          className: targetClassLabel,
+        });
+      }
+    }
+
     if (shouldBillAnnual && (params.annualChargeAmount || s.annualCharges || 0) > 0) {
       const amt = params.annualChargeAmount || s.annualCharges || 0;
       await createFeeRecord({
         studentId: s.id,
         studentName: s.name,
         classId: params.targetClassId,
-        className: targetClass
-          ? `${targetClass.name} ${targetClass.section}`
-          : isDemote
-            ? 'Demoted Class'
-            : 'Promoted Class',
+        className: targetClassLabel,
         feeType: 'annual',
         totalFee: amt,
         paid: 0,
@@ -2311,14 +2818,35 @@ export const getAttendanceByClass = async (classId: string) => {
   return list.filter(a => a.classId === classId);
 };
 export const createAttendance = async (data: Omit<AttendanceRecord, 'id'>) => {
-  assertWriteRoleAllowed('attendance');
+  assertWriteRoleAllowed('attendance', { method: 'POST', payload: data });
   const activeTenantId = getActiveTenantId();
   const existing = reactiveStore
     .getCollection<AttendanceRecord>('attendance', activeTenantId)
     .filter((a) => assertTenantIsolation(a.tenantId, activeTenantId))
-    .find(a => a.classId === data.classId && a.date === data.date);
+    .find((a) => a.classId === data.classId && a.date === data.date);
   if (existing) {
-    throw new Error('Attendance for this class and date has already been submitted and locked.');
+    if (existing.isLocked !== false) {
+      throw new Error('Attendance for this class and date has already been submitted and locked.');
+    }
+    const mergedByStudentId = new Map<string, StudentAttendance>();
+    for (const r of existing.records || []) {
+      if (r?.studentId) mergedByStudentId.set(r.studentId, r);
+    }
+    for (const r of data.records || []) {
+      if (r?.studentId) mergedByStudentId.set(r.studentId, r);
+    }
+    const mergedRecords = Array.from(mergedByStudentId.values());
+    return executeLocalWrite<AttendanceRecord>(
+      'attendance',
+      'PATCH',
+      {
+        ...data,
+        records: mergedRecords,
+        isLocked: data.isLocked ?? existing.isLocked ?? false,
+        submittedAt: data.submittedAt || existing.submittedAt || new Date().toISOString(),
+      },
+      existing.id
+    );
   }
   return executeLocalWrite<AttendanceRecord>('attendance', 'POST', {
     ...data,
@@ -2327,24 +2855,25 @@ export const createAttendance = async (data: Omit<AttendanceRecord, 'id'>) => {
   });
 };
 export const updateAttendance = async (id: string, data: Partial<AttendanceRecord>) => {
-  assertWriteRoleAllowed('attendance');
+  assertWriteRoleAllowed('attendance', { method: 'PATCH', payload: data, resourceId: id });
   const existing = await fetchAPI<AttendanceRecord>(`/attendance/${id}`);
   if (!existing) {
     throw new Error('Attendance record not found.');
   }
   const activeUser = getActiveAuthUser();
-  const canUnlock =
-    activeUser?.role === 'principal' ||
-    activeUser?.role === 'admin' ||
-    activeUser?.role === 'superadmin';
+  const canUnlock = activeUser
+    ? !activeUser.isArchived &&
+      activeUser.status !== 'inactive' &&
+      hasUserPermission(activeUser as User, 'attendance.unlock')
+    : false;
   if (existing.isLocked) {
     if (data.isLocked === false && canUnlock) {
-      // Authorized Principal / Admin / SuperAdmin unlock
+      // Authorized unlock via attendance.unlock permission
     } else {
       throw new Error('Attendance has already been submitted and locked. It cannot be edited.');
     }
   } else if (data.isLocked === false && activeUser && !canUnlock) {
-    throw new Error('Only Principal, Admin, or SuperAdmin can unlock attendance.');
+    throw new Error('Permission denied: missing "attendance.unlock" capability to unlock attendance.');
   }
   return executeLocalWrite<AttendanceRecord>('attendance', 'PATCH', data, id);
 };
@@ -2428,7 +2957,22 @@ export const deleteInventoryItem = async (id: string) => executeLocalWrite<void>
 export const getHomeworkById = (id: string) => fetchAPI<Homework>(`/homework/${id}`);
 export const deleteHomework = async (id: string) => executeLocalWrite<void>('homework', 'DELETE', undefined, id);
 export const updateHomework = async (id: string, data: Partial<Homework>) => executeLocalWrite<Homework>('homework', 'PATCH', data, id);
-export const deleteFeeRecord = async (id: string) => executeLocalWrite<void>('feeRecords', 'DELETE', undefined, id);
+export const deleteFeeRecord = async (id: string) => {
+  assertWriteRoleAllowed('feeRecords', { method: 'DELETE', resourceId: id });
+  const activeTenantId = getActiveTenantId();
+  const existing = reactiveStore
+    .getCollection<FeeRecord>('feeRecords', activeTenantId)
+    .find((f) => f.id === id && assertTenantIsolation(f.tenantId, activeTenantId));
+  assertLedgerDateOpenForTenant(todayLocalYmd(), activeTenantId);
+  if (existing) {
+    const latestPay =
+      existing.payments && existing.payments.length > 0
+        ? existing.payments[existing.payments.length - 1]
+        : undefined;
+    assertLedgerDateOpenForTenant(toLocalYmd(latestPay?.date || existing.createdAt), activeTenantId);
+  }
+  return executeLocalWrite<void>('feeRecords', 'DELETE', undefined, id);
+};
 
 // Parent Notifications API (Absentee Alerts, Principal Built-In Notices, Fee/Diary Push)
 export const getAllParentNotifications = () => fetchAPI<ParentNotification[]>('/parentNotifications');

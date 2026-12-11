@@ -1,7 +1,516 @@
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
+import { getQrBooleanMatrix } from '@/lib/pdf/qrMatrix';
 
 export type PdfFontId = 'F1' | 'F2' | 'F3' | 'F4';
+
+export interface PdfEmbeddedImage {
+  key: string;
+  width: number;
+  height: number;
+  colorSpace: 'DeviceRGB' | 'DeviceGray' | 'DeviceCMYK';
+  bitsPerComponent: number;
+  filter?: 'DCTDecode';
+  data: Uint8Array;
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const MAX_EMBEDDED_IMAGE_PIXELS = 4_000_000;
+
+const LEN_BASE = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+  35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+];
+const LEN_EXTRA = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+  3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DIST_BASE = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+  257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DIST_EXTRA = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+  7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+];
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+interface HuffmanTable {
+  maxBits: number;
+  counts: Int32Array;
+  symbols: Int32Array;
+}
+
+function buildHuffmanTable(lengths: number[]): HuffmanTable | null {
+  let maxBits = 0;
+  for (let i = 0; i < lengths.length; i += 1) {
+    if (lengths[i] > maxBits) maxBits = lengths[i];
+  }
+  if (maxBits === 0) {
+    return { maxBits: 0, counts: new Int32Array(1), symbols: new Int32Array(0) };
+  }
+  const counts = new Int32Array(maxBits + 1);
+  for (let i = 0; i < lengths.length; i += 1) {
+    if (lengths[i] > 0) counts[lengths[i]] += 1;
+  }
+  const offsets = new Int32Array(maxBits + 1);
+  let total = 0;
+  for (let b = 1; b <= maxBits; b += 1) {
+    offsets[b] = total;
+    total += counts[b];
+  }
+  const symbols = new Int32Array(total);
+  for (let i = 0; i < lengths.length; i += 1) {
+    const len = lengths[i];
+    if (len > 0) {
+      symbols[offsets[len]] = i;
+      offsets[len] += 1;
+    }
+  }
+  return { maxBits, counts, symbols };
+}
+
+function inflateZlibSync(zlibData: Uint8Array, expectedSize: number): Uint8Array | null {
+  if (zlibData.length < 6) return null;
+  const cmf = zlibData[0];
+  const flg = zlibData[1];
+  if ((cmf & 0x0f) !== 8 || ((cmf << 8) | flg) % 31 !== 0 || (flg & 0x20) !== 0) {
+    return null;
+  }
+
+  let bytePos = 2;
+  let bitBuf = 0;
+  let bitCount = 0;
+
+  const ensureBits = (n: number): boolean => {
+    while (bitCount < n) {
+      if (bytePos >= zlibData.length) return false;
+      bitBuf |= zlibData[bytePos] << bitCount;
+      bytePos += 1;
+      bitCount += 8;
+    }
+    return true;
+  };
+
+  const readBits = (n: number): number => {
+    if (n === 0) return 0;
+    if (!ensureBits(n)) return -1;
+    const val = bitBuf & ((1 << n) - 1);
+    bitBuf >>>= n;
+    bitCount -= n;
+    return val;
+  };
+
+  const decodeSym = (table: HuffmanTable): number => {
+    let code = 0;
+    let first = 0;
+    let index = 0;
+    for (let len = 1; len <= table.maxBits; len += 1) {
+      if (!ensureBits(1)) return -1;
+      code |= bitBuf & 1;
+      bitBuf >>>= 1;
+      bitCount -= 1;
+      const count = table.counts[len];
+      if (code - count < first) {
+        return table.symbols[index + (code - first)];
+      }
+      index += count;
+      first += count;
+      first <<= 1;
+      code <<= 1;
+    }
+    return -1;
+  };
+
+  const out = new Uint8Array(expectedSize);
+  let outPos = 0;
+  let bfinal = 0;
+
+  const fixedLitLengths = new Array<number>(288);
+  for (let i = 0; i <= 143; i += 1) fixedLitLengths[i] = 8;
+  for (let i = 144; i <= 255; i += 1) fixedLitLengths[i] = 9;
+  for (let i = 256; i <= 279; i += 1) fixedLitLengths[i] = 7;
+  for (let i = 280; i <= 287; i += 1) fixedLitLengths[i] = 8;
+  const fixedDistLengths = new Array<number>(32).fill(5);
+  const fixedLitTable = buildHuffmanTable(fixedLitLengths);
+  const fixedDistTable = buildHuffmanTable(fixedDistLengths);
+  if (!fixedLitTable || !fixedDistTable) return null;
+
+  while (bfinal === 0) {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+    if (bfinal < 0 || btype < 0 || btype === 3) return null;
+
+    if (btype === 0) {
+      bitBuf = 0;
+      bitCount = 0;
+      if (bytePos + 4 > zlibData.length) return null;
+      const len = zlibData[bytePos] | (zlibData[bytePos + 1] << 8);
+      const nlen = zlibData[bytePos + 2] | (zlibData[bytePos + 3] << 8);
+      bytePos += 4;
+      if ((len ^ 0xffff) !== nlen || bytePos + len > zlibData.length || outPos + len > out.length) {
+        return null;
+      }
+      out.set(zlibData.subarray(bytePos, bytePos + len), outPos);
+      bytePos += len;
+      outPos += len;
+      continue;
+    }
+
+    let litTable: HuffmanTable | null = fixedLitTable;
+    let distTable: HuffmanTable | null = fixedDistTable;
+
+    if (btype === 2) {
+      const hlit = readBits(5) + 257;
+      const hdist = readBits(5) + 1;
+      const hclen = readBits(4) + 4;
+      if (hlit < 257 || hdist < 1 || hclen < 4) return null;
+
+      const clLengths = new Array<number>(19).fill(0);
+      for (let i = 0; i < hclen; i += 1) {
+        const v = readBits(3);
+        if (v < 0) return null;
+        clLengths[CL_ORDER[i]] = v;
+      }
+      const clTable = buildHuffmanTable(clLengths);
+      if (!clTable) return null;
+
+      const totalLens = hlit + hdist;
+      const combined: number[] = [];
+      while (combined.length < totalLens) {
+        const sym = decodeSym(clTable);
+        if (sym < 0) return null;
+        if (sym < 16) {
+          combined.push(sym);
+        } else {
+          let repeat = 0;
+          let fill = 0;
+          if (sym === 16) {
+            if (combined.length === 0) return null;
+            fill = combined[combined.length - 1];
+            const ex = readBits(2);
+            if (ex < 0) return null;
+            repeat = 3 + ex;
+          } else if (sym === 17) {
+            const ex = readBits(3);
+            if (ex < 0) return null;
+            repeat = 3 + ex;
+          } else {
+            const ex = readBits(7);
+            if (ex < 0) return null;
+            repeat = 11 + ex;
+          }
+          for (let r = 0; r < repeat && combined.length < totalLens; r += 1) {
+            combined.push(fill);
+          }
+        }
+      }
+      litTable = buildHuffmanTable(combined.slice(0, hlit));
+      distTable = buildHuffmanTable(combined.slice(hlit));
+      if (!litTable || !distTable) return null;
+    }
+
+    while (true) {
+      const sym = decodeSym(litTable);
+      if (sym < 0) return null;
+      if (sym < 256) {
+        if (outPos >= out.length) return null;
+        out[outPos] = sym;
+        outPos += 1;
+      } else if (sym === 256) {
+        break;
+      } else {
+        const lenIdx = sym - 257;
+        if (lenIdx < 0 || lenIdx >= LEN_BASE.length) return null;
+        const extraLen = readBits(LEN_EXTRA[lenIdx]);
+        if (extraLen < 0) return null;
+        const matchLen = LEN_BASE[lenIdx] + extraLen;
+
+        const distSym = decodeSym(distTable);
+        if (distSym < 0 || distSym >= DIST_BASE.length) return null;
+        const extraDist = readBits(DIST_EXTRA[distSym]);
+        if (extraDist < 0) return null;
+        const matchDist = DIST_BASE[distSym] + extraDist;
+
+        if (matchDist <= 0 || matchDist > outPos || outPos + matchLen > out.length) {
+          return null;
+        }
+        for (let k = 0; k < matchLen; k += 1) {
+          out[outPos] = out[outPos - matchDist];
+          outPos += 1;
+        }
+      }
+    }
+  }
+
+  return outPos === expectedSize ? out : null;
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array | null {
+  try {
+    const clean = b64.replace(/\s+/g, '');
+    if (!clean) return null;
+    if (typeof atob === 'function') {
+      const bin = atob(clean);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes;
+    }
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(clean, 'base64'));
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseJpegImageSpec(key: string, bytes: Uint8Array): PdfEmbeddedImage | null {
+  if (bytes.length < 12 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let pos = 2;
+  while (pos < bytes.length - 1) {
+    if (bytes[pos] !== 0xff) {
+      pos += 1;
+      continue;
+    }
+    while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
+    if (pos >= bytes.length) break;
+    const marker = bytes[pos];
+    pos += 1;
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (pos + 2 > bytes.length) return null;
+    const segLen = (bytes[pos] << 8) | bytes[pos + 1];
+    if (segLen < 2 || pos + segLen > bytes.length) return null;
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+    if (isSof && segLen >= 8) {
+      const bitsPerComponent = bytes[pos + 2] || 8;
+      const height = (bytes[pos + 3] << 8) | bytes[pos + 4];
+      const width = (bytes[pos + 5] << 8) | bytes[pos + 6];
+      const components = bytes[pos + 7];
+      if (
+        width > 0 &&
+        height > 0 &&
+        width * height <= MAX_EMBEDDED_IMAGE_PIXELS &&
+        (components === 1 || components === 3 || components === 4)
+      ) {
+        return {
+          key,
+          width,
+          height,
+          colorSpace:
+            components === 1 ? 'DeviceGray' : components === 4 ? 'DeviceCMYK' : 'DeviceRGB',
+          bitsPerComponent,
+          filter: 'DCTDecode',
+          data: bytes,
+        };
+      }
+      return null;
+    }
+    pos += segLen;
+  }
+  return null;
+}
+
+function readU32Be(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) >>> 0) +
+    (bytes[offset + 1] << 16) +
+    (bytes[offset + 2] << 8) +
+    bytes[offset + 3]
+  );
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function parsePngImageSpec(key: string, bytes: Uint8Array): PdfEmbeddedImage | null {
+  if (bytes.length < 33) return null;
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let palette: Uint8Array | null = null;
+  let trns: Uint8Array | null = null;
+  const idatChunks: Uint8Array[] = [];
+
+  while (pos + 12 <= bytes.length) {
+    const length = readU32Be(bytes, pos);
+    const type = String.fromCharCode(
+      bytes[pos + 4],
+      bytes[pos + 5],
+      bytes[pos + 6],
+      bytes[pos + 7]
+    );
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > bytes.length) return null;
+
+    if (type === 'IHDR') {
+      if (length < 13) return null;
+      width = readU32Be(bytes, dataStart);
+      height = readU32Be(bytes, dataStart + 4);
+      bitDepth = bytes[dataStart + 8];
+      colorType = bytes[dataStart + 9];
+      const compression = bytes[dataStart + 10];
+      const filterMethod = bytes[dataStart + 11];
+      const interlace = bytes[dataStart + 12];
+      if (
+        width <= 0 ||
+        height <= 0 ||
+        width * height > MAX_EMBEDDED_IMAGE_PIXELS ||
+        bitDepth !== 8 ||
+        compression !== 0 ||
+        filterMethod !== 0 ||
+        interlace !== 0
+      ) {
+        return null;
+      }
+    } else if (type === 'PLTE') {
+      palette = bytes.subarray(dataStart, dataEnd);
+    } else if (type === 'tRNS') {
+      trns = bytes.subarray(dataStart, dataEnd);
+    } else if (type === 'IDAT') {
+      idatChunks.push(bytes.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+
+  if (!width || !height || idatChunks.length === 0) return null;
+  const channels =
+    colorType === 0
+      ? 1
+      : colorType === 2
+        ? 3
+        : colorType === 3
+          ? 1
+          : colorType === 4
+            ? 2
+            : colorType === 6
+              ? 4
+              : 0;
+  if (channels === 0) return null;
+  if (colorType === 3 && !palette) return null;
+
+  const totalIdatLen = idatChunks.reduce((sum, c) => sum + c.length, 0);
+  const compressed = new Uint8Array(totalIdatLen);
+  let offset = 0;
+  for (const chunk of idatChunks) {
+    compressed.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  const stride = width * channels;
+  const raw = inflateZlibSync(compressed, height * (1 + stride));
+  if (!raw) return null;
+
+  const unfiltered = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    const rowInStart = y * (1 + stride);
+    const filterType = raw[rowInStart];
+    const rowOutStart = y * stride;
+    const prevRowOutStart = (y - 1) * stride;
+
+    for (let x = 0; x < stride; x += 1) {
+      const val = raw[rowInStart + 1 + x];
+      const a = x >= channels ? unfiltered[rowOutStart + x - channels] : 0;
+      const b = y > 0 ? unfiltered[prevRowOutStart + x] : 0;
+      const c = y > 0 && x >= channels ? unfiltered[prevRowOutStart + x - channels] : 0;
+
+      let recon = val;
+      if (filterType === 1) recon = (val + a) & 0xff;
+      else if (filterType === 2) recon = (val + b) & 0xff;
+      else if (filterType === 3) recon = (val + ((a + b) >> 1)) & 0xff;
+      else if (filterType === 4) recon = (val + paethPredictor(a, b, c)) & 0xff;
+      else if (filterType !== 0) return null;
+
+      unfiltered[rowOutStart + x] = recon;
+    }
+  }
+
+  const rgb = new Uint8Array(width * height * 3);
+  const blendWhite = (fg: number, alpha: number) =>
+    Math.round((fg * alpha + 255 * (255 - alpha)) / 255);
+
+  for (let p = 0; p < width * height; p += 1) {
+    const dst = p * 3;
+    const src = p * channels;
+    if (colorType === 0) {
+      const g = unfiltered[src];
+      rgb[dst] = g;
+      rgb[dst + 1] = g;
+      rgb[dst + 2] = g;
+    } else if (colorType === 2) {
+      rgb[dst] = unfiltered[src];
+      rgb[dst + 1] = unfiltered[src + 1];
+      rgb[dst + 2] = unfiltered[src + 2];
+    } else if (colorType === 3 && palette) {
+      const idx = unfiltered[src];
+      const pIdx = idx * 3;
+      const r = pIdx + 2 < palette.length ? palette[pIdx] : 255;
+      const g = pIdx + 2 < palette.length ? palette[pIdx + 1] : 255;
+      const b = pIdx + 2 < palette.length ? palette[pIdx + 2] : 255;
+      const alpha = trns && idx < trns.length ? trns[idx] : 255;
+      rgb[dst] = blendWhite(r, alpha);
+      rgb[dst + 1] = blendWhite(g, alpha);
+      rgb[dst + 2] = blendWhite(b, alpha);
+    } else if (colorType === 4) {
+      const g = blendWhite(unfiltered[src], unfiltered[src + 1]);
+      rgb[dst] = g;
+      rgb[dst + 1] = g;
+      rgb[dst + 2] = g;
+    } else if (colorType === 6) {
+      const alpha = unfiltered[src + 3];
+      rgb[dst] = blendWhite(unfiltered[src], alpha);
+      rgb[dst + 1] = blendWhite(unfiltered[src + 1], alpha);
+      rgb[dst + 2] = blendWhite(unfiltered[src + 2], alpha);
+    }
+  }
+
+  return {
+    key,
+    width,
+    height,
+    colorSpace: 'DeviceRGB',
+    bitsPerComponent: 8,
+    data: rgb,
+  };
+}
+
+function decodeDataUrlToPdfImage(rawUrl: unknown): PdfEmbeddedImage | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const match = /^data:image\/(jpeg|jpg|png);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  const bytes = decodeBase64Bytes(match[2]);
+  if (!bytes || bytes.length === 0) return null;
+  if (mime === 'png') {
+    return parsePngImageSpec(trimmed, bytes);
+  }
+  return parseJpegImageSpec(trimmed, bytes);
+}
 
 export interface PdfPageSize {
   width: number;
@@ -204,6 +713,8 @@ class PdfPageCanvas {
   readonly width: number;
   readonly height: number;
   readonly ops: string[] = [];
+  readonly images: Array<{ name: string; spec: PdfEmbeddedImage }> = [];
+  private imageNameByKey = new Map<string, string>();
 
   constructor(size: PdfPageSize) {
     this.width = size.width;
@@ -212,6 +723,46 @@ class PdfPageCanvas {
 
   private toPdfY(yTop: number): number {
     return this.height - yTop;
+  }
+
+  drawImage(
+    spec: PdfEmbeddedImage,
+    x: number,
+    yTop: number,
+    w: number,
+    h: number,
+    opts: { cover?: boolean } = {}
+  ): void {
+    let name = this.imageNameByKey.get(spec.key);
+    if (!name) {
+      name = `Im${this.images.length + 1}`;
+      this.imageNameByKey.set(spec.key, name);
+      this.images.push({ name, spec });
+    }
+
+    const boxBottom = this.height - yTop - h;
+    let drawW = w;
+    let drawH = h;
+    let drawX = x;
+    let drawBottom = boxBottom;
+
+    if (opts.cover && spec.width > 0 && spec.height > 0 && w > 0 && h > 0) {
+      const boxRatio = w / h;
+      const imgRatio = spec.width / spec.height;
+      if (imgRatio > boxRatio) {
+        drawH = h;
+        drawW = h * imgRatio;
+        drawX = x - (drawW - w) / 2;
+      } else {
+        drawW = w;
+        drawH = w / imgRatio;
+        drawBottom = boxBottom - (drawH - h) / 2;
+      }
+    }
+
+    this.ops.push(
+      `q ${x.toFixed(2)} ${boxBottom.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re W n ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawBottom.toFixed(2)} cm /${name} Do Q`
+    );
   }
 
   drawRect(
@@ -306,32 +857,64 @@ class PdfPageCanvas {
 
 function assemblePdfDocument(pages: PdfPageCanvas[]): Uint8Array {
   const safePages = pages.length > 0 ? pages : [new PdfPageCanvas(A4_PORTRAIT)];
-  const objects: string[] = [];
+  const encoder = new TextEncoder();
 
-  objects.push('1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj');
+  // Deduplicate embedded images across pages and assign object IDs starting at 7
+  const imageObjIdByKey = new Map<string, number>();
+  const uniqueImages: PdfEmbeddedImage[] = [];
+  for (const page of safePages) {
+    for (const img of page.images) {
+      if (!imageObjIdByKey.has(img.spec.key)) {
+        imageObjIdByKey.set(img.spec.key, 7 + uniqueImages.length);
+        uniqueImages.push(img.spec);
+      }
+    }
+  }
 
-  const pageObjectIds: number[] = safePages.map((_, idx) => 7 + idx * 2);
-  objects.push(
+  const firstPageObjId = 7 + uniqueImages.length;
+  const pageObjectIds: number[] = safePages.map((_, idx) => firstPageObjId + idx * 2);
+
+  type PdfObjChunk = Uint8Array[];
+  const objectEntries: PdfObjChunk[] = [];
+  const pushTextObj = (text: string) => {
+    objectEntries.push([encoder.encode(`${text}\n`)]);
+  };
+
+  pushTextObj('1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj');
+  pushTextObj(
     `2 0 obj << /Type /Pages /Kids [${pageObjectIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${safePages.length} >> endobj`
   );
-  objects.push('3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj');
-  objects.push('4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj');
-  objects.push('5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >> endobj');
-  objects.push('6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj');
+  pushTextObj('3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj');
+  pushTextObj('4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj');
+  pushTextObj('5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >> endobj');
+  pushTextObj('6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj');
+
+  uniqueImages.forEach((img, idx) => {
+    const objId = 7 + idx;
+    const filterPart = img.filter ? ` /Filter /${img.filter}` : '';
+    const header = `${objId} 0 obj << /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /${img.colorSpace} /BitsPerComponent ${img.bitsPerComponent}${filterPart} /Length ${img.data.length} >>\nstream\n`;
+    const footer = '\nendstream\nendobj\n';
+    objectEntries.push([encoder.encode(header), img.data, encoder.encode(footer)]);
+  });
 
   safePages.forEach((page, idx) => {
-    const pageObjId = 7 + idx * 2;
+    const pageObjId = firstPageObjId + idx * 2;
     const contentObjId = pageObjId + 1;
     const stream = page.ops.join('\n');
-    objects.push(
-      `${pageObjId} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width.toFixed(2)} ${page.height.toFixed(2)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ${contentObjId} 0 R >> endobj`
+    const xObjectDict =
+      page.images.length > 0
+        ? ` /XObject << ${page.images
+            .map((img) => `/${img.name} ${imageObjIdByKey.get(img.spec.key)} 0 R`)
+            .join(' ')} >>`
+        : '';
+    pushTextObj(
+      `${pageObjId} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width.toFixed(2)} ${page.height.toFixed(2)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >>${xObjectDict} >> /Contents ${contentObjId} 0 R >> endobj`
     );
-    objects.push(
+    pushTextObj(
       `${contentObjId} 0 obj << /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj`
     );
   });
 
-  const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   const headerBytes = encoder.encode('%PDF-1.4\n');
   chunks.push(headerBytes);
@@ -339,19 +922,20 @@ function assemblePdfDocument(pages: PdfPageCanvas[]): Uint8Array {
   let byteCursor = headerBytes.length;
   const offsets: number[] = [0];
 
-  for (const obj of objects) {
+  for (const objParts of objectEntries) {
     offsets.push(byteCursor);
-    const objBytes = encoder.encode(`${obj}\n`);
-    chunks.push(objBytes);
-    byteCursor += objBytes.length;
+    for (const part of objParts) {
+      chunks.push(part);
+      byteCursor += part.length;
+    }
   }
 
   const xrefStart = byteCursor;
-  let xrefStr = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i <= objects.length; i += 1) {
+  let xrefStr = `xref\n0 ${objectEntries.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objectEntries.length; i += 1) {
     xrefStr += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }
-  xrefStr += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+  xrefStr += `trailer << /Size ${objectEntries.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
   chunks.push(encoder.encode(xrefStr));
 
   const totalLength = chunks.reduce((acc, c) => acc + c.length, 0);
@@ -1550,41 +2134,33 @@ function drawQrMatrixBlock(
   x: number,
   y: number,
   sizePt: number,
-  accentHex: string
+  _accentHex: string
 ): void {
   page.drawRect(x, y, sizePt, sizePt, {
     fillHex: WHITE,
     strokeHex: SLATE_300,
     lineWidth: 0.5,
   });
-  const grid = 9;
-  const pad = 2.5;
-  const cell = (sizePt - pad * 2) / grid;
-  let hash = 2166136261;
-  for (let i = 0; i < seedText.length; i += 1) {
-    hash ^= seedText.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
+
+  const matrix = getQrBooleanMatrix(seedText);
+  const grid = matrix.length;
+  if (grid === 0) return;
+
+  const quiet = 2;
+  const totalModules = grid + quiet * 2;
+  const cell = sizePt / totalModules;
 
   for (let r = 0; r < grid; r += 1) {
+    const row = matrix[r];
     for (let c = 0; c < grid; c += 1) {
-      const inCorner =
-        (r < 3 && c < 3) || (r < 3 && c >= grid - 3) || (r >= grid - 3 && c < 3);
-      let filled = false;
-      if (inCorner) {
-        const lr = r >= grid - 3 ? r - (grid - 3) : r;
-        const lc = c >= grid - 3 ? c - (grid - 3) : c;
-        filled = lr === 0 || lr === 2 || lc === 0 || lc === 2 || (lr === 1 && lc === 1);
-      } else {
-        hash ^= hash << 13;
-        hash ^= hash >>> 17;
-        hash ^= hash << 5;
-        filled = ((hash >>> 0) & 1) === 1;
-      }
-      if (filled) {
-        page.drawRect(x + pad + c * cell, y + pad + r * cell, cell, cell, {
-          fillHex: accentHex,
-        });
+      if (row[c]) {
+        page.drawRect(
+          x + (c + quiet) * cell,
+          y + (r + quiet) * cell,
+          cell,
+          cell,
+          { fillHex: SLATE_900 }
+        );
       }
     }
   }
@@ -1592,8 +2168,9 @@ function drawQrMatrixBlock(
 
 /**
  * Generates a Portrait A4 8-up Photo ID Cards PDF (2 cols x 4 rows per sheet)
- * with role colors, ID/RegNo, Class/Designation, `+923...` emergency phone,
- * verification QR grid, and `Printed By` / `Page X of Y` footers.
+ * with role colors, real ISO-18004 QR codes encoding RegNo, Father Name,
+ * Class/Designation, `+923...` contact, validity `Valid from 2026 - 2028`,
+ * bottom School Name bar, and `Printed By` / `Page X of Y` footers.
  */
 export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>): Uint8Array {
   const cards = Array.isArray(payload.cards)
@@ -1602,6 +2179,7 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
   const schoolName = safeStr(payload.schoolName, 'BISMILLAH LOGICAL SCHOOL (BLS)');
   const schoolSubtitle = safeStr(payload.schoolSubtitle, 'Official Identity Card');
   const academicYear = safeStr(payload.academicYear, '2026-2027');
+  const defaultValidity = safeStr(payload.validityLabel, 'Valid from 2026 - 2028');
   const printedBy = resolvePrintedByStamp(payload);
   const printedAt = safeStr(payload.printedAt, new Date().toLocaleString('en-GB'));
 
@@ -1663,6 +2241,11 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
         label: roleKey.toUpperCase() || 'MEMBER',
       };
 
+      const classOrDesigVal = safeStr(
+        card.classLabel || card.className || card.designation,
+        roleKey === 'student' ? 'Assigned Class' : roleKey.toUpperCase()
+      );
+
       // Card outer cut border
       page.drawRect(cx, cy, cardW, cardH, {
         fillHex: WHITE,
@@ -1671,23 +2254,23 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
         dash: '[3 2] 0',
       });
 
-      // Header bar
-      const hdrH = 30;
+      // Header bar: Class/Designation + Official Subtitle + Role Pill
+      const hdrH = 28;
       page.drawRect(cx, cy, cardW, hdrH, { fillHex: theme.accent });
-      page.drawText(schoolName, cx + 8, cy + 13, {
+      page.drawText(classOrDesigVal, cx + 8, cy + 12, {
         font: 'F2',
         size: 8,
         colorHex: WHITE,
         maxWidthPt: cardW - 72,
       });
-      page.drawText(schoolSubtitle, cx + 8, cy + 23, {
+      page.drawText(schoolSubtitle, cx + 8, cy + 22, {
         font: 'F1',
-        size: 6.2,
+        size: 6.0,
         colorHex: theme.soft,
         maxWidthPt: cardW - 72,
       });
-      page.drawRect(cx + cardW - 62, cy + 7, 54, 15, { fillHex: theme.soft });
-      page.drawText(theme.label, cx + cardW - 35, cy + 17.5, {
+      page.drawRect(cx + cardW - 62, cy + 6.5, 54, 15, { fillHex: theme.soft });
+      page.drawText(theme.label, cx + cardW - 35, cy + 16.5, {
         font: 'F2',
         size: 6.4,
         colorHex: theme.accent,
@@ -1695,106 +2278,109 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
         maxWidthPt: 50,
       });
 
-      // Monogram avatar box
-      const bodyY = cy + hdrH + 10;
-      const avW = 44;
-      const avH = 54;
-      page.drawRect(cx + 8, bodyY, avW, avH, {
+      // Student Photo (JPEG/PNG Data URL) with Monogram Avatar Fallback
+      const bodyY = cy + hdrH + 8;
+      const avW = 40;
+      const avH = 50;
+      page.drawRect(cx + 8, bodyY + 4, avW, avH, {
         fillHex: theme.soft,
         strokeHex: theme.accent,
         lineWidth: 1,
       });
       const fullName = safeStr(card.name, 'Campus Member');
-      const parts = fullName.split(/\s+/).filter(Boolean);
-      const initials =
-        parts.length >= 2
-          ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
-          : fullName.slice(0, 2).toUpperCase() || 'BL';
-      page.drawText(initials, cx + 8 + avW / 2, bodyY + 32, {
-        font: 'F2',
-        size: 14,
+      const embeddedPhoto = decodeDataUrlToPdfImage(card.profilePic);
+      if (embeddedPhoto) {
+        page.drawImage(embeddedPhoto, cx + 9, bodyY + 5, avW - 2, avH - 2, { cover: true });
+        page.drawRect(cx + 8, bodyY + 4, avW, avH, {
+          strokeHex: theme.accent,
+          lineWidth: 1,
+        });
+      } else {
+        const parts = fullName.split(/\s+/).filter(Boolean);
+        const initials =
+          parts.length >= 2
+            ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+            : fullName.slice(0, 2).toUpperCase() || 'BL';
+        page.drawText(initials, cx + 8 + avW / 2, bodyY + 33, {
+          font: 'F2',
+          size: 13,
+          colorHex: theme.accent,
+          align: 'center',
+        });
+      }
+
+      // Right: Real ISO-18004 QR encoding ONLY regNo || schoolId || id + RegNo text below
+      const qrSize = 48;
+      const qrX = cx + cardW - qrSize - 8;
+      const primaryRegNo = safeStr(card.regNo || card.schoolId || card.id, 'N/A');
+      const qrSeed = safeStr(card.regNo || card.schoolId || card.id, 'BLS');
+      drawQrMatrixBlock(page, qrSeed, qrX, bodyY + 2, qrSize, theme.accent);
+      page.drawText(primaryRegNo, qrX + qrSize / 2, bodyY + qrSize + 12, {
+        font: 'F4',
+        size: 6.2,
         colorHex: theme.accent,
         align: 'center',
+        maxWidthPt: qrSize + 8,
       });
 
-      // QR verification grid on right
-      const qrSize = 40;
-      const qrX = cx + cardW - qrSize - 8;
-      drawQrMatrixBlock(
-        page,
-        `${safeStr(card.schoolId)}|${safeStr(card.regNo)}|${fullName}|${roleKey}`,
-        qrX,
-        bodyY + 4,
-        qrSize,
-        theme.accent
-      );
-      page.drawText('SCAN VERIFY', qrX + qrSize / 2, bodyY + qrSize + 13, {
-        font: 'F2',
-        size: 5,
-        colorHex: SLATE_500,
-        align: 'center',
-      });
-
-      // Center details column
+      // Left / Center Student Details: Name, Father Name, Contact, Validity
       const detX = cx + 8 + avW + 8;
       const detMaxW = qrX - detX - 6;
-      const schoolId = safeStr(card.schoolId || card.id, 'N/A');
-      const regNo = safeStr(card.regNo);
-      const idLine = regNo && regNo !== schoolId ? `${schoolId} | ${regNo}` : schoolId;
-      const classOrDesigLabel =
-        roleKey === 'student' || roleKey === 'parent' ? 'CLASS / SECTION' : 'DESIGNATION';
-      const classOrDesigVal = safeStr(
-        card.classLabel || card.className || card.designation,
-        roleKey === 'student' ? 'Assigned Class' : roleKey.toUpperCase()
-      );
+      const fatherOrDesigLabel =
+        roleKey === 'student' || safeStr(card.fatherName) ? 'FATHER NAME' : 'DESIGNATION';
+      const fatherOrDesigVal =
+        roleKey === 'student' || safeStr(card.fatherName)
+          ? safeStr(card.fatherName, 'Guardian')
+          : classOrDesigVal;
       const emergencyPhone = normalizePhoneDisplay(
         card.emergencyPhone ?? card.whatsappPhone ?? card.phone
       );
+      const validityLabel = safeStr(card.validityLabel, defaultValidity);
 
       page.drawText(fullName, detX, bodyY + 10, {
         font: 'F2',
-        size: 9.5,
+        size: 9.2,
         colorHex: SLATE_900,
         maxWidthPt: detMaxW,
       });
 
-      page.drawText('SCHOOL ID / REG NO', detX, bodyY + 23, {
+      page.drawText(fatherOrDesigLabel, detX, bodyY + 23, {
         font: 'F2',
-        size: 5.5,
+        size: 5.4,
         colorHex: SLATE_500,
       });
-      page.drawText(idLine, detX, bodyY + 32, {
+      page.drawText(fatherOrDesigVal, detX, bodyY + 32, {
+        font: 'F2',
+        size: 7.4,
+        colorHex: SLATE_700,
+        maxWidthPt: detMaxW,
+      });
+
+      page.drawText('CONTACT', detX, bodyY + 44, {
+        font: 'F2',
+        size: 5.4,
+        colorHex: SLATE_500,
+      });
+      page.drawText(emergencyPhone, detX, bodyY + 53, {
         font: 'F4',
         size: 7.4,
+        colorHex: SLATE_900,
+        maxWidthPt: detMaxW,
+      });
+
+      page.drawText('VALIDITY', detX, bodyY + 65, {
+        font: 'F2',
+        size: 5.4,
+        colorHex: SLATE_500,
+      });
+      page.drawText(validityLabel, detX, bodyY + 74, {
+        font: 'F2',
+        size: 7.2,
         colorHex: theme.accent,
         maxWidthPt: detMaxW,
       });
 
-      page.drawText(classOrDesigLabel, detX, bodyY + 44, {
-        font: 'F2',
-        size: 5.5,
-        colorHex: SLATE_500,
-      });
-      page.drawText(classOrDesigVal, detX, bodyY + 53, {
-        font: 'F2',
-        size: 7.5,
-        colorHex: SLATE_900,
-        maxWidthPt: detMaxW,
-      });
-
-      page.drawText('EMERGENCY PHONE', detX, bodyY + 65, {
-        font: 'F2',
-        size: 5.5,
-        colorHex: SLATE_500,
-      });
-      page.drawText(emergencyPhone, detX, bodyY + 74, {
-        font: 'F4',
-        size: 7.6,
-        colorHex: SLATE_900,
-        maxWidthPt: detMaxW,
-      });
-
-      // Card Footer
+      // Bottom Bar: School Name
       const ftrH = 20;
       const ftrY = cy + cardH - ftrH;
       page.drawRect(cx, ftrY, cardW, ftrH, {
@@ -1802,19 +2388,15 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
         strokeHex: SLATE_200,
         lineWidth: 0.4,
       });
-      const leftFooter =
-        roleKey === 'student' && safeStr(card.fatherName)
-          ? `S/D of: ${safeStr(card.fatherName)}`
-          : `Session: ${academicYear}`;
-      page.drawText(leftFooter, cx + 8, ftrY + 13, {
-        font: 'F1',
-        size: 6.8,
-        colorHex: SLATE_700,
-        maxWidthPt: cardW * 0.56,
-      });
-      page.drawText('Authorized Campus ID', cx + cardW - 8, ftrY + 13, {
+      page.drawText(schoolName, cx + 8, ftrY + 13, {
         font: 'F2',
         size: 6.8,
+        colorHex: SLATE_900,
+        maxWidthPt: cardW * 0.68,
+      });
+      page.drawText('Official ID', cx + cardW - 8, ftrY + 13, {
+        font: 'F2',
+        size: 6.6,
         colorHex: theme.accent,
         align: 'right',
       });

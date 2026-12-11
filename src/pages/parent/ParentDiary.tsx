@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Card } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
@@ -27,14 +27,27 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { getAllClasses, getAllHomework, getAllUsers } from '../../lib/api';
+import {
+  getAllClasses,
+  getAllHomework,
+  getAllUsers,
+  getAllSubmissions,
+  createSubmission,
+  updateSubmission,
+  getAllAttendance,
+  getAllParentNotifications,
+} from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
-import { Class, Homework, User } from '../../types';
+import { AttendanceRecord, Class, Homework, Submission, User } from '../../types';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
 import { exportSubjectWiseDiaryPdf } from '../../lib/pdf/diaryPdfGenerator';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
-import { extractHomeworkMedia, todayLocalYmd } from '@/lib/teacher/teacherScope';
+import {
+  extractHomeworkMedia,
+  isActiveEnrolledStudent,
+  todayLocalYmd,
+} from '@/lib/teacher/teacherScope';
 import { cn } from '@/lib/utils';
 
 const PARENT_SELECTED_CHILD_KEY = 'bls_parent_selected_child';
@@ -67,6 +80,7 @@ function formatDisplayDate(dateStr: string): string {
 
 export function ParentDiary() {
   const { user, activeTenant } = useAuth();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlStudentId = searchParams.get('studentId') || '';
 
@@ -80,6 +94,11 @@ export function ParentDiary() {
   const [isLoading, setIsLoading] = useState(true);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [doneByHomeworkId, setDoneByHomeworkId] = useState<Record<string, boolean>>({});
+  const [cloudSubmissions, setCloudSubmissions] = useState<Submission[]>([]);
+  const [childrenTodayStatus, setChildrenTodayStatus] = useState<
+    Record<string, 'present' | 'absent' | 'late' | 'leave' | 'unmarked'>
+  >({});
+  const [unreadCountByChild, setUnreadCountByChild] = useState<Record<string, number>>({});
   const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({});
 
   const helplineFormatted = useMemo(
@@ -92,18 +111,64 @@ export function ParentDiary() {
   );
 
   const fetchData = useCallback(async () => {
+    const linkedIds = user?.studentIds || [];
+    if (linkedIds.length === 0) {
+      setChildren([]);
+      setSelectedChildId('');
+      setDiaries([]);
+      setCloudSubmissions([]);
+      setChildrenTodayStatus({});
+      setUnreadCountByChild({});
+      setIsLoading(false);
+      return;
+    }
+
     try {
-      const [allClasses, allHw, allUsers] = await Promise.all([
-        getAllClasses(),
-        getAllHomework(),
-        getAllUsers(),
-      ]);
+      const [allClasses, allHw, allUsers, allSubmissions, allAttendance, allParentNotifs] =
+        await Promise.all([
+          getAllClasses(),
+          getAllHomework(),
+          getAllUsers(),
+          getAllSubmissions(),
+          getAllAttendance(),
+          getAllParentNotifications(),
+        ]);
 
       setClasses(allClasses);
       const myKids = allUsers.filter(
-        (u) => u.role === 'student' && user?.studentIds?.includes(u.id)
+        (u) => linkedIds.includes(u.id) && isActiveEnrolledStudent(u)
       );
       setChildren(myKids);
+
+      const activeKidIds = new Set(myKids.map((k) => k.id));
+
+      const todayYmd = todayLocalYmd();
+      const statusByChild: Record<string, 'present' | 'absent' | 'late' | 'leave' | 'unmarked'> = {};
+      myKids.forEach((k) => {
+        statusByChild[k.id] = 'unmarked';
+      });
+      allAttendance.forEach((record: AttendanceRecord) => {
+        if (record.date !== todayYmd) return;
+        record.records?.forEach((r) => {
+          if (activeKidIds.has(r.studentId)) {
+            statusByChild[r.studentId] = r.status;
+          }
+        });
+      });
+      setChildrenTodayStatus(statusByChild);
+
+      const unreadMap: Record<string, number> = {};
+      allParentNotifs.forEach((n) => {
+        if (activeKidIds.has(n.studentId) && !n.isRead && n.channel !== 'whatsapp') {
+          unreadMap[n.studentId] = (unreadMap[n.studentId] || 0) + 1;
+        }
+      });
+      setUnreadCountByChild(unreadMap);
+
+      setCloudSubmissions(
+        allSubmissions.filter((s) => activeKidIds.has(s.studentId) && s.id.startsWith('chk-'))
+      );
+
       setSelectedChildId((prev) => {
         if (prev && myKids.some((k) => k.id === prev)) return prev;
         if (urlStudentId && myKids.some((k) => k.id === urlStudentId)) return urlStudentId;
@@ -139,6 +204,9 @@ export function ParentDiary() {
   useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
   useEventListener(EVENTS.USER_CHANGE, fetchData);
   useEventListener(EVENTS.CLASS_CHANGE, fetchData);
+  useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
+  useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchData);
+  useEventListener(EVENTS.PARENT_NOTIFICATION_CHANGE, fetchData);
 
   const selectedChild = useMemo(
     () => children.find((c) => c.id === selectedChildId) || children[0] || null,
@@ -148,30 +216,42 @@ export function ParentDiary() {
   const activeStudentStorageId = selectedChild?.id || selectedChildId || '';
 
   useEffect(() => {
-    if (!activeStudentStorageId || typeof localStorage === 'undefined') {
+    if (!activeStudentStorageId) {
       setDoneByHomeworkId({});
       return;
     }
-    try {
-      const raw = localStorage.getItem(`bls_parent_hw_done_${activeStudentStorageId}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          setDoneByHomeworkId(parsed as Record<string, boolean>);
-          return;
+    const merged: Record<string, boolean> = {};
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(`bls_parent_hw_done_${activeStudentStorageId}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            Object.entries(parsed as Record<string, unknown>).forEach(([k, v]) => {
+              if (typeof v === 'boolean') merged[k] = v;
+            });
+          }
         }
+      } catch {
+        // ignore corrupted localStorage
       }
-    } catch {
-      // ignore corrupted localStorage
     }
-    setDoneByHomeworkId({});
-  }, [activeStudentStorageId]);
+    cloudSubmissions
+      .filter((s) => s.studentId === activeStudentStorageId && s.id.startsWith('chk-'))
+      .forEach((s) => {
+        merged[s.homeworkId] = s.status === 'checked';
+      });
+    setDoneByHomeworkId(merged);
+  }, [activeStudentStorageId, cloudSubmissions]);
 
   const toggleHomeworkDone = useCallback(
-    (homeworkId: string) => {
+    async (entry: Homework) => {
+      if (!activeStudentStorageId) return;
+      const nextDone = !doneByHomeworkId[entry.id];
+
       setDoneByHomeworkId((prev) => {
-        const next = { ...prev, [homeworkId]: !prev[homeworkId] };
-        if (activeStudentStorageId && typeof localStorage !== 'undefined') {
+        const next = { ...prev, [entry.id]: nextDone };
+        if (typeof localStorage !== 'undefined') {
           try {
             localStorage.setItem(
               `bls_parent_hw_done_${activeStudentStorageId}`,
@@ -183,8 +263,46 @@ export function ParentDiary() {
         }
         return next;
       });
+
+      const chkId = `chk-${activeStudentStorageId}-${entry.id}`;
+      const nowIso = new Date().toISOString();
+      const existingChk = cloudSubmissions.find((s) => s.id === chkId);
+      const createPayload: Omit<Submission, 'id'> & { id: string } = {
+        id: chkId,
+        homeworkId: entry.id,
+        studentId: activeStudentStorageId,
+        studentName: selectedChild?.name || 'Student',
+        submissionText: nextDone ? 'Completed at home' : 'Pending',
+        attachments: [],
+        submittedAt: nowIso,
+        status: nextDone ? 'checked' : 'pending',
+        marks: null,
+        totalMarks: entry.totalMarks ?? null,
+        feedback: '',
+        checkedAt: nextDone ? nowIso : '',
+        checkedBy: user?.name || 'Parent',
+      };
+
+      try {
+        if (existingChk) {
+          await updateSubmission(chkId, {
+            status: nextDone ? 'checked' : 'pending',
+            checkedAt: nextDone ? nowIso : '',
+            checkedBy: user?.name || 'Parent',
+            submissionText: nextDone ? 'Completed at home' : 'Pending',
+          });
+        } else {
+          await createSubmission(createPayload as Omit<Submission, 'id'>);
+        }
+      } catch {
+        try {
+          await createSubmission(createPayload as Omit<Submission, 'id'>);
+        } catch {
+          toast.error('Saved locally — cloud sync will retry when online.');
+        }
+      }
     },
-    [activeStudentStorageId]
+    [activeStudentStorageId, doneByHomeworkId, cloudSubmissions, selectedChild?.name, user?.name]
   );
 
   const selectedClass = useMemo(
@@ -253,6 +371,27 @@ export function ParentDiary() {
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
   }, [childDiaries, selectedDate, selectedSubject]);
+
+  // Scroll to deep-linked #hw-<id> checklist item from ParentDashboard popup
+  useEffect(() => {
+    if (isLoading || !location.hash || !location.hash.startsWith('#hw-')) return;
+    const hwId = location.hash.slice(4);
+    const targetEntry = childDiaries.find((d) => d.id === hwId);
+    if (!targetEntry) return;
+    const entryDate = getEntryDateKey(targetEntry);
+    if (entryDate && selectedDate !== 'all' && selectedDate !== entryDate) {
+      setSelectedDate(entryDate);
+      return;
+    }
+    if (selectedSubject !== 'all' && (targetEntry.subject || '').trim() !== selectedSubject) {
+      setSelectedSubject('all');
+      return;
+    }
+    const el = typeof document !== 'undefined' ? document.getElementById(`hw-${hwId}`) : null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [isLoading, location.hash, childDiaries, selectedDate, selectedSubject]);
 
   const activeClassLabel = selectedClass
     ? `${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ''}`
@@ -420,6 +559,28 @@ export function ParentDiary() {
               const childClsLabel = childCls
                 ? `${childCls.name}${childCls.section ? ` (${childCls.section})` : ''}`
                 : 'Unassigned';
+              const childUnreadCount = unreadCountByChild[childItem.id] || 0;
+              const childToday = childrenTodayStatus[childItem.id] || 'unmarked';
+              const statusDotClass =
+                childToday === 'present'
+                  ? 'bg-emerald-500'
+                  : childToday === 'absent'
+                  ? 'bg-rose-500'
+                  : childToday === 'late'
+                  ? 'bg-amber-500'
+                  : childToday === 'leave'
+                  ? 'bg-blue-500'
+                  : 'bg-slate-400';
+              const statusDotLabel =
+                childToday === 'present'
+                  ? 'Present today'
+                  : childToday === 'absent'
+                  ? 'Absent today'
+                  : childToday === 'late'
+                  ? 'Late today'
+                  : childToday === 'leave'
+                  ? 'On leave today'
+                  : 'Attendance unmarked today';
               return (
                 <button
                   key={childItem.id}
@@ -432,7 +593,32 @@ export function ParentDiary() {
                       : 'bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                   )}
                 >
-                  <span className="text-xs font-bold truncate w-full">{childItem.name}</span>
+                  <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        title={statusDotLabel}
+                        aria-label={statusDotLabel}
+                        className={cn(
+                          'h-2.5 w-2.5 rounded-full shrink-0',
+                          statusDotClass,
+                          isActive && 'ring-2 ring-white/90'
+                        )}
+                      />
+                      <span className="text-xs font-bold truncate min-w-0">{childItem.name}</span>
+                    </span>
+                    {childUnreadCount > 0 && (
+                      <span
+                        className={cn(
+                          'shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold',
+                          isActive
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        )}
+                      >
+                        {childUnreadCount}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
                     <span
                       className={cn(
@@ -528,7 +714,7 @@ export function ParentDiary() {
                     type="button"
                     onClick={() => setSelectedDate(latestDateKey)}
                     className={cn(
-                      'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                      'min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                       selectedDate === latestDateKey
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-300'
@@ -540,7 +726,7 @@ export function ParentDiary() {
                     type="button"
                     onClick={() => setSelectedDate('all')}
                     className={cn(
-                      'min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-all',
+                      'min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-all',
                       selectedDate === 'all'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-300'
@@ -596,7 +782,7 @@ export function ParentDiary() {
                 aria-selected={selectedSubject === 'all'}
                 onClick={() => setSelectedSubject('all')}
                 className={cn(
-                  'min-h-[40px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all active:scale-[0.98]',
+                  'min-h-[44px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all active:scale-[0.98]',
                   selectedSubject === 'all'
                     ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                     : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -614,7 +800,7 @@ export function ParentDiary() {
                     aria-selected={isSelected}
                     onClick={() => setSelectedSubject(sub)}
                     className={cn(
-                      'min-h-[40px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all active:scale-[0.98]',
+                      'min-h-[44px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all active:scale-[0.98]',
                       isSelected
                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                         : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -715,6 +901,7 @@ export function ParentDiary() {
             return (
               <Card
                 key={entry.id}
+                id={`hw-${entry.id}`}
                 className={cn(
                   'p-4 sm:p-6 rounded-2xl hover:shadow-md transition-all bg-white dark:bg-slate-900 relative overflow-hidden group flex flex-col justify-between gap-4',
                   isDone
@@ -744,10 +931,10 @@ export function ParentDiary() {
                     </h3>
                     <button
                       type="button"
-                      onClick={() => toggleHomeworkDone(entry.id)}
+                      onClick={() => void toggleHomeworkDone(entry)}
                       aria-pressed={isDone}
                       className={cn(
-                        'min-h-[38px] px-3 py-1.5 rounded-full text-[11px] font-bold border inline-flex items-center gap-1.5 shrink-0 transition-all active:scale-[0.98]',
+                        'min-h-[44px] px-3 py-1.5 rounded-full text-[11px] font-bold border inline-flex items-center gap-1.5 shrink-0 transition-all active:scale-[0.98]',
                         isDone
                           ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                           : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
@@ -779,7 +966,7 @@ export function ParentDiary() {
                               [entry.id]: !prev[entry.id],
                             }))
                           }
-                          className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline py-0.5"
+                          className="min-h-[44px] inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline px-1"
                         >
                           {isNoteExpanded ? (
                             <>
@@ -833,7 +1020,7 @@ export function ParentDiary() {
                               download={file.name}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold text-indigo-700 dark:text-indigo-300 border border-slate-200 dark:border-slate-700"
+                              className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold text-indigo-700 dark:text-indigo-300 border border-slate-200 dark:border-slate-700"
                             >
                               <FileDown className="h-3.5 w-3.5 shrink-0" />
                               <span className="truncate max-w-[160px]">{file.name}</span>

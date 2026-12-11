@@ -3,10 +3,11 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useTheme } from 'next-themes';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
-import { hasModuleEnabled } from '@/lib/saas/tenantManager';
+import { hasModuleEnabled, SUPERADMIN_TENANT_ID } from '@/lib/saas/tenantManager';
+import { hasUserPermission } from '@/lib/security/rbacEngine';
 import { CURRENT_APP_VERSION } from '../../lib/updater/updateService';
 import { cn } from '../../lib/utils';
-import type { SaaSModuleKey } from '@/types';
+import type { SaaSModuleKey, UserPermissionKey } from '@/types';
 import {
   LayoutDashboard,
   Users,
@@ -14,6 +15,8 @@ import {
   UserPlus,
   Settings,
   Calendar,
+  IdCard,
+  QrCode,
   Megaphone,
   CreditCard,
   DollarSign,
@@ -31,6 +34,8 @@ import {
   Sun,
   ChevronLeft,
   ChevronRight,
+  ShieldCheck,
+  ArrowLeft,
   LucideIcon,
 } from 'lucide-react';
 
@@ -45,16 +50,18 @@ interface NavItem {
   icon: LucideIcon;
   moduleKey?: SaaSModuleKey;
   moduleKeys?: SaaSModuleKey[];
+  permission?: UserPermissionKey;
   section?: string;
 }
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
-  const { user, activeTenant, logout } = useAuth();
+  const { user, activeTenant, impersonatedTenantId, exitImpersonation, logout } = useAuth();
   const { dir } = useLanguage();
   const { theme, resolvedTheme, setTheme } = useTheme();
   const navigate = useNavigate();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [logoError, setLogoError] = useState(false);
+  const [isExitingImpersonation, setIsExitingImpersonation] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -74,7 +81,12 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
 
   if (!user) return null;
 
-  const role = user.role;
+  const isSuperAdminImpersonating = Boolean(
+    user.role === 'superadmin' &&
+      impersonatedTenantId &&
+      impersonatedTenantId !== SUPERADMIN_TENANT_ID
+  );
+  const role = isSuperAdminImpersonating ? 'admin' : user.role;
   const isRtl = dir === 'rtl';
   const currentTheme = resolvedTheme || theme || 'light';
 
@@ -82,6 +94,17 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     setIsOpen(false);
     logout();
     navigate('/login');
+  };
+
+  const handleExitImpersonation = async () => {
+    setIsExitingImpersonation(true);
+    try {
+      await exitImpersonation();
+      setIsOpen(false);
+      navigate('/superadmin/tenants');
+    } finally {
+      setIsExitingImpersonation(false);
+    }
   };
 
   const navigation: Record<string, NavItem[]> = {
@@ -96,6 +119,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Dashboard', href: '/admin/dashboard', icon: LayoutDashboard },
       { name: 'Manage Users', href: '/admin/users', icon: Users },
       { name: 'Manage Classes', href: '/admin/classes', icon: BookOpen },
+      { name: 'Student ID Cards', href: '/admin/student-cards', icon: IdCard },
+      { name: 'QR Attendance', href: '/admin/qr-attendance', icon: QrCode, moduleKey: 'attendance' },
       { name: 'Teacher Assignment', href: '/admin/teacher-assignment', icon: UserPlus },
       { name: 'Bulk Operations', href: '/admin/bulk', icon: Upload },
       { name: 'Accounting & Inventory', href: '/admin/accounting-erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
@@ -111,9 +136,11 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Dashboard', href: '/principal/dashboard', icon: LayoutDashboard, section: 'Daily Operations' },
       { name: 'Attendance', href: '/principal/attendance', icon: Calendar, moduleKey: 'attendance', section: 'Daily Operations' },
       { name: 'Academic Diaries', href: '/principal/diaries', icon: BookOpen, moduleKey: 'diaries', section: 'Daily Operations' },
+      { name: 'Approvals', href: '/principal/approvals', icon: ShieldCheck, permission: 'approvals.review', section: 'Daily Operations' },
       { name: 'Classes', href: '/principal/classes', icon: BookOpen, section: 'Academics' },
       { name: 'Teachers', href: '/principal/teachers', icon: Users, section: 'Academics' },
       { name: 'Students', href: '/principal/students', icon: GraduationCap, section: 'Academics' },
+      { name: 'Student ID Cards', href: '/principal/student-cards', icon: IdCard, section: 'Academics' },
       { name: 'Exam Results', href: '/principal/exam-results', icon: FileCheck, section: 'Academics' },
       { name: 'Reports', href: '/principal/reports', icon: PieChart, section: 'Reporting & Comms' },
       { name: 'Announcements', href: '/principal/announcements', icon: Megaphone, section: 'Reporting & Comms' },
@@ -137,6 +164,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   };
 
   const currentNav = (navigation[role] || []).filter((item) => {
+    if (item.permission && !hasUserPermission(user, item.permission)) {
+      return false;
+    }
     if (role === 'superadmin') return true;
     if (item.moduleKeys?.length) {
       return item.moduleKeys.some((key) => hasModuleEnabled(key, activeTenant));
@@ -283,6 +313,26 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               );
             })}
           </nav>
+
+          {isSuperAdminImpersonating && (
+            <div className={cn('px-4 py-2 border-t border-slate-900', isCollapsed && 'lg:px-2')}>
+              <button
+                type="button"
+                disabled={isExitingImpersonation}
+                onClick={() => void handleExitImpersonation()}
+                title="Back to SuperAdmin"
+                className={cn(
+                  'w-full min-h-[44px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-60',
+                  isCollapsed && 'lg:px-0'
+                )}
+              >
+                <ArrowLeft className="h-4 w-4 shrink-0" />
+                <span className={cn('truncate', isCollapsed && 'lg:hidden')}>
+                  {isExitingImpersonation ? 'Returning...' : 'Back to SuperAdmin'}
+                </span>
+              </button>
+            </div>
+          )}
 
           {/* Mobile (<640px) Theme & Logout Controls */}
           <div className="sm:hidden px-4 py-2.5 border-t border-slate-900 grid grid-cols-2 gap-2">

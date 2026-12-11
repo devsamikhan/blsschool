@@ -56,7 +56,19 @@ import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 
 const FALLBACK_SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
-const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB raw file input ceiling before compression
+const MAX_INLINE_DATA_URL_CHARS = 400_000; // ~400 KB base64 safe cap for offline localStorage sync
+
+function getHomeworkEntryDate(hw: Homework): string {
+  if (hw.diaryDate?.trim()) return hw.diaryDate.trim();
+  if (hw.createdAt) {
+    const parsed = new Date(hw.createdAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      return todayLocalYmd(parsed);
+    }
+  }
+  return '';
+}
 
 const DIARY_QUICK_TEMPLATES: { label: string; text: string }[] = [
   {
@@ -108,6 +120,7 @@ export function TeacherHomeworkCreate() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
   const [isScheduleExpanded, setIsScheduleExpanded] = useState(false);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   const hasAutoSkippedRef = useRef(false);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -211,12 +224,22 @@ export function TeacherHomeworkCreate() {
     return prioritySubjects;
   }, [prioritySubjects, allSchoolSubjects, showAllSchoolSubjects]);
 
+  const editingEntry = useMemo(
+    () => (editingHomeworkId ? todayHomeworks.find((h) => h.id === editingHomeworkId) || null : null),
+    [editingHomeworkId, todayHomeworks]
+  );
+  const editingRejectionNote = useMemo(() => {
+    if (!editingEntry || editingEntry.approvalStatus !== 'rejected') return '';
+    const extra = editingEntry as Homework & { rejectionReason?: string; reviewNote?: string };
+    return (extra.rejectionReason || extra.reviewNote || '').trim();
+  }, [editingEntry]);
+
   const loggedSubjectsToday = useMemo(() => {
     const logged = new Set<string>();
     if (!classId || !diaryDate) return logged;
     todayHomeworks.forEach((h) => {
       if (h.approvalStatus === 'rejected') return;
-      const entryDate = h.diaryDate || (h.createdAt ? h.createdAt.split('T')[0] : '');
+      const entryDate = getHomeworkEntryDate(h);
       if (h.classId === classId && entryDate === diaryDate && h.subject) {
         logged.add(h.subject.trim().toLowerCase());
       }
@@ -228,7 +251,7 @@ export function TeacherHomeworkCreate() {
     if (!classId || !diaryDate) return [];
     return todayHomeworks
       .filter((h) => {
-        const entryDate = h.diaryDate || (h.createdAt ? h.createdAt.split('T')[0] : '');
+        const entryDate = getHomeworkEntryDate(h);
         return h.classId === classId && entryDate === diaryDate;
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -256,20 +279,6 @@ export function TeacherHomeworkCreate() {
     }
   }, [isLoading, urlClassId, urlEditId, classId, uniqueClasses, setSearchParams]);
 
-  useEffect(() => {
-    if (
-      !isLoading &&
-      classId &&
-      uniqueClasses.length > 0 &&
-      !uniqueClasses.some((c) => (c.classId || c.id) === classId)
-    ) {
-      setClassId('');
-      setSubject('');
-      setCustomSubject('');
-      setSearchParams({}, { replace: true });
-    }
-  }, [isLoading, classId, uniqueClasses, setSearchParams]);
-
   const resetDiaryComposerFields = useCallback(() => {
     setEditingHomeworkId(null);
     setSubject('');
@@ -283,11 +292,70 @@ export function TeacherHomeworkCreate() {
     setAiSummary('');
   }, []);
 
+  useEffect(() => {
+    if (
+      !isLoading &&
+      classId &&
+      !uniqueClasses.some((c) => (c.classId || c.id) === classId)
+    ) {
+      setClassId('');
+      resetDiaryComposerFields();
+      setSearchParams({}, { replace: true });
+      toast.error('You are not assigned to that classroom.');
+    }
+  }, [isLoading, classId, uniqueClasses, resetDiaryComposerFields, setSearchParams]);
+
+  // Match MobileBottomNav soft-keyboard visibility so sticky submit bar has zero floating gap
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isTextInputElement = (el: Element | null): boolean => {
+      if (!el || !(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = (el as HTMLInputElement).type?.toLowerCase() || 'text';
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'hidden'].includes(type);
+      }
+      return false;
+    };
+    let blurTimer: number | undefined;
+    const evaluateKeyboard = () => {
+      if (window.innerWidth >= 1024) {
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const isCoarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const vv = window.visualViewport;
+      const viewportShrunk = vv ? window.innerHeight - vv.height > 140 : false;
+      setIsKeyboardOpen(viewportShrunk || (isCoarse && isTextInputElement(document.activeElement)));
+    };
+    const onFocusIn = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      evaluateKeyboard();
+    };
+    const onFocusOut = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(evaluateKeyboard, 100);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    window.addEventListener('resize', evaluateKeyboard);
+    window.visualViewport?.addEventListener('resize', evaluateKeyboard);
+    return () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('resize', evaluateKeyboard);
+      window.visualViewport?.removeEventListener('resize', evaluateKeyboard);
+    };
+  }, []);
+
   const startEditHomework = useCallback(
     (hw: Homework) => {
       setEditingHomeworkId(hw.id);
       if (hw.classId) setClassId(hw.classId);
-      const entryDate = hw.diaryDate || (hw.createdAt ? hw.createdAt.split('T')[0] : getLocalDateString());
+      const entryDate = getHomeworkEntryDate(hw) || getLocalDateString();
       setDiaryDate(entryDate);
 
       if (hw.dueDate) {
@@ -337,13 +405,40 @@ export function TeacherHomeworkCreate() {
   );
 
   useEffect(() => {
-    if (!isLoading && urlEditId && todayHomeworks.length > 0 && editingHomeworkId !== urlEditId) {
+    if (!isLoading && urlEditId && editingHomeworkId !== urlEditId) {
       const target = todayHomeworks.find((h) => h.id === urlEditId);
-      if (target && target.approvalStatus !== 'approved' && !target.publishedToParents) {
+      const isOwnedByTeacher = Boolean(target && user && target.createdBy === user.id);
+      const isAssignedClass = Boolean(
+        target && uniqueClasses.some((c) => (c.classId || c.id) === target.classId)
+      );
+      const isEditableStatus = Boolean(
+        target && target.approvalStatus !== 'approved' && !target.publishedToParents
+      );
+
+      if (target && isOwnedByTeacher && isAssignedClass && isEditableStatus) {
         startEditHomework(target);
+      } else {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('editId');
+        if (urlClassId && !uniqueClasses.some((c) => (c.classId || c.id) === urlClassId)) {
+          nextParams.delete('classId');
+        }
+        setSearchParams(nextParams, { replace: true });
+        toast.error('Cannot edit this diary entry: unauthorized or already approved.');
       }
     }
-  }, [isLoading, urlEditId, todayHomeworks, editingHomeworkId, startEditHomework]);
+  }, [
+    isLoading,
+    urlEditId,
+    urlClassId,
+    todayHomeworks,
+    editingHomeworkId,
+    user,
+    uniqueClasses,
+    searchParams,
+    setSearchParams,
+    startEditHomework,
+  ]);
 
   const handleSelectClassCard = (targetClassId: string) => {
     setClassId(targetClassId);
@@ -359,15 +454,46 @@ export function TeacherHomeworkCreate() {
     setSearchParams({}, { replace: true });
   };
 
-  const handleDocFile = (file: File) => {
+  const handleDocFile = async (file: File) => {
     if (file.size > MAX_UPLOAD_BYTES) {
       toast.error('File exceeds the 8 MB size limit. Please choose a smaller file.');
       return;
     }
+
+    if (file.type.startsWith('image/')) {
+      try {
+        let compressed = await compressImageFileToDataUrl(file, 1280, 0.72);
+        if (compressed.length > MAX_INLINE_DATA_URL_CHARS) {
+          compressed = await compressImageFileToDataUrl(file, 960, 0.55);
+        }
+        if (compressed.length > MAX_INLINE_DATA_URL_CHARS) {
+          toast.error(
+            'Compressed image still exceeds the ~400 KB offline storage limit. Please choose a smaller image.'
+          );
+          return;
+        }
+        setFileAttachment(`${file.name}::${compressed}`);
+        toast.success(`Compressed & attached image: ${file.name}`);
+      } catch {
+        toast.error('Failed to process image attachment.');
+      }
+      return;
+    }
+
     const reader = new FileReader();
     reader.onloadend = () => {
-      setFileAttachment(`${file.name}::${reader.result}`);
+      const result = String(reader.result || '');
+      if (result.length > MAX_INLINE_DATA_URL_CHARS) {
+        toast.error(
+          'Document exceeds the ~400 KB offline storage limit (approx. 300 KB file). Please compress the PDF/file before attaching.'
+        );
+        return;
+      }
+      setFileAttachment(`${file.name}::${result}`);
       toast.success(`Attached file: ${file.name}`);
+    };
+    reader.onerror = () => {
+      toast.error('Failed to read attached file.');
     };
     reader.readAsDataURL(file);
   };
@@ -431,7 +557,16 @@ export function TeacherHomeworkCreate() {
       return;
     }
     try {
-      const compressedDataUrl = await compressImageFileToDataUrl(file, 1280, 0.72);
+      let compressedDataUrl = await compressImageFileToDataUrl(file, 1280, 0.72);
+      if (compressedDataUrl.length > MAX_INLINE_DATA_URL_CHARS) {
+        compressedDataUrl = await compressImageFileToDataUrl(file, 960, 0.55);
+      }
+      if (compressedDataUrl.length > MAX_INLINE_DATA_URL_CHARS) {
+        toast.error(
+          'Photo still exceeds the ~400 KB offline storage limit after compression. Please choose a smaller photo.'
+        );
+        return;
+      }
       setImageDataUrl(compressedDataUrl);
       setImageFileName(file.name);
       const effectiveSubject =
@@ -540,7 +675,9 @@ export function TeacherHomeworkCreate() {
           approvalStatus: 'pending_principal',
           publishedToParents: false,
           totalMarks: parsedMarks,
-        });
+          rejectionReason: '',
+          reviewNote: '',
+        } as Partial<Homework>);
       } else {
         await createHomework({
           title: title.trim(),
@@ -578,8 +715,15 @@ export function TeacherHomeworkCreate() {
         className: `Class ${classLabel}`,
         wasResubmitted: wasEditing,
       });
-    } catch {
-      toast.error('Failed to submit Class Diary.');
+    } catch (err) {
+      const isQuota =
+        err instanceof DOMException &&
+        (err.name === 'QuotaExceededError' || err.code === 22);
+      toast.error(
+        isQuota
+          ? 'Offline storage quota exceeded. Please remove or shrink large attachments.'
+          : 'Failed to submit Class Diary.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -657,13 +801,13 @@ export function TeacherHomeworkCreate() {
                   (h) =>
                     h.classId === cid &&
                     h.approvalStatus !== 'rejected' &&
-                    (h.diaryDate || h.createdAt?.split('T')[0]) === diaryDate
+                    getHomeworkEntryDate(h) === diaryDate
                 );
                 const rejectedForClassToday = todayHomeworks.filter(
                   (h) =>
                     h.classId === cid &&
                     h.approvalStatus === 'rejected' &&
-                    (h.diaryDate || h.createdAt?.split('T')[0]) === diaryDate
+                    getHomeworkEntryDate(h) === diaryDate
                 );
 
                 return (
@@ -758,6 +902,20 @@ export function TeacherHomeworkCreate() {
           </div>
 
           <form onSubmit={handleSubmit} className="p-4 sm:p-6 md:p-8 space-y-6">
+            {editingEntry?.approvalStatus === 'rejected' && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/80 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2.5"
+              >
+                <AlertCircle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-bold">Returned by Principal for Revision</p>
+                  <p className="mt-0.5 break-words">
+                    {editingRejectionNote || 'Please review the instructions below and resubmit.'}
+                  </p>
+                </div>
+              </div>
+            )}
             {/* 1-Tap Subject Selector */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1176,7 +1334,7 @@ export function TeacherHomeworkCreate() {
                         Attach Worksheet or File
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        PDF, DOC, TXT, or Image (Max 8 MB)
+                        PDF, DOC, TXT, or Image (Images auto-compressed; Docs max ~300 KB offline)
                       </p>
                     </>
                   )}
@@ -1218,7 +1376,14 @@ export function TeacherHomeworkCreate() {
               </div>
             )}
 
-            <div className="sticky bottom-[calc(3.5625rem+env(safe-area-inset-bottom,0px))] lg:static z-20 -mx-4 sm:-mx-6 md:mx-0 px-4 sm:px-6 md:px-0 py-3 md:py-0 md:pt-4 bg-white/95 dark:bg-slate-900/95 md:bg-transparent backdrop-blur-md md:backdrop-blur-none border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] md:shadow-none flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 rounded-b-2xl">
+            <div
+              className={cn(
+                'sticky lg:static z-20 -mx-4 sm:-mx-6 md:mx-0 px-4 sm:px-6 md:px-0 py-3 md:py-0 md:pt-4 bg-white/95 dark:bg-slate-900/95 md:bg-transparent backdrop-blur-md md:backdrop-blur-none border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] md:shadow-none flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 rounded-b-2xl',
+                isKeyboardOpen
+                  ? 'bottom-2'
+                  : 'bottom-[calc(3.5625rem+env(safe-area-inset-bottom,0px))]'
+              )}
+            >
               <Button
                 type="button"
                 variant="outline"
@@ -1281,7 +1446,7 @@ export function TeacherHomeworkCreate() {
                   const isApproved = entry.approvalStatus === 'approved' || entry.publishedToParents;
                   const isRejected = entry.approvalStatus === 'rejected';
                   const entryExtra = entry as Homework & { rejectionReason?: string; reviewNote?: string };
-                  const rejectionNote = entryExtra.rejectionReason || entryExtra.reviewNote || '';
+                  const rejectionNote = (entryExtra.rejectionReason || entryExtra.reviewNote || '').trim();
                   const isBeingEdited = editingHomeworkId === entry.id;
                   const isConfirmingDelete = confirmDeleteId === entry.id;
 
@@ -1320,7 +1485,7 @@ export function TeacherHomeworkCreate() {
                           </span>
                         </div>
 
-                        {!isApproved && (
+                        {!isApproved && entry.createdBy === user?.id && (
                           <div className="flex items-center gap-1.5 shrink-0">
                             <Button
                               type="button"

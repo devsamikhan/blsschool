@@ -49,6 +49,8 @@ import {
   findFamilyMatches,
   linkFamilyHousehold,
 } from '@/lib/users/userLifecycleEngine';
+import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 
 export interface StudentAdmissionModalProps {
@@ -69,34 +71,6 @@ function formatCnicDigits(raw: string): string {
   if (digits.length <= 5) return digits;
   if (digits.length <= 12) return `${digits.slice(0, 5)}-${digits.slice(5)}`;
   return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`;
-}
-
-function formatPkPhoneInput(raw: string): string {
-  const trimmed = raw.trim();
-  const hasPlus = trimmed.startsWith('+');
-  const digits = trimmed.replace(/\D/g, '').slice(0, 14);
-  if (!digits) return hasPlus ? '+' : '';
-  return hasPlus ? `+${digits}` : digits;
-}
-
-function normalizePkPhone(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  const digits = trimmed.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('03')) {
-    return `+923${digits.slice(2, 11)}`;
-  }
-  if (digits.startsWith('00923')) {
-    return `+923${digits.slice(5, 14)}`;
-  }
-  if (digits.startsWith('923')) {
-    return `+923${digits.slice(3, 12)}`;
-  }
-  if (digits.startsWith('3') && digits.length === 10) {
-    return `+92${digits}`;
-  }
-  return trimmed.startsWith('+') ? `+${digits}` : digits;
 }
 
 export function StudentAdmissionModal({
@@ -332,9 +306,15 @@ export function StudentAdmissionModal({
     whatsappDigits.length === 0 ||
     (whatsappDigits.length >= 10 && whatsappDigits.length <= 13);
   const isPkMobile = /^(\+923|923|03)\d{9}$/.test(normalizedPhoneClean);
+  const pinValidation = useMemo(
+    () => (pin.trim() ? validatePasswordStrength(pin.trim(), 'pin') : { valid: true }),
+    [pin]
+  );
+  const isPinValid = pinValidation.valid;
   const isMonthlyValid = parsedMonthly > 0;
 
-  const isSection1Valid = isNameValid && isFatherValid && isClassValid && isPhoneValid && isWhatsappValid;
+  const isSection1Valid =
+    isNameValid && isFatherValid && isClassValid && isPhoneValid && isWhatsappValid && isPinValid;
   const isFormValid = isSection1Valid && isMonthlyValid;
 
   const missingValidationMessage = useMemo(() => {
@@ -343,9 +323,10 @@ export function StudentAdmissionModal({
     if (!isClassValid) return 'Please select a classroom / grade level.';
     if (!isPhoneValid) return 'Valid Call Phone Number (e.g. +923001234567) is required.';
     if (!isWhatsappValid) return 'Valid WhatsApp Number (10-13 digits) is required or check "Same as Call Number".';
+    if (!isPinValid) return pinValidation.reason || 'Please choose a stronger 4-digit numeric PIN.';
     if (!isMonthlyValid) return 'Monthly tuition fee must be greater than Rs. 0.';
     return '';
-  }, [isNameValid, isFatherValid, isClassValid, isPhoneValid, isWhatsappValid, isMonthlyValid]);
+  }, [isNameValid, isFatherValid, isClassValid, isPhoneValid, isWhatsappValid, isPinValid, pinValidation.reason, isMonthlyValid]);
 
   const docsVerifiedCount = useMemo(
     () => Object.values(documents).filter(Boolean).length,
@@ -479,10 +460,19 @@ export function StudentAdmissionModal({
 
     setIsSubmitting(true);
     try {
-      const normalizedPhone = normalizePkPhone(phone);
+      if (pin.trim()) {
+        const pinCheck = validatePasswordStrength(pin.trim(), 'pin');
+        if (!pinCheck.valid) {
+          toast.error(pinCheck.reason || 'Please choose a stronger 4-digit PIN.');
+          setStep(1);
+          setIsSubmitting(false);
+          return;
+        }
+      }
+      const normalizedPhone = formatPkPhone(phone);
       const resolvedWhatsapp = sameAsCallPhone
         ? normalizedPhone
-        : normalizePkPhone(whatsappPhone) || normalizedPhone;
+        : formatPkPhone(whatsappPhone) || normalizedPhone;
 
       const result = await admitStudentWithInitialFees({
         regNo: regNo.trim() || autoRegNo,
@@ -671,8 +661,8 @@ export function StudentAdmissionModal({
   const handleShareWhatsApp = () => {
     if (!completedResult) return;
     const s = completedResult.student;
-    const normalizedCall = normalizePkPhone(s.phone || '');
-    const normalizedWa = normalizePkPhone(s.whatsappPhone || s.phone || '');
+    const normalizedCall = formatPkPhone(s.phone || '');
+    const normalizedWa = formatPkPhone(s.whatsappPhone || s.phone || '');
     const digits = normalizedWa.replace(/\D/g, '');
     const normalized = digits.startsWith('0')
       ? `92${digits.slice(1)}`
@@ -1386,7 +1376,7 @@ Welcome to the BLS School Community!`;
                     }}
                     onBlur={() => {
                       setStep1Touched(true);
-                      const normalized = normalizePkPhone(phone);
+                      const normalized = formatPkPhone(phone);
                       if (normalized && normalized !== phone) {
                         setPhone(normalized);
                       }
@@ -1413,7 +1403,7 @@ Welcome to the BLS School Community!`;
                           const checked = e.target.checked;
                           setSameAsCallPhone(checked);
                           if (checked) {
-                            setWhatsappPhone(normalizePkPhone(phone) || phone);
+                            setWhatsappPhone(formatPkPhone(phone) || phone);
                           }
                         }}
                         className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
@@ -1428,7 +1418,7 @@ Welcome to the BLS School Community!`;
                     onChange={(e) => setWhatsappPhone(formatPkPhoneInput(e.target.value))}
                     onBlur={() => {
                       if (!sameAsCallPhone && whatsappPhone.trim()) {
-                        const normalized = normalizePkPhone(whatsappPhone);
+                        const normalized = formatPkPhone(whatsappPhone);
                         if (normalized && normalized !== whatsappPhone) {
                           setWhatsappPhone(normalized);
                         }
@@ -1493,9 +1483,17 @@ Welcome to the BLS School Community!`;
                       maxLength={4}
                       value={pin}
                       onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      placeholder="e.g. 1234"
-                      className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                      placeholder="e.g. 4829"
+                      className={cn(
+                        'w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500',
+                        !isPinValid ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700'
+                      )}
                     />
+                    {!isPinValid && pinValidation.reason && (
+                      <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                        {pinValidation.reason}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>

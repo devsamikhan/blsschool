@@ -36,6 +36,7 @@ import {
   fetchAllSaasTenants,
   fetchSaasPlans,
   getDefaultSaasPlans,
+  getEffectiveTenantStatus,
   onboardNewSchool,
   updateTenantStatus,
   upsertSaasTenant,
@@ -129,6 +130,24 @@ function generateTempPassword(): string {
 
 type SortOption = 'newest' | 'name_asc' | 'ai_desc' | 'students_desc';
 
+function toDateInputValue(iso?: string | null): string {
+  if (!iso) return '';
+  const trimmed = iso.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return parsed.toISOString().slice(0, 10);
+}
+
+function fromDateInputValue(dateStr: string, existingIso?: string | null): string | null {
+  const trimmed = dateStr.trim();
+  if (!trimmed) return null;
+  if (existingIso && toDateInputValue(existingIso) === trimmed) {
+    return existingIso;
+  }
+  return `${trimmed}T23:59:59.999Z`;
+}
+
 function getCountdownBadge(tenant: SaaSTenant): { label: string; urgent: boolean } | null {
   const nowMs = Date.now();
   const dayMs = 1000 * 60 * 60 * 24;
@@ -145,6 +164,14 @@ function getCountdownBadge(tenant: SaaSTenant): { label: string; urgent: boolean
     if (Number.isNaN(days)) return null;
     return {
       label: days <= 0 ? 'Grace expired' : `Grace ends in ${days}d`,
+      urgent: days <= 3,
+    };
+  }
+  if (tenant.status === 'active' && tenant.subscriptionExpiresAt) {
+    const days = Math.ceil((new Date(tenant.subscriptionExpiresAt).getTime() - nowMs) / dayMs);
+    if (Number.isNaN(days) || days > 14) return null;
+    return {
+      label: days <= 0 ? 'Subscription expired' : `Renews in ${days}d`,
       urgent: days <= 3,
     };
   }
@@ -169,6 +196,7 @@ export function SuperAdminTenants() {
   );
   const [impersonatingId, setImpersonatingId] = useState<string | null>(null);
   const [busyStatusId, setBusyStatusId] = useState<string | null>(null);
+  const [confirmSuspendTenant, setConfirmSuspendTenant] = useState<SaaSTenant | null>(null);
 
   // Onboard New School Modal State
   const [isOnboardOpen, setIsOnboardOpen] = useState(false);
@@ -196,6 +224,9 @@ export function SuperAdminTenants() {
   const [editingTenant, setEditingTenant] = useState<SaaSTenant | null>(null);
   const [govStatus, setGovStatus] = useState<TenantStatus>('active');
   const [govPlanId, setGovPlanId] = useState<string>('ai_enterprise');
+  const [govTrialEndsAt, setGovTrialEndsAt] = useState<string>('');
+  const [govGraceEndsAt, setGovGraceEndsAt] = useState<string>('');
+  const [govSubExpiresAt, setGovSubExpiresAt] = useState<string>('');
   const [govMaxStudents, setGovMaxStudents] = useState<string>('');
   const [govMaxTeachers, setGovMaxTeachers] = useState<string>('');
   const [govAiQuota, setGovAiQuota] = useState<string>('');
@@ -322,19 +353,20 @@ export function SuperAdminTenants() {
   };
 
   const statusCounts = useMemo(() => {
+    const effective = tenants.map((t) => getEffectiveTenantStatus(t));
     return {
       all: tenants.length,
-      active: tenants.filter((t) => t.status === 'active').length,
-      trial: tenants.filter((t) => t.status === 'trial').length,
-      grace_period: tenants.filter((t) => t.status === 'grace_period').length,
-      suspended: tenants.filter((t) => t.status === 'suspended').length,
-      archived: tenants.filter((t) => t.status === 'archived').length,
+      active: effective.filter((s) => s === 'active').length,
+      trial: effective.filter((s) => s === 'trial').length,
+      grace_period: effective.filter((s) => s === 'grace_period').length,
+      suspended: effective.filter((s) => s === 'suspended').length,
+      archived: effective.filter((s) => s === 'archived').length,
     };
   }, [tenants]);
 
   const filteredTenants = useMemo(() => {
     const filtered = tenants.filter((tenant) => {
-      if (statusFilter !== 'all' && tenant.status !== statusFilter) {
+      if (statusFilter !== 'all' && getEffectiveTenantStatus(tenant) !== statusFilter) {
         return false;
       }
       if (planFilter !== 'all' && tenant.planId !== planFilter) {
@@ -407,10 +439,16 @@ export function SuperAdminTenants() {
 
     setIsOnboarding(true);
     try {
+      const trialEnd =
+        campusStatus === 'trial'
+          ? new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString()
+          : null;
       const { tenant, adminUser } = await onboardNewSchool({
         schoolName: schoolName.trim(),
         schoolCode: schoolCode.trim(),
         planId,
+        status: campusStatus,
+        trialEndsAt: trialEnd,
         adminName: adminName.trim(),
         adminEmail: adminEmail.trim(),
         adminPassword,
@@ -419,19 +457,9 @@ export function SuperAdminTenants() {
         academicYear: academicYear.trim() || '2026-2027',
       });
 
-      let finalTenant = tenant;
-      if (campusStatus === 'trial') {
-        const trialEnd = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
-        finalTenant = await upsertSaasTenant({
-          ...tenant,
-          status: 'trial',
-          trialEndsAt: trialEnd,
-        });
-      }
-
       await queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
-      setOnboardResult({ tenant: finalTenant, adminUser, password: adminPassword });
-      toast.success(`Campus "${finalTenant.schoolName}" onboarded successfully!`);
+      setOnboardResult({ tenant, adminUser, password: adminPassword });
+      toast.success(`Campus "${tenant.schoolName}" onboarded successfully!`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to onboard campus.');
     } finally {
@@ -469,6 +497,9 @@ export function SuperAdminTenants() {
     setEditingTenant(tenant);
     setGovStatus(tenant.status);
     setGovPlanId(tenant.planId);
+    setGovTrialEndsAt(toDateInputValue(tenant.trialEndsAt));
+    setGovGraceEndsAt(toDateInputValue(tenant.graceEndsAt));
+    setGovSubExpiresAt(toDateInputValue(tenant.subscriptionExpiresAt));
     setGovMaxStudents(
       tenant.quotaOverrides?.maxStudents !== undefined
         ? String(tenant.quotaOverrides.maxStudents)
@@ -525,15 +556,26 @@ export function SuperAdminTenants() {
         delete quotaOverrides.aiMonthlyCallQuota;
       }
 
-      await upsertSaasTenant({
-        ...editingTenant,
-        status: govStatus,
-        planId: govPlanId,
-        quotaOverrides,
-        enabledModules: govModules,
-        cloudSyncMode:
-          govPlanId === 'campus_offline' ? 'lan_only' : editingTenant.cloudSyncMode || 'saas_postgres_gateway',
-      });
+      await upsertSaasTenant(
+        {
+          ...editingTenant,
+          status: govStatus,
+          planId: govPlanId,
+          trialEndsAt: fromDateInputValue(govTrialEndsAt, editingTenant.trialEndsAt),
+          graceEndsAt: fromDateInputValue(govGraceEndsAt, editingTenant.graceEndsAt),
+          subscriptionExpiresAt: fromDateInputValue(
+            govSubExpiresAt,
+            editingTenant.subscriptionExpiresAt
+          ),
+          quotaOverrides,
+          enabledModules: govModules,
+          cloudSyncMode:
+            govPlanId === 'campus_offline'
+              ? 'lan_only'
+              : editingTenant.cloudSyncMode || 'saas_postgres_gateway',
+        },
+        { throwOnCloudError: true }
+      );
 
       await queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
       toast.success(`Governance settings saved for ${editingTenant.schoolName}.`);
@@ -602,12 +644,13 @@ export function SuperAdminTenants() {
     ];
     const rows = filteredTenants.map((t) => {
       const q = getTenantQuotaStats(t);
+      const effectiveStatus = getEffectiveTenantStatus(t);
       return [
         t.schoolName || t.schoolCode,
         t.schoolCode,
         planNameMap.get(t.planId) || t.planId,
         q.monthlyPricePkr,
-        STATUS_LABEL_MAP[t.status] || t.status,
+        STATUS_LABEL_MAP[effectiveStatus] || effectiveStatus,
         q.currentStudents,
         q.maxStudents,
         q.aiUsed,
@@ -631,39 +674,41 @@ export function SuperAdminTenants() {
     toast.success(`Exported ${filteredTenants.length} campus record(s) to CSV.`);
   };
 
-  const renderTenantRowMenu = (tenant: SaaSTenant) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={busyStatusId === tenant.id}
-          onClick={(e) => e.stopPropagation()}
-          aria-label={`More actions for ${tenant.schoolName || tenant.schoolCode}`}
-          className="min-h-[44px] h-11 w-11 p-0 rounded-xl border-slate-200 dark:border-slate-700 shrink-0"
-        >
-          <MoreHorizontal className="h-4 w-4" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48" onClick={(e) => e.stopPropagation()}>
-        {tenant.status !== 'active' && (
-          <DropdownMenuItem
-            onClick={() => void handleQuickStatusUpdate(tenant, 'active')}
-            className="gap-2 cursor-pointer text-emerald-600 dark:text-emerald-400 font-medium"
+  const renderTenantRowMenu = (tenant: SaaSTenant) => {
+    const effectiveStatus = getEffectiveTenantStatus(tenant);
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busyStatusId === tenant.id}
+            onClick={(e) => e.stopPropagation()}
+            aria-label={`More actions for ${tenant.schoolName || tenant.schoolCode}`}
+            className="min-h-[44px] h-11 w-11 p-0 rounded-xl border-slate-200 dark:border-slate-700 shrink-0"
           >
-            <CheckCircle2 className="h-4 w-4" />
-            <span>Activate</span>
-          </DropdownMenuItem>
-        )}
-        {tenant.status !== 'suspended' && (
-          <DropdownMenuItem
-            onClick={() => void handleQuickStatusUpdate(tenant, 'suspended')}
-            className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400 font-medium"
-          >
-            <Ban className="h-4 w-4" />
-            <span>Suspend</span>
-          </DropdownMenuItem>
-        )}
+            <MoreHorizontal className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48" onClick={(e) => e.stopPropagation()}>
+          {effectiveStatus !== 'active' && (
+            <DropdownMenuItem
+              onClick={() => void handleQuickStatusUpdate(tenant, 'active')}
+              className="gap-2 cursor-pointer text-emerald-600 dark:text-emerald-400 font-medium"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              <span>Activate</span>
+            </DropdownMenuItem>
+          )}
+          {effectiveStatus !== 'suspended' && (
+            <DropdownMenuItem
+              onClick={() => setConfirmSuspendTenant(tenant)}
+              className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400 font-medium"
+            >
+              <Ban className="h-4 w-4" />
+              <span>Suspend</span>
+            </DropdownMenuItem>
+          )}
         <DropdownMenuItem
           onClick={() => navigate(`/superadmin/plans?tab=invoices&createFor=${encodeURIComponent(tenant.id)}`)}
           className="gap-2 cursor-pointer"
@@ -688,7 +733,8 @@ export function SuperAdminTenants() {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  );
+    );
+  };
 
   const columns: Column<SaaSTenant>[] = [
     {
@@ -728,15 +774,16 @@ export function SuperAdminTenants() {
       sortable: true,
       cell: (row) => {
         const countdown = getCountdownBadge(row);
+        const effectiveStatus = getEffectiveTenantStatus(row);
         return (
           <div className="space-y-1">
             <span
               className={cn(
                 'inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-bold whitespace-nowrap',
-                STATUS_BADGE_MAP[row.status]
+                STATUS_BADGE_MAP[effectiveStatus]
               )}
             >
-              {STATUS_LABEL_MAP[row.status] || row.status}
+              {STATUS_LABEL_MAP[effectiveStatus] || effectiveStatus}
             </span>
             {countdown && (
               <p
@@ -848,6 +895,7 @@ export function SuperAdminTenants() {
   const renderTenantCard = (tenant: SaaSTenant) => {
     const q = getTenantQuotaStats(tenant);
     const countdown = getCountdownBadge(tenant);
+    const effectiveStatus = getEffectiveTenantStatus(tenant);
     const enabledCount = MODULE_DEFINITIONS.filter(
       (m) => tenant.enabledModules?.[m.key] !== false
     ).length;
@@ -867,10 +915,10 @@ export function SuperAdminTenants() {
                 <span
                   className={cn(
                     'px-2 py-0.5 rounded-md border text-[11px] font-bold',
-                    STATUS_BADGE_MAP[tenant.status]
+                    STATUS_BADGE_MAP[effectiveStatus]
                   )}
                 >
-                  {STATUS_LABEL_MAP[tenant.status] || tenant.status}
+                  {STATUS_LABEL_MAP[effectiveStatus] || effectiveStatus}
                 </span>
                 {countdown && (
                   <span
@@ -1549,6 +1597,51 @@ export function SuperAdminTenants() {
               </div>
             </div>
 
+            {/* Lifecycle Expiration Dates */}
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                Lifecycle &amp; Subscription Expiration Dates
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="form-label" htmlFor="gov-trial-ends">
+                    Trial Ends At
+                  </label>
+                  <input
+                    id="gov-trial-ends"
+                    type="date"
+                    value={govTrialEndsAt}
+                    onChange={(e) => setGovTrialEndsAt(e.target.value)}
+                    className="form-input"
+                  />
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="gov-grace-ends">
+                    Grace Ends At
+                  </label>
+                  <input
+                    id="gov-grace-ends"
+                    type="date"
+                    value={govGraceEndsAt}
+                    onChange={(e) => setGovGraceEndsAt(e.target.value)}
+                    className="form-input"
+                  />
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="gov-sub-expires">
+                    Subscription Expires At
+                  </label>
+                  <input
+                    id="gov-sub-expires"
+                    type="date"
+                    value={govSubExpiresAt}
+                    onChange={(e) => setGovSubExpiresAt(e.target.value)}
+                    className="form-input"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Quota Overrides */}
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
@@ -1669,6 +1762,50 @@ export function SuperAdminTenants() {
               </div>
             </div>
           </form>
+        )}
+      </AppModal>
+
+      {/* Confirm Campus Suspension Modal */}
+      <AppModal
+        isOpen={Boolean(confirmSuspendTenant)}
+        onClose={() => !busyStatusId && setConfirmSuspendTenant(null)}
+        title="Confirm Campus Suspension"
+        subtitle={
+          confirmSuspendTenant
+            ? `${confirmSuspendTenant.schoolName || confirmSuspendTenant.schoolCode} (${confirmSuspendTenant.schoolCode})`
+            : undefined
+        }
+        maxWidth="sm"
+      >
+        {confirmSuspendTenant && (
+          <div className="space-y-4">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Suspending <strong className="text-slate-900 dark:text-white">{confirmSuspendTenant.schoolName || confirmSuspendTenant.schoolCode}</strong> will immediately sign out active campus users and block logins and writes until reactivated.
+            </p>
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busyStatusId === confirmSuspendTenant.id}
+                onClick={() => setConfirmSuspendTenant(null)}
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={busyStatusId === confirmSuspendTenant.id}
+                onClick={async () => {
+                  const target = confirmSuspendTenant;
+                  setConfirmSuspendTenant(null);
+                  await handleQuickStatusUpdate(target, 'suspended');
+                }}
+                className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+              >
+                {busyStatusId === confirmSuspendTenant.id ? 'Suspending...' : 'Confirm Suspend'}
+              </Button>
+            </div>
+          </div>
         )}
       </AppModal>
     </div>

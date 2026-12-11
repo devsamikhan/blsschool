@@ -40,6 +40,7 @@ import {
   fetchSaasPlans,
   fetchSaasInvoices,
   getDefaultSaasPlans,
+  getEffectiveTenantStatus,
   SAAS_TIERS,
   type SaaSTierId,
 } from '@/lib/saas/tenantManager';
@@ -136,15 +137,19 @@ export function SuperAdminDashboard() {
   }, [effectivePlans]);
 
   const metrics = useMemo(() => {
-    const activeCount = tenants.filter((t) => t.status === 'active').length;
-    const trialCount = tenants.filter((t) => t.status === 'trial').length;
-    const graceCount = tenants.filter((t) => t.status === 'grace_period').length;
-    const suspendedCount = tenants.filter((t) => t.status === 'suspended').length;
-    const archivedCount = tenants.filter((t) => t.status === 'archived').length;
+    const effectiveStatuses = tenants.map((t) => ({
+      tenant: t,
+      status: getEffectiveTenantStatus(t),
+    }));
+    const activeCount = effectiveStatuses.filter((x) => x.status === 'active').length;
+    const trialCount = effectiveStatuses.filter((x) => x.status === 'trial').length;
+    const graceCount = effectiveStatuses.filter((x) => x.status === 'grace_period').length;
+    const suspendedCount = effectiveStatuses.filter((x) => x.status === 'suspended').length;
+    const archivedCount = effectiveStatuses.filter((x) => x.status === 'archived').length;
 
     // Estimated MRR from active/grace_period campuses subscribed to paid plans
-    const estimatedPlanMrrPkr = tenants.reduce((sum, tenant) => {
-      if (tenant.status !== 'active' && tenant.status !== 'grace_period') return sum;
+    const estimatedPlanMrrPkr = effectiveStatuses.reduce((sum, { tenant, status }) => {
+      if (status !== 'active' && status !== 'grace_period') return sum;
       const plan = planLookup.get(tenant.planId);
       const fallbackTier = SAAS_TIERS[tenant.planId as SaaSTierId];
       const monthly = plan?.monthlyPricePkr ?? fallbackTier?.monthlyPricePkr ?? 0;
@@ -214,7 +219,8 @@ export function SuperAdminDashboard() {
     }> = [];
 
     for (const tenant of tenants) {
-      if (tenant.status === 'archived') continue;
+      const effectiveStatus = getEffectiveTenantStatus(tenant);
+      if (effectiveStatus === 'archived') continue;
       const plan = planLookup.get(tenant.planId);
       const fallbackTier = SAAS_TIERS[tenant.planId as SaaSTierId];
       const reasons: string[] = [];
@@ -311,7 +317,7 @@ export function SuperAdminDashboard() {
       .map((st) => ({
         key: st,
         name: STATUS_LABELS[st],
-        value: tenants.filter((t) => t.status === st).length,
+        value: tenants.filter((t) => getEffectiveTenantStatus(t) === st).length,
         color: STATUS_COLORS[st],
       }))
       .filter((item) => item.value > 0);
@@ -405,49 +411,7 @@ export function SuperAdminDashboard() {
             <Skeleton key={i} className="h-32 rounded-2xl" />
           ))}
         </div>
-        {/* Near-Quota / Expiring Trial & Grace Campuses Strip */}
-      {atRiskCampuses.length > 0 && (
-        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="text-xs sm:text-sm font-extrabold text-indigo-950 dark:text-indigo-100">
-                Near-Quota / Expiring Trial &amp; Grace Campuses ({atRiskCampuses.length})
-              </h2>
-              <p className="text-xs text-indigo-800/80 dark:text-indigo-300 mt-0.5">
-                Campuses at &ge;85% student or AI quota, or with trial/grace ending within 3 days.
-              </p>
-            </div>
-            <Link
-              to="/superadmin/plans?tab=invoices"
-              className="inline-flex items-center gap-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 text-xs font-bold shrink-0 transition-colors"
-            >
-              Open Billing Ledger <ArrowUpRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-            {atRiskCampuses.slice(0, 6).map(({ tenant, reasons }) => (
-              <Link
-                key={tenant.id}
-                to={`/superadmin/tenants?tenant=${encodeURIComponent(tenant.id)}`}
-                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-800/60 hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors min-h-[44px]"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                    {tenant.schoolName || tenant.schoolCode}
-                  </p>
-                  <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 truncate mt-0.5">
-                    {reasons.join(' • ')}
-                  </p>
-                </div>
-                <ArrowUpRight className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              </Link>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <Skeleton className="lg:col-span-2 h-80 rounded-2xl" />
           <Skeleton className="h-80 rounded-2xl" />
         </div>
@@ -519,7 +483,7 @@ export function SuperAdminDashboard() {
             />
             <span>Refresh Platform Data</span>
           </Button>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 self-center tabular-nums">
+          <span className="min-[420px]:col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 self-center tabular-nums">
             <span className="relative flex h-2 w-2 shrink-0">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
@@ -978,6 +942,7 @@ export function SuperAdminDashboard() {
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {recentTenants.map((tenant) => {
                 const planName = planLookup.get(tenant.planId)?.name || tenant.planId;
+                const effectiveStatus = getEffectiveTenantStatus(tenant);
                 return (
                   <Link
                     key={tenant.id}
@@ -995,17 +960,17 @@ export function SuperAdminDashboard() {
                     <span
                       className={cn(
                         'px-2.5 py-1 rounded-lg text-[11px] font-bold capitalize shrink-0',
-                        tenant.status === 'active' &&
+                        effectiveStatus === 'active' &&
                           'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400',
-                        tenant.status === 'trial' &&
+                        effectiveStatus === 'trial' &&
                           'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400',
-                        tenant.status === 'grace_period' &&
+                        effectiveStatus === 'grace_period' &&
                           'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400',
-                        (tenant.status === 'suspended' || tenant.status === 'archived') &&
+                        (effectiveStatus === 'suspended' || effectiveStatus === 'archived') &&
                           'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400'
                       )}
                     >
-                      {STATUS_LABELS[tenant.status] || tenant.status}
+                      {STATUS_LABELS[effectiveStatus] || effectiveStatus}
                     </span>
                   </Link>
                 );

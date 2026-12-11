@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { User } from '@/types';
 import { Button } from '@/components/ui/button';
 import { AppModal } from '@/components/common/AppModal';
 import { Printer, FileDown, Award, CheckCircle2, AlertTriangle, Share2 } from 'lucide-react';
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { toast } from 'sonner';
+import { AuthContext } from '@/contexts/AuthContext/AuthContext';
+import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
 import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
@@ -41,6 +43,12 @@ export function SchoolLeavingCertificateModal({
 }: SchoolLeavingCertificateModalProps) {
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const printActor = resolveCurrentPrintActor();
+  const authContext = useContext(AuthContext);
+  const schoolName =
+    authContext?.activeTenant?.schoolName ||
+    getActiveTenantRecord()?.schoolName ||
+    (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+    'BLS School System';
 
   if (!student) return null;
 
@@ -149,9 +157,6 @@ export function SchoolLeavingCertificateModal({
   };
 
   const buildSlcReportPayload = () => {
-    const schoolName =
-      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
-      'BLS School System';
     const el = document.getElementById('slc-print-area');
     const regOrId = student.regNo || student.schoolId || student.id;
     const filename = `SLC_${student.name}_${regOrId}.pdf`;
@@ -260,7 +265,7 @@ export function SchoolLeavingCertificateModal({
           <div className="text-center border-b-2 border-slate-200 pb-4 min-w-0">
             <div className="flex items-center justify-center gap-2 mb-1">
               <Award className="h-5 w-5 sm:h-6 sm:w-6 text-emerald-700 shrink-0" />
-              <h2 className="text-lg sm:text-2xl font-black tracking-tight uppercase break-words">BLS School System</h2>
+              <h2 className="text-lg sm:text-2xl font-black tracking-tight uppercase break-words">{schoolName}</h2>
             </div>
             <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider sm:tracking-widest text-slate-500 break-words">
               School Leaving &amp; Character Certificate
@@ -290,11 +295,11 @@ export function SchoolLeavingCertificateModal({
               &bull; Exit Classification: <strong>{exitReason}</strong> &bull; Dues Status:{' '}
               <strong>{pendingBalance > 0 ? `Rs. ${pendingBalance.toLocaleString()} Pending` : 'Cleared (Zero Dues)'}</strong>.
             </p>
-            <p>During their stay at BLS School System, their conduct and character were found satisfactory.</p>
+            <p>During their stay at {schoolName}, their conduct and character were found satisfactory.</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 print:grid-cols-3 gap-6 pt-6 sm:pt-8 text-center text-[10px] font-bold uppercase text-slate-600">
-            <div className="border-t border-slate-400 pt-2">Prepared By (Admin)</div>
+            <div className="border-t border-slate-400 pt-2">Prepared By ({printActor.roleLabel})</div>
             <div className="border-t border-slate-400 pt-2">Accounts Clearance</div>
             <div className="border-t border-slate-400 pt-2">Principal Signature &amp; Stamp</div>
           </div>

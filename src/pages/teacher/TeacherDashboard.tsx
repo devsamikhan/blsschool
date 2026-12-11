@@ -22,6 +22,7 @@ import {
   Lock,
   ChevronRight,
   AlertTriangle,
+  QrCode,
 } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
@@ -30,13 +31,24 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { toast } from 'sonner';
 
+function getDiaryEntryDate(hw: Homework): string {
+  if (hw.diaryDate?.trim()) return hw.diaryDate.trim();
+  if (hw.createdAt) {
+    const parsed = new Date(hw.createdAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      return todayLocalYmd(parsed);
+    }
+  }
+  return '';
+}
+
 export function TeacherDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [assignedClasses, setAssignedClasses] = useState<AssignedTeacherClass[]>([]);
-  const [usingAllClassesFallback, setUsingAllClassesFallback] = useState(false);
   const [diaries, setDiaries] = useState<Homework[]>([]);
   const [todayAttendanceIds, setTodayAttendanceIds] = useState<Set<string>>(new Set());
+  const [liveQrTodayIds, setLiveQrTodayIds] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(true);
   const [isDiaryPopupOpen, setIsDiaryPopupOpen] = useState(false);
 
@@ -53,19 +65,23 @@ export function TeacherDashboard() {
         getAllAttendance(),
       ]);
 
-      const { assignedClasses: resolvedClasses, usingAllClassesFallback: isFallback } =
+      const { assignedClasses: resolvedClasses } =
         resolveTeacherClassesAndActiveStudents(user, allClasses, tClasses, allUsers);
 
       const assignedIdSet = new Set(resolvedClasses.map((c) => c.classId));
-      const markedToday = new Set(
-        allAtt
-          .filter((a) => a.date === todayStr && assignedIdSet.has(a.classId))
-          .map((a) => a.classId)
+      const todayClassAtt = allAtt.filter(
+        (a) => a.date === todayStr && assignedIdSet.has(a.classId)
+      );
+      const lockedToday = new Set(
+        todayClassAtt.filter((a) => a.isLocked !== false).map((a) => a.classId)
+      );
+      const liveQrToday = new Set(
+        todayClassAtt.filter((a) => a.isLocked === false).map((a) => a.classId)
       );
 
-      setTodayAttendanceIds(markedToday);
+      setTodayAttendanceIds(lockedToday);
+      setLiveQrTodayIds(liveQrToday);
       setAssignedClasses(resolvedClasses);
-      setUsingAllClassesFallback(isFallback);
       setDiaries(myDiaries);
     } catch {
       toast.error('Failed to sync teacher dashboard.');
@@ -117,7 +133,7 @@ export function TeacherDashboard() {
     const counts = new Map<string, number>();
     diaries.forEach((d) => {
       if (d.approvalStatus === 'rejected') return;
-      const entryDate = d.diaryDate || (d.createdAt ? d.createdAt.split('T')[0] : '');
+      const entryDate = getDiaryEntryDate(d);
       if (entryDate === todayStr && d.classId) {
         counts.set(d.classId, (counts.get(d.classId) || 0) + 1);
       }
@@ -153,7 +169,7 @@ export function TeacherDashboard() {
                 Faculty Portal
               </span>
               <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                {uniqueClasses.length} {usingAllClassesFallback ? 'School Classes' : 'Assigned Classes'}
+                {uniqueClasses.length} Assigned {uniqueClasses.length === 1 ? 'Class' : 'Classes'}
               </span>
               {rejectedCount > 0 && (
                 <span className="px-2.5 py-0.5 bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 text-xs font-semibold rounded-md border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1">
@@ -230,7 +246,9 @@ export function TeacherDashboard() {
           <div className="space-y-2">
             {rejectedDiaries.slice(0, 3).map((item) => {
               const itemExtra = item as Homework & { rejectionReason?: string; reviewNote?: string };
-              const note = itemExtra.rejectionReason || itemExtra.reviewNote || 'Returned by Principal — please edit and resubmit.';
+              const note =
+                (itemExtra.rejectionReason || itemExtra.reviewNote || '').trim() ||
+                'Returned by Principal — please edit and resubmit.';
               const clsName = item.className
                 ? item.className.startsWith('Class ')
                   ? item.className
@@ -289,7 +307,11 @@ export function TeacherDashboard() {
             <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
               {todayAttendanceIds.size} / {uniqueClasses.length}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Classes marked today</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+              {liveQrTodayIds.size > 0
+                ? `${liveQrTodayIds.size} Live QR session active`
+                : 'Classes marked today'}
+            </p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
             <Calendar className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -336,6 +358,7 @@ export function TeacherDashboard() {
               uniqueClasses.map((cls, idx) => {
                 const cid = cls.classId || cls.id;
                 const isAttLocked = todayAttendanceIds.has(cid);
+                const isLiveQr = !isAttLocked && liveQrTodayIds.has(cid);
                 const todayDiaryCount = todayDiaryCountByClass.get(cid) || 0;
                 const totalSubjectsCount =
                   (cls.assignedSubjects?.length ? cls.assignedSubjects.length : cls.subjects?.length) || 0;
@@ -367,11 +390,15 @@ export function TeacherDashboard() {
                           </span>
                         </div>
                       </div>
-                      {isAttLocked && (
+                      {isAttLocked ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 shrink-0">
                           <Lock className="h-2.5 w-2.5" /> Marked
                         </span>
-                      )}
+                      ) : isLiveQr ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 shrink-0">
+                          <QrCode className="h-2.5 w-2.5" /> Live QR
+                        </span>
+                      ) : null}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button asChild size="sm" variant="outline" className="flex-1 min-h-[44px] text-xs font-semibold rounded-xl">
@@ -415,7 +442,7 @@ export function TeacherDashboard() {
                 const isApproved = hw.approvalStatus === 'approved' || hw.publishedToParents;
                 const isRejected = hw.approvalStatus === 'rejected';
                 const hwExtra = hw as Homework & { rejectionReason?: string; reviewNote?: string };
-                const rejectionReason = hwExtra.rejectionReason || hwExtra.reviewNote || '';
+                const rejectionReason = (hwExtra.rejectionReason || hwExtra.reviewNote || '').trim();
                 const formattedClassLabel = hw.className
                   ? hw.className.startsWith('Class ')
                     ? hw.className
@@ -471,7 +498,7 @@ export function TeacherDashboard() {
                     </div>
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="truncate">{formattedClassLabel}</span>
-                      <span className="font-mono shrink-0">{hw.diaryDate || new Date(hw.createdAt).toLocaleDateString()}</span>
+                      <span className="font-mono shrink-0">{getDiaryEntryDate(hw) || '—'}</span>
                     </div>
                   </div>
                 );
@@ -499,6 +526,7 @@ export function TeacherDashboard() {
               {uniqueClasses.map((cls) => {
                 const cid = cls.classId || cls.id;
                 const isAttLocked = todayAttendanceIds.has(cid);
+                const isLiveQr = !isAttLocked && liveQrTodayIds.has(cid);
                 const todayDiaryCount = todayDiaryCountByClass.get(cid) || 0;
                 return (
                   <button
@@ -525,11 +553,15 @@ export function TeacherDashboard() {
                         >
                           <BookOpen className="h-3 w-3" /> {todayDiaryCount} {todayDiaryCount === 1 ? 'diary' : 'diaries'} today
                         </span>
-                        {isAttLocked && (
+                        {isAttLocked ? (
                           <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
                             <Lock className="h-3 w-3" /> Attendance Done
                           </span>
-                        )}
+                        ) : isLiveQr ? (
+                          <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold">
+                            <QrCode className="h-3 w-3" /> Live QR
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                     <ChevronRight className="h-4 w-4 text-slate-400 dark:text-slate-500 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />

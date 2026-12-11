@@ -335,6 +335,8 @@ export interface StudentAttendance {
   phone?: string;
   whatsappPhone?: string;
   status: 'present' | 'absent' | 'late' | 'leave';
+  checkInTime?: string;
+  scanMethod?: 'qr' | 'manual' | 'usb';
 }
 
 export interface ParentNotification {

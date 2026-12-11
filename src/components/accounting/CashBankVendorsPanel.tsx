@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
-import { getSupabaseClient } from '@/lib/supabase/client';
 import {
   approveExpenseEntry,
   completeBankReconciliation,
@@ -29,6 +28,7 @@ import {
   recordBankContraTransfer,
   recordExpenseWithJournal,
   recordOtherIncome,
+  rejectExpenseEntry,
 } from '@/lib/accounting/erpService';
 import {
   type ApprovalStatus,
@@ -384,69 +384,24 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   const handleConfirmRejectExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectTarget) return;
+    if (!canApproveExpenses) {
+      toast.error('Permission denied: Only Admin, Principal, or SuperAdmin can reject expenses.');
+      return;
+    }
     const reason = rejectReason.trim();
     if (!reason) {
       toast.error('Please enter a rejection reason.');
       return;
     }
     setRejectingId(rejectTarget.id);
-    const nowIso = new Date().toISOString();
-    const updatedDesc = rejectTarget.description
-      ? `${rejectTarget.description} [Rejected: ${reason}]`
-      : `[Rejected: ${reason}]`;
     try {
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        const { error } = await supabase
-          .from('expense_entries')
-          .update({
-            approval_status: 'rejected',
-            approved_by: resolvedCurrentUserId,
-            approved_at: nowIso,
-            description: updatedDesc,
-          })
-          .eq('id', rejectTarget.id)
-          .eq('tenant_id', resolvedTenantId);
-        if (error) throw new Error(error.message);
-      }
-
-      if (typeof window !== 'undefined' && window.localStorage) {
-        const cacheKey = `bls_erp_cache_${resolvedTenantId}`;
-        const raw = window.localStorage.getItem(cacheKey);
-        if (raw) {
-          const parsed = JSON.parse(raw) as ErpAccountingBundle;
-          parsed.expenseEntries = (parsed.expenseEntries || []).map((entry) =>
-            entry.id === rejectTarget.id
-              ? {
-                  ...entry,
-                  approval_status: 'rejected',
-                  approved_by: resolvedCurrentUserId,
-                  approved_at: nowIso,
-                  description: updatedDesc,
-                  updated_at: nowIso,
-                }
-              : entry
-          );
-          parsed.auditLogs = [
-            {
-              id: `aud-rej-${Date.now()}`,
-              tenant_id: resolvedTenantId,
-              user_id: resolvedCurrentUserId,
-              user_name: erp?.user?.name || resolvedCurrentUserId,
-              action: 'expense_rejected',
-              entity_type: 'expense_entry',
-              entity_id: rejectTarget.id,
-              old_values: { approval_status: rejectTarget.approval_status },
-              new_values: { approval_status: 'rejected', reason },
-              created_at: nowIso,
-            },
-            ...(parsed.auditLogs || []),
-          ];
-          window.localStorage.setItem(cacheKey, JSON.stringify(parsed));
-        }
-      }
-
-      toast.success(`Expense ${rejectTarget.expense_no} rejected.`);
+      const updated = await rejectExpenseEntry(
+        resolvedTenantId,
+        rejectTarget.id,
+        resolvedCurrentUserId,
+        reason
+      );
+      toast.success(`Expense ${updated.expense_no || rejectTarget.expense_no} rejected.`);
       setRejectTarget(null);
       setRejectReason('');
       await resolvedOnRefresh();

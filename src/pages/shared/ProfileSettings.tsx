@@ -289,6 +289,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
         passwordHash,
         mustChangePassword: false,
         passwordUpdatedAt: new Date().toISOString(),
+        ...(user.role === 'superadmin' ? { pin: '', pinHash: '' } : {}),
       };
       const targetUserId = freshUser?.id || user.id;
       if (user.role === 'superadmin') {

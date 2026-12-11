@@ -3,8 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { User, Class, FeeRecord } from '../../types';
 import { getAllUsers, getAllClasses, getAllFeeRecords } from '../../lib/api';
-import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
+import { createUserWithRelations, updateUserWithRelations } from '../../lib/DataManager';
 import { archiveUserRecord } from '@/lib/users/userLifecycleEngine';
+import { hasUserPermission, submitApprovalRequest } from '@/lib/security/rbacEngine';
+import { hasModuleEnabled } from '@/lib/saas/tenantManager';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   Users, GraduationCap, Printer, Plus, Edit2, Trash2,
@@ -41,7 +43,10 @@ interface StudentTableRow {
 }
 
 export function PrincipalStudents() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, activeTenant } = useAuth();
+  const canUseFeeAdmissionWizard =
+    hasUserPermission(currentUser, 'fees.collect') && hasModuleEnabled('fees', activeTenant);
+  const canArchiveStudents = hasUserPermission(currentUser, 'users.archive');
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const filterClass = searchParams.get('classId') || 'all';
@@ -118,7 +123,14 @@ export function PrincipalStudents() {
   });
 
   const students = useMemo(
-    () => allUsers.filter((u) => u.role === 'student' && !u.isArchived),
+    () =>
+      allUsers.filter(
+        (u) =>
+          u.role === 'student' &&
+          !u.isArchived &&
+          u.studentLifecycleStatus !== 'Left' &&
+          u.studentLifecycleStatus !== 'Struck Off'
+      ),
     [allUsers]
   );
   const parents = useMemo(
@@ -303,16 +315,37 @@ export function PrincipalStudents() {
     }
   };
 
-  const handleConfirmDeleteStudent = async () => {
+  const handleConfirmStrikeOffStudent = async (mode: 'archive' | 'approval' = canArchiveStudents ? 'archive' : 'approval') => {
     if (!deleteTarget) return;
     setIsDeleting(true);
     try {
-      await deleteUserWithRelations(deleteTarget.id);
-      toast.success('Student record deleted from registry.');
-      queryClient.invalidateQueries({ queryKey: ['users'] });
+      if (mode === 'archive' && canArchiveStudents) {
+        await archiveUserRecord(deleteTarget.id, {
+          archivedBy: currentUser?.name || 'Principal',
+          archivedByRole: 'principal',
+          reason: 'Struck off / soft-archived from Principal Student Registry',
+          lifecycleStatus: 'Struck Off',
+        });
+        toast.success(`${deleteTarget.name} struck off & archived. Historical ledgers preserved.`);
+        queryClient.invalidateQueries({ queryKey: ['users'] });
+      } else {
+        submitApprovalRequest({
+          actionType: 'student_strike_off',
+          targetUserId: deleteTarget.id,
+          targetUserName: deleteTarget.name,
+          requestedBy: currentUser?.name || 'Principal',
+          requestedById: currentUser?.id,
+          requestedByRole: currentUser?.role || 'principal',
+          reason: 'Requested student strike-off from Principal Student Registry',
+          payload: { lifecycleStatus: 'Struck Off' },
+          tenantId: activeTenant?.id ?? currentUser?.tenantId,
+        });
+        toast.success(`Strike-off approval request submitted for ${deleteTarget.name}.`);
+      }
       setDeleteTarget(null);
-    } catch {
-      toast.error('Failed to delete student record.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to process student strike-off.';
+      toast.error(msg);
     } finally {
       setIsDeleting(false);
     }
@@ -351,6 +384,7 @@ export function PrincipalStudents() {
     setIsDownloadingPdf(true);
     try {
       const schoolName =
+        activeTenant?.schoolName ||
         (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
         'BLS School System';
       const cls = classes.find((c) => c.id === filterClass);
@@ -511,8 +545,8 @@ export function PrincipalStudents() {
             variant="ghost"
             onClick={() => setDeleteTarget({ id: row.id, name: row.name })}
             className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-            title="Delete Student"
-            aria-label={`Delete ${row.name}`}
+            title="Strike Off / Archive Student"
+            aria-label={`Strike Off ${row.name}`}
           >
             <Trash2 className="h-4 w-4" />
           </Button>
@@ -587,13 +621,15 @@ export function PrincipalStudents() {
             </button>
           </div>
 
-          <Button
-            onClick={() => setIsAdmissionWizardOpen(true)}
-            variant="outline"
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial whitespace-normal leading-tight text-center"
-          >
-            <GraduationCap className="h-4 w-4 shrink-0" /> BLS Admission Wizard
-          </Button>
+          {canUseFeeAdmissionWizard && (
+            <Button
+              onClick={() => setIsAdmissionWizardOpen(true)}
+              variant="outline"
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold shadow-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial whitespace-normal leading-tight text-center"
+            >
+              <GraduationCap className="h-4 w-4 shrink-0" /> BLS Admission Wizard
+            </Button>
+          )}
 
           <Button
             onClick={openCreateModal}
@@ -1241,20 +1277,19 @@ export function PrincipalStudents() {
         )}
       </AppModal>
 
-      {/* Delete Student Confirmation Modal */}
+      {/* Strike-Off / Soft-Archive Student Confirmation Modal */}
       <AppModal
         isOpen={Boolean(deleteTarget)}
         onClose={() => !isDeleting && setDeleteTarget(null)}
-        title="Delete Student Record"
-        subtitle="This action permanently removes the student from the school registry."
+        title="Strike Off Student"
+        subtitle="Soft-archive student or submit Maker-Checker strike-off request while preserving all ledgers."
         maxWidth="sm"
       >
         <div className="space-y-4">
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
             <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
             <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
-              Are you sure you want to delete student{' '}
-              <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
+              Confirm strike-off for <strong className="font-bold">{deleteTarget?.name}</strong>. Historical fee ledgers, attendance, and exam transcripts remain safely preserved.
             </p>
           </div>
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -1269,12 +1304,23 @@ export function PrincipalStudents() {
             </Button>
             <Button
               type="button"
+              variant="outline"
               disabled={isDeleting}
-              onClick={handleConfirmDeleteStudent}
-              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
+              onClick={() => handleConfirmStrikeOffStudent('approval')}
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-semibold w-full sm:w-auto"
             >
-              {isDeleting ? 'Deleting...' : 'Delete Student'}
+              Request Approval
             </Button>
+            {canArchiveStudents && (
+              <Button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => handleConfirmStrikeOffStudent('archive')}
+                className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
+              >
+                {isDeleting ? 'Archiving...' : 'Strike Off & Archive'}
+              </Button>
+            )}
           </div>
         </div>
       </AppModal>
@@ -1296,18 +1342,22 @@ export function PrincipalStudents() {
         exitReason={slcTarget?.exitReason || 'Left'}
       />
 
-      {/* BLS Cash Record 3-Step Student Admission Wizard */}
-      <StudentAdmissionModal
-        isOpen={isAdmissionWizardOpen}
-        onClose={() => setIsAdmissionWizardOpen(false)}
-        classes={classes}
-        existingUsers={allUsers}
-        onSuccess={() => {
-          queryClient.invalidateQueries({ queryKey: ['users'] });
-          queryClient.invalidateQueries({ queryKey: ['classes'] });
-          queryClient.invalidateQueries({ queryKey: ['feeRecords'] });
-        }}
-      />
+      {/* BLS Cash Record 3-Step Student Admission Wizard (guarded by fees.collect & fees module) */}
+      {canUseFeeAdmissionWizard && (
+        <StudentAdmissionModal
+          isOpen={isAdmissionWizardOpen}
+          onClose={() => setIsAdmissionWizardOpen(false)}
+          classes={classes}
+          existingUsers={allUsers}
+          recordedBy={currentUser?.name}
+          recordedByRole={currentUser?.role}
+          onSuccess={() => {
+            queryClient.invalidateQueries({ queryKey: ['users'] });
+            queryClient.invalidateQueries({ queryKey: ['classes'] });
+            queryClient.invalidateQueries({ queryKey: ['feeRecords'] });
+          }}
+        />
+      )}
     </div>
   );
 }

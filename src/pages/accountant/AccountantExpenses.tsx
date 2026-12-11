@@ -18,7 +18,13 @@ import {
   isContraTransfer,
   todayLocalYmd,
 } from '@/lib/financeEngine';
-import { fetchAccountingBundle } from '@/lib/accounting/erpService';
+import {
+  approveOperationalExpenseInErp,
+  fetchAccountingBundle,
+  restoreOperationalExpenseToErp,
+  reverseOperationalSourceJournals,
+  syncUpdatedOperationalExpenseToErp,
+} from '@/lib/accounting/erpService';
 import { exportToCSV } from '@/lib/rustReports';
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
 import { resolveCurrentPrintActor } from '@/lib/pdf/pythonPrintClient';
@@ -148,6 +154,7 @@ export function AccountantExpenses() {
   }, [fetchData]);
 
   useEventListener(EVENTS.EXPENSE_CHANGE, fetchData);
+  useEventListener(EVENTS.USER_CHANGE, fetchData);
 
   const handleTeacherSelect = (teacherId: string) => {
     const teacher = teachers.find((t) => t.id === teacherId);
@@ -222,7 +229,15 @@ export function AccountantExpenses() {
               ? (user?.name || 'Admin')
               : editingExpense.approvedBy,
         };
-        await updateExpense(editingExpense.id, updatedPayload);
+        const updated = await updateExpense(editingExpense.id, updatedPayload);
+        const tenantId = user?.tenantId || editingExpense.tenantId || 'bls-esakhel-main';
+        await syncUpdatedOperationalExpenseToErp(
+          tenantId,
+          editingExpense,
+          updated,
+          user?.schoolId || user?.id || user?.name || 'Accountant',
+          user?.name || 'Accountant'
+        ).catch(() => {});
         await recordActivityLog({
           action: `Edited Expense ${editingExpense.receiptNo || editingExpense.id}: Rs. ${numericAmount.toLocaleString()} (${formData.category}) to ${updatedPayload.paidTo}`,
           user: user?.name || 'Accountant',
@@ -290,7 +305,16 @@ export function AccountantExpenses() {
       return;
     }
     try {
-      await updateExpense(row.id, { approvedBy: user?.name || 'Admin' });
+      const approved = await updateExpense(row.id, { approvedBy: user?.name || 'Admin' });
+      const tenantId = user?.tenantId || row.tenantId || 'bls-esakhel-main';
+      await approveOperationalExpenseInErp(
+        tenantId,
+        approved,
+        user?.schoolId || user?.id || user?.name || 'Admin',
+        user?.name || 'Admin'
+      ).catch((err) => {
+        console.warn('[AccountantExpenses] ERP approval sync warning:', err);
+      });
       await recordActivityLog({
         action: `Approved high-value expense ${row.receiptNo || row.id} (Rs. ${Number(row.amount || 0).toLocaleString()})`,
         user: user?.name || 'Admin',
@@ -408,6 +432,13 @@ export function AccountantExpenses() {
     try {
       setIsDeletingExpense(true);
       await softDeleteExpense(trashTargetExpense.id);
+      const tenantId = user?.tenantId || trashTargetExpense.tenantId || 'bls-esakhel-main';
+      await reverseOperationalSourceJournals(
+        tenantId,
+        trashTargetExpense.id,
+        user?.name || 'Accountant',
+        `Soft-deleted expense ${trashTargetExpense.receiptNo || trashTargetExpense.id}`
+      ).catch(() => 0);
       await recordActivityLog({
         action: `Soft-deleted expense ${trashTargetExpense.receiptNo || trashTargetExpense.id} ("${trashTargetExpense.description}", Rs. ${Number(trashTargetExpense.amount || 0).toLocaleString()})`,
         user: user?.name || 'Accountant',
@@ -426,7 +457,14 @@ export function AccountantExpenses() {
 
   const handleRestore = async (row: Expense) => {
     try {
-      await restoreExpense(row.id);
+      const restored = await restoreExpense(row.id);
+      const tenantId = user?.tenantId || row.tenantId || 'bls-esakhel-main';
+      await restoreOperationalExpenseToErp(
+        tenantId,
+        restored,
+        user?.schoolId || user?.id || user?.name || 'Accountant',
+        user?.name || 'Accountant'
+      ).catch(() => {});
       await recordActivityLog({
         action: `Restored expense ${row.receiptNo || row.id} ("${row.description}") from trash`,
         user: user?.name || 'Accountant',

@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { User } from '@/types';
 import { cn } from '@/lib/utils';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
 
 interface UserWelcomeSlipModalProps {
   isOpen: boolean;
@@ -16,6 +17,7 @@ interface UserWelcomeSlipModalProps {
   user: User | null;
   tokenBundle: string;
   password?: string;
+  schoolName?: string;
   classNameTitle?: string;
   onOpenSecurity?: (user: User) => void;
 }
@@ -26,6 +28,7 @@ export function UserWelcomeSlipModal({
   user,
   tokenBundle,
   password = '',
+  schoolName,
   classNameTitle,
   onOpenSecurity,
 }: UserWelcomeSlipModalProps) {
@@ -34,6 +37,7 @@ export function UserWelcomeSlipModal({
 
   if (!user) return null;
 
+  const resolvedSchoolName = (schoolName || getActiveTenantRecord().schoolName || 'BLS School').trim();
   const roleTitle = user.role.charAt(0).toUpperCase() + user.role.slice(1);
   const rawPass = (password || '').trim();
   const hasPlaintextPassword =
@@ -55,13 +59,13 @@ export function UserWelcomeSlipModal({
       : 'Set via Security Reset';
 
   // Clean WhatsApp & Share Text (Credentials-only, zero confusing token dumps)
-  const shareMessage = `🏫 *BLS School — Official Login Credentials*
+  const shareMessage = `🏫 *${resolvedSchoolName} — Official Login Credentials*
 👤 Name: ${user.name}
 🏷️ Role: ${roleTitle}
 🆔 Login ID: ${displayLoginId}
 ${contactPhone ? `📱 Phone: ${contactPhone}\n` : ''}${hasRecoverableCredential ? `🔑 Password / PIN: ${displayPin}` : '🔑 Password / PIN: Set via Security Reset (contact school admin if needed)'}
 ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
-📲 *How to Login:* Open BLS School App, pick ${roleTitle === 'Student' || roleTitle === 'Parent' ? 'Parent Portal' : 'Staff & Admin'}, and enter your Login ID / Phone with Password or PIN.`;
+📲 *How to Login:* Open ${resolvedSchoolName} App, pick ${roleTitle === 'Student' || roleTitle === 'Parent' ? 'Parent Portal' : 'Staff & Admin'}, and enter your Login ID / Phone with Password or PIN.`;
 
   const handleCopyAll = async () => {
     try {
@@ -238,11 +242,11 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="h-10 w-10 rounded-xl bg-white p-1 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0">
-                <img src="/assets/logo.png" alt="BLS Logo" className="h-full w-full object-contain" />
+                <img src="/assets/logo.png" alt={`${resolvedSchoolName} Logo`} className="h-full w-full object-contain" />
               </div>
               <div className="min-w-0">
                 <h4 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-1.5 leading-tight">
-                  <span className="truncate">BLS Esakhel</span> <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                  <span className="truncate">{resolvedSchoolName}</span> <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                 </h4>
                 <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider mt-0.5">
                   21st Century Skills &bull; Access Pass

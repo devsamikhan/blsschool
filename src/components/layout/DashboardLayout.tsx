@@ -5,6 +5,7 @@ import { Header } from './Header';
 import { MobileBottomNav } from './MobileBottomNav';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
+import { getEffectiveTenantStatus, SUPERADMIN_TENANT_ID } from '../../lib/saas/tenantManager';
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CommandPalette } from '../ui/CommandPalette';
@@ -65,8 +66,17 @@ export function DashboardLayout() {
     }
   };
 
-  const showImpersonationBanner = Boolean(impersonatedTenantId && user?.role === 'superadmin');
-  const showGraceBanner = Boolean(activeTenant?.status === 'grace_period' && !graceBannerDismissed);
+  const showImpersonationBanner = Boolean(
+    impersonatedTenantId &&
+      impersonatedTenantId !== SUPERADMIN_TENANT_ID &&
+      user?.role === 'superadmin'
+  );
+  const showGraceBanner = Boolean(
+    activeTenant &&
+      activeTenant.id !== SUPERADMIN_TENANT_ID &&
+      getEffectiveTenantStatus(activeTenant) === 'grace_period' &&
+      !graceBannerDismissed
+  );
   const schoolName = activeTenant?.schoolName || 'BLS Esakhel';
 
   return (

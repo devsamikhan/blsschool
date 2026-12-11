@@ -5,6 +5,7 @@ import {
 import { getAllAttendance, getAllExamResults, getAllClasses, getAllUsers } from '@/lib/api';
 import { AttendanceRecord, Class, ExamResult, User } from '@/types';
 import { EVENTS, useEventListener } from '@/lib/events';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { Button } from '@/components/ui/button';
 import { ReportTemplate } from '@/components/reports/ReportTemplate';
 import {
@@ -21,14 +22,17 @@ import {
 } from '@/lib/pdf/pythonPrintClient';
 
 type ReportTab = 'enrollment' | 'attendance' | 'exams' | 'a4';
+const DEFAULT_SESSIONS = ['Mid Term 2026', 'Final Term 2026', 'Annual 2026'];
 
 export function PrincipalReports() {
+  const { activeTenant } = useAuth();
   const [report, setReport] = useState<AcademicSummaryReport | null>(null);
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [examResults, setExamResults] = useState<ExamResult[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [activeTab, setActiveTab] = useState<ReportTab>('enrollment');
+  const [selectedTerm, setSelectedTerm] = useState<string>('ALL');
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
@@ -86,6 +90,51 @@ export function PrincipalReports() {
     [users]
   );
 
+  const activeTeachers = useMemo(
+    () =>
+      users.filter(
+        (u) => u.role === 'teacher' && !u.isArchived && u.status !== 'inactive'
+      ),
+    [users]
+  );
+
+  const alignedStats = useMemo(() => {
+    const hwMap = new Map<string, number>();
+    (report?.class_breakdown || []).forEach((c) => {
+      hwMap.set(c.class_id, c.active_homework_count);
+    });
+    const classBreakdown = classes.map((cls) => ({
+      class_id: cls.id,
+      class_name: cls.name,
+      section: cls.section || 'A',
+      student_count: activeStudents.filter((s) => s.classId === cls.id).length,
+      active_homework_count: hwMap.get(cls.id) ?? 0,
+    }));
+    return {
+      totalStudents: activeStudents.length,
+      activeStudents: activeStudents.length,
+      totalTeachers: activeTeachers.length,
+      totalClasses: classes.length,
+      averageClassSize:
+        classes.length > 0 ? Number((activeStudents.length / classes.length).toFixed(1)) : 0,
+      classBreakdown,
+    };
+  }, [classes, activeStudents, activeTeachers, report]);
+
+  const availableTerms = useMemo(() => {
+    const set = new Set<string>(DEFAULT_SESSIONS);
+    examResults.forEach((r) => {
+      if (r.session?.trim()) set.add(r.session.trim());
+    });
+    return Array.from(set);
+  }, [examResults]);
+
+  const termFilteredExamResults = useMemo(() => {
+    if (selectedTerm === 'ALL') return examResults;
+    const norm = selectedTerm.trim().toLowerCase();
+    return examResults.filter((r) => (r.session || '').trim().toLowerCase() === norm);
+  }, [examResults, selectedTerm]);
+
   // Class-wise Attendance Compliance (today + overall)
   const todayDate = useMemo(() => new Date().toLocaleDateString('en-CA'), []);
   const attendanceSummaryRows = useMemo(() => {
@@ -113,24 +162,54 @@ export function PrincipalReports() {
     });
   }, [classes, attendanceRecords, todayDate]);
 
-  // Class-wise Exam Standings Summary
+  // Class-wise Exam Standings Summary (deduplicated per student to avoid multi-term double counting)
   const examSummaryRows = useMemo(() => {
-    const activeIds = new Set(activeStudents.map((s) => s.id));
+    const activeClassByStudent = new Map<string, string>();
+    activeStudents.forEach((s) => activeClassByStudent.set(s.id, s.classId));
+
     return classes.map((cls) => {
-      const clsResults = examResults.filter(
-        (r) => r.classId === cls.id && activeIds.has(r.studentId)
+      const clsResults = termFilteredExamResults.filter(
+        (r) =>
+          r.classId === cls.id &&
+          activeClassByStudent.has(r.studentId) &&
+          (!activeClassByStudent.get(r.studentId) || activeClassByStudent.get(r.studentId) === cls.id)
       );
+
+      const byStudent = new Map<
+        string,
+        { obtained: number; total: number; standing?: ExamResult['standing'] }
+      >();
+      clsResults.forEach((res) => {
+        const tot = (res.exams || []).reduce(
+          (s, ex) => s + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.totalMarks) : 0),
+          0
+        );
+        const obt = (res.exams || []).reduce(
+          (s, ex) => s + ((Number(ex.totalMarks) || 0) > 0 ? Number(ex.obtainedMarks) || 0 : 0),
+          0
+        );
+        if (tot <= 0) return;
+        const prev = byStudent.get(res.studentId) || {
+          obtained: 0,
+          total: 0,
+          standing: res.standing,
+        };
+        byStudent.set(res.studentId, {
+          obtained: prev.obtained + obt,
+          total: prev.total + tot,
+          standing: res.standing || prev.standing,
+        });
+      });
+
       const pcts: number[] = [];
       let promoted = 0;
-      clsResults.forEach((res) => {
-        const tot = (res.exams || []).reduce((s, ex) => s + (Number(ex.totalMarks) || 0), 0);
-        const obt = (res.exams || []).reduce((s, ex) => s + (Number(ex.obtainedMarks) || 0), 0);
-        if (tot > 0) {
-          const pct = (obt / tot) * 100;
-          pcts.push(pct);
-          if (res.standing === 'PROMOTED' || pct >= 40) promoted += 1;
-        }
+      byStudent.forEach((entry) => {
+        if (entry.total <= 0) return;
+        const pct = (entry.obtained / entry.total) * 100;
+        pcts.push(pct);
+        if (entry.standing === 'PROMOTED' || pct >= 40) promoted += 1;
       });
+
       const avgPct = pcts.length > 0 ? (pcts.reduce((a, b) => a + b, 0) / pcts.length).toFixed(1) : null;
       const passRate = pcts.length > 0 ? Math.round((promoted / pcts.length) * 100) : null;
       return {
@@ -141,15 +220,17 @@ export function PrincipalReports() {
         passRate,
       };
     });
-  }, [classes, examResults, activeStudents]);
+  }, [classes, termFilteredExamResults, activeStudents]);
 
   const reportPayload = useMemo(() => {
     const schoolName =
+      activeTenant?.schoolName ||
       (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
       'BLS School System';
+    const termSubtitle = selectedTerm === 'ALL' ? 'All Terms' : selectedTerm;
     return {
       title: 'Executive Academic Report',
-      subtitle: 'Institutional Academic Performance, Attendance Compliance & Exam Standings',
+      subtitle: `Institutional Academic Performance, Attendance Compliance & Exam Standings (${termSubtitle})`,
       docRef,
       schoolName,
       filename: `BLS_Executive_Academic_Report_${new Date().toISOString().slice(0, 10)}.pdf`,
@@ -158,17 +239,17 @@ export function PrincipalReports() {
       printedByRole: printActor.roleLabel,
       printedAt: printedTimestamp,
       summary: [
-        { label: 'Total Enrolled', value: report?.total_students || 0 },
-        { label: 'Active Scholars', value: report?.active_students || 0 },
-        { label: 'Faculty Members', value: report?.total_teachers || 0 },
-        { label: 'Active Classrooms', value: report?.total_classes || 0 },
-        { label: 'Avg Class Size', value: report?.average_class_size || 0 },
+        { label: 'Total Enrolled', value: alignedStats.totalStudents },
+        { label: 'Active Scholars', value: alignedStats.activeStudents },
+        { label: 'Faculty Members', value: alignedStats.totalTeachers },
+        { label: 'Active Classrooms', value: alignedStats.totalClasses },
+        { label: 'Avg Class Size', value: alignedStats.averageClassSize },
       ],
       sections: [
         {
           heading: 'Classroom Breakdown & Academic Load',
           headers: ['Classroom Name', 'Section', 'Enrolled Pupils', 'Active Assignments', 'Status'],
-          rows: (report?.class_breakdown || []).map((c) => [
+          rows: alignedStats.classBreakdown.map((c) => [
             c.class_name,
             c.section,
             `${c.student_count} Scholars`,
@@ -188,7 +269,7 @@ export function PrincipalReports() {
           ]),
         },
         {
-          heading: 'Examination Standings Summary',
+          heading: `Examination Standings Summary (${termSubtitle})`,
           headers: ['Class', 'Evaluated Candidates', 'Class Average %', 'Pass Rate %'],
           rows: examSummaryRows.map((row) => [
             row.className,
@@ -199,7 +280,7 @@ export function PrincipalReports() {
         },
       ],
     };
-  }, [report, attendanceSummaryRows, examSummaryRows, docRef, printActor, printedTimestamp]);
+  }, [activeTenant?.schoolName, alignedStats, attendanceSummaryRows, examSummaryRows, selectedTerm, docRef, printActor, printedTimestamp]);
 
   const handleExportCSV = () => {
     if (!report) return;
@@ -230,7 +311,7 @@ export function PrincipalReports() {
       return;
     }
     const headers = ['Class Name', 'Section', 'Enrolled Students', 'Active Assignments'];
-    const rows = report.class_breakdown.map((c) => [
+    const rows = alignedStats.classBreakdown.map((c) => [
       c.class_name,
       c.section,
       c.student_count,
@@ -305,6 +386,20 @@ export function PrincipalReports() {
 
         {/* Action Buttons */}
         <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full">
+          <select
+            aria-label="Filter Exam Term / Session"
+            value={selectedTerm}
+            onChange={(e) => setSelectedTerm(e.target.value)}
+            className="col-span-2 sm:col-span-1 min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="ALL">All Sessions / Terms</option>
+            {availableTerms.map((term) => (
+              <option key={term} value={term}>
+                {term}
+              </option>
+            ))}
+          </select>
+
           <Button
             variant="outline"
             onClick={() => loadReport(true)}
@@ -351,10 +446,10 @@ export function PrincipalReports() {
             <Users className="h-4 w-4 text-indigo-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
-            {report?.total_students || 0}
+            {alignedStats.totalStudents}
           </h3>
           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums mt-0.5 truncate">
-            {report?.active_students || 0} Active Scholars
+            {alignedStats.activeStudents} Active Scholars
           </p>
         </div>
 
@@ -364,7 +459,7 @@ export function PrincipalReports() {
             <GraduationCap className="h-4 w-4 text-emerald-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
-            {report?.total_teachers || 0}
+            {alignedStats.totalTeachers}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned Teachers</p>
         </div>
@@ -375,7 +470,7 @@ export function PrincipalReports() {
             <BookOpen className="h-4 w-4 text-blue-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
-            {report?.total_classes || 0}
+            {alignedStats.totalClasses}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Academic Sections</p>
         </div>
@@ -386,7 +481,7 @@ export function PrincipalReports() {
             <BarChart3 className="h-4 w-4 text-amber-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
-            {report?.average_class_size || 0}
+            {alignedStats.averageClassSize}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Pupils per classroom</p>
         </div>
@@ -430,8 +525,8 @@ export function PrincipalReports() {
           </div>
 
           <div className="md:hidden space-y-3">
-            {report?.class_breakdown && report.class_breakdown.length > 0 ? (
-              report.class_breakdown.map((c) => (
+            {alignedStats.classBreakdown.length > 0 ? (
+              alignedStats.classBreakdown.map((c) => (
                 <div
                   key={c.class_id}
                   className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-3"
@@ -483,8 +578,8 @@ export function PrincipalReports() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
-                {report?.class_breakdown && report.class_breakdown.length > 0 ? (
-                  report.class_breakdown.map((c) => (
+                {alignedStats.classBreakdown.length > 0 ? (
+                  alignedStats.classBreakdown.map((c) => (
                     <tr key={c.class_id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="p-3.5 font-bold text-slate-900 dark:text-white">{c.class_name}</td>
                       <td className="p-3.5">
@@ -616,7 +711,7 @@ export function PrincipalReports() {
               <Award className="h-4 w-4 text-amber-600 shrink-0" /> Examination Standings Summary
             </h2>
             <span className="text-xs font-semibold text-slate-500">
-              {examResults.length} total result record(s)
+              {termFilteredExamResults.length} result record(s) ({selectedTerm === 'ALL' ? 'All Terms' : selectedTerm})
             </span>
           </div>
 
@@ -689,19 +784,19 @@ export function PrincipalReports() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
                 <p className="text-[10px] font-bold text-slate-500 uppercase">Total Enrolled</p>
-                <p className="text-lg font-extrabold text-slate-900">{report?.total_students || 0}</p>
+                <p className="text-lg font-extrabold text-slate-900">{alignedStats.totalStudents}</p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
                 <p className="text-[10px] font-bold text-slate-500 uppercase">Active Scholars</p>
-                <p className="text-lg font-extrabold text-emerald-700">{report?.active_students || 0}</p>
+                <p className="text-lg font-extrabold text-emerald-700">{alignedStats.activeStudents}</p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
                 <p className="text-[10px] font-bold text-slate-500 uppercase">Teachers</p>
-                <p className="text-lg font-extrabold text-slate-900">{report?.total_teachers || 0}</p>
+                <p className="text-lg font-extrabold text-slate-900">{alignedStats.totalTeachers}</p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
                 <p className="text-[10px] font-bold text-slate-500 uppercase">Classrooms</p>
-                <p className="text-lg font-extrabold text-slate-900">{report?.total_classes || 0}</p>
+                <p className="text-lg font-extrabold text-slate-900">{alignedStats.totalClasses}</p>
               </div>
             </div>
 
@@ -721,7 +816,7 @@ export function PrincipalReports() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {(report?.class_breakdown || []).map((c) => (
+                    {alignedStats.classBreakdown.map((c) => (
                       <tr key={c.class_id}>
                         <td className="py-2 px-3 font-bold">{c.class_name}</td>
                         <td className="py-2 px-3">{c.section}</td>

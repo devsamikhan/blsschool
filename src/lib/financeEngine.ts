@@ -540,6 +540,24 @@ export function assertDateNotClosed(dateString: string, closings: DailyClosing[]
   }
 }
 
+function isUnapprovedOrRejectedExpense(exp: Partial<Expense> | null | undefined): boolean {
+  if (!exp) return false;
+  const approvedBy = (exp.approvedBy || '').trim().toLowerCase();
+  const status = (
+    (exp as { approvalStatus?: string; approval_status?: string }).approvalStatus ||
+    (exp as { approval_status?: string }).approval_status ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  return (
+    approvedBy === 'pending approval' ||
+    approvedBy === 'rejected' ||
+    status === 'pending' ||
+    status === 'rejected'
+  );
+}
+
 function shouldSkipDuplicateContraPair(exp: Expense, seenPairs: Set<string>): boolean {
   const pairTag = extractPairVoucher(exp.description).toLowerCase();
   if (!pairTag) return false;
@@ -587,7 +605,7 @@ export function computeDualWalletStats(fees: FeeRecord[], expenses: Expense[]): 
   }
 
   for (const exp of expenses) {
-    if (exp.isDeleted) continue;
+    if (exp.isDeleted || isUnapprovedOrRejectedExpense(exp)) continue;
     const amt = sanitizeMoney(exp.amount);
     const isContra = exp.isContra || isContraTransfer(exp.category);
     if (isContra) {
@@ -692,7 +710,7 @@ export function calculateDailyClosingState(
   }
 
   for (const exp of expenses) {
-    if (exp.isDeleted) continue;
+    if (exp.isDeleted || isUnapprovedOrRejectedExpense(exp)) continue;
     const parsedDate = parseLocalDate(exp.date);
     if (!parsedDate) continue;
     const ts = parsedDate.getTime();
@@ -790,8 +808,17 @@ export function generateAtomicVoucherNo(
 ): string {
   const year = new Date().getFullYear();
   const seq = String(existingCount + 1).padStart(4, '0');
-  const rand = Math.floor(10 + Math.random() * 89);
-  return `${prefix}-${year}-${seq}-${rand}`;
+  const tsPart = Date.now().toString(36).slice(-4).toUpperCase();
+  const entropy =
+    typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function'
+      ? Array.from(crypto.getRandomValues(new Uint8Array(2)))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+      : Math.floor(0x1000 + Math.random() * 0xefff)
+          .toString(16)
+          .toUpperCase();
+  return `${prefix}-${year}-${seq}-${tsPart}${entropy}`;
 }
 
 /**
@@ -801,7 +828,14 @@ export function groupStudentsByFamily(students: User[]): { familyKey: string; gu
   const map = new Map<string, { guardianName: string; phone: string; fatherCnic: string; members: User[] }>();
 
   for (const s of students) {
-    if (s.role !== 'student' || s.status !== 'active') continue;
+    if (
+      s.role !== 'student' ||
+      s.status !== 'active' ||
+      s.isArchived ||
+      (s.studentLifecycleStatus && s.studentLifecycleStatus !== 'Active')
+    ) {
+      continue;
+    }
     const cnicKey = (s.fatherCnic || '').replace(/\D/g, '');
     const formattedPhone = formatPkPhone(s.phone);
     const phoneKey = formattedPhone.replace(/\D/g, '');

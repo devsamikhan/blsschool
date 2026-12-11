@@ -6,6 +6,7 @@ import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
+import { EVENTS, useEventListener } from '../../lib/events';
 import { cn } from '../../lib/utils';
 import {
   getAllAdmissions,
@@ -18,7 +19,7 @@ interface Notification {
   id: string;
   rawParentNotifId?: string;
   studentId?: string;
-  category?: 'fee' | 'diary' | 'absent';
+  category?: 'fee' | 'diary' | 'absent' | 'results' | 'attendance';
   type: 'inquiry' | 'fee' | 'system';
   title: string;
   message: string;
@@ -128,7 +129,15 @@ export function NotificationCenter() {
         .slice(0, 5)
         .forEach((n) => {
           const category: Notification['category'] =
-            n.type === 'fee' ? 'fee' : n.type === 'homework' ? 'diary' : 'absent';
+            n.type === 'result'
+              ? 'results'
+              : n.type === 'general'
+                ? 'attendance'
+                : n.type === 'fee'
+                  ? 'fee'
+                  : n.type === 'homework'
+                    ? 'diary'
+                    : 'absent';
           alerts.push({
             id: `pnotif-${n.id}`,
             rawParentNotifId: n.id,
@@ -161,6 +170,9 @@ export function NotificationCenter() {
     const interval = setInterval(fetchNotifications, 60000);
     return () => clearInterval(interval);
   }, [fetchNotifications, supportsAlerts]);
+
+  useEventListener(EVENTS.PARENT_NOTIFICATION_CHANGE, fetchNotifications);
+  useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, fetchNotifications);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -220,7 +232,16 @@ export function NotificationCenter() {
     void handleMarkAsRead(n);
     setIsOpen(false);
     if (user?.role === 'parent') {
-      const popup = n.category === 'fee' ? 'fees' : n.category === 'diary' ? 'diary' : 'absent';
+      const popup =
+        n.category === 'fee'
+          ? 'fees'
+          : n.category === 'diary'
+            ? 'diary'
+            : n.category === 'results'
+              ? 'results'
+              : n.category === 'attendance'
+                ? 'attendance'
+                : 'absent';
       navigate(
         `/parent/dashboard?studentId=${encodeURIComponent(n.studentId || '')}&popup=${popup}`
       );
@@ -409,7 +430,7 @@ export function NotificationCenter() {
         aria-label={t('notifications') || 'Notifications'}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        className="relative h-11 w-11 sm:h-9 sm:w-9 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0"
+        className="relative h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0"
         onClick={() => setIsOpen((prev) => !prev)}
       >
         <Bell className="h-4 w-4" />

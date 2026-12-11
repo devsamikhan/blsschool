@@ -132,7 +132,7 @@ export function PrincipalTeachers() {
     setFormData({
       name: teacher.name || '',
       email: teacher.email || '',
-      phone: formatPkPhone(teacher.phone),
+      phone: formatPkPhone(teacher.whatsappPhone || teacher.phone),
       address: teacher.address || '',
       subjects: teacher.subjects || [],
       classId: existingClassId,
@@ -162,6 +162,7 @@ export function PrincipalTeachers() {
           name: formData.name,
           email: formData.email,
           phone: normalizedPhone,
+          whatsappPhone: normalizedPhone,
           address: formData.address,
           subjects: formData.subjects,
           newClassId: formData.classId,
@@ -177,6 +178,7 @@ export function PrincipalTeachers() {
           role: 'teacher',
           email: formData.email,
           phone: normalizedPhone,
+          whatsappPhone: normalizedPhone,
           address: formData.address,
           subjects: formData.subjects,
           classId: formData.classId || undefined,
@@ -251,7 +253,7 @@ export function PrincipalTeachers() {
           name: t.name,
           schoolId: t.schoolId || 'ID',
           email: t.email || '—',
-          phone: formatPkPhone(t.phone) || '—',
+          phone: formatPkPhone(t.whatsappPhone || t.phone) || '—',
           subjects: t.subjects || [],
           assignedCount: tAssignments.length > 0 ? tAssignments.length : assignedCount,
           status: t.status || 'active',
@@ -665,7 +667,7 @@ export function PrincipalTeachers() {
                     </div>
                     <div className="flex items-center gap-2 min-w-0">
                       <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                      <span className="truncate min-w-0 font-mono">{formatPkPhone(teacher.phone) || 'No phone registered'}</span>
+                      <span className="truncate min-w-0 font-mono">{formatPkPhone(teacher.whatsappPhone || teacher.phone) || 'No phone registered'}</span>
                     </div>
                   </div>
 

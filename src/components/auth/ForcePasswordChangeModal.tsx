@@ -2,7 +2,10 @@ import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { User } from '@/types';
 import { Button } from '@/components/ui/button';
-import { recordActivityLog, updateUser } from '@/lib/api';
+import { recordActivityLog, sanitizeUser, updateUser } from '@/lib/api';
+import { dispatchCustomEvent, EVENTS } from '@/lib/events';
+import { reactiveStore } from '@/lib/reactiveStore';
+import { SUPERADMIN_TENANT_ID } from '@/lib/saas/tenantManager';
 import { hashCredentialSecret, validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -67,12 +70,39 @@ export function ForcePasswordChangeModal({
     try {
       const passwordHash = await hashCredentialSecret(trimmedNew);
       const passwordUpdatedAt = new Date().toISOString();
-      const updated = await updateUser(user.id, {
-        passwordHash,
-        password: '',
-        mustChangePassword: false,
-        passwordUpdatedAt,
-      });
+      let updated: User;
+      if (user.role === 'superadmin') {
+        const superUsers = reactiveStore.getCollection<User>('users', SUPERADMIN_TENANT_ID);
+        const freshSuper = superUsers.find(
+          (u) => u.id === user.id || u.schoolId === 'SUP001' || u.role === 'superadmin'
+        );
+        const targetId = freshSuper?.id || user.id;
+        const mutated = reactiveStore.mutate(
+          'users',
+          'UPDATE',
+          {
+            ...(freshSuper || user),
+            id: targetId,
+            passwordHash,
+            password: '',
+            pin: '',
+            pinHash: '',
+            mustChangePassword: false,
+            passwordUpdatedAt,
+            tenantId: SUPERADMIN_TENANT_ID,
+          },
+          { superadminContext: true }
+        );
+        updated = sanitizeUser(mutated);
+        dispatchCustomEvent(EVENTS.USER_CHANGE);
+      } else {
+        updated = await updateUser(user.id, {
+          passwordHash,
+          password: '',
+          mustChangePassword: false,
+          passwordUpdatedAt,
+        });
+      }
 
       try {
         await recordActivityLog({

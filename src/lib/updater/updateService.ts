@@ -12,9 +12,10 @@
 
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase/client';
+import { assertSuperAdminSessionOrHeadless } from '@/lib/saas/tenantManager';
 
-export const CURRENT_APP_VERSION = '2.1.9';
-export const CURRENT_BUILD_NUMBER = 20109;
+export const CURRENT_APP_VERSION = '2.2.0';
+export const CURRENT_BUILD_NUMBER = 20200;
 
 export type AppPlatform = 'windows' | 'android' | 'pwa';
 export type ReleasePlatform = AppPlatform | 'all';
@@ -102,7 +103,7 @@ export interface PublishAppReleaseInput {
   min_supported_version?: string;
   is_mandatory?: boolean;
   is_active?: boolean;
-  download_url: string;
+  download_url?: string;
   updater_manifest_url?: string;
   updater_signature?: string;
   sha256?: string;
@@ -433,6 +434,7 @@ export async function fetchReleasesCatalog(options?: {
 export async function publishAppRelease(
   input: PublishAppReleaseInput
 ): Promise<{ success: boolean; release?: AppReleaseRecord; error?: string }> {
+  assertSuperAdminSessionOrHeadless('publish app release');
   const client = getSupabaseClient();
   if (!client || !isSupabaseConfigured()) {
     return {
@@ -449,14 +451,29 @@ export async function publishAppRelease(
     };
   }
 
-  let downloadUrl: string;
-  try {
-    downloadUrl = assertHttpsReleaseUrl(input.download_url);
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : 'Download URL must use https://.',
-    };
+  const isPwaRelease = input.platform === 'pwa';
+  let downloadUrl = '/';
+  if (isPwaRelease) {
+    const rawUrl = (input.download_url ?? '').trim();
+    if (rawUrl && rawUrl !== '/') {
+      try {
+        downloadUrl = assertHttpsReleaseUrl(rawUrl);
+      } catch (err) {
+        return {
+          success: false,
+          error: err instanceof Error ? err.message : 'Download URL must use https://.',
+        };
+      }
+    }
+  } else {
+    try {
+      downloadUrl = assertHttpsReleaseUrl(input.download_url ?? '');
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Download URL must use https://.',
+      };
+    }
   }
 
   let updaterManifestUrl = '';
@@ -471,14 +488,33 @@ export async function publishAppRelease(
     }
   }
 
-  let sha256: string;
-  try {
-    sha256 = normalizeAndValidateSha256(input.sha256);
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : 'Valid 64-character hex SHA-256 checksum is required.',
-    };
+  let sha256 = '';
+  if (isPwaRelease) {
+    if (input.sha256?.trim()) {
+      try {
+        sha256 = normalizeAndValidateSha256(input.sha256);
+      } catch (err) {
+        return {
+          success: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Valid 64-character hex SHA-256 checksum is required.',
+        };
+      }
+    }
+  } else {
+    try {
+      sha256 = normalizeAndValidateSha256(input.sha256);
+    } catch (err) {
+      return {
+        success: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Valid 64-character hex SHA-256 checksum is required.',
+      };
+    }
   }
 
   const buildNumber =

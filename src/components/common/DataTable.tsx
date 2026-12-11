@@ -230,10 +230,11 @@ export function DataTable<T extends object>({
               {emptyState ?? 'No matching records found.'}
             </div>
           ) : (
-            paginatedData.map((row, rIdx) =>
-              mobileCardRender ? (
+            paginatedData.map((row, rIdx) => {
+              const rowKey = (row as { id?: string }).id ?? rIdx;
+              return mobileCardRender ? (
                 <div
-                  key={rIdx}
+                  key={rowKey}
                   onClick={() => onRowClick && onRowClick(row)}
                   className={cn(
                     'p-3.5 min-w-0 transition-colors',
@@ -244,7 +245,7 @@ export function DataTable<T extends object>({
                 </div>
               ) : (
                 <div
-                  key={rIdx}
+                  key={rowKey}
                   onClick={() => onRowClick && onRowClick(row)}
                   className={cn(
                     'p-3.5 space-y-2.5 min-w-0 transition-colors',
@@ -283,8 +284,8 @@ export function DataTable<T extends object>({
                     </div>
                   )}
                 </div>
-              )
-            )
+              );
+            })
           )}
         </div>
 
@@ -348,7 +349,7 @@ export function DataTable<T extends object>({
               ) : (
                 paginatedData.map((row, rIdx) => (
                   <tr
-                    key={rIdx}
+                    key={(row as { id?: string }).id ?? rIdx}
                     onClick={() => onRowClick && onRowClick(row)}
                     className={cn(
                       'transition-colors',

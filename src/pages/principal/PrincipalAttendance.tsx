@@ -24,6 +24,7 @@ import { Button } from '../../components/ui/button';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { AppModal } from '../../components/common/AppModal';
+import { QrAttendanceScannerModal } from '../../components/attendance/QrAttendanceScannerModal';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import { toast } from 'sonner';
@@ -46,6 +47,7 @@ import {
   UserCheck,
   AlertTriangle,
   Search,
+  QrCode,
 } from 'lucide-react';
 
 const DEFAULT_ABSENTEE_TEMPLATE =
@@ -74,6 +76,8 @@ interface EnrichedAbsentStudent extends StudentAttendance {
   classId: string;
   classLabel: string;
 }
+
+type ParentNotificationWithTargetDate = ParentNotification & { targetDate?: string };
 
 const getLocalTodayDate = () => new Date().toLocaleDateString('en-CA');
 
@@ -110,6 +114,7 @@ export function PrincipalAttendance() {
   const [isBulkConfirmOpen, setIsBulkConfirmOpen] = useState(false);
   const [isUnlockConfirmOpen, setIsUnlockConfirmOpen] = useState(false);
   const [isUnlocking, setIsUnlocking] = useState(false);
+  const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -204,7 +209,7 @@ export function PrincipalAttendance() {
     [users]
   );
 
-  const teachers = useMemo(() => users.filter((u) => u.role === 'teacher'), [users]);
+  const teachers = useMemo(() => users.filter((u) => u.role === 'teacher' && !u.isArchived), [users]);
 
   const dateAttendanceByClass = useMemo(() => {
     const map = new Map<string, AttendanceRecord>();
@@ -235,6 +240,16 @@ export function PrincipalAttendance() {
         }
       });
 
+      if (cls.teacherId && !seenIds.has(cls.teacherId)) {
+        const clsTeacher =
+          teachers.find((usr) => usr.id === cls.teacherId) ||
+          users.find((usr) => usr.id === cls.teacherId && !usr.isArchived);
+        if (clsTeacher) {
+          seenIds.add(clsTeacher.id);
+          matchedTeachers.push(clsTeacher);
+        }
+      }
+
       teachers.forEach((t) => {
         if (t.classId === cls.id && !seenIds.has(t.id)) {
           seenIds.add(t.id);
@@ -248,6 +263,14 @@ export function PrincipalAttendance() {
       const waDigits = phoneTeacher
         ? formatWhatsAppDigits(formatPkPhone(phoneTeacher.whatsappPhone || phoneTeacher.phone || ''))
         : '';
+
+      if (matchedTeachers.length > 0) {
+        return {
+          names: matchedTeachers.map((t) => t.name).join(', '),
+          primaryName: matchedTeachers[0].name,
+          waDigits,
+        };
+      }
 
       if (record?.markedByName) {
         return {
@@ -265,14 +288,6 @@ export function PrincipalAttendance() {
             waDigits: waDigits || formatWhatsAppDigits(formatPkPhone(marker.whatsappPhone || marker.phone || '')),
           };
         }
-      }
-
-      if (matchedTeachers.length > 0) {
-        return {
-          names: matchedTeachers.map((t) => t.name).join(', '),
-          primaryName: matchedTeachers[0].name,
-          waDigits,
-        };
       }
 
       return { names: 'Unassigned', primaryName: 'Class Teacher', waDigits: '' };
@@ -424,12 +439,12 @@ export function PrincipalAttendance() {
 
   const getPrincipalSentLogsForStudent = useCallback(
     (studentId: string) =>
-      notifications.filter(
+      (notifications as ParentNotificationWithTargetDate[]).filter(
         (n) =>
           n.studentId === studentId &&
           n.senderRole === 'principal' &&
           n.type === 'absent' &&
-          n.createdAt?.startsWith(selectedDate)
+          (n.targetDate || n.createdAt)?.startsWith(selectedDate)
       ),
     [notifications, selectedDate]
   );
@@ -470,9 +485,10 @@ export function PrincipalAttendance() {
         senderName: user?.name || 'Principal',
         senderRole: 'principal',
         channel: 'whatsapp',
+        targetDate: selectedDate,
         isRead: false,
         createdAt: new Date().toISOString(),
-      });
+      } as Omit<ParentNotificationWithTargetDate, 'id'> as Omit<ParentNotification, 'id'>);
       toast.success(`WhatsApp notice opened & logged for ${student.studentName}.`);
     } catch {
       toast.error('WhatsApp opened, but failed to log notice history.');
@@ -497,9 +513,10 @@ export function PrincipalAttendance() {
         senderName: user?.name || 'Principal',
         senderRole: 'principal',
         channel: 'push',
+        targetDate: selectedDate,
         isRead: false,
         createdAt: new Date().toISOString(),
-      });
+      } as Omit<ParentNotificationWithTargetDate, 'id'> as Omit<ParentNotification, 'id'>);
       toast.success(`Push notice sent to ${student.studentName}'s Parent App.`);
     } catch {
       toast.error(`Failed to send push notice for ${student.studentName}.`);
@@ -553,9 +570,10 @@ export function PrincipalAttendance() {
             senderName: user?.name || 'Principal',
             senderRole: 'principal',
             channel: 'push',
+            targetDate: selectedDate,
             isRead: false,
             createdAt: nowIso,
-          })
+          } as Omit<ParentNotificationWithTargetDate, 'id'> as Omit<ParentNotification, 'id'>)
         )
       );
       toast.success(
@@ -587,9 +605,10 @@ export function PrincipalAttendance() {
             senderName: user?.name || 'Principal',
             senderRole: 'principal',
             channel: 'push',
+            targetDate: selectedDate,
             isRead: false,
             createdAt: nowIso,
-          })
+          } as Omit<ParentNotificationWithTargetDate, 'id'> as Omit<ParentNotification, 'id'>)
         )
       );
       toast.success(
@@ -632,6 +651,34 @@ export function PrincipalAttendance() {
     }
   };
 
+  const handleRelockRegister = async () => {
+    if (!selectedRecord || !selectedClass) return;
+    setIsUnlocking(true);
+    try {
+      await fetchAPI<AttendanceRecord>(`/attendance/${selectedRecord.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isLocked: true }),
+      });
+      await recordActivityLog({
+        action: `Re-locked attendance register for ${selectedClassLabel} (${selectedDate})`,
+        user: user?.name || 'Principal',
+        role: 'principal',
+        type: 'system',
+        metadata: {
+          attendanceId: selectedRecord.id,
+          classId: selectedClass.id,
+          date: selectedDate,
+        },
+      }).catch(() => {});
+      toast.success(`Register re-locked for ${selectedClassLabel}.`);
+      await loadData();
+    } catch {
+      toast.error('Failed to re-lock attendance register.');
+    } finally {
+      setIsUnlocking(false);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="space-y-6 animate-pulse pb-16">
@@ -666,17 +713,36 @@ export function PrincipalAttendance() {
           </p>
         </div>
 
-        <div className="w-full md:w-64 shrink-0">
-          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
-            <CalendarIcon className="h-3.5 w-3.5 text-emerald-600" /> Attendance Date
-          </label>
-          <input
-            type="date"
-            value={selectedDate}
-            max={getLocalTodayDate()}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-          />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 w-full md:w-auto shrink-0">
+          <div className="w-full sm:w-52">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
+              <CalendarIcon className="h-3.5 w-3.5 text-emerald-600" /> Attendance Date
+            </label>
+            <input
+              type="date"
+              value={selectedDate}
+              max={getLocalTodayDate()}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          <Button
+            type="button"
+            disabled={classes.length === 0}
+            onClick={() => {
+              const today = getLocalTodayDate();
+              if (selectedDate !== today) {
+                setSelectedDate(today);
+                toast.info(`Switched date to today (${today}) for Gate QR scanning.`);
+              }
+              setIsQrScannerOpen(true);
+            }}
+            className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm inline-flex items-center justify-center gap-2 shrink-0"
+          >
+            <QrCode className="h-4 w-4 shrink-0" />
+            <span>Gate / Live QR Scanner</span>
+          </Button>
         </div>
       </div>
 
@@ -1195,15 +1261,27 @@ export function PrincipalAttendance() {
                 <div className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
                   Absent: {selectedRecord ? absentStudents.length : 0}
                 </div>
-                {selectedRecord && selectedRecord.isLocked !== false && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setIsUnlockConfirmOpen(true)}
-                    className="min-h-[44px] h-auto py-2 px-3 rounded-xl border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-semibold gap-1.5"
-                  >
-                    <Unlock className="h-3.5 w-3.5 shrink-0" /> Unlock Register
-                  </Button>
+                {selectedRecord && (
+                  selectedRecord.isLocked !== false ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setIsUnlockConfirmOpen(true)}
+                      className="min-h-[44px] h-auto py-2 px-3 rounded-xl border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-semibold gap-1.5"
+                    >
+                      <Unlock className="h-3.5 w-3.5 shrink-0" /> Unlock Register
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isUnlocking}
+                      onClick={handleRelockRegister}
+                      className="min-h-[44px] h-auto py-2 px-3 rounded-xl border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold gap-1.5"
+                    >
+                      <Lock className="h-3.5 w-3.5 shrink-0" /> {isUnlocking ? 'Locking...' : 'Re-Lock Register'}
+                    </Button>
+                  )
                 )}
               </div>
               <Button
@@ -1460,7 +1538,14 @@ export function PrincipalAttendance() {
                               <p className="font-semibold text-slate-900 dark:text-white truncate">
                                 {idx + 1}. {student.studentName}
                               </p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{reg}</p>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{reg}</p>
+                                {student.checkInTime && (
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                                    {student.scanMethod === 'usb' ? 'USB' : 'QR'} {student.checkInTime}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                             <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 font-bold text-[10px] shrink-0">
                               P
@@ -1570,6 +1655,22 @@ export function PrincipalAttendance() {
           </div>
         </div>
       </AppModal>
+
+      {/* Principal All-Campus Gate / Live QR Attendance Scanner */}
+      {user && (
+        <QrAttendanceScannerModal
+          isOpen={isQrScannerOpen}
+          onClose={() => setIsQrScannerOpen(false)}
+          classes={classes}
+          students={activeStudents}
+          attendanceRecords={attendanceList}
+          actor={{ id: user.id, name: user.name, role: user.role }}
+          date={getLocalTodayDate()}
+          onAttendanceUpdated={loadData}
+          title="Principal Gate & Live QR Scanner"
+          subtitle={`Scanning across all ${classes.length} campus classrooms for ${getLocalTodayDate()}`}
+        />
+      )}
     </div>
   );
 }

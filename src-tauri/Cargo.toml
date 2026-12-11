@@ -1,6 +1,6 @@
 [package]
 name = "bls-school-management"
-version = "2.1.9"
+version = "2.2.0"
 description = "BLS School Management Native Windows Desktop System"
 authors = ["Sami Ullah Khan & Antigravity AI"]
 edition = "2021"

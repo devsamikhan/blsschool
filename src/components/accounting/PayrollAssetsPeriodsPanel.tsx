@@ -22,6 +22,7 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { getAllUsers } from '@/lib/api';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { hasUserPermission } from '@/lib/security/rbacEngine';
 import {
   computeBudgetVariance,
   computeMonthlyDepreciation,
@@ -134,6 +135,10 @@ export function PayrollAssetsPeriodsPanel({
   const tenantId = erp.tenantId || activeTenant?.id || user?.tenantId || 'bls-esakhel-main';
   const currency = bundle?.settings?.base_currency || 'PKR';
   const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+  const canManageSettings = ['admin', 'superadmin', 'principal'].includes(
+    (user?.role || '').toLowerCase()
+  );
+  const canDisbursePayroll = hasUserPermission(user, 'salary.disburse');
 
   const safeAccounts = useMemo(() => (bundle?.accounts ?? []).filter((a) => Boolean(a?.id)), [bundle?.accounts]);
   const safeBankAccounts = useMemo(
@@ -260,6 +265,10 @@ export function PayrollAssetsPeriodsPanel({
   );
 
   const executeRunPayroll = async (forceAllowDuplicate: boolean = false) => {
+    if (!canDisbursePayroll) {
+      toast.error('Permission denied: "salary.disburse" permission is required to run payroll.');
+      return;
+    }
     const items = staffRows
       .filter((r) => r.selected)
       .map((r) => ({
@@ -305,6 +314,10 @@ export function PayrollAssetsPeriodsPanel({
 
   const handleConfirmPayRun = async () => {
     if (!payDialogRun) return;
+    if (!canDisbursePayroll) {
+      toast.error('Permission denied: "salary.disburse" permission is required to disburse payroll.');
+      return;
+    }
     try {
       setIsSubmitting(true);
       const updated = await payPayrollRun(
@@ -584,6 +597,10 @@ export function PayrollAssetsPeriodsPanel({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageSettings) {
+      toast.error('Permission denied: Only Admin, SuperAdmin, or Principal can update accounting settings.');
+      return;
+    }
     try {
       setIsSubmitting(true);
       await updateAccountingSettings(tenantId, {
@@ -649,31 +666,31 @@ export function PayrollAssetsPeriodsPanel({
                   Prepare staff salaries and post monthly payroll.
                 </CardDescription>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Label htmlFor="payroll-month" className="text-xs">Month</Label>
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                  <Label htmlFor="payroll-month" className="text-xs shrink-0">Month</Label>
                   <Input
                     id="payroll-month"
                     type="month"
                     value={payrollMonth}
                     onChange={(e) => setPayrollMonth(e.target.value)}
-                    className="h-9 w-36 text-xs"
+                    className="min-h-[44px] md:min-h-[36px] md:h-9 w-full sm:w-36 text-xs"
                   />
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Label htmlFor="payroll-date" className="text-xs">Run Date</Label>
+                <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                  <Label htmlFor="payroll-date" className="text-xs shrink-0">Run Date</Label>
                   <Input
                     id="payroll-date"
                     type="date"
                     value={payrollRunDate}
                     onChange={(e) => setPayrollRunDate(e.target.value)}
-                    className="h-9 w-36 text-xs"
+                    className="min-h-[44px] md:min-h-[36px] md:h-9 w-full sm:w-36 text-xs"
                   />
                 </div>
                 <Button
                   variant="outline"
                   size="sm"
-                  className="min-h-[44px] md:min-h-[32px]"
+                  className="min-h-[44px] md:min-h-[36px] w-full sm:w-auto"
                   onClick={loadStaff}
                   disabled={loadingStaff}
                 >
@@ -910,7 +927,7 @@ export function PayrollAssetsPeriodsPanel({
                 <Button
                   onClick={handleRunPayroll}
                   disabled={isSubmitting || payrollTotals.net <= 0}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                  className="min-h-[44px] md:min-h-[36px] w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white"
                 >
                   <DollarSign className="h-4 w-4 mr-1.5" />
                   Run & Post Monthly Payroll
@@ -1089,6 +1106,7 @@ export function PayrollAssetsPeriodsPanel({
                     placeholder="Auto e.g. AST-00001"
                     value={assetCode}
                     onChange={(e) => setAssetCode(e.target.value)}
+                    className="min-h-[44px] md:min-h-[36px]"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -1098,13 +1116,14 @@ export function PayrollAssetsPeriodsPanel({
                     placeholder="e.g. Dell OptiPlex Lab PC"
                     value={assetName}
                     onChange={(e) => setAssetName(e.target.value)}
+                    className="min-h-[44px] md:min-h-[36px]"
                     required
                   />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="ast-cat" className="text-xs">Category</Label>
                   <Select value={assetCategory} onValueChange={setAssetCategory}>
-                    <SelectTrigger id="ast-cat">
+                    <SelectTrigger id="ast-cat" className="min-h-[44px] md:min-h-[36px]">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1123,6 +1142,7 @@ export function PayrollAssetsPeriodsPanel({
                     type="date"
                     value={assetPurchaseDate}
                     onChange={(e) => setAssetPurchaseDate(e.target.value)}
+                    className="min-h-[44px] md:min-h-[36px]"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -1134,6 +1154,7 @@ export function PayrollAssetsPeriodsPanel({
                     step="0.01"
                     value={assetCost}
                     onChange={(e) => setAssetCost(e.target.value)}
+                    className="min-h-[44px] md:min-h-[36px]"
                     required
                   />
                 </div>
@@ -1146,6 +1167,7 @@ export function PayrollAssetsPeriodsPanel({
                     step="0.01"
                     value={assetSalvage}
                     onChange={(e) => setAssetSalvage(e.target.value)}
+                    className="min-h-[44px] md:min-h-[36px]"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -1156,13 +1178,14 @@ export function PayrollAssetsPeriodsPanel({
                     min={1}
                     value={assetLifeMonths}
                     onChange={(e) => setAssetLifeMonths(e.target.value)}
+                    className="min-h-[44px] md:min-h-[36px]"
                   />
                 </div>
                 <div className="flex items-end">
                   <Button
                     type="submit"
                     disabled={isSubmitting}
-                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"
+                    className="w-full sm:w-auto min-h-[44px] md:min-h-[36px] bg-emerald-600 hover:bg-emerald-700 text-white"
                   >
                     <Plus className="h-4 w-4 mr-1.5" />
                     Register Asset
@@ -1180,14 +1203,14 @@ export function PayrollAssetsPeriodsPanel({
                   Asset book values &amp; monthly depreciation.
                 </CardDescription>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 w-full sm:w-auto">
                 <Label htmlFor="dep-month" className="text-xs whitespace-nowrap">Depreciation Month</Label>
                 <Input
                   id="dep-month"
                   type="month"
                   value={depPeriodMonth}
                   onChange={(e) => setDepPeriodMonth(e.target.value)}
-                  className="h-9 w-36 text-xs"
+                  className="min-h-[44px] md:min-h-[36px] md:h-9 w-full sm:w-36 text-xs"
                 />
               </div>
             </CardHeader>
@@ -1302,7 +1325,27 @@ export function PayrollAssetsPeriodsPanel({
                   <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-2">
                     Recent Depreciation Journal Entries
                   </h4>
-                  <div className="overflow-x-auto border rounded-xl">
+                  <div className="md:hidden space-y-2">
+                    {safeDepreciationEntries.slice(0, 10).map((dep) => {
+                      const asset = safeAssets.find((a) => a.id === dep.asset_id);
+                      return (
+                        <div key={dep.id} className="rounded-xl border p-3 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <span className="font-mono text-[11px] text-muted-foreground block">
+                              {dep.period_month}
+                            </span>
+                            <p className="font-medium truncate">
+                              {asset ? `${asset.asset_code} — ${asset.name}` : dep.asset_id}
+                            </p>
+                          </div>
+                          <span className="font-semibold tabular-nums whitespace-nowrap shrink-0">
+                            {formatAmount(dep.amount, currency)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="hidden md:block overflow-x-auto border rounded-xl">
                     <table className="w-full text-xs">
                       <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
                         <tr className="text-left text-slate-500">
@@ -1318,7 +1361,7 @@ export function PayrollAssetsPeriodsPanel({
                             <tr key={dep.id}>
                               <td className="p-2 font-mono">{dep.period_month}</td>
                               <td className="p-2">{asset ? `${asset.asset_code} — ${asset.name}` : dep.asset_id}</td>
-                              <td className="p-2 text-right font-semibold">{formatAmount(dep.amount, currency)}</td>
+                              <td className="p-2 text-right font-semibold tabular-nums whitespace-nowrap">{formatAmount(dep.amount, currency)}</td>
                             </tr>
                           );
                         })}
@@ -1350,7 +1393,7 @@ export function PayrollAssetsPeriodsPanel({
               </div>
               <div className="w-full sm:w-64">
                 <Select value={selectedBudgetId} onValueChange={setSelectedBudgetId}>
-                  <SelectTrigger>
+                  <SelectTrigger className="min-h-[44px] md:min-h-[36px]">
                     <SelectValue placeholder="Select budget" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1373,13 +1416,14 @@ export function PayrollAssetsPeriodsPanel({
                       id="bdg-name"
                       value={budgetName}
                       onChange={(e) => setBudgetName(e.target.value)}
+                      className="min-h-[44px] md:min-h-[36px]"
                       required
                     />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="bdg-fy" className="text-xs">Fiscal Year *</Label>
                     <Select value={budgetFiscalYearId || undefined} onValueChange={setBudgetFiscalYearId}>
-                      <SelectTrigger id="bdg-fy">
+                      <SelectTrigger id="bdg-fy" className="min-h-[44px] md:min-h-[36px]">
                         <SelectValue placeholder="Select fiscal year" />
                       </SelectTrigger>
                       <SelectContent>
@@ -1397,7 +1441,7 @@ export function PayrollAssetsPeriodsPanel({
                       value={budgetStatus}
                       onValueChange={(v) => setBudgetStatus(v as 'draft' | 'active' | 'closed')}
                     >
-                      <SelectTrigger id="bdg-status">
+                      <SelectTrigger id="bdg-status" className="min-h-[44px] md:min-h-[36px]">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1412,7 +1456,13 @@ export function PayrollAssetsPeriodsPanel({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <Label className="text-xs font-semibold">Budget Lines</Label>
-                    <Button type="button" size="sm" variant="outline" onClick={addBudgetDraftLine}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={addBudgetDraftLine}
+                      className="min-h-[44px] md:min-h-[36px]"
+                    >
                       <Plus className="h-3.5 w-3.5 mr-1" />
                       Add Line
                     </Button>
@@ -1429,7 +1479,7 @@ export function PayrollAssetsPeriodsPanel({
                               )
                             }
                           >
-                            <SelectTrigger className="h-9 text-xs">
+                            <SelectTrigger className="min-h-[44px] md:min-h-[36px] text-xs">
                               <SelectValue placeholder="Select account" />
                             </SelectTrigger>
                             <SelectContent>
@@ -1455,7 +1505,7 @@ export function PayrollAssetsPeriodsPanel({
                                 )
                               )
                             }
-                            className="h-9 text-xs"
+                            className="min-h-[44px] md:min-h-[36px] text-xs"
                           />
                         </div>
                         <div className="sm:col-span-3">
@@ -1469,7 +1519,7 @@ export function PayrollAssetsPeriodsPanel({
                                 )
                               )
                             }
-                            className="h-9 text-xs"
+                            className="min-h-[44px] md:min-h-[36px] text-xs"
                           />
                         </div>
                         <div className="sm:col-span-1 flex justify-end">
@@ -1477,7 +1527,7 @@ export function PayrollAssetsPeriodsPanel({
                             type="button"
                             size="icon"
                             variant="ghost"
-                            className="h-8 w-8 text-rose-500"
+                            className="min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-[36px] text-rose-500"
                             onClick={() =>
                               setBudgetDraftLines((prev) => prev.filter((_, i) => i !== idx))
                             }
@@ -1494,7 +1544,7 @@ export function PayrollAssetsPeriodsPanel({
                   <Button
                     type="submit"
                     disabled={isSubmitting}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                    className="w-full sm:w-auto min-h-[44px] md:min-h-[36px] bg-emerald-600 hover:bg-emerald-700 text-white"
                   >
                     Save Budget
                   </Button>
@@ -1516,14 +1566,14 @@ export function PayrollAssetsPeriodsPanel({
                   type="date"
                   value={varianceFromDate}
                   onChange={(e) => setVarianceFromDate(e.target.value)}
-                  className="h-8 w-36 text-xs"
+                  className="min-h-[44px] md:min-h-[36px] w-full sm:w-36 text-xs"
                 />
                 <span className="text-xs text-muted-foreground">to</span>
                 <Input
                   type="date"
                   value={varianceToDate}
                   onChange={(e) => setVarianceToDate(e.target.value)}
-                  className="h-8 w-36 text-xs"
+                  className="min-h-[44px] md:min-h-[36px] w-full sm:w-36 text-xs"
                 />
               </div>
             </CardHeader>
@@ -1533,7 +1583,49 @@ export function PayrollAssetsPeriodsPanel({
                   Add or select a budget with planned lines to view variance analysis.
                 </p>
               ) : (
-                <div className="overflow-x-auto border rounded-xl">
+                <>
+                <div className="md:hidden space-y-2.5">
+                  {varianceRows.map((row) => (
+                    <div key={row.account_id} className="rounded-xl border p-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono text-[11px] text-muted-foreground block">
+                            {row.account_code} &bull; <span className="capitalize">{row.account_type}</span>
+                          </span>
+                          <p className="font-semibold truncate">{row.account_name}</p>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'uppercase text-[10px] shrink-0',
+                            row.status === 'favorable'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                              : row.status === 'unfavorable'
+                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                : 'border-slate-400/40 bg-slate-500/10 text-slate-700 dark:text-slate-300'
+                          )}
+                        >
+                          {(row.status ?? '').replace(/_/g, ' ')}
+                        </Badge>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-1.5 border-t text-[11px] tabular-nums">
+                        <div>
+                          <span className="text-muted-foreground block">Planned</span>
+                          <span className="whitespace-nowrap">{formatAmount(row.planned_amount, currency)}</span>
+                        </div>
+                        <div className="text-center">
+                          <span className="text-muted-foreground block">Actual</span>
+                          <span className="whitespace-nowrap">{formatAmount(row.actual_amount, currency)}</span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-muted-foreground block">Var ({row.variance_pct.toFixed(1)}%)</span>
+                          <span className="font-semibold whitespace-nowrap">{formatAmount(row.variance, currency)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto border rounded-xl">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
                       <tr className="text-left text-slate-500">
@@ -1554,10 +1646,10 @@ export function PayrollAssetsPeriodsPanel({
                             {row.account_name}
                           </td>
                           <td className="p-2.5 capitalize text-muted-foreground">{row.account_type}</td>
-                          <td className="p-2.5 text-right">{formatAmount(row.planned_amount, currency)}</td>
-                          <td className="p-2.5 text-right">{formatAmount(row.actual_amount, currency)}</td>
-                          <td className="p-2.5 text-right font-semibold">{formatAmount(row.variance, currency)}</td>
-                          <td className="p-2.5 text-right">{row.variance_pct.toFixed(1)}%</td>
+                          <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(row.planned_amount, currency)}</td>
+                          <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(row.actual_amount, currency)}</td>
+                          <td className="p-2.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatAmount(row.variance, currency)}</td>
+                          <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{row.variance_pct.toFixed(1)}%</td>
                           <td className="p-2.5">
                             <Badge
                               variant="outline"
@@ -1578,6 +1670,7 @@ export function PayrollAssetsPeriodsPanel({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -1591,21 +1684,33 @@ export function PayrollAssetsPeriodsPanel({
         <div className="space-y-6">
           {/* Accounting Settings */}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-base font-bold flex items-center gap-2">
-                <Settings className="h-4 w-4 text-emerald-600" />
-                Settings
-              </CardTitle>
-              <CardDescription>
-                Currency, accounting basis &amp; approval limit.
-              </CardDescription>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <CardTitle className="text-base font-bold flex items-center gap-2">
+                  <Settings className="h-4 w-4 text-emerald-600" />
+                  Settings
+                </CardTitle>
+                <CardDescription>
+                  Currency, accounting basis &amp; approval limit.
+                </CardDescription>
+              </div>
+              {!canManageSettings && (
+                <Badge variant="outline" className="text-[11px] border-amber-500/40 text-amber-700 dark:text-amber-300">
+                  <ShieldCheck className="h-3.5 w-3.5 mr-1" />
+                  Admin / Principal Only
+                </Badge>
+              )}
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSaveSettings} className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
                 <div className="space-y-1.5">
                   <Label htmlFor="set-currency" className="text-xs">Base Currency</Label>
-                  <Select value={settingsCurrency} onValueChange={setSettingsCurrency}>
-                    <SelectTrigger id="set-currency">
+                  <Select
+                    value={settingsCurrency}
+                    onValueChange={setSettingsCurrency}
+                    disabled={!canManageSettings || isSubmitting}
+                  >
+                    <SelectTrigger id="set-currency" className="min-h-[44px] md:min-h-[36px]">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1622,8 +1727,9 @@ export function PayrollAssetsPeriodsPanel({
                   <Select
                     value={settingsBasis}
                     onValueChange={(v) => setSettingsBasis(v as AccountingBasis)}
+                    disabled={!canManageSettings || isSubmitting}
                   >
-                    <SelectTrigger id="set-basis">
+                    <SelectTrigger id="set-basis" className="min-h-[44px] md:min-h-[36px]">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1641,12 +1747,14 @@ export function PayrollAssetsPeriodsPanel({
                     step="100"
                     value={settingsThreshold}
                     onChange={(e) => setSettingsThreshold(e.target.value)}
+                    disabled={!canManageSettings || isSubmitting}
+                    className="min-h-[44px] md:min-h-[36px]"
                   />
                 </div>
                 <Button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                  disabled={!canManageSettings || isSubmitting}
+                  className="w-full sm:w-auto min-h-[44px] md:min-h-[36px] bg-emerald-600 hover:bg-emerald-700 text-white"
                 >
                   Save Settings
                 </Button>
@@ -1901,7 +2009,7 @@ export function PayrollAssetsPeriodsPanel({
             <div className="space-y-1.5">
               <Label className="text-xs">Payment Method</Label>
               <Select value={payMethod} onValueChange={(v) => setPayMethod(v as 'cash' | 'bank')}>
-                <SelectTrigger>
+                <SelectTrigger className="min-h-[44px] md:min-h-[36px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1914,7 +2022,7 @@ export function PayrollAssetsPeriodsPanel({
               <div className="space-y-1.5">
                 <Label className="text-xs">Bank Account</Label>
                 <Select value={payBankId || undefined} onValueChange={setPayBankId} disabled={safeBankAccounts.length === 0}>
-                  <SelectTrigger>
+                  <SelectTrigger className="min-h-[44px] md:min-h-[36px]">
                     <SelectValue placeholder={safeBankAccounts.length === 0 ? 'No bank accounts configured' : 'Select bank account'} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1928,14 +2036,18 @@ export function PayrollAssetsPeriodsPanel({
               </div>
             )}
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPayDialogRun(null)}>
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setPayDialogRun(null)}
+              className="w-full sm:w-auto min-h-[44px] md:min-h-[36px]"
+            >
               Cancel
             </Button>
             <Button
               onClick={handleConfirmPayRun}
               disabled={isSubmitting}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              className="w-full sm:w-auto min-h-[44px] md:min-h-[36px] bg-emerald-600 hover:bg-emerald-700 text-white"
             >
               <CheckCircle2 className="h-4 w-4 mr-1.5" />
               Confirm Disbursement

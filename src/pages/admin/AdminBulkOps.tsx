@@ -211,11 +211,19 @@ export function AdminBulkOps() {
   );
 
   const buildPrintOpts = (singleCls?: Class): BulkChallanPrintOptions => {
-    const schoolName = activeTenant?.schoolName || localStorage.getItem('bls_school_name') || undefined;
+    const schoolName =
+      activeTenant?.schoolName ||
+      (activeTenant?.id ? localStorage.getItem(`bls_school_name_${activeTenant.id}`) : null) ||
+      localStorage.getItem('bls_school_name') ||
+      undefined;
     return {
       monthYear: monthYearLabel,
-      dueDayOfMonth: singleCls?.dueDayOfMonth ?? dueDayOfMonth,
-      lateFine: singleCls?.defaultLateFine ?? lateFine,
+      ...(singleCls
+        ? {
+            dueDayOfMonth: singleCls.dueDayOfMonth ?? dueDayOfMonth,
+            lateFine: singleCls.defaultLateFine ?? lateFine,
+          }
+        : {}),
       includeAnnualAndOther,
       schoolName,
       printedByName: user?.name,

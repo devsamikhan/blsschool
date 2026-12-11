@@ -18,7 +18,7 @@ import {
   getTenantUsageMetrics,
   hasModuleEnabled,
   saveTenantConfig,
-  upsertSaasTenant,
+  updateActiveTenantIdentity,
 } from '../../lib/saas/tenantManager';
 import { formatPkPhone, formatPkPhoneInput } from '../../lib/phoneUtils';
 import type { SaaSModuleKey } from '../../types';
@@ -48,6 +48,37 @@ const VALID_SETTINGS_TABS: SettingsTab[] = ['profile', 'school', 'backup'];
 const LAST_CLOUD_SYNC_KEY = 'bls_last_cloud_sync_at';
 const LAST_BACKUP_EXPORT_KEY = 'bls_last_backup_export_at';
 
+const ALLOWED_RESTORE_METADATA_KEYS = new Set([
+  'schoolName',
+  'schoolCode',
+  'address',
+  'phone',
+  'academicYear',
+]);
+
+function getTenantStorageKey(baseKey: string, tenantId?: string | null): string {
+  const cleanId = (tenantId || '').trim() || 'bls-esakhel-main';
+  return `${baseKey}_${cleanId}`;
+}
+
+function readTenantMetadataField(
+  baseKey: string,
+  tenantId?: string | null,
+  tenantValue?: string | null,
+  fallback = ''
+): string {
+  if (tenantValue !== undefined && tenantValue !== null && tenantValue !== '') {
+    return tenantValue;
+  }
+  try {
+    const namespaced = localStorage.getItem(getTenantStorageKey(baseKey, tenantId));
+    if (namespaced !== null && namespaced !== '') return namespaced;
+  } catch {
+    /* ignore storage errors */
+  }
+  return fallback;
+}
+
 function formatTimestampLabel(iso?: string | null): string {
   if (!iso) return 'Never';
   const parsed = new Date(iso);
@@ -56,7 +87,7 @@ function formatTimestampLabel(iso?: string | null): string {
 }
 
 export function AdminSettings() {
-  const { activeTenant, activeTenantId, refreshTenantConfig } = useAuth();
+  const { user, activeTenant, activeTenantId, refreshTenantConfig } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') as SettingsTab | null;
   const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
@@ -77,28 +108,42 @@ export function AdminSettings() {
     setSearchParams(next, { replace: true });
   };
 
-  // School Info State with Tenant & LocalStorage Persistence
-  const [schoolName, setSchoolName] = useState(() => {
-    return activeTenant?.schoolName || localStorage.getItem('bls_school_name') || 'BLS Esakhel (Blended Learning School)';
-  });
-  const [schoolAddress, setSchoolAddress] = useState(() => {
-    return activeTenant?.address || localStorage.getItem('bls_school_address') || 'Main Campus, Isakhel, Mianwali, Punjab';
-  });
-  const [academicYear, setAcademicYear] = useState(() => {
-    return activeTenant?.academicYear || localStorage.getItem('bls_academic_year') || '2026-2027';
-  });
-  const [schoolPhone, setSchoolPhone] = useState(() => {
-    return formatPkPhone(activeTenant?.phone || localStorage.getItem('bls_school_phone') || '+923000000000');
-  });
+  // School Info State with Tenant & Namespaced LocalStorage Persistence
+  const [schoolName, setSchoolName] = useState(() =>
+    readTenantMetadataField(
+      'bls_school_name',
+      activeTenantId,
+      activeTenant?.schoolName,
+      'BLS Esakhel (Blended Learning School)'
+    )
+  );
+  const [schoolAddress, setSchoolAddress] = useState(() =>
+    readTenantMetadataField(
+      'bls_school_address',
+      activeTenantId,
+      activeTenant?.address,
+      'Main Campus, Isakhel, Mianwali, Punjab'
+    )
+  );
+  const [academicYear, setAcademicYear] = useState(() =>
+    readTenantMetadataField(
+      'bls_academic_year',
+      activeTenantId,
+      activeTenant?.academicYear,
+      '2026-2027'
+    )
+  );
+  const [schoolPhone, setSchoolPhone] = useState(() =>
+    formatPkPhone(
+      readTenantMetadataField(
+        'bls_school_phone',
+        activeTenantId,
+        activeTenant?.phone,
+        '+923000000000'
+      )
+    )
+  );
   const [isSavingSchool, setIsSavingSchool] = useState(false);
-
-  useEffect(() => {
-    if (!activeTenant) return;
-    if (activeTenant.schoolName) setSchoolName(activeTenant.schoolName);
-    if (activeTenant.address !== undefined) setSchoolAddress(activeTenant.address || '');
-    if (activeTenant.academicYear) setAcademicYear(activeTenant.academicYear);
-    if (activeTenant.phone !== undefined) setSchoolPhone(formatPkPhone(activeTenant.phone || ''));
-  }, [activeTenant]);
 
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   const [isPurging, setIsPurging] = useState(false);
@@ -107,11 +152,60 @@ export function AdminSettings() {
   const [pendingBackup, setPendingBackup] = useState<PendingBackupSummary | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(() => {
-    return localStorage.getItem(LAST_CLOUD_SYNC_KEY) || getSupabaseSyncStatus().lastSyncedAt || null;
+    return (
+      localStorage.getItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId)) ||
+      getSupabaseSyncStatus().lastSyncedAt ||
+      null
+    );
   });
   const [lastBackupExportAt, setLastBackupExportAt] = useState<string | null>(() => {
-    return localStorage.getItem(LAST_BACKUP_EXPORT_KEY) || null;
+    return localStorage.getItem(getTenantStorageKey(LAST_BACKUP_EXPORT_KEY, activeTenantId)) || null;
   });
+
+  useEffect(() => {
+    setSchoolName(
+      readTenantMetadataField(
+        'bls_school_name',
+        activeTenantId,
+        activeTenant?.schoolName,
+        'BLS Esakhel (Blended Learning School)'
+      )
+    );
+    setSchoolAddress(
+      readTenantMetadataField(
+        'bls_school_address',
+        activeTenantId,
+        activeTenant?.address ?? undefined,
+        activeTenant?.address !== undefined ? '' : 'Main Campus, Isakhel, Mianwali, Punjab'
+      )
+    );
+    setAcademicYear(
+      readTenantMetadataField(
+        'bls_academic_year',
+        activeTenantId,
+        activeTenant?.academicYear,
+        '2026-2027'
+      )
+    );
+    setSchoolPhone(
+      formatPkPhone(
+        readTenantMetadataField(
+          'bls_school_phone',
+          activeTenantId,
+          activeTenant?.phone ?? undefined,
+          activeTenant?.phone !== undefined ? '' : '+923000000000'
+        )
+      )
+    );
+    setLastCloudSyncAt(
+      localStorage.getItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId)) ||
+        getSupabaseSyncStatus().lastSyncedAt ||
+        null
+    );
+    setLastBackupExportAt(
+      localStorage.getItem(getTenantStorageKey(LAST_BACKUP_EXPORT_KEY, activeTenantId)) || null
+    );
+  }, [activeTenant, activeTenantId]);
 
   const supabaseReady = isSupabaseConfigured();
   const usageMetrics = getTenantUsageMetrics();
@@ -124,27 +218,35 @@ export function AdminSettings() {
       const cleanAddress = schoolAddress.trim();
       const cleanPhone = formatPkPhone(schoolPhone);
       setSchoolPhone(cleanPhone);
-      localStorage.setItem('bls_school_name', cleanName);
-      localStorage.setItem('bls_school_address', cleanAddress);
-      localStorage.setItem('bls_academic_year', academicYear);
-      localStorage.setItem('bls_school_phone', cleanPhone);
 
-      const targetTenantId = activeTenant?.id || activeTenantId;
-      await upsertSaasTenant({
-        id: targetTenantId,
+      const updatedTenant = await updateActiveTenantIdentity({
         schoolName: cleanName,
         address: cleanAddress,
         phone: cleanPhone,
         academicYear,
       });
+
+      const targetTenantId = updatedTenant?.id || activeTenant?.id || activeTenantId;
+      localStorage.setItem(getTenantStorageKey('bls_school_name', targetTenantId), cleanName);
+      localStorage.setItem(getTenantStorageKey('bls_school_address', targetTenantId), cleanAddress);
+      localStorage.setItem(getTenantStorageKey('bls_academic_year', targetTenantId), academicYear);
+      localStorage.setItem(getTenantStorageKey('bls_school_phone', targetTenantId), cleanPhone);
+
       saveTenantConfig({
         tenantId: targetTenantId,
-        schoolName: cleanName,
+        schoolName: updatedTenant?.schoolName || cleanName,
       });
       await refreshTenantConfig().catch(() => null);
-      toast.success('Official School Identity Updated & Synced!');
-    } catch {
-      toast.error('Failed to sync campus identity.');
+
+      const isOffline =
+        !supabaseReady || (typeof navigator !== 'undefined' && navigator.onLine === false);
+      if (isOffline) {
+        toast.success('School identity saved locally (offline mode — will sync when online).');
+      } else {
+        toast.success('Official School Identity Updated & Synced!');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update campus identity.');
     } finally {
       setIsSavingSchool(false);
     }
@@ -153,26 +255,38 @@ export function AdminSettings() {
   // 1-Click Complete Database Backup Export
   const handleExportBackup = () => {
     try {
-      const metadataKeys = [
-        'bls_school_name', 'bls_school_address', 'bls_academic_year', 'bls_school_phone'
+      const targetTenantId = activeTenant?.id || activeTenantId;
+      const namespacedKeys = [
+        getTenantStorageKey('bls_school_name', targetTenantId),
+        getTenantStorageKey('bls_school_address', targetTenantId),
+        getTenantStorageKey('bls_academic_year', targetTenantId),
+        getTenantStorageKey('bls_school_phone', targetTenantId),
       ];
 
       const backupData: Record<string, any> = {
         exportedAt: new Date().toISOString(),
+        tenantId: targetTenantId,
         institution: schoolName,
         system: 'BLS School Distributed Database',
         version: '2.0.0',
+        metadata: {
+          schoolName: schoolName.trim(),
+          schoolCode: activeTenant?.schoolCode || '',
+          address: schoolAddress.trim(),
+          phone: formatPkPhone(schoolPhone),
+          academicYear,
+        },
         resources: {} as Record<string, any[]>,
         tables: {} as Record<string, any>,
       };
 
       ALL_SYNCED_RESOURCES.forEach((res) => {
-        const items = reactiveStore.getCollection(res);
+        const items = reactiveStore.getCollection(res, targetTenantId);
         backupData.resources[res] = items;
         backupData.tables[`bls_device_${res}`] = items;
       });
 
-      metadataKeys.forEach((k) => {
+      namespacedKeys.forEach((k) => {
         const val = localStorage.getItem(k);
         if (val !== null) {
           backupData.tables[k] = val;
@@ -188,7 +302,7 @@ export function AdminSettings() {
       a.click();
       URL.revokeObjectURL(url);
       const exportTs = new Date().toISOString();
-      localStorage.setItem(LAST_BACKUP_EXPORT_KEY, exportTs);
+      localStorage.setItem(getTenantStorageKey(LAST_BACKUP_EXPORT_KEY, targetTenantId), exportTs);
       setLastBackupExportAt(exportTs);
       toast.success('Database Backup Downloaded Successfully!');
     } catch {
@@ -243,31 +357,107 @@ export function AdminSettings() {
     if (!pendingBackup) return;
     setIsRestoring(true);
     try {
+      const targetTenantId = activeTenant?.id || activeTenantId;
       const backup = pendingBackup.rawBackup;
-      const handledTableKeys = new Set<string>();
+      const allowedResourceSet = new Set<string>(ALL_SYNCED_RESOURCES);
       const syncPromises: Promise<boolean>[] = [];
 
       ALL_SYNCED_RESOURCES.forEach((res) => {
+        if (!allowedResourceSet.has(res)) return;
         const tableKey = `bls_device_${res}`;
-        handledTableKeys.add(tableKey);
-        handledTableKeys.add(res);
-        const candidate = backup.resources?.[res] ?? backup.tables?.[tableKey] ?? backup.tables?.[res];
+        const candidate =
+          backup.resources?.[res] ??
+          backup.tables?.[tableKey] ??
+          backup.tables?.[res];
         if (Array.isArray(candidate)) {
-          reactiveStore.setCollection(res, candidate);
-          candidate.forEach((item: Record<string, any>) => {
-            if (item && item.id) {
+          const stampedRows = candidate
+            .filter(
+              (item): item is Record<string, any> =>
+                Boolean(item && typeof item === 'object' && !Array.isArray(item))
+            )
+            .map((item) => ({
+              ...item,
+              tenantId: targetTenantId,
+            }));
+          reactiveStore.setCollection(res, stampedRows, targetTenantId);
+          stampedRows.forEach((item) => {
+            if (item.id) {
               syncPromises.push(pushMutationToSupabase(res, 'INSERT', item));
             }
           });
         }
       });
 
-      if (backup.tables && typeof backup.tables === 'object') {
-        Object.keys(backup.tables).forEach((key) => {
-          if (handledTableKeys.has(key)) return;
-          const val = backup.tables[key];
-          localStorage.setItem(key, typeof val === 'string' ? val : JSON.stringify(val));
-        });
+      // Strictly allowlist safe campus identity metadata (NEVER write arbitrary keys like bls_user or bls_session*)
+      const rawMeta =
+        backup.metadata && typeof backup.metadata === 'object' && !Array.isArray(backup.metadata)
+          ? (backup.metadata as Record<string, unknown>)
+          : {};
+      const tablesObj =
+        backup.tables && typeof backup.tables === 'object' && !Array.isArray(backup.tables)
+          ? (backup.tables as Record<string, unknown>)
+          : {};
+
+      const readAllowlistedString = (metaKey: string, tableKeys: string[]): string | undefined => {
+        if (ALLOWED_RESTORE_METADATA_KEYS.has(metaKey) && typeof rawMeta[metaKey] === 'string') {
+          return rawMeta[metaKey] as string;
+        }
+        for (const tk of tableKeys) {
+          if (typeof tablesObj[tk] === 'string') {
+            return tablesObj[tk] as string;
+          }
+        }
+        return undefined;
+      };
+
+      const restoredName = readAllowlistedString('schoolName', [
+        getTenantStorageKey('bls_school_name', targetTenantId),
+        'bls_school_name',
+      ]);
+      const restoredAddress = readAllowlistedString('address', [
+        getTenantStorageKey('bls_school_address', targetTenantId),
+        'bls_school_address',
+      ]);
+      const restoredYear = readAllowlistedString('academicYear', [
+        getTenantStorageKey('bls_academic_year', targetTenantId),
+        'bls_academic_year',
+      ]);
+      const restoredPhone = readAllowlistedString('phone', [
+        getTenantStorageKey('bls_school_phone', targetTenantId),
+        'bls_school_phone',
+      ]);
+      const restoredCode = readAllowlistedString('schoolCode', []);
+
+      if (restoredName !== undefined) {
+        localStorage.setItem(getTenantStorageKey('bls_school_name', targetTenantId), restoredName.trim());
+      }
+      if (restoredAddress !== undefined) {
+        localStorage.setItem(getTenantStorageKey('bls_school_address', targetTenantId), restoredAddress.trim());
+      }
+      if (restoredYear !== undefined) {
+        localStorage.setItem(getTenantStorageKey('bls_academic_year', targetTenantId), restoredYear.trim());
+      }
+      if (restoredPhone !== undefined) {
+        localStorage.setItem(
+          getTenantStorageKey('bls_school_phone', targetTenantId),
+          formatPkPhone(restoredPhone)
+        );
+      }
+
+      if (
+        restoredName !== undefined ||
+        restoredCode !== undefined ||
+        restoredAddress !== undefined ||
+        restoredPhone !== undefined ||
+        restoredYear !== undefined
+      ) {
+        await updateActiveTenantIdentity({
+          ...(restoredName !== undefined ? { schoolName: restoredName.trim() } : {}),
+          ...(restoredCode !== undefined ? { schoolCode: restoredCode.trim() } : {}),
+          ...(restoredAddress !== undefined ? { address: restoredAddress.trim() } : {}),
+          ...(restoredPhone !== undefined ? { phone: formatPkPhone(restoredPhone) } : {}),
+          ...(restoredYear !== undefined ? { academicYear: restoredYear.trim() } : {}),
+        }).catch(() => null);
       }
 
       if (syncPromises.length > 0) {
@@ -294,7 +484,7 @@ export function AdminSettings() {
     try {
       await reactiveStore.initSupabaseCloudSync();
       const syncTs = new Date().toISOString();
-      localStorage.setItem(LAST_CLOUD_SYNC_KEY, syncTs);
+      localStorage.setItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId), syncTs);
       setLastCloudSyncAt(syncTs);
       toast.success('Full 17-table Supabase Cloud sync completed!');
     } catch (error) {
@@ -313,12 +503,10 @@ export function AdminSettings() {
 
     setIsPurging(true);
     try {
-      // Clear all 17 synced resource tables via reactiveStore
-      ALL_SYNCED_RESOURCES.forEach((res) => {
-        reactiveStore.setCollection(res, []);
+      await purgeAndBootstrapRootAdminOnly({
+        confirmTenantId: activeTenant?.id || activeTenantId,
+        actorRole: user?.role,
       });
-
-      await purgeAndBootstrapRootAdminOnly();
       toast.success('All Test Data Purged! Master Admin (ADM001) is ready.');
       setPurgeConfirm('');
       setIsPurgeModalOpen(false);

@@ -70,7 +70,7 @@ type ViewTab = 'by_class' | 'all' | 'teachers' | 'staff' | 'parents' | 'archived
 const VALID_TABS: ViewTab[] = ['by_class', 'all', 'teachers', 'staff', 'parents', 'archived', 'approvals'];
 
 export function UserManagement() {
-  const { user: authUser } = useAuth();
+  const { user: authUser, activeTenant } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [users, setUsers] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
@@ -232,7 +232,7 @@ export function UserManagement() {
   const handleOpenSlip = async (targetUser: User, pass?: string) => {
     try {
       const token = await generateToken({
-        schoolId: targetUser.schoolId || 'BLS-ESAKHEL-01',
+        schoolId: targetUser.schoolId || activeTenant?.schoolCode || 'BLS-SCHOOL',
         userId: targetUser.schoolId || targetUser.id,
         name: targetUser.name,
         role: targetUser.role,
@@ -963,9 +963,9 @@ export function UserManagement() {
                 WA: <span className="font-mono">{formatPkPhone(user.whatsappPhone)}</span>
               </span>
             )}
-            {user.pin && (
+            {(user.pin || (user as User & { hasPin?: boolean }).hasPin) && (
               <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold">
-                PIN: {maskCredentialSecret(user.pin)}
+                PIN: {maskCredentialSecret(user.pin || '••••')}
               </span>
             )}
             {user.parentAccessPassword && (
@@ -2268,6 +2268,7 @@ export function UserManagement() {
         user={slipUser}
         tokenBundle={slipToken}
         password={slipPassword}
+        schoolName={activeTenant?.schoolName}
         classNameTitle={
           slipUser?.classId
             ? classes.find((c) => c.id === slipUser.classId)?.name
@@ -2292,7 +2293,13 @@ export function UserManagement() {
             : 'Unassigned'
         }
         pendingBalance={slcPendingBalance}
-        exitReason="Left"
+        exitReason={
+          slcStudent?.studentLifecycleStatus === 'Alumni' ||
+          slcStudent?.studentLifecycleStatus === 'Struck Off' ||
+          slcStudent?.studentLifecycleStatus === 'Left'
+            ? slcStudent.studentLifecycleStatus
+            : 'Left'
+        }
       />
 
       <StudentAdmissionModal
