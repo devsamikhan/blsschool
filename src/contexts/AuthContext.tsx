@@ -37,6 +37,87 @@ function isStudentActiveForParent(stu: User | undefined): boolean {
   return true;
 }
 
+type UserWithCredentialFlags = User & {
+  hasPassword?: boolean;
+  hasPin?: boolean;
+  hasParentPin?: boolean;
+};
+
+/**
+ * Merges an authoritative store user record with virtual/session-only fields (parent regNo,
+ * discovered sibling studentIds, tenantId, and credential presence flags) while enforcing
+ * session revocation and parent-child lifecycle integrity.
+ */
+function resolveMergedSessionUser(
+  fresh: User,
+  currentSessionUser: User,
+  allTenantUsers: User[],
+  sessionIat: number
+):
+  | { ok: true; user: UserWithCredentialFlags }
+  | { ok: false; reason: 'revoked' | 'no_active_child' | 'invalid' } {
+  const isRevokedSession =
+    Boolean(fresh.sessionRevokedBefore) && sessionIat < Number(fresh.sessionRevokedBefore);
+  if (isRevokedSession) {
+    return { ok: false, reason: 'revoked' };
+  }
+
+  const activeParentStudentIds =
+    fresh.role === 'parent'
+      ? Array.from(
+          new Set([
+            ...(Array.isArray(fresh.studentIds) ? fresh.studentIds : []),
+            ...(Array.isArray(currentSessionUser.studentIds)
+              ? currentSessionUser.studentIds
+              : []),
+          ])
+        ).filter((sid) => isStudentActiveForParent(allTenantUsers.find((u) => u.id === sid)))
+      : undefined;
+
+  if (
+    fresh.isArchived ||
+    fresh.status !== 'active' ||
+    fresh.role !== currentSessionUser.role
+  ) {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (fresh.role === 'parent' && (!activeParentStudentIds || activeParentStudentIds.length === 0)) {
+    return { ok: false, reason: 'no_active_child' };
+  }
+
+  const freshFlags = fresh as UserWithCredentialFlags;
+  const mergedRaw: UserWithCredentialFlags = {
+    ...fresh,
+    ...(fresh.role === 'parent'
+      ? {
+          regNo: fresh.regNo || currentSessionUser.regNo,
+          studentIds: activeParentStudentIds,
+        }
+      : {}),
+    mustChangePassword: fresh.mustChangePassword ?? currentSessionUser.mustChangePassword,
+    passwordUpdatedAt: fresh.passwordUpdatedAt || currentSessionUser.passwordUpdatedAt,
+    tenantId:
+      fresh.role === 'superadmin'
+        ? SUPERADMIN_TENANT_ID
+        : normalizeTenantId(fresh.tenantId || currentSessionUser.tenantId),
+  };
+
+  const clean = sanitizeUser(mergedRaw) as UserWithCredentialFlags;
+  return {
+    ok: true,
+    user: {
+      ...clean,
+      hasPassword: Boolean(
+        fresh.password || fresh.passwordHash || freshFlags.hasPassword || clean.hasPassword
+      ),
+      hasPin: Boolean(fresh.pin || fresh.pinHash || freshFlags.hasPin || clean.hasPin),
+      hasParentPin: Boolean(
+        fresh.parentAccessPassword || freshFlags.hasParentPin || clean.hasParentPin
+      ),
+    },
+  };
+}
+
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_SEAL_DOMAIN = 'bls-school-auth-seal-v1';
 
@@ -456,28 +537,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               const latestUser = authoritativeUsers.find((u) => u.id === parsed.id);
               const isVirtualParent = Boolean(parsed.id?.startsWith('parent-'));
               if (latestUser) {
-                const isRevokedSession =
-                  Boolean(latestUser.sessionRevokedBefore) &&
-                  activeSessionIat < Number(latestUser.sessionRevokedBefore);
-                const linkedChildIds = Array.isArray(latestUser.studentIds)
-                  ? latestUser.studentIds
-                  : [];
-                const activeLinkedChildren =
-                  latestUser.role === 'parent'
-                    ? linkedChildIds.filter((sid) =>
-                        isStudentActiveForParent(authoritativeUsers.find((u) => u.id === sid))
-                      ).length
-                    : 1;
-                if (
-                  latestUser.isArchived ||
-                  latestUser.status !== 'active' ||
-                  latestUser.role !== parsed.role ||
-                  isRevokedSession ||
-                  (latestUser.role === 'parent' && activeLinkedChildren === 0)
-                ) {
-                  if (isRevokedSession) {
+                const resolved = resolveMergedSessionUser(
+                  latestUser,
+                  parsed,
+                  authoritativeUsers,
+                  activeSessionIat
+                );
+                if (!resolved.ok) {
+                  if (resolved.reason === 'revoked') {
                     toast.error('Your active session was revoked by Administrator.');
-                  } else if (latestUser.role === 'parent' && activeLinkedChildren === 0) {
+                  } else if (resolved.reason === 'no_active_child') {
                     toast.error(
                       'No active linked student remains on your guardian account. You have been signed out.'
                     );
@@ -485,15 +554,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   sessionInvalidated = true;
                   logout();
                 } else {
-                  const clean = sanitizeUser({
-                    ...latestUser,
-                    tenantId:
-                      parsed.role === 'superadmin'
-                        ? SUPERADMIN_TENANT_ID
-                        : normalizeTenantId(latestUser.tenantId || parsed.tenantId),
-                  });
-                  setUser(clean);
-                  const userStr = JSON.stringify(clean);
+                  setUser(resolved.user);
+                  const userStr = JSON.stringify(resolved.user);
                   localStorage.setItem('bls_user', userStr);
                   Cookies.set('bls_user', userStr, 7);
                 }
@@ -582,24 +644,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const fresh = tenantUsers.find((u) => u.id === parsed.id);
 
         if (fresh) {
-          const isRevokedSession = isSessionRevoked(fresh.sessionRevokedBefore);
-          const linkedChildIds = Array.isArray(fresh.studentIds) ? fresh.studentIds : [];
-          const activeLinkedChildren =
-            fresh.role === 'parent'
-              ? linkedChildIds.filter((sid) =>
-                  isStudentActiveForParent(tenantUsers.find((u) => u.id === sid))
-                ).length
-              : 1;
-          if (
-            fresh.isArchived ||
-            fresh.status !== 'active' ||
-            fresh.role !== parsed.role ||
-            isRevokedSession ||
-            (fresh.role === 'parent' && activeLinkedChildren === 0)
-          ) {
-            if (isRevokedSession) {
+          const resolved = resolveMergedSessionUser(fresh, parsed, tenantUsers, tokInfo.iat);
+          if (!resolved.ok) {
+            if (resolved.reason === 'revoked') {
               toast.error('Your active session was revoked by Administrator.');
-            } else if (fresh.role === 'parent' && activeLinkedChildren === 0) {
+            } else if (resolved.reason === 'no_active_child') {
               toast.error(
                 'No active linked student remains on your guardian account. You have been signed out.'
               );
@@ -607,9 +656,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             logout();
             return;
           }
-          const clean = sanitizeUser(fresh);
-          setUser(clean);
-          const cleanStr = JSON.stringify(clean);
+          setUser(resolved.user);
+          const cleanStr = JSON.stringify(resolved.user);
           localStorage.setItem('bls_user', cleanStr);
           Cookies.set('bls_user', cleanStr, 7);
         } else if (parsed.id?.startsWith('parent-')) {

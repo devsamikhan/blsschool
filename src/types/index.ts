@@ -121,6 +121,9 @@ export interface User {
   permissions?: UserPermissionKey[];
   passwordHash?: string;
   pinHash?: string;
+  hasPassword?: boolean;
+  hasPin?: boolean;
+  hasParentPin?: boolean;
   mustChangePassword?: boolean;
   passwordUpdatedAt?: string;
   sessionRevokedBefore?: number;
@@ -324,6 +327,12 @@ export interface AttendanceRecord {
   markedByName?: string;
   isLocked?: boolean;
   submittedAt?: string;
+  approvalStatus?: 'open_window' | 'pending_principal' | 'approved';
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  parentReportSentAt?: string;
+  windowClosedAt?: string;
   tenantId?: string;
   createdAt: string;
 }
@@ -339,6 +348,21 @@ export interface StudentAttendance {
   scanMethod?: 'qr' | 'manual' | 'usb';
 }
 
+export interface ParentAttendanceReportData {
+  className: string;
+  date: string;
+  status: 'present' | 'absent' | 'late' | 'leave';
+  checkInTime?: string;
+  scanMethod?: 'qr' | 'manual' | 'usb';
+  presentCount?: number;
+  absentCount?: number;
+  lateCount?: number;
+  leaveCount?: number;
+  totalEnrolled?: number;
+  approvedByName?: string;
+  approvedAt?: string;
+}
+
 export interface ParentNotification {
   id: string;
   studentId: string;
@@ -352,6 +376,11 @@ export interface ParentNotification {
   senderName: string;
   senderRole: string;
   channel?: 'push' | 'whatsapp' | 'sms' | 'in-app';
+  targetDate?: string;
+  attendanceStatus?: 'present' | 'absent' | 'late' | 'leave';
+  checkInTime?: string;
+  approvedByName?: string;
+  reportData?: ParentAttendanceReportData;
   isRead: boolean;
   tenantId?: string;
   createdAt: string;

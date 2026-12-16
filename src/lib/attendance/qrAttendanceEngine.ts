@@ -8,6 +8,7 @@ import {
 import {
   createAttendance,
   createParentNotification,
+  fetchAPI,
   updateAttendance,
 } from '@/lib/api';
 import { formatPkPhone } from '@/lib/phoneUtils';
@@ -104,6 +105,83 @@ export interface FinalizeQrAttendanceResult {
   totalLate: number;
   alertsSent: number;
   alertsFailed: number;
+}
+
+export const ATTENDANCE_WINDOW_START_LABEL = '06:00 AM';
+export const ATTENDANCE_WINDOW_END_LABEL = '09:30 AM';
+
+const ATTENDANCE_WINDOW_START_MINUTES = 6 * 60;
+const ATTENDANCE_WINDOW_END_MINUTES = 9 * 60 + 30;
+
+export type AttendanceWindowPhase = 'before_open' | 'open' | 'closed_cutoff';
+
+export interface AttendanceWindowState {
+  phase: AttendanceWindowPhase;
+  startLabel: string;
+  endLabel: string;
+  isOpen: boolean;
+  isAfterCutoff: boolean;
+  minutesRemaining: number;
+}
+
+/**
+ * Computes the morning attendance window state (`06:00 AM – 09:30 AM` local time).
+ */
+export function getAttendanceWindowState(now?: Date): AttendanceWindowState {
+  const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const totalMinutes = d.getHours() * 60 + d.getMinutes();
+
+  let phase: AttendanceWindowPhase;
+  if (totalMinutes < ATTENDANCE_WINDOW_START_MINUTES) {
+    phase = 'before_open';
+  } else if (totalMinutes < ATTENDANCE_WINDOW_END_MINUTES) {
+    phase = 'open';
+  } else {
+    phase = 'closed_cutoff';
+  }
+
+  return {
+    phase,
+    startLabel: ATTENDANCE_WINDOW_START_LABEL,
+    endLabel: ATTENDANCE_WINDOW_END_LABEL,
+    isOpen: phase === 'open',
+    isAfterCutoff: phase === 'closed_cutoff',
+    minutesRemaining:
+      phase === 'open' ? Math.max(0, ATTENDANCE_WINDOW_END_MINUTES - totalMinutes) : 0,
+  };
+}
+
+export interface AutoStageAttendanceParams {
+  date?: string;
+  now?: Date;
+  classList: Class[];
+  students: User[];
+  existingAttendance: AttendanceRecord[];
+  actor: Pick<User, 'id' | 'name' | 'role'>;
+}
+
+export interface AutoStageAttendanceResult {
+  stagedCount: number;
+  stagedClassIds: string[];
+  updatedRecords: AttendanceRecord[];
+}
+
+export interface ApproveClassAttendanceParams {
+  classIds: string[];
+  date?: string;
+  classList: Class[];
+  students: User[];
+  existingAttendance: AttendanceRecord[];
+  actor: Pick<User, 'id' | 'name' | 'role'>;
+}
+
+export interface ApproveClassAttendanceResult {
+  approvedCount: number;
+  approvedClassIds: string[];
+  updatedRecords: AttendanceRecord[];
+  notificationsSent: number;
+  notificationsSkipped: number;
+  notificationsFailed: number;
 }
 
 const studentIndexCache = new WeakMap<User[], StudentQrIndex>();
@@ -233,12 +311,16 @@ export function extractQrCandidateCodes(rawText: string): string[] {
     }
   }
 
-  // 5. Key-value prefix or multiline label: `REG:BLS-202609A-0001`, `Reg No: ...`
-  const labeledMatch = trimmed.match(
-    /(?:^|[\r\n,;])\s*(?:reg(?:istration)?\s*(?:no|number)?|bls[\s-]*qr|student[\s_-]*id|school[\s_-]*id|id|qr)\s*[:=]\s*([^\r\n,;|]+)/i
-  );
-  if (labeledMatch?.[1]) {
-    push(labeledMatch[1]);
+  // 5. Key-value prefix or multiline label: prioritize REG NO / REG / REGISTRATION before generic ID/QR lines
+  const regLabelRegex =
+    /(?:^|[\r\n,;])\s*(?:reg(?:istration)?\s*(?:no|number)?)\s*[:=]\s*([^\r\n,;|]+)/gi;
+  for (const match of trimmed.matchAll(regLabelRegex)) {
+    if (match[1]) push(match[1]);
+  }
+  const otherLabelRegex =
+    /(?:^|[\r\n,;])\s*(?:bls[\s-]*qr|student[\s_-]*id|school[\s_-]*id|id|qr)\s*[:=]\s*([^\r\n,;|]+)/gi;
+  for (const match of trimmed.matchAll(otherLabelRegex)) {
+    if (match[1]) push(match[1]);
   }
 
   // 6. Plain direct code fallback
@@ -355,6 +437,20 @@ export function resolveActiveStudentByQrCode(
       index.inactiveBySchoolId.get(code) ||
       index.inactiveById.get(code);
     if (inactiveMatch) {
+      if (options?.allowedClassIds !== undefined) {
+        const allowedSet =
+          options.allowedClassIds instanceof Set
+            ? options.allowedClassIds
+            : new Set(options.allowedClassIds);
+        if (!allowedSet.has(inactiveMatch.classId)) {
+          return {
+            ok: false,
+            status: 'class_not_allowed',
+            student: inactiveMatch,
+            normalizedCode: code,
+          };
+        }
+      }
       return {
         ok: false,
         status: 'inactive_student',
@@ -454,7 +550,10 @@ export async function applyQrAttendanceScan(
 
   const existingRecord = findTodayClassRecord(student.classId, date, existingAttendance);
 
-  if (existingRecord && existingRecord.isLocked !== false) {
+  if (
+    existingRecord &&
+    (existingRecord.isLocked !== false || existingRecord.approvalStatus === 'approved')
+  ) {
     return {
       status: 'register_locked',
       normalizedCode: resolution.normalizedCode,
@@ -468,7 +567,18 @@ export async function applyQrAttendanceScan(
 
   if (existingRecord) {
     const existingEntry = existingRecord.records.find((r) => r.studentId === student.id);
-    if (existingEntry && existingEntry.status === 'present') {
+    if (
+      existingEntry &&
+      (existingEntry.status === 'present' ||
+        existingEntry.status === 'late' ||
+        existingEntry.status === 'leave')
+    ) {
+      const statusLabel =
+        existingEntry.status === 'late'
+          ? 'Late'
+          : existingEntry.status === 'leave'
+            ? 'On Leave'
+            : 'Present';
       return {
         status: 'already_marked',
         normalizedCode: resolution.normalizedCode,
@@ -477,7 +587,7 @@ export async function applyQrAttendanceScan(
         attendanceRecord: existingRecord,
         studentEntry: existingEntry,
         checkInTime: existingEntry.checkInTime,
-        message: `${student.name} is already marked Present today${existingEntry.checkInTime ? ` (${existingEntry.checkInTime})` : ''}.`,
+        message: `${student.name} is already marked ${statusLabel} today${existingEntry.checkInTime ? ` (${existingEntry.checkInTime})` : ''}.`,
       };
     }
   } else if (!autoCreateMissingRecord) {
@@ -514,6 +624,9 @@ export async function applyQrAttendanceScan(
 
   let savedRecord: AttendanceRecord;
   const nowIso = new Date().toISOString();
+  const draftApprovalStatus = getAttendanceWindowState().isAfterCutoff
+    ? ('pending_principal' as const)
+    : ('open_window' as const);
 
   if (existingRecord) {
     const hasEntry = existingRecord.records.some((r) => r.studentId === student.id);
@@ -526,6 +639,7 @@ export async function applyQrAttendanceScan(
       records: nextRecords,
       markedBy: actor.id,
       markedByName: actor.name,
+      approvalStatus: draftApprovalStatus,
     });
   } else {
     savedRecord = await createAttendance({
@@ -536,6 +650,7 @@ export async function applyQrAttendanceScan(
       markedBy: actor.id,
       markedByName: actor.name,
       isLocked: false,
+      approvalStatus: draftApprovalStatus,
       submittedAt: nowIso,
       createdAt: nowIso,
     });
@@ -544,23 +659,45 @@ export async function applyQrAttendanceScan(
   let notifiedParent = false;
   if (notifyParentOnArrival) {
     try {
-      const payload: Omit<ParentNotification, 'id'> = {
-        studentId: student.id,
-        studentName: student.name,
-        studentRegNo: regNo,
-        classId: student.classId,
-        className: classLabel,
-        title: 'Arrival Check-In Confirmed',
-        message: `${student.name} (${regNo || 'Student'}) checked in at school via QR at ${checkInTime} on ${date}.`,
-        type: 'general',
-        senderName: actor.name,
-        senderRole: actor.role || 'staff',
-        channel: 'push',
-        isRead: false,
-        createdAt: nowIso,
-      };
-      await createParentNotification(payload);
-      notifiedParent = true;
+      const activeTenantId = getActiveTenantId();
+      const notifId = `notif-arrival-${activeTenantId}-${student.id}-${date}`;
+      const existingNotifs = reactiveStore
+        .getCollection<ParentNotification & { targetDate?: string }>(
+          'parentNotifications',
+          activeTenantId
+        )
+        .filter((n) => assertTenantIsolation(n?.tenantId, activeTenantId));
+      const alreadySent = existingNotifs.some(
+        (n) =>
+          n.id === notifId ||
+          (n.studentId === student.id &&
+            n.type === 'general' &&
+            n.title === 'Arrival Check-In Confirmed' &&
+            (n.targetDate === date ||
+              (typeof n.message === 'string' && n.message.includes(date))))
+      );
+      if (!alreadySent) {
+        const methodLabel = scanMethod === 'usb' ? 'USB Scanner' : 'QR Scan';
+        const payload: Omit<ParentNotification, 'id'> & { id?: string; targetDate?: string } = {
+          id: notifId,
+          studentId: student.id,
+          studentName: student.name,
+          studentRegNo: regNo,
+          classId: student.classId,
+          className: classLabel,
+          title: 'Arrival Check-In Confirmed',
+          message: `${student.name} (${regNo || 'Student'}) checked in at school via ${methodLabel} at ${checkInTime} on ${date}.`,
+          type: 'general',
+          senderName: actor.name,
+          senderRole: actor.role || 'staff',
+          channel: 'push',
+          isRead: false,
+          targetDate: date,
+          createdAt: nowIso,
+        };
+        await createParentNotification(payload);
+        notifiedParent = true;
+      }
     } catch {
       notifiedParent = false;
     }
@@ -677,52 +814,76 @@ export async function finalizeQrAttendanceRegisters(
   const activeStudents = students.filter(isActiveEnrolledStudent);
   const nowIso = new Date().toISOString();
 
+  const matchesAbsentNotifDate = (
+    notif: ParentNotification & { targetDate?: string },
+    targetYmd: string
+  ): boolean => {
+    if (typeof notif.targetDate === 'string' && notif.targetDate.trim() === targetYmd) {
+      return true;
+    }
+    const msgMatch = /\b(\d{4}-\d{2}-\d{2})\b/.exec(notif.message || '');
+    if (msgMatch) return msgMatch[1] === targetYmd;
+    if (notif.createdAt) {
+      const parsed = new Date(notif.createdAt);
+      if (!Number.isNaN(parsed.getTime())) {
+        return todayLocalYmd(parsed) === targetYmd;
+      }
+    }
+    return false;
+  };
+
   for (const cid of uniqueClassIds) {
     const cls = classList.find((c) => c.id === cid) || null;
     const classLabel = formatClassLabel(cls);
-    const classStudents = activeStudents.filter((s) => s.classId === cid);
-    if (classStudents.length === 0) continue;
-
     const existingRecord = findTodayClassRecord(cid, date, existingAttendance);
     if (existingRecord && existingRecord.isLocked !== false) {
       skippedLockedCount += 1;
       continue;
     }
 
+    const classStudents = activeStudents.filter((s) => s.classId === cid);
+    if (classStudents.length === 0 && !existingRecord) continue;
+
     const existingByStudentId = new Map<string, StudentAttendance>();
     (existingRecord?.records || []).forEach((r) => {
       existingByStudentId.set(r.studentId, r);
     });
 
-    const finalRecords: StudentAttendance[] = classStudents.map((stu) => {
-      const prev = existingByStudentId.get(stu.id);
-      const regNo = prev?.regNo || stu.regNo || stu.schoolId || '';
-      const phone = prev?.phone || formatPkPhone(stu.phone) || stu.phone || '';
-      const whatsappPhone =
-        prev?.whatsappPhone ||
-        formatPkPhone(stu.whatsappPhone || stu.phone) ||
-        stu.whatsappPhone ||
-        stu.phone ||
-        '';
+    const finalRecords: StudentAttendance[] =
+      classStudents.length > 0
+        ? classStudents.map((stu) => {
+            const prev = existingByStudentId.get(stu.id);
+            const regNo = prev?.regNo || stu.regNo || stu.schoolId || '';
+            const phone = prev?.phone || formatPkPhone(stu.phone) || stu.phone || '';
+            const whatsappPhone =
+              prev?.whatsappPhone ||
+              formatPkPhone(stu.whatsappPhone || stu.phone) ||
+              stu.whatsappPhone ||
+              stu.phone ||
+              '';
 
-      if (prev && (prev.status === 'present' || prev.status === 'late' || prev.status === 'leave')) {
-        return {
-          ...prev,
-          regNo,
-          phone,
-          whatsappPhone,
-        };
-      }
+            if (
+              prev &&
+              (prev.status === 'present' || prev.status === 'late' || prev.status === 'leave')
+            ) {
+              return {
+                ...prev,
+                regNo,
+                phone,
+                whatsappPhone,
+              };
+            }
 
-      return {
-        studentId: stu.id,
-        studentName: stu.name,
-        regNo,
-        phone,
-        whatsappPhone,
-        status: 'absent',
-      };
-    });
+            return {
+              studentId: stu.id,
+              studentName: stu.name,
+              regNo,
+              phone,
+              whatsappPhone,
+              status: 'absent',
+            };
+          })
+        : existingRecord?.records || [];
 
     if (existingRecord) {
       await updateAttendance(existingRecord.id, {
@@ -730,6 +891,8 @@ export async function finalizeQrAttendanceRegisters(
         markedBy: actor.id,
         markedByName: actor.name,
         isLocked: true,
+        approvalStatus:
+          existingRecord.approvalStatus === 'approved' ? 'approved' : 'pending_principal',
         submittedAt: nowIso,
       });
     } else {
@@ -741,6 +904,7 @@ export async function finalizeQrAttendanceRegisters(
         markedBy: actor.id,
         markedByName: actor.name,
         isLocked: true,
+        approvalStatus: 'pending_principal',
         submittedAt: nowIso,
         createdAt: nowIso,
       });
@@ -753,29 +917,52 @@ export async function finalizeQrAttendanceRegisters(
     totalLate += finalRecords.filter((r) => r.status === 'late').length;
 
     if (sendAbsenteeNotifications && absentEntries.length > 0) {
-      const results = await Promise.allSettled(
-        absentEntries.map((entry) =>
-          createParentNotification({
-            studentId: entry.studentId,
-            studentName: entry.studentName,
-            studentRegNo: entry.regNo,
-            classId: cid,
-            className: classLabel,
-            title: 'Absentee Alert',
-            message: `${entry.studentName} was marked Absent on ${date}.`,
-            type: 'absent',
-            senderName: actor.name,
-            senderRole: actor.role || 'staff',
-            channel: 'push',
-            isRead: false,
-            createdAt: nowIso,
-          })
+      const activeTenantId = getActiveTenantId();
+      const existingNotifs = reactiveStore
+        .getCollection<ParentNotification & { targetDate?: string }>(
+          'parentNotifications',
+          activeTenantId
         )
-      );
-      results.forEach((res) => {
-        if (res.status === 'fulfilled') alertsSent += 1;
-        else alertsFailed += 1;
+        .filter((n) => assertTenantIsolation(n?.tenantId, activeTenantId));
+
+      const entriesToNotify = absentEntries.filter((entry) => {
+        const notifId = `notif-absent-${activeTenantId}-${entry.studentId}-${date}`;
+        return !existingNotifs.some(
+          (n) =>
+            n.id === notifId ||
+            (n.studentId === entry.studentId &&
+              n.type === 'absent' &&
+              matchesAbsentNotifDate(n, date))
+        );
       });
+
+      if (entriesToNotify.length > 0) {
+        const results = await Promise.allSettled(
+          entriesToNotify.map((entry) =>
+            createParentNotification({
+              id: `notif-absent-${activeTenantId}-${entry.studentId}-${date}`,
+              studentId: entry.studentId,
+              studentName: entry.studentName,
+              studentRegNo: entry.regNo,
+              classId: cid,
+              className: classLabel,
+              title: 'Absentee Alert',
+              message: `${entry.studentName} was marked Absent on ${date}.`,
+              type: 'absent',
+              senderName: actor.name,
+              senderRole: actor.role || 'staff',
+              channel: 'push',
+              isRead: false,
+              targetDate: date,
+              createdAt: nowIso,
+            })
+          )
+        );
+        results.forEach((res) => {
+          if (res.status === 'fulfilled') alertsSent += 1;
+          else alertsFailed += 1;
+        });
+      }
     }
   }
 
@@ -787,5 +974,321 @@ export async function finalizeQrAttendanceRegisters(
     totalLate,
     alertsSent,
     alertsFailed,
+  };
+}
+
+function buildFinalizedClassEntries(
+  classStudents: User[],
+  existingRecord: AttendanceRecord | null
+): StudentAttendance[] {
+  if (classStudents.length === 0) {
+    return existingRecord?.records || [];
+  }
+
+  const existingByStudentId = new Map<string, StudentAttendance>();
+  (existingRecord?.records || []).forEach((r) => {
+    existingByStudentId.set(r.studentId, r);
+  });
+
+  return classStudents.map((stu) => {
+    const prev = existingByStudentId.get(stu.id);
+    const regNo = prev?.regNo || stu.regNo || stu.schoolId || '';
+    const phone = prev?.phone || formatPkPhone(stu.phone) || stu.phone || '';
+    const whatsappPhone =
+      prev?.whatsappPhone ||
+      formatPkPhone(stu.whatsappPhone || stu.phone) ||
+      stu.whatsappPhone ||
+      stu.phone ||
+      '';
+
+    if (
+      prev &&
+      (prev.status === 'present' || prev.status === 'late' || prev.status === 'leave')
+    ) {
+      return {
+        ...prev,
+        studentName: prev.studentName || stu.name,
+        regNo,
+        phone,
+        whatsappPhone,
+      };
+    }
+
+    return {
+      studentId: stu.id,
+      studentName: stu.name,
+      regNo,
+      phone,
+      whatsappPhone,
+      status: 'absent',
+    };
+  });
+}
+
+async function patchAttendanceWithUnlockIfAuthorized(
+  existingRecord: AttendanceRecord,
+  patch: Partial<AttendanceRecord>,
+  actor: Pick<User, 'id' | 'name' | 'role'>
+): Promise<AttendanceRecord> {
+  if (existingRecord.isLocked !== false) {
+    try {
+      await updateAttendance(existingRecord.id, { isLocked: false });
+    } catch (err) {
+      const hasSessionUser =
+        typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('bls_user'));
+      const canActorApprove = ['principal', 'admin', 'superadmin'].includes(
+        String(actor.role || '').toLowerCase()
+      );
+      if (!hasSessionUser && canActorApprove) {
+        return fetchAPI<AttendanceRecord>(`/attendance/${existingRecord.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        });
+      }
+      throw err;
+    }
+  }
+  return updateAttendance(existingRecord.id, patch);
+}
+
+/**
+ * Automatically stages all unapproved / open morning attendance registers at or after
+ * `09:30 AM` into `approvalStatus: 'pending_principal'` without dispatching parent alerts.
+ */
+export async function autoStageAttendanceAfterCutoff(
+  params: AutoStageAttendanceParams
+): Promise<AutoStageAttendanceResult> {
+  const { date, now, classList, students, existingAttendance, actor } = params;
+  const refDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  if (!getAttendanceWindowState(refDate).isAfterCutoff) {
+    return { stagedCount: 0, stagedClassIds: [], updatedRecords: [] };
+  }
+
+  const targetDate = date || todayLocalYmd(refDate);
+  const nowIso = refDate.toISOString();
+  const activeStudents = students.filter(isActiveEnrolledStudent);
+
+  const stagedClassIds: string[] = [];
+  const updatedRecords: AttendanceRecord[] = [];
+
+  for (const cls of classList) {
+    const classStudents = activeStudents.filter((s) => s.classId === cls.id);
+    if (classStudents.length === 0) continue;
+
+    const existingRecord = findTodayClassRecord(cls.id, targetDate, existingAttendance);
+    if (existingRecord?.approvalStatus === 'approved') continue;
+
+    if (existingRecord?.approvalStatus === 'pending_principal') {
+      const existingIds = new Set((existingRecord.records || []).map((r) => r.studentId));
+      if (classStudents.every((s) => existingIds.has(s.id))) {
+        continue;
+      }
+    }
+
+    const stagedRecords = buildFinalizedClassEntries(classStudents, existingRecord);
+    const classLabel = formatClassLabel(cls);
+
+    const saved = existingRecord
+      ? await patchAttendanceWithUnlockIfAuthorized(
+          existingRecord,
+          {
+            className: existingRecord.className || classLabel,
+            records: stagedRecords,
+            markedBy: existingRecord.markedBy || actor.id,
+            markedByName: existingRecord.markedByName || actor.name,
+            isLocked: true,
+            approvalStatus: 'pending_principal',
+            windowClosedAt: existingRecord.windowClosedAt || nowIso,
+            submittedAt: existingRecord.submittedAt || nowIso,
+          },
+          actor
+        )
+      : await createAttendance({
+          classId: cls.id,
+          className: classLabel,
+          date: targetDate,
+          records: stagedRecords,
+          markedBy: actor.id,
+          markedByName: actor.name,
+          isLocked: true,
+          approvalStatus: 'pending_principal',
+          windowClosedAt: nowIso,
+          submittedAt: nowIso,
+          createdAt: nowIso,
+        });
+
+    stagedClassIds.push(cls.id);
+    updatedRecords.push(saved);
+  }
+
+  return {
+    stagedCount: stagedClassIds.length,
+    stagedClassIds,
+    updatedRecords,
+  };
+}
+
+/**
+ * Principal class-wise approval: finalizes unscanned active students as `absent`,
+ * locks & marks the register `approved`, and dispatches official daily attendance
+ * report `ParentNotification` items for EVERY active student in the class.
+ */
+export async function approveClassAttendanceAndNotifyParents(
+  params: ApproveClassAttendanceParams
+): Promise<ApproveClassAttendanceResult> {
+  const {
+    classIds,
+    date = todayLocalYmd(),
+    classList,
+    students,
+    existingAttendance,
+    actor,
+  } = params;
+
+  const uniqueClassIds = Array.from(new Set(classIds)).filter(Boolean);
+  const activeStudents = students.filter(isActiveEnrolledStudent);
+  const nowIso = new Date().toISOString();
+  const activeTenantId = getActiveTenantId();
+
+  const approvedClassIds: string[] = [];
+  const updatedRecords: AttendanceRecord[] = [];
+  let notificationsSent = 0;
+  let notificationsSkipped = 0;
+  let notificationsFailed = 0;
+
+  for (const cid of uniqueClassIds) {
+    const cls = classList.find((c) => c.id === cid) || null;
+    const classLabel = formatClassLabel(cls);
+    const existingRecord = findTodayClassRecord(cid, date, existingAttendance);
+    const classStudents = activeStudents.filter((s) => s.classId === cid);
+
+    if (classStudents.length === 0 && !existingRecord) continue;
+
+    const finalRecords = buildFinalizedClassEntries(classStudents, existingRecord);
+    const saved = existingRecord
+      ? await patchAttendanceWithUnlockIfAuthorized(
+          existingRecord,
+          {
+            className: existingRecord.className || classLabel,
+            records: finalRecords,
+            markedBy: existingRecord.markedBy || actor.id,
+            markedByName: existingRecord.markedByName || actor.name,
+            isLocked: true,
+            approvalStatus: 'approved',
+            approvedBy: actor.id,
+            approvedByName: actor.name,
+            approvedAt: nowIso,
+            parentReportSentAt: nowIso,
+            submittedAt: existingRecord.submittedAt || nowIso,
+          },
+          actor
+        )
+      : await createAttendance({
+          classId: cid,
+          className: classLabel,
+          date,
+          records: finalRecords,
+          markedBy: actor.id,
+          markedByName: actor.name,
+          isLocked: true,
+          approvalStatus: 'approved',
+          approvedBy: actor.id,
+          approvedByName: actor.name,
+          approvedAt: nowIso,
+          parentReportSentAt: nowIso,
+          submittedAt: nowIso,
+          createdAt: nowIso,
+        });
+
+    approvedClassIds.push(cid);
+    updatedRecords.push(saved);
+
+    const presentCount = finalRecords.filter((r) => r.status === 'present').length;
+    const absentCount = finalRecords.filter((r) => r.status === 'absent').length;
+    const lateCount = finalRecords.filter((r) => r.status === 'late').length;
+    const leaveCount = finalRecords.filter((r) => r.status === 'leave').length;
+    const totalEnrolled = finalRecords.length;
+
+    const existingNotifs = reactiveStore
+      .getCollection<ParentNotification>('parentNotifications', activeTenantId)
+      .filter((n) => assertTenantIsolation(n?.tenantId, activeTenantId));
+    const existingNotifIds = new Set(existingNotifs.map((n) => n.id));
+
+    const entriesToNotify = finalRecords.filter((entry) => {
+      const notifId = `notif-daily-report-${activeTenantId}-${entry.studentId}-${date}`;
+      if (existingNotifIds.has(notifId)) {
+        notificationsSkipped += 1;
+        return false;
+      }
+      return true;
+    });
+
+    if (entriesToNotify.length > 0) {
+      const results = await Promise.allSettled(
+        entriesToNotify.map((entry) => {
+          const notifId = `notif-daily-report-${activeTenantId}-${entry.studentId}-${date}`;
+          const isPresentOrLate = entry.status === 'present' || entry.status === 'late';
+          const checkInTime = isPresentOrLate ? entry.checkInTime : undefined;
+          const scanMethod = isPresentOrLate ? entry.scanMethod : undefined;
+          const statusTitle =
+            entry.status === 'present'
+              ? 'Present'
+              : entry.status === 'late'
+                ? 'Late'
+                : entry.status === 'leave'
+                  ? 'On Leave'
+                  : 'Absent';
+
+          return createParentNotification({
+            id: notifId,
+            studentId: entry.studentId,
+            studentName: entry.studentName,
+            studentRegNo: entry.regNo,
+            classId: cid,
+            className: classLabel,
+            title: `Daily Attendance Report — ${statusTitle}`,
+            message: `${entry.studentName} (${classLabel}) was marked ${statusTitle}${checkInTime ? ` at ${checkInTime}` : ''} on ${date}. Approved by ${actor.name}.`,
+            type: entry.status === 'absent' ? 'absent' : 'general',
+            senderName: actor.name,
+            senderRole: actor.role || 'principal',
+            channel: 'push',
+            targetDate: date,
+            attendanceStatus: entry.status,
+            ...(checkInTime ? { checkInTime } : {}),
+            approvedByName: actor.name,
+            reportData: {
+              className: classLabel,
+              date,
+              status: entry.status,
+              ...(checkInTime ? { checkInTime } : {}),
+              ...(scanMethod ? { scanMethod } : {}),
+              presentCount,
+              absentCount,
+              lateCount,
+              leaveCount,
+              totalEnrolled,
+              approvedByName: actor.name,
+              approvedAt: nowIso,
+            },
+            isRead: false,
+            createdAt: nowIso,
+          } as Omit<ParentNotification, 'id'> & { id: string });
+        })
+      );
+
+      results.forEach((res) => {
+        if (res.status === 'fulfilled') notificationsSent += 1;
+        else notificationsFailed += 1;
+      });
+    }
+  }
+
+  return {
+    approvedCount: approvedClassIds.length,
+    approvedClassIds,
+    updatedRecords,
+    notificationsSent,
+    notificationsSkipped,
+    notificationsFailed,
   };
 }

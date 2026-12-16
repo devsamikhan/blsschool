@@ -96,12 +96,45 @@ export interface TenantConfig {
   tenantId: string;
   schoolCode?: string;
   schoolName: string;
+  logoUrl?: string;
   tier: SaaSTierId;
   cloudEndpointUrl: string;
   cloudSyncMode: 'lan_only' | 'firebase_rtdb' | 'saas_postgres_gateway';
   aiCallsThisMonth: number;
   status: TenantStatus;
   updatedAt: string;
+}
+
+const MAX_LOGO_DATA_URL_LENGTH = 120_000;
+
+/**
+ * Sanitizes a campus logo URL using a strict allowlist:
+ * - '' (empty string) to clear back to the default BLS crest
+ * - Compressed raster base64 data URLs (png, jpeg, webp)
+ * - Valid https:// URLs (e.g., https://*.supabase.co)
+ * Rejects javascript:, file:, http:, vbscript:, SVG, and malformed URLs.
+ */
+export function sanitizeTenantLogoUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = value.replace(/[\x00-\x1F\x7F]/g, '').trim();
+  if (!cleaned) return '';
+
+  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(cleaned)) {
+    return cleaned.length <= MAX_LOGO_DATA_URL_LENGTH ? cleaned : '';
+  }
+
+  if (/^https:\/\//i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol === 'https:') {
+        return cleaned;
+      }
+    } catch {
+      return '';
+    }
+  }
+
+  return '';
 }
 
 const TENANTS_CACHE_KEY = 'bls_saas_tenants_cache';
@@ -463,6 +496,7 @@ export function getTenantConfig(): TenantConfig {
       tenantId: activeId,
       schoolCode: activeRecord.schoolCode,
       schoolName: raw.schoolName || activeRecord.schoolName,
+      logoUrl: sanitizeTenantLogoUrl(raw.logoUrl ?? activeRecord.logoUrl ?? ''),
       tier: (raw.tier as SaaSTierId) || (activeRecord.planId as SaaSTierId) || 'ai_enterprise',
       cloudEndpointUrl:
         raw.cloudEndpointUrl || 'https://bls-school-system-default-rtdb.firebaseio.com',
@@ -477,6 +511,7 @@ export function getTenantConfig(): TenantConfig {
     tenantId: activeId,
     schoolCode: activeRecord.schoolCode,
     schoolName: activeRecord.schoolName,
+    logoUrl: sanitizeTenantLogoUrl(activeRecord.logoUrl ?? ''),
     tier: (SAAS_TIERS[activeRecord.planId as SaaSTierId]
       ? activeRecord.planId
       : 'ai_enterprise') as SaaSTierId,
@@ -494,6 +529,7 @@ export function saveTenantConfig(config: Partial<TenantConfig>): TenantConfig {
   const next: TenantConfig = {
     ...current,
     ...config,
+    ...(config.logoUrl !== undefined ? { logoUrl: sanitizeTenantLogoUrl(config.logoUrl) } : {}),
     tenantId: nextTenantId,
     updatedAt: new Date().toISOString(),
   };
@@ -507,6 +543,7 @@ export function saveTenantConfig(config: Partial<TenantConfig>): TenantConfig {
     nextTenants[idx] = {
       ...nextTenants[idx],
       schoolName: next.schoolName,
+      ...(next.logoUrl !== undefined ? { logoUrl: sanitizeTenantLogoUrl(next.logoUrl) } : {}),
       planId: next.tier,
       status: next.status,
       aiCallsThisMonth: next.aiCallsThisMonth,
@@ -777,7 +814,7 @@ function tenantFromRow(row: Record<string, any>): SaaSTenant {
     address: row.address || '',
     phone: formatPkPhone(row.phone),
     email: row.email || '',
-    logoUrl: row.logo_url ?? row.logoUrl ?? '',
+    logoUrl: sanitizeTenantLogoUrl(row.logo_url ?? row.logoUrl ?? ''),
     academicYear: String(row.academic_year ?? row.academicYear ?? '2026-2027'),
     planId: String(row.plan_id ?? row.planId ?? 'ai_enterprise'),
     status: (row.status || 'active') as TenantStatus,
@@ -804,7 +841,7 @@ function tenantToRow(tenant: Partial<SaaSTenant> & { id: string }): Record<strin
     address: tenant.address || '',
     phone: formatPkPhone(tenant.phone),
     email: tenant.email || '',
-    logo_url: tenant.logoUrl || '',
+    logo_url: sanitizeTenantLogoUrl(tenant.logoUrl ?? ''),
     academic_year: tenant.academicYear || '2026-2027',
     plan_id: tenant.planId || 'ai_enterprise',
     status: tenant.status || 'active',
@@ -1000,6 +1037,10 @@ export async function upsertSaasTenant(
     ...base,
     ...tenant,
     phone: tenant.phone !== undefined ? formatPkPhone(tenant.phone) : formatPkPhone(base.phone),
+    logoUrl:
+      tenant.logoUrl !== undefined
+        ? sanitizeTenantLogoUrl(tenant.logoUrl)
+        : sanitizeTenantLogoUrl(base.logoUrl),
     id: normalizedId,
     updatedAt: nowIso,
     createdAt: existing?.createdAt || tenant.createdAt || nowIso,
@@ -1075,6 +1116,7 @@ export async function updateActiveTenantIdentity(patch: {
   address?: string;
   phone?: string;
   academicYear?: string;
+  logoUrl?: string;
 }): Promise<SaaSTenant> {
   const actor = assertTenantSelfWriteRoleOrHeadless(
     ['admin', 'principal', 'superadmin'],
@@ -1106,6 +1148,10 @@ export async function updateActiveTenantIdentity(patch: {
     patch.academicYear !== undefined && patch.academicYear.trim() !== ''
       ? patch.academicYear.trim()
       : base.academicYear;
+  const nextLogoUrl =
+    patch.logoUrl !== undefined
+      ? sanitizeTenantLogoUrl(patch.logoUrl)
+      : sanitizeTenantLogoUrl(base.logoUrl);
 
   const updated: SaaSTenant = {
     ...base,
@@ -1115,6 +1161,7 @@ export async function updateActiveTenantIdentity(patch: {
     address: nextAddress,
     phone: nextPhone,
     academicYear: nextAcademicYear,
+    logoUrl: nextLogoUrl,
     updatedAt: nowIso,
   };
 
@@ -1126,7 +1173,19 @@ export async function updateActiveTenantIdentity(patch: {
     tenantId: activeId,
     schoolName: updated.schoolName,
     schoolCode: updated.schoolCode,
+    logoUrl: updated.logoUrl ?? '',
   });
+
+  const logoStorageKey = `bls_school_logo_${activeId}`;
+  const prevStoredLogo =
+    typeof localStorage !== 'undefined' ? localStorage.getItem(logoStorageKey) : null;
+  if (patch.logoUrl !== undefined && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(logoStorageKey, updated.logoUrl ?? '');
+    } catch {
+      /* ignore storage errors */
+    }
+  }
 
   const rollbackCache = () => {
     if (rawPrevCache === null) {
@@ -1140,10 +1199,22 @@ export async function updateActiveTenantIdentity(patch: {
     } else {
       writeJsonCache(TENANTS_CACHE_KEY, rawPrevCache);
     }
+    if (patch.logoUrl !== undefined && typeof localStorage !== 'undefined') {
+      try {
+        if (prevStoredLogo === null) {
+          localStorage.removeItem(logoStorageKey);
+        } else {
+          localStorage.setItem(logoStorageKey, prevStoredLogo);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     saveTenantConfig({
       tenantId: activeId,
       schoolName: base.schoolName,
       schoolCode: base.schoolCode,
+      logoUrl: sanitizeTenantLogoUrl(base.logoUrl),
     });
   };
 
@@ -1158,6 +1229,7 @@ export async function updateActiveTenantIdentity(patch: {
           address: updated.address,
           phone: updated.phone,
           academic_year: updated.academicYear,
+          logo_url: updated.logoUrl ?? '',
           updated_at: nowIso,
         })
         .eq('id', activeId)
@@ -1177,6 +1249,7 @@ export async function updateActiveTenantIdentity(patch: {
           tenantId: mapped.id,
           schoolName: mapped.schoolName,
           schoolCode: mapped.schoolCode,
+          logoUrl: mapped.logoUrl ?? '',
         });
         return mapped;
       }

@@ -113,7 +113,7 @@ function PrincipalApprovalsWrapper() {
         <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
           Approvals &amp; Governance Queue
         </h1>
-        <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
+        <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
           Review and approve or reject sensitive campus actions including fee concessions, salary changes, strike-offs, and user archives.
         </p>
       </div>

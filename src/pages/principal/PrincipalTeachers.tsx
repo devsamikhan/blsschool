@@ -17,6 +17,7 @@ import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 
 const SUBJECT_LIST = [...BLS_OFFICIAL_SUBJECTS];
 
@@ -52,6 +53,7 @@ export function PrincipalTeachers() {
     name: string;
     email: string;
     phone: string;
+    whatsappPhone: string;
     address: string;
     subjects: string[];
     classId: string;
@@ -61,6 +63,7 @@ export function PrincipalTeachers() {
     name: '',
     email: '',
     phone: '',
+    whatsappPhone: '',
     address: '',
     subjects: [],
     classId: '',
@@ -113,6 +116,7 @@ export function PrincipalTeachers() {
       name: '',
       email: '',
       phone: '',
+      whatsappPhone: '',
       address: '',
       subjects: ['Mathematics'],
       classId: '',
@@ -132,24 +136,41 @@ export function PrincipalTeachers() {
     setFormData({
       name: teacher.name || '',
       email: teacher.email || '',
-      phone: formatPkPhone(teacher.whatsappPhone || teacher.phone),
+      phone: formatPkPhone(teacher.phone),
+      whatsappPhone: formatPkPhone(teacher.whatsappPhone || ''),
       address: teacher.address || '',
       subjects: teacher.subjects || [],
       classId: existingClassId,
       password: '',
-      pin: teacher.pin || '',
+      pin: '',
     });
     setIsModalOpen(true);
   };
 
   const handleSaveTeacher = async (e: React.FormEvent) => {
     e.preventDefault();
+    const normalizedPhone = formatPkPhone(formData.phone);
+    const normalizedWhatsapp = formatPkPhone(formData.whatsappPhone) || normalizedPhone;
+    const customPassword = formData.password?.trim();
+    const cleanPin = formData.pin?.trim() || undefined;
+
+    if (customPassword) {
+      const passCheck = validatePasswordStrength(customPassword, 'password');
+      if (!passCheck.valid) {
+        toast.error(passCheck.reason || 'Password must be at least 6 characters long.');
+        return;
+      }
+    }
+    if (cleanPin) {
+      const pinCheck = validatePasswordStrength(cleanPin, 'pin');
+      if (!pinCheck.valid) {
+        toast.error(pinCheck.reason || 'PIN must be 4 to 6 strong numeric digits.');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     try {
-      const normalizedPhone = formatPkPhone(formData.phone);
-      const customPassword = formData.password?.trim();
-      const cleanPin = formData.pin?.trim() || undefined;
-
       if (editingTeacher) {
         const existingAssignment = assignments.find(
           (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === editingTeacher.id
@@ -162,7 +183,7 @@ export function PrincipalTeachers() {
           name: formData.name,
           email: formData.email,
           phone: normalizedPhone,
-          whatsappPhone: normalizedPhone,
+          whatsappPhone: normalizedWhatsapp,
           address: formData.address,
           subjects: formData.subjects,
           newClassId: formData.classId,
@@ -178,7 +199,7 @@ export function PrincipalTeachers() {
           role: 'teacher',
           email: formData.email,
           phone: normalizedPhone,
-          whatsappPhone: normalizedPhone,
+          whatsappPhone: normalizedWhatsapp,
           address: formData.address,
           subjects: formData.subjects,
           classId: formData.classId || undefined,
@@ -870,6 +891,28 @@ export function PrincipalTeachers() {
 
             <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                WhatsApp Number
+              </label>
+              <input
+                type="tel"
+                inputMode="tel"
+                placeholder="+923001234567 (same as Phone if empty)"
+                value={formData.whatsappPhone}
+                onChange={(e) =>
+                  setFormData({ ...formData, whatsappPhone: formatPkPhoneInput(e.target.value) })
+                }
+                onBlur={() =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    whatsappPhone: formatPkPhone(prev.whatsappPhone),
+                  }))
+                }
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Residential Address
               </label>
               <input
@@ -905,26 +948,36 @@ export function PrincipalTeachers() {
               </label>
               <input
                 type="text"
-                placeholder={editingTeacher ? 'Leave blank to keep current' : 'Default: welcome123'}
+                placeholder={editingTeacher ? 'Leave blank to keep existing' : 'Default: welcome123'}
                 value={formData.password || ''}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
+              {formData.password && formData.password.trim().length > 0 && !validatePasswordStrength(formData.password.trim(), 'password').valid && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {validatePasswordStrength(formData.password.trim(), 'password').reason}
+                </p>
+              )}
             </div>
 
             <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                4-Digit Quick PIN (Optional)
+                {editingTeacher ? 'Reset Quick PIN (Optional)' : '4-Digit Quick PIN (Optional)'}
               </label>
               <input
                 type="text"
                 inputMode="numeric"
                 maxLength={6}
-                placeholder="e.g. 1234"
+                placeholder={editingTeacher ? 'Leave blank to keep existing' : 'e.g. 4829'}
                 value={formData.pin || ''}
                 onChange={(e) => setFormData({ ...formData, pin: e.target.value.replace(/\D/g, '') })}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
+              {formData.pin && formData.pin.trim().length > 0 && !validatePasswordStrength(formData.pin.trim(), 'pin').valid && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {validatePasswordStrength(formData.pin.trim(), 'pin').reason}
+                </p>
+              )}
             </div>
           </div>
 

@@ -199,7 +199,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
           'users',
           'UPDATE',
           {
-            ...(persistedUser || user),
+            ...(persistedUser ?? {}),
             ...profileUpdates,
             id: targetUserId,
             tenantId: SUPERADMIN_TENANT_ID,
@@ -289,7 +289,6 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
         passwordHash,
         mustChangePassword: false,
         passwordUpdatedAt: new Date().toISOString(),
-        ...(user.role === 'superadmin' ? { pin: '', pinHash: '' } : {}),
       };
       const targetUserId = freshUser?.id || user.id;
       if (user.role === 'superadmin') {
@@ -297,7 +296,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
           'users',
           'UPDATE',
           {
-            ...(freshUser || user),
+            ...(freshUser ?? {}),
             ...securityUpdates,
             id: targetUserId,
             tenantId: SUPERADMIN_TENANT_ID,

@@ -4,7 +4,8 @@ import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import {
   Save, Globe, Download, Upload, Trash2, RefreshCw,
-  CheckCircle2, AlertTriangle, Database, ShieldCheck, Layers, Clock
+  CheckCircle2, AlertTriangle, Database, ShieldCheck, Layers, Clock,
+  RotateCcw, Image as ImageIcon
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ProfileSettings } from '../shared/ProfileSettings';
@@ -17,11 +18,14 @@ import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   getTenantUsageMetrics,
   hasModuleEnabled,
+  normalizeTenantId,
+  sanitizeTenantLogoUrl,
   saveTenantConfig,
+  SUPERADMIN_TENANT_ID,
   updateActiveTenantIdentity,
 } from '../../lib/saas/tenantManager';
 import { formatPkPhone, formatPkPhoneInput } from '../../lib/phoneUtils';
-import type { SaaSModuleKey } from '../../types';
+import type { SaaSModuleKey, User, UserRole } from '../../types';
 
 const MODULE_LABELS: { key: SaaSModuleKey; label: string }[] = [
   { key: 'fees', label: 'Fee Ledger & Challans' },
@@ -54,7 +58,529 @@ const ALLOWED_RESTORE_METADATA_KEYS = new Set([
   'address',
   'phone',
   'academicYear',
+  'logoUrl',
 ]);
+
+const VALID_USER_ROLES = new Set<UserRole>([
+  'superadmin',
+  'admin',
+  'principal',
+  'accountant',
+  'teacher',
+  'parent',
+  'student',
+]);
+
+const APPROVALS_CACHE_PREFIX = 'bls_user_approvals_v1_';
+const ERP_CACHE_PREFIX = 'bls_erp_cache_';
+
+function isAllowlistedExtraCacheKey(key: string, normalizedTenantId: string): boolean {
+  if (key === `${APPROVALS_CACHE_PREFIX}${normalizedTenantId}`) return true;
+  if (key === `${ERP_CACHE_PREFIX}${normalizedTenantId}`) return true;
+  return key.startsWith(`${ERP_CACHE_PREFIX}${normalizedTenantId}_`);
+}
+
+function collectTenantExtraCaches(normalizedTenantId: string): Record<string, unknown> {
+  const caches: Record<string, unknown> = {};
+  if (typeof localStorage === 'undefined') return caches;
+
+  const parseValue = (raw: string): unknown => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw;
+    }
+  };
+
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key || !isAllowlistedExtraCacheKey(key, normalizedTenantId)) continue;
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      caches[key] = parseValue(raw);
+    }
+  }
+  return caches;
+}
+
+function validateAndMergeRestoredUsers(
+  rawRows: unknown[],
+  normalizedTargetTenantId: string
+): User[] {
+  const existingUsers = reactiveStore.getCollection<User>('users', normalizedTargetTenantId);
+  const existingById = new Map<string, User>(existingUsers.map((u) => [u.id, u]));
+  const existingRootAdmin = existingUsers.find(
+    (u) => u.id === 'user-root-admin' || String(u.schoolId || '').toUpperCase() === 'ADM001'
+  );
+  const existingRootHasCreds = Boolean(
+    existingRootAdmin?.passwordHash ||
+      existingRootAdmin?.password ||
+      existingRootAdmin?.pinHash ||
+      existingRootAdmin?.pin
+  );
+
+  if (rawRows.length === 0 && existingRootHasCreds) {
+    throw new Error(
+      'Backup rejected: cannot overwrite active campus users with an empty users collection.'
+    );
+  }
+
+  const validatedUsers: User[] = [];
+  for (const item of rawRows) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('Backup rejected: malformed user record in backup.');
+    }
+    const row = item as Partial<User> & Record<string, unknown>;
+    if (typeof row.id !== 'string' || !row.id.trim()) {
+      throw new Error('Backup rejected: user record is missing a valid id.');
+    }
+    if (typeof row.name !== 'string' || !row.name.trim()) {
+      throw new Error(`Backup rejected: user "${row.id}" is missing a valid name.`);
+    }
+    if (typeof row.role !== 'string' || !VALID_USER_ROLES.has(row.role as UserRole)) {
+      throw new Error(`Backup rejected: user "${row.id}" has an invalid role.`);
+    }
+    if (row.role === 'superadmin' && normalizedTargetTenantId !== SUPERADMIN_TENANT_ID) {
+      throw new Error(
+        'Backup rejected: superadmin role cannot be restored into a campus tenant.'
+      );
+    }
+    if (
+      typeof row.tenantId === 'string' &&
+      row.tenantId.trim() !== '' &&
+      normalizeTenantId(row.tenantId) !== normalizedTargetTenantId
+    ) {
+      throw new Error(
+        `Backup rejected: cross-tenant user "${row.id}" does not belong to active campus.`
+      );
+    }
+
+    const existing = existingById.get(row.id);
+    const merged: User = {
+      ...(row as User),
+      tenantId: normalizedTargetTenantId,
+    };
+
+    if (existing) {
+      const hasIncomingPassword = Boolean(merged.passwordHash || merged.password);
+      if (!hasIncomingPassword) {
+        if (existing.passwordHash) merged.passwordHash = existing.passwordHash;
+        if (existing.password && !merged.passwordHash) merged.password = existing.password;
+        if (!merged.passwordUpdatedAt && existing.passwordUpdatedAt) {
+          merged.passwordUpdatedAt = existing.passwordUpdatedAt;
+        }
+      }
+      const hasIncomingPin = Boolean(merged.pinHash || merged.pin);
+      if (!hasIncomingPin) {
+        if (existing.pinHash) merged.pinHash = existing.pinHash;
+        if (existing.pin && !merged.pinHash) merged.pin = existing.pin;
+      }
+      if (!merged.parentAccessPassword && existing.parentAccessPassword) {
+        merged.parentAccessPassword = existing.parentAccessPassword;
+      }
+    }
+
+    validatedUsers.push(merged);
+  }
+
+  if (existingRootAdmin && existingRootHasCreds) {
+    const incomingRoot = rawRows.find((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      const r = item as Partial<User>;
+      return r.id === 'user-root-admin' || String(r.schoolId || '').toUpperCase() === 'ADM001';
+    }) as Partial<User> | undefined;
+
+    if (!incomingRoot) {
+      throw new Error(
+        'Backup rejected: missing user-root-admin account would erase active Root Admin credentials.'
+      );
+    }
+    const incomingHasRootCreds = Boolean(
+      incomingRoot.passwordHash ||
+        incomingRoot.password ||
+        incomingRoot.pinHash ||
+        incomingRoot.pin
+    );
+    if (!incomingHasRootCreds) {
+      throw new Error(
+        'Backup rejected: incoming user-root-admin record lacks password and credential hash.'
+      );
+    }
+  }
+
+  return validatedUsers;
+}
+
+/**
+ * Builds a complete tenant-scoped backup JSON object including synced collections,
+ * campus identity metadata, approval queue records, and ERP cache snapshots.
+ */
+export function buildTenantBackupSnapshot(params: {
+  tenantId: string;
+  institution: string;
+  metadata: {
+    schoolName: string;
+    schoolCode?: string;
+    address: string;
+    phone: string;
+    academicYear: string;
+    logoUrl: string;
+  };
+}): Record<string, any> {
+  const targetTenantId = normalizeTenantId(params.tenantId);
+  const namespacedKeys = [
+    getTenantStorageKey('bls_school_name', targetTenantId),
+    getTenantStorageKey('bls_school_address', targetTenantId),
+    getTenantStorageKey('bls_academic_year', targetTenantId),
+    getTenantStorageKey('bls_school_phone', targetTenantId),
+    getTenantStorageKey('bls_school_logo', targetTenantId),
+  ];
+
+  const backupData: Record<string, any> = {
+    exportedAt: new Date().toISOString(),
+    tenantId: targetTenantId,
+    institution: params.institution,
+    system: 'BLS School Distributed Database',
+    version: '2.1.0',
+    metadata: {
+      schoolName: params.metadata.schoolName.trim(),
+      schoolCode: params.metadata.schoolCode || '',
+      address: params.metadata.address.trim(),
+      phone: formatPkPhone(params.metadata.phone),
+      academicYear: params.metadata.academicYear,
+      logoUrl: sanitizeTenantLogoUrl(params.metadata.logoUrl),
+    },
+    resources: {} as Record<string, any[]>,
+    tables: {} as Record<string, any>,
+    extraCaches: collectTenantExtraCaches(targetTenantId),
+  };
+
+  ALL_SYNCED_RESOURCES.forEach((res) => {
+    const items = reactiveStore.getCollection(res, targetTenantId);
+    backupData.resources[res] = items;
+    backupData.tables[`bls_device_${res}`] = items;
+  });
+
+  if (typeof localStorage !== 'undefined') {
+    namespacedKeys.forEach((k) => {
+      const val = localStorage.getItem(k);
+      if (val !== null) {
+        backupData.tables[k] = val;
+      }
+    });
+  }
+
+  return backupData;
+}
+
+/**
+ * Validates schema, tenant isolation, and Root Admin credential integrity before atomically
+ * restoring collections, allowlisted approval/ERP caches, and campus metadata.
+ */
+export async function validateAndRestoreTenantBackup(
+  backup: Record<string, any>,
+  targetTenantId: string
+): Promise<void> {
+  if (!backup || typeof backup !== 'object' || (!backup.resources && !backup.tables)) {
+    throw new Error('Invalid backup schema.');
+  }
+
+  const normalizedTargetTenantId = normalizeTenantId(targetTenantId);
+  if (
+    typeof backup.tenantId === 'string' &&
+    backup.tenantId.trim() !== '' &&
+    normalizeTenantId(backup.tenantId) !== normalizedTargetTenantId
+  ) {
+    throw new Error(
+      'Backup rejected: backup tenantId does not match the active campus.'
+    );
+  }
+
+  const allowedResourceSet = new Set<string>(ALL_SYNCED_RESOURCES);
+  const stagedCollections: Array<{ resource: string; rows: Record<string, any>[] }> = [];
+
+  ALL_SYNCED_RESOURCES.forEach((res) => {
+    if (!allowedResourceSet.has(res)) return;
+    const tableKey = `bls_device_${res}`;
+    const candidate =
+      backup.resources?.[res] ?? backup.tables?.[tableKey] ?? backup.tables?.[res];
+    if (!Array.isArray(candidate)) return;
+
+    if (res === 'users') {
+      const validatedUsers = validateAndMergeRestoredUsers(
+        candidate,
+        normalizedTargetTenantId
+      );
+      stagedCollections.push({ resource: res, rows: validatedUsers });
+      return;
+    }
+
+    const stampedRows = candidate
+      .filter(
+        (item): item is Record<string, any> =>
+          Boolean(item && typeof item === 'object' && !Array.isArray(item))
+      )
+      .map((item) => ({
+        ...item,
+        tenantId: normalizedTargetTenantId,
+      }));
+    stagedCollections.push({ resource: res, rows: stampedRows });
+  });
+
+  // Validate allowlisted extraCaches (approvals & ERP cache) before any mutation
+  const stagedExtraCaches: Array<{ key: string; serialized: string }> = [];
+  if (
+    backup.extraCaches &&
+    typeof backup.extraCaches === 'object' &&
+    !Array.isArray(backup.extraCaches)
+  ) {
+    for (const [cacheKey, cacheVal] of Object.entries(
+      backup.extraCaches as Record<string, unknown>
+    )) {
+      if (!isAllowlistedExtraCacheKey(cacheKey, normalizedTargetTenantId)) {
+        continue;
+      }
+      let parsedCacheVal = cacheVal;
+      if (typeof cacheVal === 'string') {
+        try {
+          parsedCacheVal = JSON.parse(cacheVal);
+        } catch {
+          throw new Error(`Backup rejected: invalid JSON in extraCaches["${cacheKey}"].`);
+        }
+      }
+      if (cacheKey.startsWith(APPROVALS_CACHE_PREFIX)) {
+        if (!Array.isArray(parsedCacheVal)) {
+          throw new Error('Backup rejected: approval queue cache must be an array.');
+        }
+        const stampedApprovals = parsedCacheVal
+          .filter(
+            (entry): entry is Record<string, unknown> =>
+              Boolean(entry && typeof entry === 'object' && !Array.isArray(entry))
+          )
+          .map((entry) => ({
+            ...entry,
+            tenantId: normalizedTargetTenantId,
+          }));
+        stagedExtraCaches.push({
+          key: cacheKey,
+          serialized: JSON.stringify(stampedApprovals),
+        });
+      } else if (cacheKey.startsWith(ERP_CACHE_PREFIX)) {
+        if (!parsedCacheVal || typeof parsedCacheVal !== 'object' || Array.isArray(parsedCacheVal)) {
+          throw new Error('Backup rejected: ERP cache payload must be an object.');
+        }
+        stagedExtraCaches.push({
+          key: cacheKey,
+          serialized: JSON.stringify(parsedCacheVal),
+        });
+      }
+    }
+  }
+
+  // All validations passed — commit staged collections & caches atomically
+  const syncPromises: Promise<boolean>[] = [];
+  for (const { resource, rows } of stagedCollections) {
+    reactiveStore.setCollection(resource, rows, normalizedTargetTenantId);
+    rows.forEach((item) => {
+      if (item.id) {
+        syncPromises.push(pushMutationToSupabase(resource, 'INSERT', item));
+      }
+    });
+  }
+
+  if (typeof localStorage !== 'undefined') {
+    for (const { key, serialized } of stagedExtraCaches) {
+      localStorage.setItem(key, serialized);
+    }
+  }
+
+  // Strictly allowlist safe campus identity metadata (NEVER write arbitrary keys like bls_user or bls_session*)
+  const rawMeta =
+    backup.metadata && typeof backup.metadata === 'object' && !Array.isArray(backup.metadata)
+      ? (backup.metadata as Record<string, unknown>)
+      : {};
+  const tablesObj =
+    backup.tables && typeof backup.tables === 'object' && !Array.isArray(backup.tables)
+      ? (backup.tables as Record<string, unknown>)
+      : {};
+
+  const readAllowlistedString = (metaKey: string, tableKeys: string[]): string | undefined => {
+    if (ALLOWED_RESTORE_METADATA_KEYS.has(metaKey) && typeof rawMeta[metaKey] === 'string') {
+      return rawMeta[metaKey] as string;
+    }
+    for (const tk of tableKeys) {
+      if (typeof tablesObj[tk] === 'string') {
+        return tablesObj[tk] as string;
+      }
+    }
+    return undefined;
+  };
+
+  const restoredName = readAllowlistedString('schoolName', [
+    getTenantStorageKey('bls_school_name', normalizedTargetTenantId),
+    'bls_school_name',
+  ]);
+  const restoredAddress = readAllowlistedString('address', [
+    getTenantStorageKey('bls_school_address', normalizedTargetTenantId),
+    'bls_school_address',
+  ]);
+  const restoredYear = readAllowlistedString('academicYear', [
+    getTenantStorageKey('bls_academic_year', normalizedTargetTenantId),
+    'bls_academic_year',
+  ]);
+  const restoredPhone = readAllowlistedString('phone', [
+    getTenantStorageKey('bls_school_phone', normalizedTargetTenantId),
+    'bls_school_phone',
+  ]);
+  const restoredCode = readAllowlistedString('schoolCode', []);
+  const rawRestoredLogoUrl = readAllowlistedString('logoUrl', [
+    getTenantStorageKey('bls_school_logo', normalizedTargetTenantId),
+    'bls_school_logo',
+  ]);
+  const restoredLogoUrl =
+    rawRestoredLogoUrl !== undefined
+      ? sanitizeTenantLogoUrl(rawRestoredLogoUrl)
+      : undefined;
+
+  if (typeof localStorage !== 'undefined') {
+    if (restoredName !== undefined) {
+      localStorage.setItem(
+        getTenantStorageKey('bls_school_name', normalizedTargetTenantId),
+        restoredName.trim()
+      );
+    }
+    if (restoredAddress !== undefined) {
+      localStorage.setItem(
+        getTenantStorageKey('bls_school_address', normalizedTargetTenantId),
+        restoredAddress.trim()
+      );
+    }
+    if (restoredYear !== undefined) {
+      localStorage.setItem(
+        getTenantStorageKey('bls_academic_year', normalizedTargetTenantId),
+        restoredYear.trim()
+      );
+    }
+    if (restoredPhone !== undefined) {
+      localStorage.setItem(
+        getTenantStorageKey('bls_school_phone', normalizedTargetTenantId),
+        formatPkPhone(restoredPhone)
+      );
+    }
+    if (restoredLogoUrl !== undefined) {
+      localStorage.setItem(
+        getTenantStorageKey('bls_school_logo', normalizedTargetTenantId),
+        restoredLogoUrl
+      );
+    }
+  }
+
+  if (
+    restoredName !== undefined ||
+    restoredCode !== undefined ||
+    restoredAddress !== undefined ||
+    restoredPhone !== undefined ||
+    restoredYear !== undefined ||
+    restoredLogoUrl !== undefined
+  ) {
+    await updateActiveTenantIdentity({
+      ...(restoredName !== undefined ? { schoolName: restoredName.trim() } : {}),
+      ...(restoredCode !== undefined ? { schoolCode: restoredCode.trim() } : {}),
+      ...(restoredAddress !== undefined ? { address: restoredAddress.trim() } : {}),
+      ...(restoredPhone !== undefined ? { phone: formatPkPhone(restoredPhone) } : {}),
+      ...(restoredYear !== undefined ? { academicYear: restoredYear.trim() } : {}),
+      ...(restoredLogoUrl !== undefined ? { logoUrl: restoredLogoUrl } : {}),
+    }).catch(() => null);
+  }
+
+  if (syncPromises.length > 0) {
+    await Promise.allSettled(syncPromises);
+  }
+}
+
+const MAX_LOGO_DATA_URL_BYTES = 40 * 1024;
+const LOGO_CANVAS_SIZE = 128;
+const ALLOWED_LOGO_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const DEFAULT_SCHOOL_LOGO_PATH = '/assets/logo.png';
+
+async function compressSchoolLogoFile(file: File): Promise<string> {
+  const mime = (file.type || '').toLowerCase();
+  const lowerName = (file.name || '').toLowerCase();
+  if (
+    mime === 'image/svg+xml' ||
+    lowerName.endsWith('.svg') ||
+    (!ALLOWED_LOGO_MIME_TYPES.has(mime) && !/\.(png|jpe?g|webp)$/i.test(lowerName))
+  ) {
+    throw new Error('Please upload a PNG, JPEG, or WebP image (SVG is not supported).');
+  }
+
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Selected image is too large (max 10 MB source file).');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode selected image file.'));
+      el.src = objectUrl;
+    });
+
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) {
+      throw new Error('Selected image has invalid dimensions.');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = LOGO_CANVAS_SIZE;
+    canvas.height = LOGO_CANVAS_SIZE;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable in this browser.');
+    }
+
+    const scale = Math.min(LOGO_CANVAS_SIZE / width, LOGO_CANVAS_SIZE / height);
+    const drawW = Math.max(1, Math.round(width * scale));
+    const drawH = Math.max(1, Math.round(height * scale));
+    const offsetX = Math.floor((LOGO_CANVAS_SIZE - drawW) / 2);
+    const offsetY = Math.floor((LOGO_CANVAS_SIZE - drawH) / 2);
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (
+      mime === 'image/png' ||
+      mime === 'image/webp' ||
+      lowerName.endsWith('.png') ||
+      lowerName.endsWith('.webp')
+    ) {
+      ctx.clearRect(0, 0, LOGO_CANVAS_SIZE, LOGO_CANVAS_SIZE);
+      ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+      const pngUrl = canvas.toDataURL('image/png');
+      if (pngUrl.length <= MAX_LOGO_DATA_URL_BYTES && sanitizeTenantLogoUrl(pngUrl)) {
+        return pngUrl;
+      }
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, LOGO_CANVAS_SIZE, LOGO_CANVAS_SIZE);
+    ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+
+    const qualities = [0.88, 0.78, 0.68, 0.56, 0.44, 0.32];
+    for (const q of qualities) {
+      const jpegUrl = canvas.toDataURL('image/jpeg', q);
+      if (jpegUrl.length <= MAX_LOGO_DATA_URL_BYTES && sanitizeTenantLogoUrl(jpegUrl)) {
+        return jpegUrl;
+      }
+    }
+
+    throw new Error('Could not compress logo under 40 KB. Please try a simpler image.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 function getTenantStorageKey(baseKey: string, tenantId?: string | null): string {
   const cleanId = (tenantId || '').trim() || 'bls-esakhel-main';
@@ -143,6 +669,13 @@ export function AdminSettings() {
       )
     )
   );
+  const [logoUrl, setLogoUrl] = useState(() =>
+    sanitizeTenantLogoUrl(
+      readTenantMetadataField('bls_school_logo', activeTenantId, activeTenant?.logoUrl, '')
+    )
+  );
+  const [isProcessingLogo, setIsProcessingLogo] = useState(false);
+  const [logoPreviewError, setLogoPreviewError] = useState(false);
   const [isSavingSchool, setIsSavingSchool] = useState(false);
 
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
@@ -197,6 +730,12 @@ export function AdminSettings() {
         )
       )
     );
+    setLogoUrl(
+      sanitizeTenantLogoUrl(
+        readTenantMetadataField('bls_school_logo', activeTenantId, activeTenant?.logoUrl, '')
+      )
+    );
+    setLogoPreviewError(false);
     setLastCloudSyncAt(
       localStorage.getItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId)) ||
         getSupabaseSyncStatus().lastSyncedAt ||
@@ -210,6 +749,30 @@ export function AdminSettings() {
   const supabaseReady = isSupabaseConfigured();
   const usageMetrics = getTenantUsageMetrics();
 
+  const handleSelectLogoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsProcessingLogo(true);
+    try {
+      const compressedDataUrl = await compressSchoolLogoFile(file);
+      setLogoUrl(compressedDataUrl);
+      setLogoPreviewError(false);
+      toast.success('School logo prepared (128×128). Click "Save School Identity" to apply.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to process selected logo.');
+    } finally {
+      setIsProcessingLogo(false);
+    }
+  };
+
+  const handleResetLogo = () => {
+    setLogoUrl('');
+    setLogoPreviewError(false);
+    toast.info('Default BLS crest selected. Click "Save School Identity" to apply.');
+  };
+
   const handleSchoolUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingSchool(true);
@@ -217,24 +780,30 @@ export function AdminSettings() {
       const cleanName = schoolName.trim();
       const cleanAddress = schoolAddress.trim();
       const cleanPhone = formatPkPhone(schoolPhone);
+      const cleanLogoUrl = sanitizeTenantLogoUrl(logoUrl);
       setSchoolPhone(cleanPhone);
+      setLogoUrl(cleanLogoUrl);
 
       const updatedTenant = await updateActiveTenantIdentity({
         schoolName: cleanName,
         address: cleanAddress,
         phone: cleanPhone,
         academicYear,
+        logoUrl: cleanLogoUrl,
       });
 
       const targetTenantId = updatedTenant?.id || activeTenant?.id || activeTenantId;
+      const resolvedLogoUrl = sanitizeTenantLogoUrl(updatedTenant?.logoUrl ?? cleanLogoUrl);
       localStorage.setItem(getTenantStorageKey('bls_school_name', targetTenantId), cleanName);
       localStorage.setItem(getTenantStorageKey('bls_school_address', targetTenantId), cleanAddress);
       localStorage.setItem(getTenantStorageKey('bls_academic_year', targetTenantId), academicYear);
       localStorage.setItem(getTenantStorageKey('bls_school_phone', targetTenantId), cleanPhone);
+      localStorage.setItem(getTenantStorageKey('bls_school_logo', targetTenantId), resolvedLogoUrl);
 
       saveTenantConfig({
         tenantId: targetTenantId,
         schoolName: updatedTenant?.schoolName || cleanName,
+        logoUrl: resolvedLogoUrl,
       });
       await refreshTenantConfig().catch(() => null);
 
@@ -256,41 +825,17 @@ export function AdminSettings() {
   const handleExportBackup = () => {
     try {
       const targetTenantId = activeTenant?.id || activeTenantId;
-      const namespacedKeys = [
-        getTenantStorageKey('bls_school_name', targetTenantId),
-        getTenantStorageKey('bls_school_address', targetTenantId),
-        getTenantStorageKey('bls_academic_year', targetTenantId),
-        getTenantStorageKey('bls_school_phone', targetTenantId),
-      ];
-
-      const backupData: Record<string, any> = {
-        exportedAt: new Date().toISOString(),
+      const backupData = buildTenantBackupSnapshot({
         tenantId: targetTenantId,
         institution: schoolName,
-        system: 'BLS School Distributed Database',
-        version: '2.0.0',
         metadata: {
-          schoolName: schoolName.trim(),
+          schoolName,
           schoolCode: activeTenant?.schoolCode || '',
-          address: schoolAddress.trim(),
-          phone: formatPkPhone(schoolPhone),
+          address: schoolAddress,
+          phone: schoolPhone,
           academicYear,
+          logoUrl,
         },
-        resources: {} as Record<string, any[]>,
-        tables: {} as Record<string, any>,
-      };
-
-      ALL_SYNCED_RESOURCES.forEach((res) => {
-        const items = reactiveStore.getCollection(res, targetTenantId);
-        backupData.resources[res] = items;
-        backupData.tables[`bls_device_${res}`] = items;
-      });
-
-      namespacedKeys.forEach((k) => {
-        const val = localStorage.getItem(k);
-        if (val !== null) {
-          backupData.tables[k] = val;
-        }
       });
 
       const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
@@ -338,6 +883,18 @@ export function AdminSettings() {
           }
         });
 
+        if (
+          backup.extraCaches &&
+          typeof backup.extraCaches === 'object' &&
+          !Array.isArray(backup.extraCaches)
+        ) {
+          const extraEntries = Object.entries(backup.extraCaches as Record<string, unknown>);
+          if (extraEntries.length > 0) {
+            resourceCounts.push({ resource: 'approvalsAndErpCaches', count: extraEntries.length });
+            totalRecords += extraEntries.length;
+          }
+        }
+
         setPendingBackup({
           fileName: file.name,
           institution: backup.institution || 'Unknown Institution',
@@ -358,117 +915,13 @@ export function AdminSettings() {
     setIsRestoring(true);
     try {
       const targetTenantId = activeTenant?.id || activeTenantId;
-      const backup = pendingBackup.rawBackup;
-      const allowedResourceSet = new Set<string>(ALL_SYNCED_RESOURCES);
-      const syncPromises: Promise<boolean>[] = [];
-
-      ALL_SYNCED_RESOURCES.forEach((res) => {
-        if (!allowedResourceSet.has(res)) return;
-        const tableKey = `bls_device_${res}`;
-        const candidate =
-          backup.resources?.[res] ??
-          backup.tables?.[tableKey] ??
-          backup.tables?.[res];
-        if (Array.isArray(candidate)) {
-          const stampedRows = candidate
-            .filter(
-              (item): item is Record<string, any> =>
-                Boolean(item && typeof item === 'object' && !Array.isArray(item))
-            )
-            .map((item) => ({
-              ...item,
-              tenantId: targetTenantId,
-            }));
-          reactiveStore.setCollection(res, stampedRows, targetTenantId);
-          stampedRows.forEach((item) => {
-            if (item.id) {
-              syncPromises.push(pushMutationToSupabase(res, 'INSERT', item));
-            }
-          });
-        }
-      });
-
-      // Strictly allowlist safe campus identity metadata (NEVER write arbitrary keys like bls_user or bls_session*)
-      const rawMeta =
-        backup.metadata && typeof backup.metadata === 'object' && !Array.isArray(backup.metadata)
-          ? (backup.metadata as Record<string, unknown>)
-          : {};
-      const tablesObj =
-        backup.tables && typeof backup.tables === 'object' && !Array.isArray(backup.tables)
-          ? (backup.tables as Record<string, unknown>)
-          : {};
-
-      const readAllowlistedString = (metaKey: string, tableKeys: string[]): string | undefined => {
-        if (ALLOWED_RESTORE_METADATA_KEYS.has(metaKey) && typeof rawMeta[metaKey] === 'string') {
-          return rawMeta[metaKey] as string;
-        }
-        for (const tk of tableKeys) {
-          if (typeof tablesObj[tk] === 'string') {
-            return tablesObj[tk] as string;
-          }
-        }
-        return undefined;
-      };
-
-      const restoredName = readAllowlistedString('schoolName', [
-        getTenantStorageKey('bls_school_name', targetTenantId),
-        'bls_school_name',
-      ]);
-      const restoredAddress = readAllowlistedString('address', [
-        getTenantStorageKey('bls_school_address', targetTenantId),
-        'bls_school_address',
-      ]);
-      const restoredYear = readAllowlistedString('academicYear', [
-        getTenantStorageKey('bls_academic_year', targetTenantId),
-        'bls_academic_year',
-      ]);
-      const restoredPhone = readAllowlistedString('phone', [
-        getTenantStorageKey('bls_school_phone', targetTenantId),
-        'bls_school_phone',
-      ]);
-      const restoredCode = readAllowlistedString('schoolCode', []);
-
-      if (restoredName !== undefined) {
-        localStorage.setItem(getTenantStorageKey('bls_school_name', targetTenantId), restoredName.trim());
-      }
-      if (restoredAddress !== undefined) {
-        localStorage.setItem(getTenantStorageKey('bls_school_address', targetTenantId), restoredAddress.trim());
-      }
-      if (restoredYear !== undefined) {
-        localStorage.setItem(getTenantStorageKey('bls_academic_year', targetTenantId), restoredYear.trim());
-      }
-      if (restoredPhone !== undefined) {
-        localStorage.setItem(
-          getTenantStorageKey('bls_school_phone', targetTenantId),
-          formatPkPhone(restoredPhone)
-        );
-      }
-
-      if (
-        restoredName !== undefined ||
-        restoredCode !== undefined ||
-        restoredAddress !== undefined ||
-        restoredPhone !== undefined ||
-        restoredYear !== undefined
-      ) {
-        await updateActiveTenantIdentity({
-          ...(restoredName !== undefined ? { schoolName: restoredName.trim() } : {}),
-          ...(restoredCode !== undefined ? { schoolCode: restoredCode.trim() } : {}),
-          ...(restoredAddress !== undefined ? { address: restoredAddress.trim() } : {}),
-          ...(restoredPhone !== undefined ? { phone: formatPkPhone(restoredPhone) } : {}),
-          ...(restoredYear !== undefined ? { academicYear: restoredYear.trim() } : {}),
-        }).catch(() => null);
-      }
-
-      if (syncPromises.length > 0) {
-        await Promise.allSettled(syncPromises);
-      }
+      await validateAndRestoreTenantBackup(pendingBackup.rawBackup, targetTenantId);
 
       setPendingBackup(null);
       toast.success('Database Restored Successfully! Reloading in 1s...');
       setTimeout(() => window.location.reload(), 1200);
-    } catch {
-      toast.error('Failed to restore backup.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to restore backup.');
     } finally {
       setIsRestoring(false);
     }
@@ -593,6 +1046,73 @@ export function AdminSettings() {
               </div>
 
               <form onSubmit={handleSchoolUpdate} className="space-y-4">
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-16 h-16 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-1.5 flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
+                      {!logoPreviewError ? (
+                        <img
+                          src={logoUrl || DEFAULT_SCHOOL_LOGO_PATH}
+                          alt="School Crest Preview"
+                          onError={() => setLogoPreviewError(true)}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <ImageIcon className="h-6 w-6 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
+                          School Crest / Logo
+                        </span>
+                        <span
+                          className={cn(
+                            'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
+                            logoUrl
+                              ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                          )}
+                        >
+                          {logoUrl ? 'Custom Logo' : 'Default BLS Crest'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                        PNG, JPEG, or WebP. Auto-resized to 128×128 (≤ 40 KB) for ID cards, challans, and PDFs.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                    <label
+                      className={cn(
+                        'min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap',
+                        (isProcessingLogo || isSavingSchool) && 'opacity-60 pointer-events-none'
+                      )}
+                    >
+                      <Upload className="h-4 w-4 shrink-0" />
+                      <span>{isProcessingLogo ? 'Processing...' : 'Upload School Logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={isProcessingLogo || isSavingSchool}
+                        onChange={handleSelectLogoFile}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!logoUrl || isProcessingLogo || isSavingSchool}
+                      onClick={handleResetLogo}
+                      className="min-h-[44px] h-11 px-4 rounded-xl border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                      <span>Reset to Default Logo</span>
+                    </Button>
+                  </div>
+                </div>
+
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
                     School Name

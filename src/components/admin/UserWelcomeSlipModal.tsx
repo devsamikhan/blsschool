@@ -43,11 +43,34 @@ export function UserWelcomeSlipModal({
   const hasPlaintextPassword =
     Boolean(rawPass) &&
     rawPass !== '(Configured Password)' &&
-    rawPass !== 'Set via Security Reset';
+    rawPass !== 'Set via Security Reset' &&
+    rawPass !== 'Protected & Encrypted (Set)';
   const hasPlaintextPin = Boolean(user.pin && user.pin.trim());
   const hasRecoverableCredential = hasPlaintextPassword || hasPlaintextPin;
 
-  const displayPassword = hasPlaintextPassword ? rawPass : 'Set via Security Reset';
+  const flaggedUser = user as User & {
+    hasPassword?: boolean;
+    hasPin?: boolean;
+    hasParentPin?: boolean;
+  };
+  const hasConfiguredCredentials = Boolean(
+    hasRecoverableCredential ||
+      flaggedUser.hasPassword ||
+      flaggedUser.hasPin ||
+      flaggedUser.hasParentPin ||
+      user.passwordHash ||
+      user.pinHash ||
+      user.parentAccessPassword
+  );
+  const isParentPortalRole = user.role === 'student' || user.role === 'parent';
+
+  const displayPassword = hasPlaintextPassword
+    ? rawPass
+    : hasPlaintextPin
+      ? `PIN: ${user.pin!.trim()}`
+      : hasConfiguredCredentials
+        ? 'Protected & Encrypted (Set)'
+        : 'Set via Security Reset';
   const contactPhone = formatPkPhone(user.whatsappPhone || user.phone || '');
   const displayLoginId =
     user.role === 'student' ? (user.regNo || user.schoolId) : user.schoolId;
@@ -56,16 +79,27 @@ export function UserWelcomeSlipModal({
     ? user.pin!.trim()
     : hasPlaintextPassword
       ? rawPass
-      : 'Set via Security Reset';
+      : hasConfiguredCredentials
+        ? 'Protected & Encrypted (Set)'
+        : 'Set via Security Reset';
+
+  const shareCredentialLine = hasRecoverableCredential
+    ? `🔑 Password / PIN: ${displayPin}`
+    : hasConfiguredCredentials
+      ? '🔑 Password / PIN: Protected & Encrypted (Set) — use your saved password/PIN, or contact school admin if you forgot it'
+      : '🔑 Password / PIN: Set via Security Reset (contact school admin if needed)';
+  const parentEasyLoginNote = isParentPortalRole
+    ? `\n✨ *Easy Login:* Sign in directly on Parent Portal using Registered Phone${contactPhone ? ` (${contactPhone})` : ''} + Child RegNo${user.regNo ? ` (${user.regNo})` : ''}.`
+    : '';
 
   // Clean WhatsApp & Share Text (Credentials-only, zero confusing token dumps)
   const shareMessage = `🏫 *${resolvedSchoolName} — Official Login Credentials*
 👤 Name: ${user.name}
 🏷️ Role: ${roleTitle}
 🆔 Login ID: ${displayLoginId}
-${contactPhone ? `📱 Phone: ${contactPhone}\n` : ''}${hasRecoverableCredential ? `🔑 Password / PIN: ${displayPin}` : '🔑 Password / PIN: Set via Security Reset (contact school admin if needed)'}
+${contactPhone ? `📱 Phone: ${contactPhone}\n` : ''}${shareCredentialLine}
 ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
-📲 *How to Login:* Open ${resolvedSchoolName} App, pick ${roleTitle === 'Student' || roleTitle === 'Parent' ? 'Parent Portal' : 'Staff & Admin'}, and enter your Login ID / Phone with Password or PIN.`;
+📲 *How to Login:* Open ${resolvedSchoolName} App, pick ${roleTitle === 'Student' || roleTitle === 'Parent' ? 'Parent Portal' : 'Staff & Admin'}, and enter your Login ID / Phone with Password or PIN.${parentEasyLoginNote}`;
 
   const handleCopyAll = async () => {
     try {
@@ -177,13 +211,19 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
             .border-b { border-bottom: 1px solid #e2e8f0; }
             .border-t { border-top: 1px solid #e2e8f0; }
             .bg-slate-50 { background: #f8fafc !important; }
+            .bg-emerald-50\\/70 { background: #ecfdf5 !important; }
             .bg-white { background: #ffffff !important; }
+            .border-emerald-200\\/80 { border-color: #a7f3d0 !important; }
             .text-slate-900 { color: #0f172a !important; }
             .text-slate-800 { color: #1e293b !important; }
+            .text-slate-700 { color: #334155 !important; }
             .text-slate-600 { color: #475569 !important; }
             .text-slate-500 { color: #64748b !important; }
             .text-slate-400 { color: #64748b !important; }
+            .text-emerald-900 { color: #064e3b !important; }
+            .text-emerald-700 { color: #047857 !important; }
             .text-emerald-600 { color: #059669 !important; }
+            .text-amber-700 { color: #b45309 !important; }
             .text-base { font-size: 16px; }
             .text-sm { font-size: 14px; }
             .text-xs { font-size: 12px; }
@@ -224,6 +264,41 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
     parent: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700',
   }[user.role] || 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
 
+  const modalFooter = (
+    <div className="space-y-2">
+      {/* Primary WhatsApp Share (Full Width) */}
+      <Button
+        type="button"
+        onClick={handleWhatsApp}
+        className="w-full min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
+      >
+        <Share2 className="h-4 w-4 shrink-0" /> Send Login Pass via WhatsApp
+      </Button>
+
+      {/* Secondary Actions: Copy & Print */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <Button
+          type="button"
+          onClick={handleCopyAll}
+          variant="outline"
+          className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+        >
+          {copiedAll ? <Check className="h-4 w-4 text-emerald-500 shrink-0" /> : <Copy className="h-4 w-4 text-indigo-500 shrink-0" />}
+          {copiedAll ? 'Copied Details!' : 'Copy Full Details'}
+        </Button>
+
+        <Button
+          type="button"
+          onClick={handlePrintSlip}
+          variant="outline"
+          className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+        >
+          <Printer className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" /> Print Joining Slip
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
     <AppModal
       isOpen={isOpen}
@@ -231,6 +306,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
       title="Official Access Pass & Login Slip"
       subtitle="Signed credentials ready for student or staff login."
       maxWidth="lg"
+      footer={modalFooter}
     >
       <div className="space-y-4 pt-1">
         {/* Printable Pass Card */}
@@ -264,7 +340,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
             {/* User Credentials (Left 7 Cols) */}
             <div className="sm:col-span-7 space-y-3 min-w-0">
               <div className="min-w-0">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Full Name
                 </span>
                 <p className="text-base font-extrabold text-slate-900 dark:text-white capitalize mt-0.5 break-words">
@@ -275,7 +351,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
               <div className="space-y-2">
                 {/* Full School ID Box without truncation */}
                 <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 min-w-0">
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                     School ID / Username
                   </span>
                   <span className="text-xs font-mono font-bold text-slate-900 dark:text-slate-100 block mt-0.5 select-all break-all">
@@ -285,15 +361,15 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
 
                 {/* Password Box */}
                 <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 min-w-0">
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                     Account Password / PIN
                   </span>
                   <span
                     className={cn(
                       'text-xs font-mono font-bold block mt-0.5 select-all break-all',
-                      hasRecoverableCredential
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-amber-600 dark:text-amber-400'
+                      hasConfiguredCredentials
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
                     )}
                   >
                     {displayPassword}
@@ -301,17 +377,26 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                 </div>
               </div>
 
+              {isParentPortalRole && (
+                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/70 px-3 py-2 text-[11px] text-emerald-900 dark:text-emerald-200 leading-snug">
+                  <span className="font-bold">Easy Login (Registered Phone + Child RegNo):</span>{' '}
+                  Parents can sign in anytime on the Parent Portal using their registered phone
+                  {contactPhone ? ` (${contactPhone})` : ''} and Child RegNo
+                  {user.regNo ? ` (${user.regNo})` : ''} without needing a plaintext password.
+                </div>
+              )}
+
               {/* Extra Info */}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 pt-0.5">
                 {classNameTitle && (
                   <div className="min-w-0">
-                    <span className="font-semibold text-slate-400">Class: </span>
+                    <span className="font-semibold text-slate-500 dark:text-slate-400">Class: </span>
                     <span className="font-bold text-slate-800 dark:text-slate-200 break-words">{classNameTitle}</span>
                   </div>
                 )}
                 {contactPhone && (
                   <div className="min-w-0">
-                    <span className="font-semibold text-slate-400">Contact: </span>
+                    <span className="font-semibold text-slate-500 dark:text-slate-400">Contact: </span>
                     <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 break-all">{contactPhone}</span>
                   </div>
                 )}
@@ -354,9 +439,25 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
 
         {/* Hashed Credential Notice + Link to Security Modal */}
         {!hasRecoverableCredential && (
-          <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-            <p className="text-amber-900 dark:text-amber-200 leading-snug">
-              Password/PIN is stored as a one-way cryptographic hash. Issue a fresh password or 4-digit PIN via Security Reset to print plaintext credentials.
+          <div
+            className={cn(
+              'rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs',
+              hasConfiguredCredentials
+                ? 'border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/25'
+                : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30'
+            )}
+          >
+            <p
+              className={cn(
+                'leading-snug',
+                hasConfiguredCredentials
+                  ? 'text-slate-700 dark:text-slate-200'
+                  : 'text-amber-900 dark:text-amber-200'
+              )}
+            >
+              {hasConfiguredCredentials
+                ? "This user's password/PIN is already configured and stored securely via one-way encryption. Plaintext passwords are only shown immediately at creation time. Issue a new temporary password via Security Reset only if the user forgot theirs."
+                : 'No password or PIN is currently configured for this user. Set initial login credentials via Security Reset before sharing this slip.'}
             </p>
             {onOpenSecurity && (
               <Button
@@ -366,7 +467,12 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                   onClose();
                   onOpenSecurity(user);
                 }}
-                className="min-h-[44px] h-auto py-2 px-3 rounded-xl border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 font-bold text-xs shrink-0 flex items-center gap-1.5"
+                className={cn(
+                  'w-full sm:w-auto min-h-[44px] h-auto py-2 px-3 rounded-xl bg-white dark:bg-slate-900 font-bold text-xs shrink-0 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight',
+                  hasConfiguredCredentials
+                    ? 'border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                    : 'border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200'
+                )}
               >
                 <Shield className="h-3.5 w-3.5 shrink-0" />
                 Open Security Reset
@@ -374,40 +480,6 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
             )}
           </div>
         )}
-
-        {/* 2-Tier Action Controls Grid (Zero Horizontal Cramping) */}
-        <div className="space-y-2 pt-1">
-          {/* Primary WhatsApp Share (Full Width) */}
-          <Button
-            type="button"
-            onClick={handleWhatsApp}
-            className="w-full min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
-          >
-            <Share2 className="h-4 w-4 shrink-0" /> Send Login Pass via WhatsApp
-          </Button>
-
-          {/* Secondary Actions: Copy & Print */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <Button
-              type="button"
-              onClick={handleCopyAll}
-              variant="outline"
-              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
-            >
-              {copiedAll ? <Check className="h-4 w-4 text-emerald-500 shrink-0" /> : <Copy className="h-4 w-4 text-indigo-500 shrink-0" />}
-              {copiedAll ? 'Copied Details!' : 'Copy Full Details'}
-            </Button>
-
-            <Button
-              type="button"
-              onClick={handlePrintSlip}
-              variant="outline"
-              className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
-            >
-              <Printer className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" /> Print Joining Slip
-            </Button>
-          </div>
-        </div>
       </div>
     </AppModal>
   );

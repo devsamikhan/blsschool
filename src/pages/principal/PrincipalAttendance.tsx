@@ -10,7 +10,8 @@ import {
   User,
 } from '../../types';
 import {
-  fetchAPI,
+  createAttendance,
+  updateAttendance,
   getAllAttendance,
   getAllClasses,
   getAllUsers,
@@ -19,6 +20,17 @@ import {
   createParentNotification,
   recordActivityLog,
 } from '../../lib/api';
+import { todayLocalYmd } from '../../lib/teacher/teacherScope';
+import {
+  ATTENDANCE_WINDOW_END_LABEL,
+  ATTENDANCE_WINDOW_START_LABEL,
+  approveClassAttendanceAndNotifyParents,
+  autoStageAttendanceAfterCutoff,
+  finalizeQrAttendanceRegisters,
+  getAttendanceWindowState,
+} from '../../lib/attendance/qrAttendanceEngine';
+import { printHtmlContentSafely } from '../../lib/pdf/printBridge';
+import { downloadSmartA4Pdf } from '../../lib/pdf/pythonPrintClient';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
@@ -48,6 +60,9 @@ import {
   AlertTriangle,
   Search,
   QrCode,
+  Printer,
+  FileDown,
+  ShieldCheck,
 } from 'lucide-react';
 
 const DEFAULT_ABSENTEE_TEMPLATE =
@@ -79,16 +94,52 @@ interface EnrichedAbsentStudent extends StudentAttendance {
 
 type ParentNotificationWithTargetDate = ParentNotification & { targetDate?: string };
 
-const getLocalTodayDate = () => new Date().toLocaleDateString('en-CA');
+const getLocalTodayDate = () => todayLocalYmd();
+
+function getNotificationDateYmd(n: ParentNotificationWithTargetDate): string {
+  if (n.targetDate) return n.targetDate;
+  if (!n.createdAt) return '';
+  const parsed = new Date(n.createdAt);
+  return Number.isNaN(parsed.getTime()) ? '' : todayLocalYmd(parsed);
+}
+
+function getScanMethodLabel(scanMethod?: StudentAttendance['scanMethod']): string {
+  if (scanMethod === 'usb') return 'USB';
+  if (scanMethod === 'qr') return 'QR';
+  return 'Manual';
+}
+
+type ClassApprovalStage = 'approved' | 'pending_principal' | 'open_window' | 'not_started';
+
+function getClassApprovalStage(rec?: AttendanceRecord | null): ClassApprovalStage {
+  if (!rec) return 'not_started';
+  if (rec.approvalStatus === 'approved') return 'approved';
+  if (rec.approvalStatus === 'pending_principal' || rec.isLocked !== false) {
+    return 'pending_principal';
+  }
+  return 'open_window';
+}
+
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export function PrincipalAttendance() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const classIdParam = searchParams.get('classId');
   const filterParam = searchParams.get('filter');
   const tabParam = searchParams.get('tab');
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
   const autoScrolledClassIdRef = useRef<string | null>(null);
+  const prevUrlParamsRef = useRef({ tab: tabParam, filter: filterParam });
+  const lastTodayRef = useRef<string>(getLocalTodayDate());
+  const autoStagedDateRef = useRef<string | null>(null);
 
   const [attendanceList, setAttendanceList] = useState<AttendanceRecord[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
@@ -98,13 +149,21 @@ export function PrincipalAttendance() {
   const [isLoading, setIsLoading] = useState(true);
 
   const [selectedDate, setSelectedDate] = useState(() => getLocalTodayDate());
+  const [windowState, setWindowState] = useState(() => getAttendanceWindowState());
+  const [editedRecordsByKey, setEditedRecordsByKey] = useState<Record<string, StudentAttendance[]>>({});
+  const [isApprovingClassId, setIsApprovingClassId] = useState<string | null>(null);
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(classIdParam);
   const [activeTab, setActiveTab] = useState<'classes' | 'all_absent'>(
     tabParam === 'all_absent' ? 'all_absent' : 'classes'
   );
-  const [classStatusFilter, setClassStatusFilter] = useState<'all' | 'unsubmitted' | 'submitted'>(
-    filterParam === 'unsubmitted' ? 'unsubmitted' : 'all'
-  );
+  const [classStatusFilter, setClassStatusFilter] = useState<
+    'all' | 'unsubmitted' | 'in_progress' | 'submitted'
+  >(filterParam === 'unsubmitted' ? 'unsubmitted' : 'all');
+  const [rosterStatusFilter, setRosterStatusFilter] = useState<
+    'all' | 'present' | 'late' | 'leave' | 'absent'
+  >('all');
   const [absentSearch, setAbsentSearch] = useState('');
   const [messageTemplate, setMessageTemplate] = useState(DEFAULT_ABSENTEE_TEMPLATE);
   const [sendingKey, setSendingKey] = useState<string | null>(null);
@@ -113,6 +172,8 @@ export function PrincipalAttendance() {
   const [skipAlreadyNotified, setSkipAlreadyNotified] = useState(true);
   const [isBulkConfirmOpen, setIsBulkConfirmOpen] = useState(false);
   const [isUnlockConfirmOpen, setIsUnlockConfirmOpen] = useState(false);
+  const [isRelockConfirmOpen, setIsRelockConfirmOpen] = useState(false);
+  const [sendAlertsOnRelock, setSendAlertsOnRelock] = useState(true);
   const [isUnlocking, setIsUnlocking] = useState(false);
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
 
@@ -138,18 +199,80 @@ export function PrincipalAttendance() {
     }
   }, []);
 
+  const loadAttendanceAndNotifications = useCallback(async () => {
+    try {
+      const [att, notifs] = await Promise.all([
+        getAllAttendance(),
+        getAllParentNotifications(),
+      ]);
+      setAttendanceList(att);
+      setNotifications(notifs);
+    } catch (error) {
+      console.error('Failed to refresh attendance and notifications:', error);
+    }
+  }, []);
+
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  // Sync ?tab= and ?filter= query params when navigating from Dashboard
+  // Keep morning window state fresh every 30s
   useEffect(() => {
-    if (tabParam === 'all_absent') {
-      setActiveTab('all_absent');
+    const refreshWindow = () => setWindowState(getAttendanceWindowState());
+    refreshWindow();
+    const timer = window.setInterval(refreshWindow, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Midnight date-rollover listener on visibility/focus
+  useEffect(() => {
+    const checkRollover = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const nextToday = getLocalTodayDate();
+      if (nextToday !== lastTodayRef.current) {
+        const prevToday = lastTodayRef.current;
+        lastTodayRef.current = nextToday;
+        setSelectedDate((current) => (current === prevToday ? nextToday : current));
+        loadAttendanceAndNotifications();
+      }
+    };
+    window.addEventListener('focus', checkRollover);
+    document.addEventListener('visibilitychange', checkRollover);
+    return () => {
+      window.removeEventListener('focus', checkRollover);
+      document.removeEventListener('visibilitychange', checkRollover);
+    };
+  }, [loadAttendanceAndNotifications]);
+
+  const handleDateChange = useCallback((rawValue: string) => {
+    const today = getLocalTodayDate();
+    if (!rawValue) {
+      setSelectedDate(today);
+      return;
     }
-    if (filterParam === 'unsubmitted') {
-      setClassStatusFilter('unsubmitted');
-      setActiveTab('classes');
+    if (rawValue > today) {
+      setSelectedDate(today);
+      toast.info(`Future dates are not allowed. Reset to today (${today}).`);
+      return;
+    }
+    setSelectedDate(rawValue);
+  }, []);
+
+  // Sync ?tab= and ?filter= query params only when they change externally
+  useEffect(() => {
+    const prev = prevUrlParamsRef.current;
+    if (tabParam !== prev.tab) {
+      prev.tab = tabParam;
+      if (tabParam === 'all_absent') {
+        setActiveTab('all_absent');
+      }
+    }
+    if (filterParam !== prev.filter) {
+      prev.filter = filterParam;
+      if (filterParam === 'unsubmitted') {
+        setClassStatusFilter('unsubmitted');
+        setActiveTab('classes');
+      }
     }
   }, [tabParam, filterParam]);
 
@@ -174,7 +297,9 @@ export function PrincipalAttendance() {
   const handleSelectClass = useCallback(
     (classId: string | null) => {
       setSelectedClassId(classId);
+      setRosterStatusFilter('all');
       const next = new URLSearchParams(searchParams);
+      next.delete('tab');
       if (classId) {
         next.set('classId', classId);
       } else {
@@ -192,10 +317,38 @@ export function PrincipalAttendance() {
     [searchParams, setSearchParams]
   );
 
-  useEventListener(EVENTS.ATTENDANCE_CHANGE, loadData);
+  const handleSwitchTab = useCallback(
+    (nextTab: 'classes' | 'all_absent') => {
+      setActiveTab(nextTab);
+      const next = new URLSearchParams(searchParams);
+      if (nextTab === 'all_absent') {
+        next.set('tab', 'all_absent');
+      } else {
+        next.delete('tab');
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const handleFilterChange = useCallback(
+    (nextFilter: 'all' | 'unsubmitted' | 'in_progress' | 'submitted') => {
+      setClassStatusFilter(nextFilter);
+      const next = new URLSearchParams(searchParams);
+      if (nextFilter === 'unsubmitted') {
+        next.set('filter', 'unsubmitted');
+      } else {
+        next.delete('filter');
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  useEventListener(EVENTS.ATTENDANCE_CHANGE, loadAttendanceAndNotifications);
   useEventListener(EVENTS.CLASS_CHANGE, loadData);
   useEventListener(EVENTS.USER_CHANGE, loadData);
-  useEventListener(EVENTS.PARENT_NOTIFICATION_CHANGE, loadData);
+  useEventListener(EVENTS.PARENT_NOTIFICATION_CHANGE, loadAttendanceAndNotifications);
 
   const activeStudents = useMemo(
     () =>
@@ -208,6 +361,63 @@ export function PrincipalAttendance() {
       ),
     [users]
   );
+
+  const schoolDisplayName = useMemo(
+    () =>
+      activeTenant?.schoolName?.trim() ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')?.trim()) ||
+      'Bismillah Logical School (BLS)',
+    [activeTenant?.schoolName]
+  );
+
+  // Auto-stage unsubmitted / open morning registers once at/after 09:30 AM cutoff without sending parent reports prematurely
+  useEffect(() => {
+    const today = getLocalTodayDate();
+    if (isLoading || !user || selectedDate !== today) return;
+    if (classes.length === 0 || activeStudents.length === 0) return;
+    if (!windowState.isAfterCutoff) return;
+    if (autoStagedDateRef.current === today) return;
+
+    autoStagedDateRef.current = today;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const res = await autoStageAttendanceAfterCutoff({
+          date: today,
+          classList: classes,
+          students: users,
+          existingAttendance: attendanceList,
+          actor: { id: user.id, name: user.name, role: user.role },
+        });
+        if (!cancelled && res.stagedCount > 0) {
+          await loadAttendanceAndNotifications();
+          toast.info(
+            `09:30 AM cutoff reached — staged ${res.stagedCount} class register(s) for Principal Approval.`
+          );
+        }
+      } catch (err) {
+        if (!cancelled) {
+          autoStagedDateRef.current = null;
+          console.error('Auto-stage after cutoff failed:', err);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isLoading,
+    user,
+    selectedDate,
+    classes,
+    activeStudents.length,
+    users,
+    attendanceList,
+    windowState.isAfterCutoff,
+    loadAttendanceAndNotifications,
+  ]);
 
   const teachers = useMemo(() => users.filter((u) => u.role === 'teacher' && !u.isArchived), [users]);
 
@@ -257,12 +467,17 @@ export function PrincipalAttendance() {
         }
       });
 
-      const phoneTeacher = matchedTeachers.find((t) =>
-        Boolean(formatWhatsAppDigits(formatPkPhone(t.whatsappPhone || t.phone || '')))
-      );
-      const waDigits = phoneTeacher
-        ? formatWhatsAppDigits(formatPkPhone(phoneTeacher.whatsappPhone || phoneTeacher.phone || ''))
-        : '';
+      let waDigits = '';
+      for (const teacher of matchedTeachers) {
+        for (const candidate of [teacher.whatsappPhone, teacher.phone]) {
+          const digits = formatWhatsAppDigits(formatPkPhone(candidate) || candidate);
+          if (digits) {
+            waDigits = digits;
+            break;
+          }
+        }
+        if (waDigits) break;
+      }
 
       if (matchedTeachers.length > 0) {
         return {
@@ -282,10 +497,20 @@ export function PrincipalAttendance() {
       if (record?.markedBy) {
         const marker = users.find((u) => u.id === record.markedBy);
         if (marker) {
+          let markerWa = waDigits;
+          if (!markerWa) {
+            for (const candidate of [marker.whatsappPhone, marker.phone]) {
+              const digits = formatWhatsAppDigits(formatPkPhone(candidate) || candidate);
+              if (digits) {
+                markerWa = digits;
+                break;
+              }
+            }
+          }
           return {
             names: marker.name,
             primaryName: marker.name,
-            waDigits: waDigits || formatWhatsAppDigits(formatPkPhone(marker.whatsappPhone || marker.phone || '')),
+            waDigits: markerWa,
           };
         }
       }
@@ -309,53 +534,92 @@ export function PrincipalAttendance() {
     }
     const classLabel = `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
     const reminderText = `Assalam-o-Alaikum ${teacherInfo.primaryName}, reminder from Principal Office: please submit the attendance register for ${classLabel} (${selectedDate}) at your earliest.`;
-    window.open(
+    const opened = window.open(
       `https://wa.me/${teacherInfo.waDigits}?text=${encodeURIComponent(reminderText)}`,
-      '_blank',
-      'noopener,noreferrer'
+      '_blank'
     );
+    if (!opened) {
+      toast.error('Pop-up blocked by browser. Please allow pop-ups to open WhatsApp.');
+      return;
+    }
+    opened.opener = null;
     toast.success(`WhatsApp reminder opened for ${teacherInfo.primaryName}.`);
   };
 
-  // School-wide totals for selectedDate
+  // School-wide totals for selectedDate (distinguishes Locked/Submitted vs In Progress/Unlocked vs Pending)
   const schoolTotals = useMemo(() => {
     let submittedClasses = 0;
+    let inProgressClasses = 0;
     let totalPresent = 0;
+    let totalLate = 0;
+    let totalLeave = 0;
     let totalAbsent = 0;
+    let rateDenominator = 0;
 
     classes.forEach((cls) => {
       const rec = dateAttendanceByClass.get(cls.id);
       if (rec) {
-        submittedClasses += 1;
-        totalPresent += (rec.records || []).filter((r) => r.status === 'present').length;
-        totalAbsent += (rec.records || []).filter((r) => r.status === 'absent').length;
+        if (rec.isLocked !== false) {
+          submittedClasses += 1;
+        } else {
+          inProgressClasses += 1;
+        }
+        const recs = rec.records || [];
+        const p = recs.filter((r) => r.status === 'present').length;
+        const l = recs.filter((r) => r.status === 'late').length;
+        const lv = recs.filter((r) => r.status === 'leave').length;
+        const a = recs.filter((r) => r.status === 'absent').length;
+        const enrolled = activeStudents.filter((s) => s.classId === cls.id).length;
+
+        totalPresent += p;
+        totalLate += l;
+        totalLeave += lv;
+        totalAbsent += a;
+        rateDenominator += Math.max(enrolled, p + l + lv + a);
       }
     });
 
-    const totalMarked = totalPresent + totalAbsent;
-    const rate = totalMarked > 0 ? Math.round((totalPresent / totalMarked) * 100) : 0;
+    const rate =
+      rateDenominator > 0
+        ? Math.round(((totalPresent + totalLate) / rateDenominator) * 100)
+        : 0;
 
     return {
       totalClasses: classes.length,
       submittedClasses,
+      inProgressClasses,
       totalPresent,
+      totalLate,
+      totalLeave,
       totalAbsent,
       rate,
     };
-  }, [classes, dateAttendanceByClass]);
+  }, [classes, dateAttendanceByClass, activeStudents]);
 
-  // Repeated absence frequency across all loaded registers
+  // Repeated absence frequency bounded to rolling 30-day window <= selectedDate, deduplicated by (studentId, date)
   const repeatAbsenceCountByStudent = useMemo(() => {
-    const counts = new Map<string, number>();
+    const [y, m, d] = selectedDate.split('-').map(Number);
+    const cutoffYmd = todayLocalYmd(new Date(y, m - 1, d - 29));
+    const absentDatesByStudent = new Map<string, Set<string>>();
     attendanceList.forEach((rec) => {
+      if (!rec.date || rec.date < cutoffYmd || rec.date > selectedDate) return;
       (rec.records || []).forEach((st) => {
         if (st.status === 'absent') {
-          counts.set(st.studentId, (counts.get(st.studentId) || 0) + 1);
+          let dates = absentDatesByStudent.get(st.studentId);
+          if (!dates) {
+            dates = new Set<string>();
+            absentDatesByStudent.set(st.studentId, dates);
+          }
+          dates.add(rec.date);
         }
       });
     });
+    const counts = new Map<string, number>();
+    absentDatesByStudent.forEach((dates, studentId) => {
+      counts.set(studentId, dates.size);
+    });
     return counts;
-  }, [attendanceList]);
+  }, [attendanceList, selectedDate]);
 
   const selectedClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) || null,
@@ -367,15 +631,114 @@ export function PrincipalAttendance() {
     [selectedClassId, dateAttendanceByClass]
   );
 
+  const getEffectiveRecordsForClass = useCallback(
+    (cls: Class, rec: AttendanceRecord | null): StudentAttendance[] => {
+      const editKey = `${selectedDate}::${cls.id}`;
+      const edited = editedRecordsByKey[editKey];
+      if (edited) return edited;
+
+      const classStudents = activeStudents.filter((s) => s.classId === cls.id);
+      if (!rec) {
+        return classStudents.map((s) => ({
+          studentId: s.id,
+          studentName: s.name,
+          regNo: s.regNo || s.schoolId || '',
+          phone: formatPkPhone(s.phone) || s.phone || '',
+          whatsappPhone:
+            formatPkPhone(s.whatsappPhone || s.phone) || s.whatsappPhone || s.phone || '',
+          status: 'absent',
+        }));
+      }
+
+      if (classStudents.length === 0) {
+        return rec.records || [];
+      }
+
+      const existingById = new Map<string, StudentAttendance>();
+      (rec.records || []).forEach((r) => existingById.set(r.studentId, r));
+      return classStudents.map((s) => {
+        const prev = existingById.get(s.id);
+        if (prev) return prev;
+        return {
+          studentId: s.id,
+          studentName: s.name,
+          regNo: s.regNo || s.schoolId || '',
+          phone: formatPkPhone(s.phone) || s.phone || '',
+          whatsappPhone:
+            formatPkPhone(s.whatsappPhone || s.phone) || s.whatsappPhone || s.phone || '',
+          status: 'absent',
+        };
+      });
+    },
+    [selectedDate, editedRecordsByKey, activeStudents]
+  );
+
+  const selectedEffectiveRecords = useMemo(() => {
+    if (!selectedClass) return [];
+    return getEffectiveRecordsForClass(selectedClass, selectedRecord);
+  }, [selectedClass, selectedRecord, getEffectiveRecordsForClass]);
+
+  const hasUnsavedRosterEdits = useMemo(() => {
+    if (!selectedClass) return false;
+    return Boolean(editedRecordsByKey[`${selectedDate}::${selectedClass.id}`]);
+  }, [selectedClass, selectedDate, editedRecordsByKey]);
+
+  const handleAdjustStudentStatus = useCallback(
+    (
+      cls: Class,
+      rec: AttendanceRecord | null,
+      studentId: string,
+      nextStatus: 'present' | 'absent' | 'late' | 'leave'
+    ) => {
+      if (rec?.approvalStatus === 'approved') {
+        toast.info('This register is already approved. Unlock it first to modify statuses.');
+        return;
+      }
+      const key = `${selectedDate}::${cls.id}`;
+      setEditedRecordsByKey((prev) => {
+        const base = prev[key] || getEffectiveRecordsForClass(cls, rec);
+        const updated = base.map((entry) => {
+          if (entry.studentId !== studentId) return entry;
+          if (nextStatus === 'absent' || nextStatus === 'leave') {
+            const { checkInTime: _ct, scanMethod: _sm, ...rest } = entry;
+            return { ...rest, status: nextStatus };
+          }
+          return {
+            ...entry,
+            status: nextStatus,
+            scanMethod: entry.scanMethod || ('manual' as const),
+          };
+        });
+        return { ...prev, [key]: updated };
+      });
+    },
+    [selectedDate, getEffectiveRecordsForClass]
+  );
+
   const selectedClassLabel = useMemo(() => {
     if (!selectedClass) return '';
     return `Grade ${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ''}`;
   }, [selectedClass]);
 
-  const presentStudents = useMemo(() => {
-    if (!selectedRecord) return [];
-    return (selectedRecord.records || []).filter((r) => r.status === 'present');
-  }, [selectedRecord]);
+  const presentStudents = useMemo(
+    () => selectedEffectiveRecords.filter((r) => r.status === 'present'),
+    [selectedEffectiveRecords]
+  );
+
+  const lateStudents = useMemo(
+    () => selectedEffectiveRecords.filter((r) => r.status === 'late'),
+    [selectedEffectiveRecords]
+  );
+
+  const leaveStudents = useMemo(
+    () => selectedEffectiveRecords.filter((r) => r.status === 'leave'),
+    [selectedEffectiveRecords]
+  );
+
+  const filteredRosterRecords = useMemo(() => {
+    if (rosterStatusFilter === 'all') return selectedEffectiveRecords;
+    return selectedEffectiveRecords.filter((r) => r.status === rosterStatusFilter);
+  }, [selectedEffectiveRecords, rosterStatusFilter]);
 
   const enrichAbsentStudent = useCallback(
     (r: StudentAttendance, cls: Class): EnrichedAbsentStudent => {
@@ -407,11 +770,11 @@ export function PrincipalAttendance() {
   );
 
   const absentStudents: EnrichedAbsentStudent[] = useMemo(() => {
-    if (!selectedRecord || !selectedClass) return [];
-    return (selectedRecord.records || [])
+    if (!selectedClass || (!selectedRecord && !hasUnsavedRosterEdits)) return [];
+    return selectedEffectiveRecords
       .filter((r) => r.status === 'absent')
       .map((r) => enrichAbsentStudent(r, selectedClass));
-  }, [selectedRecord, selectedClass, enrichAbsentStudent]);
+  }, [selectedClass, selectedRecord, hasUnsavedRosterEdits, selectedEffectiveRecords, enrichAbsentStudent]);
 
   const allAbsentForDate: EnrichedAbsentStudent[] = useMemo(() => {
     const list: EnrichedAbsentStudent[] = [];
@@ -438,14 +801,15 @@ export function PrincipalAttendance() {
   }, [allAbsentForDate, absentSearch]);
 
   const getPrincipalSentLogsForStudent = useCallback(
-    (studentId: string) =>
-      (notifications as ParentNotificationWithTargetDate[]).filter(
-        (n) =>
-          n.studentId === studentId &&
-          n.senderRole === 'principal' &&
-          n.type === 'absent' &&
-          (n.targetDate || n.createdAt)?.startsWith(selectedDate)
-      ),
+    (studentId: string, channelFilter?: 'push' | 'whatsapp') =>
+      (notifications as ParentNotificationWithTargetDate[]).filter((n) => {
+        if (n.studentId !== studentId || n.senderRole !== 'principal' || n.type !== 'absent') {
+          return false;
+        }
+        if (channelFilter === 'push' && n.channel && n.channel !== 'push') return false;
+        if (channelFilter === 'whatsapp' && n.channel !== 'whatsapp') return false;
+        return getNotificationDateYmd(n) === selectedDate;
+      }),
     [notifications, selectedDate]
   );
 
@@ -460,6 +824,16 @@ export function PrincipalAttendance() {
     [messageTemplate, selectedClassLabel, selectedDate]
   );
 
+  const templatePreviewText = useMemo(() => {
+    const sample = filteredAllAbsent[0] || allAbsentForDate[0] || absentStudents[0];
+    return formatMessageTemplate(messageTemplate, {
+      studentName: sample?.studentName || 'Ahmed Raza',
+      regNo: sample?.regDisplay || 'BLS-2026-001',
+      className: sample?.classLabel || selectedClassLabel || 'Grade 9 (A)',
+      date: selectedDate,
+    });
+  }, [messageTemplate, filteredAllAbsent, allAbsentForDate, absentStudents, selectedClassLabel, selectedDate]);
+
   const handleSendWhatsAppNotice = async (student: EnrichedAbsentStudent) => {
     const digits = formatWhatsAppDigits(student.waPhone || student.callPhone);
     if (!digits) {
@@ -469,7 +843,12 @@ export function PrincipalAttendance() {
 
     const msg = buildStudentNoticeText(student);
     const url = `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const opened = window.open(url, '_blank');
+    if (!opened) {
+      toast.error('Pop-up blocked by browser. Please allow pop-ups to open WhatsApp.');
+      return;
+    }
+    opened.opener = null;
 
     try {
       setSendingKey(`wa-${student.studentId}`);
@@ -528,12 +907,23 @@ export function PrincipalAttendance() {
   const bulkTargetStudents = useMemo(() => {
     if (!skipAlreadyNotified) return absentStudents;
     return absentStudents.filter(
-      (s) => getPrincipalSentLogsForStudent(s.studentId).length === 0
+      (s) => getPrincipalSentLogsForStudent(s.studentId, 'push').length === 0
     );
   }, [absentStudents, skipAlreadyNotified, getPrincipalSentLogsForStudent]);
 
+  const alreadyPushNotifiedCount = useMemo(
+    () =>
+      absentStudents.filter(
+        (s) => getPrincipalSentLogsForStudent(s.studentId, 'push').length > 0
+      ).length,
+    [absentStudents, getPrincipalSentLogsForStudent]
+  );
+
   const unnotifiedAllAbsent = useMemo(
-    () => allAbsentForDate.filter((s) => getPrincipalSentLogsForStudent(s.studentId).length === 0),
+    () =>
+      allAbsentForDate.filter(
+        (s) => getPrincipalSentLogsForStudent(s.studentId, 'push').length === 0
+      ),
     [allAbsentForDate, getPrincipalSentLogsForStudent]
   );
 
@@ -541,15 +931,414 @@ export function PrincipalAttendance() {
 
   const filteredClassesList = useMemo(() => {
     if (classStatusFilter === 'unsubmitted') {
-      return classes.filter((cls) => !dateAttendanceByClass.has(cls.id));
+      return classes.filter((cls) => {
+        const rec = dateAttendanceByClass.get(cls.id);
+        return getClassApprovalStage(rec) !== 'approved';
+      });
+    }
+    if (classStatusFilter === 'in_progress') {
+      return classes.filter((cls) => {
+        const rec = dateAttendanceByClass.get(cls.id);
+        return getClassApprovalStage(rec) === 'open_window';
+      });
     }
     if (classStatusFilter === 'submitted') {
-      return classes.filter((cls) => dateAttendanceByClass.has(cls.id));
+      return classes.filter((cls) => {
+        const rec = dateAttendanceByClass.get(cls.id);
+        return getClassApprovalStage(rec) === 'approved';
+      });
     }
     return classes;
   }, [classes, classStatusFilter, dateAttendanceByClass]);
 
-  const unsubmittedClassesCount = Math.max(0, classes.length - schoolTotals.submittedClasses);
+  const approvalCounts = useMemo(() => {
+    let approved = 0;
+    let pendingPrincipal = 0;
+    let openWindow = 0;
+    let notStarted = 0;
+    const pendingClassIds: string[] = [];
+
+    classes.forEach((cls) => {
+      const rec = dateAttendanceByClass.get(cls.id);
+      const stage = getClassApprovalStage(rec);
+      const enrolled = activeStudents.filter((s) => s.classId === cls.id).length;
+      if (stage === 'approved') {
+        approved += 1;
+      } else if (stage === 'pending_principal') {
+        pendingPrincipal += 1;
+        pendingClassIds.push(cls.id);
+      } else if (stage === 'open_window') {
+        openWindow += 1;
+        if (windowState.isAfterCutoff && selectedDate === getLocalTodayDate() && enrolled > 0) {
+          pendingClassIds.push(cls.id);
+        }
+      } else {
+        notStarted += 1;
+        if (windowState.isAfterCutoff && selectedDate === getLocalTodayDate() && enrolled > 0) {
+          pendingClassIds.push(cls.id);
+        }
+      }
+    });
+
+    return {
+      approved,
+      pendingPrincipal,
+      openWindow,
+      notStarted,
+      pendingClassIds,
+    };
+  }, [classes, dateAttendanceByClass, activeStudents, windowState.isAfterCutoff, selectedDate]);
+
+  const unsubmittedClassesCount = Math.max(0, classes.length - approvalCounts.approved);
+
+  const persistPendingRosterEdits = useCallback(
+    async (targetClassIds: string[]) => {
+      if (!user) return;
+      for (const cid of targetClassIds) {
+        const key = `${selectedDate}::${cid}`;
+        const edited = editedRecordsByKey[key];
+        if (!edited) continue;
+
+        const cls = classes.find((c) => c.id === cid);
+        const classLabel = cls
+          ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}`
+          : 'Class';
+        const existingRec = dateAttendanceByClass.get(cid);
+        const nowIso = new Date().toISOString();
+
+        if (existingRec) {
+          if (existingRec.isLocked !== false) {
+            await updateAttendance(existingRec.id, { isLocked: false });
+          }
+          await updateAttendance(existingRec.id, {
+            records: edited,
+            markedBy: existingRec.markedBy || user.id,
+            markedByName: existingRec.markedByName || user.name,
+          });
+        } else {
+          await createAttendance({
+            classId: cid,
+            className: classLabel,
+            date: selectedDate,
+            records: edited,
+            markedBy: user.id,
+            markedByName: user.name,
+            isLocked: false,
+            approvalStatus: 'pending_principal',
+            submittedAt: nowIso,
+            createdAt: nowIso,
+          });
+        }
+      }
+    },
+    [user, selectedDate, editedRecordsByKey, classes, dateAttendanceByClass]
+  );
+
+  const handleApproveSingleClass = async (cls: Class) => {
+    if (!user) return;
+    try {
+      setIsApprovingClassId(cls.id);
+      await persistPendingRosterEdits([cls.id]);
+      const result = await approveClassAttendanceAndNotifyParents({
+        classIds: [cls.id],
+        date: selectedDate,
+        classList: classes,
+        students: users,
+        existingAttendance: attendanceList,
+        actor: { id: user.id, name: user.name, role: user.role },
+      });
+
+      setEditedRecordsByKey((prev) => {
+        const next = { ...prev };
+        delete next[`${selectedDate}::${cls.id}`];
+        return next;
+      });
+
+      await recordActivityLog({
+        action: `Principal approved attendance & dispatched parent reports for ${cls.name}${cls.section ? ` (${cls.section})` : ''} (${selectedDate})`,
+        user: user.name,
+        role: user.role || 'principal',
+        type: 'system',
+        metadata: {
+          classId: cls.id,
+          date: selectedDate,
+          notificationsSent: result.notificationsSent,
+        },
+      }).catch(() => {});
+
+      await loadAttendanceAndNotifications();
+      toast.success(
+        result.notificationsSent > 0
+          ? `Approved ${cls.name}${cls.section ? ` (${cls.section})` : ''} & sent ${result.notificationsSent} Parent Report(s).`
+          : `Approved ${cls.name}${cls.section ? ` (${cls.section})` : ''} attendance register.`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to approve class attendance.');
+    } finally {
+      setIsApprovingClassId(null);
+    }
+  };
+
+  const handleApproveAllPendingClasses = async () => {
+    if (!user || approvalCounts.pendingClassIds.length === 0) return;
+    try {
+      setIsApprovingAll(true);
+      await persistPendingRosterEdits(approvalCounts.pendingClassIds);
+      const result = await approveClassAttendanceAndNotifyParents({
+        classIds: approvalCounts.pendingClassIds,
+        date: selectedDate,
+        classList: classes,
+        students: users,
+        existingAttendance: attendanceList,
+        actor: { id: user.id, name: user.name, role: user.role },
+      });
+
+      setEditedRecordsByKey((prev) => {
+        const next = { ...prev };
+        approvalCounts.pendingClassIds.forEach((cid) => {
+          delete next[`${selectedDate}::${cid}`];
+        });
+        return next;
+      });
+
+      await recordActivityLog({
+        action: `Principal bulk-approved ${result.approvedCount} class register(s) & notified ${result.notificationsSent} parent(s) for ${selectedDate}`,
+        user: user.name,
+        role: user.role || 'principal',
+        type: 'system',
+        metadata: {
+          classIds: result.approvedClassIds,
+          date: selectedDate,
+          notificationsSent: result.notificationsSent,
+        },
+      }).catch(() => {});
+
+      await loadAttendanceAndNotifications();
+      toast.success(
+        `Approved ${result.approvedCount} class(es) & sent ${result.notificationsSent} Parent Daily Report(s).`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to bulk-approve pending classes.');
+    } finally {
+      setIsApprovingAll(false);
+    }
+  };
+
+  const handlePrintClassAttendanceReport = () => {
+    if (!selectedClass) return;
+    const rows = selectedEffectiveRecords;
+    const enrolled = rows.length;
+    const presentCnt = rows.filter((r) => r.status === 'present').length;
+    const lateCnt = rows.filter((r) => r.status === 'late').length;
+    const leaveCnt = rows.filter((r) => r.status === 'leave').length;
+    const absentCnt = rows.filter((r) => r.status === 'absent').length;
+    const ratePct = enrolled > 0 ? Math.round(((presentCnt + lateCnt) / enrolled) * 100) : 0;
+
+    const printedBy = `${user?.name || 'Principal'} (Principal)`;
+    const printedAt = new Date().toLocaleString('en-GB');
+    const teacherName = resolveClassTeacherName(selectedClass, selectedRecord || undefined);
+    const approvalStamp =
+      selectedRecord?.approvalStatus === 'approved'
+        ? `Approved By: ${selectedRecord.approvedByName || user?.name || 'Principal'} (${selectedRecord.approvedAt ? new Date(selectedRecord.approvedAt).toLocaleString('en-GB') : selectedDate})`
+        : 'Status: Pending Principal Approval';
+
+    const rowsHtml = rows
+      .map((entry, idx) => {
+        const u = users.find((usr) => usr.id === entry.studentId);
+        const regNo = entry.regNo || u?.regNo || u?.schoolId || '—';
+        const father = u?.fatherName || '—';
+        const isPresentOrLate = entry.status === 'present' || entry.status === 'late';
+        const checkIn = isPresentOrLate && entry.checkInTime ? `${getScanMethodLabel(entry.scanMethod)} ${entry.checkInTime}` : '—';
+        const badgeColor =
+          entry.status === 'present'
+            ? '#047857;background:#ecfdf5;border:1px solid #a7f3d0'
+            : entry.status === 'late'
+            ? '#b45309;background:#fffbeb;border:1px solid #fde68a'
+            : entry.status === 'leave'
+            ? '#0369a1;background:#f0f9ff;border:1px solid #bae6fd'
+            : '#be123c;background:#fff1f2;border:1px solid #fecdd3';
+        return `
+          <tr>
+            <td style="text-align:center;color:#64748b">${idx + 1}</td>
+            <td style="font-weight:600;color:#0f172a">${escapeHtml(entry.studentName)}</td>
+            <td style="font-family:monospace;color:#334155">${escapeHtml(regNo)}</td>
+            <td style="color:#475569">${escapeHtml(father)}</td>
+            <td style="text-align:center"><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;text-transform:uppercase;color:${badgeColor}">${escapeHtml(entry.status)}</span></td>
+            <td style="color:#334155">${escapeHtml(checkIn)}</td>
+          </tr>`;
+      })
+      .join('');
+
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(selectedClassLabel)} Attendance Report (${escapeHtml(selectedDate)})</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0f172a; margin: 0; font-size: 12px; }
+    .header { background: #0f172a; color: #fff; padding: 14px 18px; border-radius: 8px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .header h1 { margin: 0; font-size: 16px; letter-spacing: 0.2px; }
+    .header p { margin: 4px 0 0; font-size: 11px; color: #cbd5e1; }
+    .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+    .meta-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; font-size: 11px; }
+    .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 12px 0; }
+    .kpi { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; text-align: center; background: #fff; }
+    .kpi .lbl { font-size: 9px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+    .kpi .val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+    th { background: #e2e8f0; font-size: 10px; text-transform: uppercase; color: #0f172a; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 10px; color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${escapeHtml(schoolDisplayName)}</h1>
+      <p>Official Class Attendance Report &bull; ${escapeHtml(selectedClassLabel)}</p>
+    </div>
+    <div style="text-align:right;font-size:11px">
+      <div><strong>Date:</strong> ${escapeHtml(selectedDate)}</div>
+      <div><strong>Window:</strong> ${ATTENDANCE_WINDOW_START_LABEL} – ${ATTENDANCE_WINDOW_END_LABEL}</div>
+    </div>
+  </div>
+  <div class="meta">
+    <div class="meta-box"><strong>Class Teacher:</strong> ${escapeHtml(teacherName)}</div>
+    <div class="meta-box"><strong>${escapeHtml(approvalStamp)}</strong></div>
+    <div class="meta-box"><strong>Printed By:</strong> ${escapeHtml(printedBy)}</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">Enrolled</div><div class="val">${enrolled}</div></div>
+    <div class="kpi"><div class="lbl">Present</div><div class="val" style="color:#047857">${presentCnt}</div></div>
+    <div class="kpi"><div class="lbl">Late</div><div class="val" style="color:#b45309">${lateCnt}</div></div>
+    <div class="kpi"><div class="lbl">Leave</div><div class="val" style="color:#0369a1">${leaveCnt}</div></div>
+    <div class="kpi"><div class="lbl">Absent</div><div class="val" style="color:#be123c">${absentCnt}</div></div>
+    <div class="kpi"><div class="lbl">Rate</div><div class="val">${ratePct}%</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:32px;text-align:center">#</th>
+        <th>Student Name</th>
+        <th>Reg No</th>
+        <th>Father Name</th>
+        <th style="text-align:center">Status</th>
+        <th>Check-In / Method</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml || '<tr><td colspan="6" style="text-align:center;color:#64748b">No enrolled students found.</td></tr>'}
+    </tbody>
+  </table>
+  <div class="footer">
+    <span>Printed By: ${escapeHtml(printedBy)} | ${escapeHtml(printedAt)}</span>
+    <span>${escapeHtml(approvalStamp)}</span>
+  </div>
+  <script>window.onload = function () { setTimeout(function () { window.print(); }, 180); };</script>
+</body>
+</html>`;
+
+    const res = printHtmlContentSafely(html, {
+      title: `${selectedClassLabel} Attendance Report (${selectedDate})`,
+      downloadFallbackFilename: `attendance_${selectedClass.name}_${selectedDate}.html`,
+    });
+    if (res.ok) {
+      toast.success(`Prepared printable report for ${selectedClassLabel}.`);
+    } else {
+      toast.error('Print was blocked by the browser. Please use Download A4 PDF.');
+    }
+  };
+
+  const handleDownloadClassA4Pdf = async () => {
+    if (!selectedClass) return;
+    try {
+      setIsDownloadingPdf(true);
+      const rows = selectedEffectiveRecords;
+      const enrolled = rows.length;
+      const presentCnt = rows.filter((r) => r.status === 'present').length;
+      const lateCnt = rows.filter((r) => r.status === 'late').length;
+      const leaveCnt = rows.filter((r) => r.status === 'leave').length;
+      const absentCnt = rows.filter((r) => r.status === 'absent').length;
+      const ratePct = enrolled > 0 ? Math.round(((presentCnt + lateCnt) / enrolled) * 100) : 0;
+
+      const principalName = user?.name || 'Principal';
+      const printedBy = `${principalName} (Principal)`;
+      const approvedByStamp =
+        selectedRecord?.approvalStatus === 'approved'
+          ? `Approved By: ${selectedRecord.approvedByName || principalName}`
+          : 'Pending Principal Approval';
+
+      const tableRows = rows.map((entry, idx) => {
+        const u = users.find((usr) => usr.id === entry.studentId);
+        const regNo = entry.regNo || u?.regNo || u?.schoolId || '-';
+        const father = u?.fatherName || '-';
+        const isPresentOrLate = entry.status === 'present' || entry.status === 'late';
+        const checkIn =
+          isPresentOrLate && entry.checkInTime
+            ? `${getScanMethodLabel(entry.scanMethod)} ${entry.checkInTime}`
+            : '-';
+        return [
+          idx + 1,
+          entry.studentName,
+          regNo,
+          father,
+          entry.status.toUpperCase(),
+          checkIn,
+        ];
+      });
+
+      const slug = `${selectedClass.name}_${selectedClass.section || ''}_${selectedDate}`
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+
+      const res = await downloadSmartA4Pdf(
+        'report',
+        {
+          schoolName: schoolDisplayName,
+          title: `Class Attendance Report - ${selectedClassLabel}`,
+          subtitle: `Date: ${selectedDate} | ${approvedByStamp} | Printed By: ${printedBy}`,
+          docRef: `ATT-${selectedDate.replace(/-/g, '')}`,
+          printedBy,
+          printedByName: principalName,
+          printedByRole: 'Principal',
+          printedAt: new Date().toLocaleString('en-GB'),
+          orientation: 'portrait',
+          summary: [
+            { label: 'Enrolled', value: enrolled },
+            { label: 'Present', value: presentCnt },
+            { label: 'Late', value: lateCnt },
+            { label: 'Leave / Absent', value: `${leaveCnt} / ${absentCnt}` },
+          ],
+          sections: [
+            {
+              heading: `${selectedClassLabel} Roster (${ratePct}% Attendance Rate) — ${approvedByStamp}`,
+              headers: ['#', 'Student Name', 'Reg No', 'Father Name', 'Status', 'Check-In'],
+              rows: tableRows,
+              summary: [
+                { label: 'Attendance Rate', value: `${ratePct}%` },
+                { label: 'Approval', value: approvedByStamp },
+                { label: 'Printed By', value: printedBy },
+              ],
+            },
+          ],
+        },
+        `attendance_${slug}.pdf`
+      );
+
+      if (res.ok) {
+        toast.success(`Downloaded A4 PDF: ${res.filename}`);
+      } else {
+        toast.error('Could not generate A4 PDF. Please try Print Class Attendance Report.');
+      }
+    } catch {
+      toast.error('Failed to generate A4 PDF.');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
 
   const handleBulkPushAllUnnotifiedToday = async () => {
     if (unnotifiedAllAbsent.length === 0 || isAllAbsentBulkSending) return;
@@ -622,13 +1411,76 @@ export function PrincipalAttendance() {
     }
   };
 
+  const relockPreview = useMemo(() => {
+    if (!selectedRecord || !selectedClass) {
+      return {
+        missingActiveStudents: [] as User[],
+        resultingAbsentees: [] as Array<{ studentId: string; studentName: string; regNo: string }>,
+        unnotifiedAbsentees: [] as Array<{ studentId: string; studentName: string; regNo: string }>,
+      };
+    }
+    const activeInClass = activeStudents.filter((s) => s.classId === selectedClass.id);
+    const existingById = new Map<string, StudentAttendance>();
+    (selectedRecord.records || []).forEach((r) => existingById.set(r.studentId, r));
+
+    const missingActiveStudents: User[] = [];
+    const resultingAbsentees: Array<{ studentId: string; studentName: string; regNo: string }> = [];
+
+    activeInClass.forEach((stu) => {
+      const prev = existingById.get(stu.id);
+      if (!prev) {
+        missingActiveStudents.push(stu);
+        resultingAbsentees.push({
+          studentId: stu.id,
+          studentName: stu.name,
+          regNo: stu.regNo || stu.schoolId || '',
+        });
+      } else if (prev.status === 'absent') {
+        resultingAbsentees.push({
+          studentId: stu.id,
+          studentName: prev.studentName || stu.name,
+          regNo: prev.regNo || stu.regNo || stu.schoolId || '',
+        });
+      }
+    });
+
+    if (activeInClass.length === 0) {
+      (selectedRecord.records || [])
+        .filter((r) => r.status === 'absent')
+        .forEach((r) =>
+          resultingAbsentees.push({
+            studentId: r.studentId,
+            studentName: r.studentName,
+            regNo: r.regNo || '',
+          })
+        );
+    }
+
+    const alreadyAbsentNotified = new Set(
+      (notifications as ParentNotificationWithTargetDate[])
+        .filter(
+          (n) =>
+            n.classId === selectedClass.id &&
+            n.type === 'absent' &&
+            getNotificationDateYmd(n) === selectedDate
+        )
+        .map((n) => n.studentId)
+    );
+
+    const unnotifiedAbsentees = resultingAbsentees.filter(
+      (s) => !alreadyAbsentNotified.has(s.studentId)
+    );
+
+    return { missingActiveStudents, resultingAbsentees, unnotifiedAbsentees };
+  }, [selectedRecord, selectedClass, activeStudents, notifications, selectedDate]);
+
   const handleUnlockRegister = async () => {
     if (!selectedRecord || !selectedClass) return;
     setIsUnlocking(true);
     try {
-      await fetchAPI<AttendanceRecord>(`/attendance/${selectedRecord.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isLocked: false }),
+      await updateAttendance(selectedRecord.id, {
+        isLocked: false,
+        approvalStatus: 'pending_principal',
       });
       await recordActivityLog({
         action: `Unlocked attendance register for ${selectedClassLabel} (${selectedDate}) for teacher re-marking`,
@@ -643,24 +1495,78 @@ export function PrincipalAttendance() {
       }).catch(() => {});
       toast.success(`Register unlocked for ${selectedClassLabel}. Teacher can now re-mark attendance.`);
       setIsUnlockConfirmOpen(false);
-      await loadData();
-    } catch {
-      toast.error('Failed to unlock attendance register.');
+      await loadAttendanceAndNotifications();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to unlock attendance register.';
+      toast.error(msg);
     } finally {
       setIsUnlocking(false);
     }
+  };
+
+  const handleOpenRelockConfirm = () => {
+    setSendAlertsOnRelock(relockPreview.unnotifiedAbsentees.length > 0);
+    setIsRelockConfirmOpen(true);
   };
 
   const handleRelockRegister = async () => {
     if (!selectedRecord || !selectedClass) return;
     setIsUnlocking(true);
     try {
-      await fetchAPI<AttendanceRecord>(`/attendance/${selectedRecord.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isLocked: true }),
-      });
+      const classActiveCount = activeStudents.filter((s) => s.classId === selectedClass.id).length;
+      if (classActiveCount > 0) {
+        await finalizeQrAttendanceRegisters({
+          classIds: [selectedClass.id],
+          classList: classes,
+          students: users,
+          existingAttendance: attendanceList,
+          actor: {
+            id: user?.id || 'principal',
+            name: user?.name || 'Principal',
+            role: user?.role || 'principal',
+          },
+          date: selectedDate,
+          sendAbsenteeNotifications: false,
+        });
+      } else {
+        await updateAttendance(selectedRecord.id, {
+          isLocked: true,
+          submittedAt: new Date().toISOString(),
+        });
+      }
+
+      let alertsSent = 0;
+      if (sendAlertsOnRelock && relockPreview.unnotifiedAbsentees.length > 0) {
+        const nowIso = new Date().toISOString();
+        const results = await Promise.allSettled(
+          relockPreview.unnotifiedAbsentees.map((entry) =>
+            createParentNotification({
+              studentId: entry.studentId,
+              studentName: entry.studentName,
+              studentRegNo: entry.regNo,
+              classId: selectedClass.id,
+              className: selectedClassLabel,
+              title: 'Absentee Alert',
+              message: `${entry.studentName} was marked Absent on ${selectedDate}.`,
+              type: 'absent',
+              senderName: user?.name || 'Principal',
+              senderRole: 'principal',
+              channel: 'push',
+              targetDate: selectedDate,
+              isRead: false,
+              createdAt: nowIso,
+            } as Omit<ParentNotificationWithTargetDate, 'id'> as Omit<ParentNotification, 'id'>)
+          )
+        );
+        alertsSent = results.filter((r) => r.status === 'fulfilled').length;
+      }
+
       await recordActivityLog({
-        action: `Re-locked attendance register for ${selectedClassLabel} (${selectedDate})`,
+        action: `Re-locked attendance register for ${selectedClassLabel} (${selectedDate})${
+          relockPreview.missingActiveStudents.length > 0
+            ? ` and finalized ${relockPreview.missingActiveStudents.length} unscanned student(s) as absent`
+            : ''
+        }`,
         user: user?.name || 'Principal',
         role: 'principal',
         type: 'system',
@@ -668,12 +1574,21 @@ export function PrincipalAttendance() {
           attendanceId: selectedRecord.id,
           classId: selectedClass.id,
           date: selectedDate,
+          missingMarkedAbsent: relockPreview.missingActiveStudents.length,
+          alertsSent,
         },
       }).catch(() => {});
-      toast.success(`Register re-locked for ${selectedClassLabel}.`);
-      await loadData();
-    } catch {
-      toast.error('Failed to re-lock attendance register.');
+
+      toast.success(
+        alertsSent > 0
+          ? `Register locked for ${selectedClassLabel} & ${alertsSent} absentee alert(s) sent.`
+          : `Register re-locked for ${selectedClassLabel}.`
+      );
+      setIsRelockConfirmOpen(false);
+      await loadAttendanceAndNotifications();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to re-lock attendance register.';
+      toast.error(msg);
     } finally {
       setIsUnlocking(false);
     }
@@ -715,15 +1630,20 @@ export function PrincipalAttendance() {
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 w-full md:w-auto shrink-0">
           <div className="w-full sm:w-52">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5">
+            <label
+              htmlFor="principal-attendance-date"
+              className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1.5"
+            >
               <CalendarIcon className="h-3.5 w-3.5 text-emerald-600" /> Attendance Date
             </label>
             <input
+              id="principal-attendance-date"
+              aria-label="Attendance Date"
               type="date"
               value={selectedDate}
               max={getLocalTodayDate()}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              onChange={(e) => handleDateChange(e.target.value)}
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
@@ -744,6 +1664,77 @@ export function PrincipalAttendance() {
             <span>Gate / Live QR Scanner</span>
           </Button>
         </div>
+      </div>
+
+      {/* Morning Attendance Window (06:00 AM – 09:30 AM) Status Banner + Bulk Approve CTA */}
+      <div
+        className={cn(
+          'rounded-2xl border p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3.5',
+          windowState.isAfterCutoff
+            ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/80'
+            : windowState.isOpen
+            ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/80'
+            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+        )}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={cn(
+              'h-10 w-10 rounded-xl flex items-center justify-center shrink-0',
+              windowState.isAfterCutoff
+                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                : windowState.isOpen
+                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+            )}
+          >
+            <Clock className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+                Morning Attendance Window ({ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL})
+              </span>
+              <span
+                className={cn(
+                  'px-2.5 py-0.5 rounded-full text-[11px] font-bold border',
+                  windowState.isAfterCutoff
+                    ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/50 dark:text-amber-200 dark:border-amber-700'
+                    : windowState.isOpen
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/50 dark:text-emerald-200 dark:border-emerald-700'
+                    : 'bg-slate-200 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                )}
+              >
+                {windowState.isAfterCutoff
+                  ? '09:30 AM Cutoff Reached — Staged for Principal Approval'
+                  : windowState.isOpen
+                  ? `Open Window (${windowState.minutesRemaining} min left)`
+                  : `Opens at ${ATTENDANCE_WINDOW_START_LABEL}`}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {approvalCounts.approved} of {classes.length} class(es) Approved &amp; Sent to Parents &bull;{' '}
+              {approvalCounts.pendingPrincipal} Pending Principal Approval &bull;{' '}
+              {approvalCounts.openWindow} Open Window &bull; {approvalCounts.notStarted} Not Started
+            </p>
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          disabled={approvalCounts.pendingClassIds.length === 0 || isApprovingAll}
+          onClick={handleApproveAllPendingClasses}
+          className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm inline-flex items-center justify-center gap-2 shrink-0 w-full lg:w-auto"
+        >
+          <ShieldCheck className="h-4 w-4 shrink-0" />
+          <span>
+            {isApprovingAll
+              ? 'Approving & Notifying Parents...'
+              : approvalCounts.pendingClassIds.length === 0
+              ? 'All Pending Classes Approved'
+              : `Approve All Pending Classes & Notify Parents (${approvalCounts.pendingClassIds.length})`}
+          </span>
+        </Button>
       </div>
 
       {/* School-Wide Totals Banner */}
@@ -769,7 +1760,11 @@ export function PrincipalAttendance() {
             <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
               {schoolTotals.submittedClasses} / {schoolTotals.totalClasses}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Registers filed</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              {schoolTotals.inProgressClasses > 0
+                ? `${schoolTotals.inProgressClasses} in progress / unlocked`
+                : 'Locked registers filed'}
+            </p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
             <Lock className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -779,13 +1774,15 @@ export function PrincipalAttendance() {
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-normal sm:tracking-wider">
-              Attendance Rate
+              Rate (Present + Late)
             </p>
             <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-              {schoolTotals.submittedClasses > 0 ? `${schoolTotals.rate}%` : '—'}
+              {schoolTotals.submittedClasses > 0 || schoolTotals.inProgressClasses > 0
+                ? `${schoolTotals.rate}%`
+                : '—'}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
-              {schoolTotals.totalPresent} present today
+              P: {schoolTotals.totalPresent} • L: {schoolTotals.totalLate} • LV: {schoolTotals.totalLeave}
             </p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
@@ -795,7 +1792,7 @@ export function PrincipalAttendance() {
 
         <button
           type="button"
-          onClick={() => setActiveTab('all_absent')}
+          onClick={() => handleSwitchTab('all_absent')}
           className="w-full min-h-[44px] text-left p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400/60 shadow-sm flex items-center justify-between gap-2 transition-all min-w-0"
         >
           <div className="min-w-0">
@@ -818,7 +1815,7 @@ export function PrincipalAttendance() {
         <div className="grid grid-cols-2 sm:inline-flex items-stretch gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
           <button
             type="button"
-            onClick={() => setActiveTab('classes')}
+            onClick={() => handleSwitchTab('classes')}
             className={cn(
               'px-2.5 sm:px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all text-center whitespace-normal leading-tight flex items-center justify-center',
               activeTab === 'classes'
@@ -830,7 +1827,7 @@ export function PrincipalAttendance() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('all_absent')}
+            onClick={() => handleSwitchTab('all_absent')}
             className={cn(
               'px-2.5 sm:px-3.5 min-h-[44px] h-auto py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 text-center whitespace-normal leading-tight',
               activeTab === 'all_absent'
@@ -909,6 +1906,42 @@ export function PrincipalAttendance() {
             </div>
           )}
 
+          {allAbsentForDate.length > 0 && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                    WhatsApp &amp; Push Absentee Message Template
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Used by <span className="font-semibold">WhatsApp</span> &amp; <span className="font-semibold">App Push</span> outreach buttons below.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setMessageTemplate(DEFAULT_ABSENTEE_TEMPLATE)}
+                  className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Reset Default
+                </Button>
+              </div>
+              <textarea
+                rows={2}
+                aria-label="Absentee message template"
+                value={messageTemplate}
+                onChange={(e) => setMessageTemplate(e.target.value)}
+                className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+                <p className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                  Live Message Preview
+                </p>
+                <p className="leading-relaxed [overflow-wrap:anywhere]">{templatePreviewText}</p>
+              </div>
+            </div>
+          )}
+
           {filteredAllAbsent.length === 0 ? (
             <EmptyState
               topic="attendance"
@@ -972,7 +2005,7 @@ export function PrincipalAttendance() {
                           type="button"
                           variant="outline"
                           onClick={() => {
-                            setActiveTab('classes');
+                            handleSwitchTab('classes');
                             handleSelectClass(student.classId);
                           }}
                           className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
@@ -1049,19 +2082,22 @@ export function PrincipalAttendance() {
           <div className="flex items-center gap-1.5 overflow-x-auto scroll-touch pb-1 sm:pb-0">
             {[
               { id: 'all' as const, label: `All (${classes.length})` },
-              { id: 'unsubmitted' as const, label: `Unsubmitted Classes (${unsubmittedClassesCount})` },
-              { id: 'submitted' as const, label: `Submitted (${schoolTotals.submittedClasses})` },
+              { id: 'unsubmitted' as const, label: `Pending Approval (${unsubmittedClassesCount})` },
+              { id: 'in_progress' as const, label: `Open Window (${approvalCounts.openWindow})` },
+              { id: 'submitted' as const, label: `Approved (${approvalCounts.approved})` },
             ].map((chip) => (
               <button
                 key={chip.id}
                 type="button"
                 aria-pressed={classStatusFilter === chip.id}
-                onClick={() => setClassStatusFilter(chip.id)}
+                onClick={() => handleFilterChange(chip.id)}
                 className={cn(
                   'shrink-0 px-3 min-h-[44px] sm:min-h-[38px] h-auto py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap',
                   classStatusFilter === chip.id
                     ? chip.id === 'unsubmitted'
                       ? 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-700 shadow-xs'
+                      : chip.id === 'in_progress'
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-300 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-700 shadow-xs'
                       : 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-700 shadow-xs'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300'
                 )}
@@ -1096,7 +2132,7 @@ export function PrincipalAttendance() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setClassStatusFilter('all')}
+                  onClick={() => handleFilterChange('all')}
                   className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
                 >
                   Show All Classes
@@ -1108,8 +2144,15 @@ export function PrincipalAttendance() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredClassesList.map((cls) => {
               const rec = dateAttendanceByClass.get(cls.id);
-              const isSubmitted = Boolean(rec);
+              const hasRecord = Boolean(rec);
+              const stage = getClassApprovalStage(rec);
+              const isLockedSubmitted = stage === 'approved' || stage === 'pending_principal';
+              const hasQrMethod = Boolean(
+                rec?.records?.some((r) => r.scanMethod === 'qr' || r.scanMethod === 'usb')
+              );
               const presentCount = rec ? (rec.records || []).filter((r) => r.status === 'present').length : 0;
+              const lateCount = rec ? (rec.records || []).filter((r) => r.status === 'late').length : 0;
+              const leaveCount = rec ? (rec.records || []).filter((r) => r.status === 'leave').length : 0;
               const absentCount = rec ? (rec.records || []).filter((r) => r.status === 'absent').length : 0;
               const enrolledCount = activeStudents.filter((s) => s.classId === cls.id).length;
               const teacherInfo = resolveClassTeachersInfo(cls, rec);
@@ -1137,38 +2180,55 @@ export function PrincipalAttendance() {
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 min-w-0">
                           <Users className="h-3.5 w-3.5 shrink-0" />
-                          <span className="truncate">Teacher: {teacherInfo.names}</span>
+                          <span className="truncate">
+                            {enrolledCount} enrolled &bull; {teacherInfo.names}
+                          </span>
                         </p>
                       </div>
 
-                      {isSubmitted ? (
-                        rec?.isLocked === false ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
-                            <Unlock className="h-3 w-3" /> Unlocked
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
-                            <Lock className="h-3 w-3" /> Submitted
-                          </span>
-                        )
+                      {stage === 'approved' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
+                          <ShieldCheck className="h-3 w-3" /> Approved &amp; Sent to Parents
+                        </span>
+                      ) : stage === 'pending_principal' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
+                          <Clock className="h-3 w-3" /> Pending Principal Approval
+                        </span>
+                      ) : stage === 'open_window' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                          {hasQrMethod ? <QrCode className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                          Open Window 06:00–09:30
+                        </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
-                          <Clock className="h-3 w-3" /> Pending
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700 shrink-0">
+                          <Clock className="h-3 w-3" /> Not Started
                         </span>
                       )}
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 w-full text-center">
-                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Enrolled</p>
-                        <p className="text-sm font-bold tabular-nums text-slate-900 dark:text-white">{enrolledCount}</p>
-                      </div>
+                    <div className="grid grid-cols-4 gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 w-full text-center">
                       <div className="p-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30">
                         <p className="text-[10px] text-emerald-600 dark:text-emerald-400 uppercase font-semibold">
                           Present
                         </p>
                         <p className="text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
-                          {isSubmitted ? presentCount : '—'}
+                          {hasRecord ? presentCount : '—'}
+                        </p>
+                      </div>
+                      <div className="p-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30">
+                        <p className="text-[10px] text-amber-600 dark:text-amber-400 uppercase font-semibold">
+                          Late
+                        </p>
+                        <p className="text-sm font-bold tabular-nums text-amber-700 dark:text-amber-300">
+                          {hasRecord ? lateCount : '—'}
+                        </p>
+                      </div>
+                      <div className="p-2 rounded-xl bg-sky-50/70 dark:bg-sky-950/30">
+                        <p className="text-[10px] text-sky-600 dark:text-sky-400 uppercase font-semibold">
+                          Leave
+                        </p>
+                        <p className="text-sm font-bold tabular-nums text-sky-700 dark:text-sky-300">
+                          {hasRecord ? leaveCount : '—'}
                         </p>
                       </div>
                       <div className="p-2 rounded-xl bg-rose-50/70 dark:bg-rose-950/30">
@@ -1176,14 +2236,14 @@ export function PrincipalAttendance() {
                           Absent
                         </p>
                         <p className="text-sm font-bold tabular-nums text-rose-700 dark:text-rose-300">
-                          {isSubmitted ? absentCount : '—'}
+                          {hasRecord ? absentCount : '—'}
                         </p>
                       </div>
                     </div>
                   </button>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    {!isSubmitted && (
+                    {!isLockedSubmitted && (
                       <Button
                         type="button"
                         variant="outline"
@@ -1220,27 +2280,41 @@ export function PrincipalAttendance() {
           ref={detailPanelRef}
           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-md space-y-6 scroll-mt-4"
         >
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-            <div className="min-w-0">
+          <div className="relative flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="min-w-0 pr-12 sm:pr-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
                   {selectedClassLabel} — Detailed Register
                 </h2>
-                {selectedRecord ? (
-                  selectedRecord.isLocked === false ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                      <Unlock className="h-3 w-3" /> Unlocked (Teacher Can Re-mark)
+                {(() => {
+                  const stage = getClassApprovalStage(selectedRecord);
+                  if (stage === 'approved') {
+                    return (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        <ShieldCheck className="h-3 w-3" /> Approved &amp; Sent to Parents
+                      </span>
+                    );
+                  }
+                  if (stage === 'pending_principal') {
+                    return (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                        <Clock className="h-3 w-3" /> Pending Principal Approval
+                      </span>
+                    );
+                  }
+                  if (stage === 'open_window') {
+                    return (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                        <Unlock className="h-3 w-3" /> Open Window 06:00–09:30
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                      <Clock className="h-3 w-3" /> Not Started
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                      <Lock className="h-3 w-3" /> Locked &amp; Submitted
-                    </span>
-                  )
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                    <Clock className="h-3 w-3" /> Pending Teacher Submission
-                  </span>
-                )}
+                  );
+                })()}
               </div>
               <p className="text-xs text-slate-500 mt-1">
                 Date: <span className="font-semibold">{selectedDate}</span> &bull; Teacher:{' '}
@@ -1250,17 +2324,56 @@ export function PrincipalAttendance() {
                 {selectedRecord?.submittedAt && (
                   <> &bull; Submitted at {new Date(selectedRecord.submittedAt).toLocaleTimeString()}</>
                 )}
+                {selectedRecord?.approvalStatus === 'approved' && selectedRecord.approvedByName && (
+                  <> &bull; Approved by {selectedRecord.approvedByName}</>
+                )}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                  Present: {selectedRecord ? presentStudents.length : 0}
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  Present: {presentStudents.length}
                 </div>
-                <div className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
-                  Absent: {selectedRecord ? absentStudents.length : 0}
+                <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-700 dark:text-amber-300">
+                  Late: {lateStudents.length}
                 </div>
+                <div className="px-2.5 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs font-bold text-sky-700 dark:text-sky-300">
+                  Leave: {leaveStudents.length}
+                </div>
+                <div className="px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                  Absent: {absentStudents.length}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handlePrintClassAttendanceReport}
+                  className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold gap-1.5"
+                >
+                  <Printer className="h-3.5 w-3.5 shrink-0" /> Print Class Attendance Report
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isDownloadingPdf}
+                  onClick={handleDownloadClassA4Pdf}
+                  className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold gap-1.5 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
+                >
+                  <FileDown className="h-3.5 w-3.5 shrink-0" /> {isDownloadingPdf ? 'Generating...' : 'Download A4 PDF'}
+                </Button>
+                {selectedRecord?.approvalStatus !== 'approved' && (
+                  <Button
+                    type="button"
+                    disabled={isApprovingClassId === selectedClass.id || selectedEffectiveRecords.length === 0}
+                    onClick={() => handleApproveSingleClass(selectedClass)}
+                    className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm gap-1.5"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    {isApprovingClassId === selectedClass.id
+                      ? 'Approving...'
+                      : 'Approve & Send Parent Report'}
+                  </Button>
+                )}
                 {selectedRecord && (
                   selectedRecord.isLocked !== false ? (
                     <Button
@@ -1276,7 +2389,7 @@ export function PrincipalAttendance() {
                       type="button"
                       variant="outline"
                       disabled={isUnlocking}
-                      onClick={handleRelockRegister}
+                      onClick={handleOpenRelockConfirm}
                       className="min-h-[44px] h-auto py-2 px-3 rounded-xl border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold gap-1.5"
                     >
                       <Lock className="h-3.5 w-3.5 shrink-0" /> {isUnlocking ? 'Locking...' : 'Re-Lock Register'}
@@ -1288,7 +2401,8 @@ export function PrincipalAttendance() {
                 type="button"
                 variant="ghost"
                 onClick={() => handleSelectClass(null)}
-                className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-xs"
+                aria-label="Close Detailed Register"
+                className="absolute top-0 right-0 sm:static min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-xs"
                 title="Close Detailed Register"
               >
                 <X className="h-4 w-4" />
@@ -1296,30 +2410,42 @@ export function PrincipalAttendance() {
             </div>
           </div>
 
-          {!selectedRecord ? (
+          {!selectedRecord && !hasUnsavedRosterEdits ? (
             <div className="p-6 sm:p-8 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-center space-y-3">
               <Clock className="h-8 w-8 text-amber-500 mx-auto" />
               <p className="text-sm font-bold text-amber-900 dark:text-amber-200">
                 Attendance not yet submitted for {selectedClassLabel} on {selectedDate}
               </p>
               <p className="text-xs text-amber-700 dark:text-amber-300">
-                Once the class teacher submits the register, Present &amp; Absent lists and parent contact tools will appear here automatically.
+                Once the class teacher submits the register (or after 09:30 AM cutoff staging), Present &amp; Absent lists and parent contact tools will appear here automatically. You can also approve or adjust statuses directly.
               </p>
-              {(() => {
-                const tInfo = resolveClassTeachersInfo(selectedClass);
-                return tInfo.waDigits ? (
-                  <div className="pt-1 flex justify-center">
+              <div className="pt-1 flex flex-wrap justify-center gap-2">
+                {selectedEffectiveRecords.length > 0 && (
+                  <Button
+                    type="button"
+                    disabled={isApprovingClassId === selectedClass.id}
+                    onClick={() => handleApproveSingleClass(selectedClass)}
+                    className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <ShieldCheck className="h-4 w-4 shrink-0" />
+                    Approve &amp; Send Parent Report
+                  </Button>
+                )}
+                {(() => {
+                  const tInfo = resolveClassTeachersInfo(selectedClass);
+                  return tInfo.waDigits ? (
                     <Button
                       type="button"
+                      variant="outline"
                       onClick={() => handleNudgeTeacherWhatsApp(selectedClass, tInfo)}
-                      className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-emerald-300 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <MessageCircle className="h-4 w-4 shrink-0" />
                       Send WhatsApp Reminder to {tInfo.primaryName}
                     </Button>
-                  </div>
-                ) : null;
-              })()}
+                  ) : null;
+                })()}
+              </div>
             </div>
           ) : (
             <div className="space-y-6">
@@ -1349,12 +2475,16 @@ export function PrincipalAttendance() {
                     {absentStudents.length > 0 && (
                       <Button
                         type="button"
-                        disabled={isBulkSending}
+                        disabled={isBulkSending || bulkTargetStudents.length === 0}
                         onClick={() => setIsBulkConfirmOpen(true)}
-                        className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto justify-center text-center whitespace-normal"
+                        className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm w-full sm:w-auto justify-center text-center whitespace-normal"
                       >
                         <BellRing className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                        <span>Notify Absent Parents (App Push) ({absentStudents.length})</span>
+                        <span>
+                          {bulkTargetStudents.length === 0
+                            ? 'All Absent Parents Notified (0)'
+                            : `Notify Absent Parents (App Push) (${bulkTargetStudents.length})`}
+                        </span>
                       </Button>
                     )}
                   </div>
@@ -1376,7 +2506,7 @@ export function PrincipalAttendance() {
                       className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
                     />
                     <span>
-                      Skip already notified parents today ({absentStudents.length - bulkTargetStudents.length} already notified)
+                      Skip parents already sent App Push today ({alreadyPushNotifiedCount} already push-notified)
                     </span>
                   </label>
                 )}
@@ -1514,25 +2644,58 @@ export function PrincipalAttendance() {
                   )}
                 </div>
 
-                {/* Present Students Column */}
+                {/* Full Class Roster Column (Present, Late, Leave, Absent with Filter Tabs + Principal Status Adjustment) */}
                 <div className="space-y-3 min-w-0">
-                  <h3 className="text-sm font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" /> Present Students (P) — {presentStudents.length}
-                  </h3>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" /> Class Roster ({selectedEffectiveRecords.length})
+                    </h3>
+                    {selectedRecord?.approvalStatus !== 'approved' && (
+                      <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        Tap P / L / LV / A to adjust before approving
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { id: 'all' as const, label: `All (${selectedEffectiveRecords.length})` },
+                      { id: 'present' as const, label: `Present (${presentStudents.length})` },
+                      { id: 'late' as const, label: `Late (${lateStudents.length})` },
+                      { id: 'leave' as const, label: `Leave (${leaveStudents.length})` },
+                      { id: 'absent' as const, label: `Absent (${absentStudents.length})` },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setRosterStatusFilter(tab.id)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors min-h-[34px]',
+                          rosterStatusFilter === tab.id
+                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        )}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
 
                   <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 divide-y divide-slate-100 dark:divide-slate-800 max-h-[480px] overflow-y-auto custom-scrollbar">
-                    {presentStudents.length === 0 ? (
+                    {filteredRosterRecords.length === 0 ? (
                       <p className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                        No students marked present.
+                        No students with selected status.
                       </p>
                     ) : (
-                      presentStudents.map((student, idx) => {
+                      filteredRosterRecords.map((student, idx) => {
                         const u = users.find((usr) => usr.id === student.studentId);
                         const reg = student.regNo || u?.regNo || u?.schoolId || 'STU-ID';
+                        const isAbsentOrLeave = student.status === 'absent' || student.status === 'leave';
+                        const canAdjust = selectedRecord?.approvalStatus !== 'approved';
                         return (
                           <div
                             key={student.studentId}
-                            className="px-4 py-2.5 min-h-[44px] flex items-center justify-between gap-2 text-xs"
+                            className="px-3 sm:px-4 py-2.5 min-h-[44px] flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900 dark:text-white truncate">
@@ -1540,16 +2703,64 @@ export function PrincipalAttendance() {
                               </p>
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{reg}</p>
-                                {student.checkInTime && (
+                                {student.checkInTime && !isAbsentOrLeave && (
                                   <span className="px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
-                                    {student.scanMethod === 'usb' ? 'USB' : 'QR'} {student.checkInTime}
+                                    {getScanMethodLabel(student.scanMethod)} {student.checkInTime}
                                   </span>
                                 )}
                               </div>
                             </div>
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 font-bold text-[10px] shrink-0">
-                              P
-                            </span>
+                            {canAdjust ? (
+                              <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700 shrink-0">
+                                {(
+                                  [
+                                    { s: 'present', label: 'P', active: 'bg-emerald-600 text-white' },
+                                    { s: 'late', label: 'L', active: 'bg-amber-500 text-white' },
+                                    { s: 'leave', label: 'LV', active: 'bg-sky-600 text-white' },
+                                    { s: 'absent', label: 'A', active: 'bg-rose-600 text-white' },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.s}
+                                    type="button"
+                                    aria-label={`Set ${student.studentName} ${opt.s}`}
+                                    onClick={() =>
+                                      handleAdjustStudentStatus(selectedClass, selectedRecord, student.studentId, opt.s)
+                                    }
+                                    className={cn(
+                                      'min-h-[30px] min-w-[26px] px-1.5 rounded-md text-[10px] font-bold transition-colors',
+                                      student.status === opt.s
+                                        ? opt.active
+                                        : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                                    )}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <span
+                                className={cn(
+                                  'px-2 py-0.5 rounded-md font-bold text-[10px] uppercase shrink-0',
+                                  student.status === 'present' &&
+                                    'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+                                  student.status === 'late' &&
+                                    'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
+                                  student.status === 'leave' &&
+                                    'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300',
+                                  student.status === 'absent' &&
+                                    'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+                                )}
+                              >
+                                {student.status === 'present'
+                                  ? 'P'
+                                  : student.status === 'late'
+                                  ? 'Late'
+                                  : student.status === 'leave'
+                                  ? 'Leave'
+                                  : 'A'}
+                              </span>
+                            )}
                           </div>
                         );
                       })
@@ -1577,7 +2788,7 @@ export function PrincipalAttendance() {
             </p>
             {skipAlreadyNotified && absentStudents.length > bulkTargetStudents.length && (
               <p className="text-amber-700 dark:text-amber-300">
-                Skipping {absentStudents.length - bulkTargetStudents.length} parent(s) already notified today.
+                Skipping {absentStudents.length - bulkTargetStudents.length} parent(s) already sent App Push today.
               </p>
             )}
           </div>
@@ -1589,7 +2800,7 @@ export function PrincipalAttendance() {
               onChange={(e) => setSkipAlreadyNotified(e.target.checked)}
               className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
             />
-            <span>Skip already notified parents today</span>
+            <span>Skip parents already sent App Push today</span>
           </label>
 
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
@@ -1656,17 +2867,74 @@ export function PrincipalAttendance() {
         </div>
       </AppModal>
 
+      {/* Re-Lock & Finalize Attendance Register Confirmation Modal */}
+      <AppModal
+        isOpen={isRelockConfirmOpen}
+        onClose={() => !isUnlocking && setIsRelockConfirmOpen(false)}
+        title="Re-Lock & Finalize Register"
+        subtitle={`${selectedClassLabel} • ${selectedDate}`}
+        maxWidth="md"
+      >
+        <div className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 space-y-1.5 leading-relaxed">
+            <p>
+              Re-locking finalizes <strong>{selectedClassLabel}</strong> for <strong>{selectedDate}</strong>.
+            </p>
+            {relockPreview.missingActiveStudents.length > 0 && (
+              <p className="font-semibold text-amber-800 dark:text-amber-300">
+                {relockPreview.missingActiveStudents.length} unscanned/unmarked active student(s) will be automatically marked as <strong>Absent (A)</strong> instead of locking a partial register.
+              </p>
+            )}
+          </div>
+
+          {relockPreview.unnotifiedAbsentees.length > 0 && (
+            <label className="flex items-start gap-2.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sendAlertsOnRelock}
+                onChange={(e) => setSendAlertsOnRelock(e.target.checked)}
+                className="h-4 w-4 mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+              />
+              <span>
+                Send Parent App absentee alerts to {relockPreview.unnotifiedAbsentees.length} unnotified absent student(s)
+              </span>
+            </label>
+          )}
+
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isUnlocking}
+              onClick={() => setIsRelockConfirmOpen(false)}
+              className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold w-full sm:w-auto"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isUnlocking}
+              onClick={handleRelockRegister}
+              className="min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm w-full sm:w-auto"
+            >
+              <Lock className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+              {isUnlocking ? 'Locking...' : 'Confirm & Re-Lock Register'}
+            </Button>
+          </div>
+        </div>
+      </AppModal>
+
       {/* Principal All-Campus Gate / Live QR Attendance Scanner */}
       {user && (
         <QrAttendanceScannerModal
           isOpen={isQrScannerOpen}
           onClose={() => setIsQrScannerOpen(false)}
           classes={classes}
-          students={activeStudents}
+          students={users}
           attendanceRecords={attendanceList}
           actor={{ id: user.id, name: user.name, role: user.role }}
           date={getLocalTodayDate()}
-          onAttendanceUpdated={loadData}
+          onAttendanceUpdated={loadAttendanceAndNotifications}
           title="Principal Gate & Live QR Scanner"
           subtitle={`Scanning across all ${classes.length} campus classrooms for ${getLocalTodayDate()}`}
         />

@@ -36,7 +36,11 @@ import {
   recordExpenseWithJournal,
   type ErpAccountingBundle,
 } from './accounting/erpService';
-import { hashCredentialSecret, verifyCredentialSecret } from './security/credentialCrypto';
+import {
+  hashCredentialSecret,
+  validatePasswordStrength,
+  verifyCredentialSecret,
+} from './security/credentialCrypto';
 import { detectCurrentDeviceInfo, hasUserPermission, recordUserSessionLogin } from './security/rbacEngine';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:3001';
@@ -299,6 +303,26 @@ function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): v
   const normalized = normalizeResource(resource);
   const activeTenantId = getActiveTenantId();
 
+  if (normalized === 'attendance' && context?.method === 'DELETE') {
+    if (!['superadmin', 'admin', 'principal'].includes(String(activeUser.role))) {
+      throw new Error(
+        'Access denied: Only SuperAdmin, Admin, or Principal can delete attendance records.'
+      );
+    }
+  }
+
+  if (activeUser.role === 'accountant') {
+    const isAllowedAccountantResource =
+      normalized === 'feeRecords' ||
+      normalized === 'expenses' ||
+      normalized === 'dailyClosings' ||
+      normalized === 'activityLogs' ||
+      /^(erp|vendor|payroll|journal|ledger|closing|fee|expense)/i.test(normalized);
+    if (!isAllowedAccountantResource) {
+      throw new Error(`Access denied: accountant accounts cannot mutate ${normalized}.`);
+    }
+  }
+
   if (activeUser.role === 'parent' || activeUser.role === 'student') {
     if (activeUser.role === 'parent' && normalized === 'submissions' && context?.method) {
       const allowedStudentIds = Array.isArray(activeUser.studentIds) ? activeUser.studentIds : [];
@@ -401,7 +425,7 @@ function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): v
           .getCollection<AttendanceRecord>('attendance', activeTenantId)
           .find((a) => a.id === targetId && assertTenantIsolation(a.tenantId, activeTenantId));
         if (existingAtt) {
-          if (existingAtt.isLocked) {
+          if (existingAtt.isLocked !== false) {
             const canUnlock = hasUserPermission(activeUser as User, 'attendance.unlock');
             if (!(context.method !== 'DELETE' && context.payload?.isLocked === false && canUnlock)) {
               throw new Error('Attendance has already been submitted and locked. It cannot be edited.');
@@ -635,9 +659,14 @@ function triggerAutoSyncEvent(resource: string) {
 
 // Security Helper: Strip password, plaintext pin, parent access password, and salted credential hashes before returning user objects to UI
 export const sanitizeUser = (user: User): User => {
-  const existingFlags = user as User & { hasPin?: boolean; hasParentPin?: boolean };
-  const sanitized = {
+  const existingFlags = user as User & {
+    hasPassword?: boolean;
+    hasPin?: boolean;
+    hasParentPin?: boolean;
+  };
+  const sanitized: User = {
     ...user,
+    hasPassword: Boolean(user.password || user.passwordHash || existingFlags.hasPassword),
     hasPin: Boolean(user.pin || user.pinHash || existingFlags.hasPin),
     hasParentPin: Boolean(user.parentAccessPassword || existingFlags.hasParentPin),
   };
@@ -836,6 +865,8 @@ export const createUser = async (user: Omit<User, 'id'>) => {
     payload.passwordHash = await hashCredentialSecret(String(payload.password).trim());
     payload.passwordUpdatedAt = payload.passwordUpdatedAt || new Date().toISOString();
     payload.password = '';
+  } else if (payload.passwordHash && payload.password !== undefined) {
+    payload.password = '';
   }
   const rawPin = payload.pin ? String(payload.pin).trim() : '';
   const rawParentPass = payload.parentAccessPassword
@@ -846,6 +877,15 @@ export const createUser = async (user: Omit<User, 'id'>) => {
     payload.pin = '';
   } else if (payload.pinHash && payload.pin !== undefined) {
     payload.pin = '';
+  }
+  if (payload.passwordHash) {
+    payload.hasPassword = true;
+  }
+  if (payload.pinHash) {
+    payload.hasPin = true;
+  }
+  if (rawParentPass) {
+    payload.hasParentPin = true;
   }
 
   const saved = executeLocalWrite<User>('users', 'POST', payload);
@@ -1044,7 +1084,15 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     sanitizedUpdate.passwordUpdatedAt =
       sanitizedUpdate.passwordUpdatedAt || new Date().toISOString();
     sanitizedUpdate.password = '';
+  } else if (sanitizedUpdate.passwordHash) {
+    sanitizedUpdate.password = '';
+  } else if (
+    sanitizedUpdate.password !== undefined &&
+    String(sanitizedUpdate.password).trim() === ''
+  ) {
+    delete sanitizedUpdate.password;
   }
+
   if (
     sanitizedUpdate.pin !== undefined &&
     String(sanitizedUpdate.pin).trim() !== '' &&
@@ -1054,12 +1102,24 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     sanitizedUpdate.pin = '';
   } else if (sanitizedUpdate.pinHash) {
     sanitizedUpdate.pin = '';
+  } else if (
+    sanitizedUpdate.pin !== undefined &&
+    String(sanitizedUpdate.pin).trim() === ''
+  ) {
+    delete sanitizedUpdate.pin;
+  }
+
+  if (sanitizedUpdate.passwordHash) {
+    sanitizedUpdate.hasPassword = true;
+  }
+  if (sanitizedUpdate.pinHash) {
+    sanitizedUpdate.hasPin = true;
   }
   if (
-    (sanitizedUpdate.pinHash || sanitizedUpdate.passwordHash) &&
-    sanitizedUpdate.parentAccessPassword === undefined
+    sanitizedUpdate.parentAccessPassword !== undefined &&
+    String(sanitizedUpdate.parentAccessPassword).trim() !== ''
   ) {
-    sanitizedUpdate.parentAccessPassword = '';
+    sanitizedUpdate.hasParentPin = true;
   }
 
   const updated = executeLocalWrite<User>('users', 'PATCH', sanitizedUpdate, id);
@@ -1266,6 +1326,61 @@ function normalizePhoneKey(raw?: string): string {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
+const SEQUENTIAL_PIN_RUNS = new Set([
+  '0123',
+  '1234',
+  '2345',
+  '3456',
+  '4567',
+  '5678',
+  '6789',
+  '9876',
+  '8765',
+  '7654',
+  '6543',
+  '5432',
+  '4321',
+  '3210',
+]);
+
+function isStrongFourDigitPin(pin: string): boolean {
+  if (!/^\d{4}$/.test(pin)) return false;
+  if (SEQUENTIAL_PIN_RUNS.has(pin)) return false;
+  return validatePasswordStrength(pin, 'pin').valid;
+}
+
+/**
+ * Generates a strong, non-sequential, non-repeating 4-digit numeric PIN for Parent Portal access.
+ */
+export function generateDefaultParentFourDigitPin(phone?: string): string {
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.getRandomValues === 'function'
+  ) {
+    const buf = new Uint32Array(1);
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      globalThis.crypto.getRandomValues(buf);
+      const candidate = String(1000 + (buf[0] % 9000));
+      if (isStrongFourDigitPin(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  const phoneDigits = normalizePhoneKey(phone);
+  let seed = 4829;
+  for (let i = 0; i < phoneDigits.length; i += 1) {
+    seed = (seed * 31 + phoneDigits.charCodeAt(i)) % 9000;
+  }
+  for (let offset = 0; offset < 9000; offset += 1) {
+    const candidate = String(1000 + ((seed + offset) % 9000));
+    if (isStrongFourDigitPin(candidate)) {
+      return candidate;
+    }
+  }
+  return '4829';
+}
+
 const LOGIN_RATE_LIMIT_KEY = 'bls_login_rate_limit_v1';
 const MAX_LOGIN_ATTEMPTS = 5;
 const BASE_LOCKOUT_MS = 30_000;
@@ -1340,6 +1455,12 @@ function resetLoginRateLimit(identifierKey: string): void {
   }
 }
 
+const looksLikePhoneInput = (val: string): boolean => {
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.includes('@') || /[a-z]/i.test(trimmed)) return false;
+  return normalizePhoneKey(trimmed).length >= 10;
+};
+
 export const loginUser = async (
   schoolId: string,
   password: string,
@@ -1349,8 +1470,7 @@ export const loginUser = async (
   const cleanPass = password.trim();
   const cleanUpperId = cleanId.toUpperCase();
   const cleanPhoneKey = normalizePhoneKey(cleanId);
-  const isPhoneInput =
-    cleanPhoneKey.length >= 10 && !cleanId.includes('@') && !/[a-z]/i.test(cleanId);
+  const isPhoneInput = looksLikePhoneInput(cleanId);
   const rateLimitKey = normalizeRateLimitKey(
     isPhoneInput ? `PHONE:${cleanPhoneKey}` : cleanUpperId || cleanPhoneKey
   );
@@ -1512,7 +1632,14 @@ export const loginUser = async (
       cleanUpperId === 'BLS.ESAKHEL@GMAIL.COM' ||
       cleanUpperId === 'USER-ROOT-ADMIN'
     ) {
-      const rootPassword = storedRootAdmin?.password || 'welcome123';
+      const hasStoredRootPassword = Boolean(
+        storedRootAdmin?.passwordHash ||
+          storedRootAdmin?.password ||
+          storedRootAdmin?.passwordUpdatedAt ||
+          storedRootAdmin?.hasPassword
+      );
+      const rootPassword =
+        storedRootAdmin?.password || (!hasStoredRootPassword ? 'welcome123' : '');
       const rootPin = storedRootAdmin?.pin ? String(storedRootAdmin.pin).trim() : '';
       const rootPassCheck = await verifyCredentialSecret(
         cleanPass,
@@ -1551,16 +1678,23 @@ export const loginUser = async (
           createdAt: '2026-01-01T00:00:00.000Z',
         };
 
+        setActiveTenantId(DEFAULT_TENANT_ID);
         if (!storedRootAdmin) {
           const rootHash = await hashCredentialSecret('welcome123');
-          reactiveStore.mutate('users', 'INSERT', {
-            ...masterAdmin,
-            password: '',
-            passwordHash: rootHash,
-            lastLoginAt: nowIso,
-            lastLoginDevice: device.deviceLabel,
-            tenantId: DEFAULT_TENANT_ID,
-          } as any);
+          reactiveStore.mutate(
+            'users',
+            'INSERT',
+            {
+              ...masterAdmin,
+              password: '',
+              passwordHash: rootHash,
+              hasPassword: true,
+              lastLoginAt: nowIso,
+              lastLoginDevice: device.deviceLabel,
+              tenantId: DEFAULT_TENANT_ID,
+            } as any,
+            { targetTenantId: DEFAULT_TENANT_ID }
+          );
         } else {
           const patch: Partial<User> = {
             lastLoginAt: nowIso,
@@ -1569,19 +1703,212 @@ export const loginUser = async (
           if (rootPassCheck.needsRehash && storedRootAdmin.password) {
             patch.passwordHash = await hashCredentialSecret(storedRootAdmin.password);
             patch.password = '';
+            patch.hasPassword = true;
           }
-          reactiveStore.mutate('users', 'UPDATE', { id: storedRootAdmin.id, ...patch } as any);
+          reactiveStore.mutate(
+            'users',
+            'UPDATE',
+            {
+              ...storedRootAdmin,
+              ...patch,
+              id: storedRootAdmin.id,
+              tenantId: DEFAULT_TENANT_ID,
+            } as any,
+            { targetTenantId: DEFAULT_TENANT_ID }
+          );
         }
 
         recordUserSessionLogin(masterAdmin.id, Date.now(), DEFAULT_TENANT_ID);
         resetLoginRateLimit(rateLimitKey);
-        setActiveTenantId(DEFAULT_TENANT_ID);
         return sanitizeUser({
           ...masterAdmin,
           lastLoginAt: nowIso,
           lastLoginDevice: device.deviceLabel,
           tenantId: DEFAULT_TENANT_ID,
         });
+      }
+    }
+  }
+
+  // 3a-0. Easy Verified Family Login: Registered Phone + Child RegNo (Zero Password Required!)
+  const idLooksLikePhone = isPhoneInput;
+  const passLooksLikePhone = looksLikePhoneInput(cleanPass);
+
+  let familyRegMismatchError: string | null = null;
+  if (idLooksLikePhone !== passLooksLikePhone) {
+    const familyPhoneKey = normalizePhoneKey(idLooksLikePhone ? cleanId : cleanPass);
+    const familyRegUpper = (idLooksLikePhone ? cleanPass : cleanId).trim().toUpperCase();
+
+    if (familyPhoneKey.length >= 10 && familyRegUpper) {
+      const regMatchedStudents = rawUsers.filter(
+        (u) =>
+          u.role === 'student' &&
+          (u.regNo?.trim().toUpperCase() === familyRegUpper ||
+            u.schoolId?.trim().toUpperCase() === familyRegUpper)
+      );
+
+      if (regMatchedStudents.length > 0) {
+        let familyBlockedError: string | null = null;
+        const verifiedFamilyMatches: Array<{ student: User; activeLinkedParent?: User }> = [];
+
+        for (const studentCandidate of regMatchedStudents) {
+          const linkedParents = rawUsers.filter(
+            (u) =>
+              u.role === 'parent' &&
+              Array.isArray(u.studentIds) &&
+              u.studentIds.includes(studentCandidate.id)
+          );
+          const studentOwnsPhone =
+            normalizePhoneKey(studentCandidate.phone) === familyPhoneKey ||
+            normalizePhoneKey(studentCandidate.whatsappPhone) === familyPhoneKey;
+          const activeLinkedParentForPhone = linkedParents.find(
+            (p) =>
+              !p.isArchived &&
+              p.status !== 'inactive' &&
+              (normalizePhoneKey(p.phone) === familyPhoneKey ||
+                normalizePhoneKey(p.whatsappPhone) === familyPhoneKey)
+          );
+          const hasInactiveLinkedParentForPhone = linkedParents.some(
+            (p) =>
+              (p.isArchived || p.status === 'inactive') &&
+              (normalizePhoneKey(p.phone) === familyPhoneKey ||
+                normalizePhoneKey(p.whatsappPhone) === familyPhoneKey)
+          );
+
+          if (!studentOwnsPhone && !activeLinkedParentForPhone) {
+            if (hasInactiveLinkedParentForPhone && !familyBlockedError) {
+              familyBlockedError = 'Parent account has been deactivated by Administrator.';
+            }
+            continue;
+          }
+
+          if (studentCandidate.isArchived) {
+            familyBlockedError = 'Student account has been archived by Administrator.';
+            continue;
+          }
+          if (studentCandidate.status === 'inactive') {
+            familyBlockedError = 'Student account has been deactivated by Administrator.';
+            continue;
+          }
+          if (
+            studentCandidate.studentLifecycleStatus &&
+            studentCandidate.studentLifecycleStatus !== 'Active'
+          ) {
+            familyBlockedError = `Student account lifecycle is "${studentCandidate.studentLifecycleStatus}" and portal access is disabled.`;
+            continue;
+          }
+
+          verifiedFamilyMatches.push({
+            student: studentCandidate,
+            activeLinkedParent:
+              activeLinkedParentForPhone ||
+              linkedParents.find((p) => !p.isArchived && p.status !== 'inactive'),
+          });
+        }
+
+        if (verifiedFamilyMatches.length > 0) {
+          const primaryStudent = verifiedFamilyMatches[0].student;
+          const matchedLinkedParent = verifiedFamilyMatches.find(
+            (m) => m.activeLinkedParent
+          )?.activeLinkedParent;
+          const activeStudentIdSet = new Set(
+            rawUsers.filter(isActiveStudentRecord).map((s) => s.id)
+          );
+          const phoneMatchedSiblingIds = rawUsers
+            .filter((u) => {
+              if (!isActiveStudentRecord(u)) return false;
+              if (
+                normalizePhoneKey(u.phone) === familyPhoneKey ||
+                normalizePhoneKey(u.whatsappPhone) === familyPhoneKey
+              ) {
+                return true;
+              }
+              return rawUsers.some(
+                (p) =>
+                  p.role === 'parent' &&
+                  !p.isArchived &&
+                  p.status !== 'inactive' &&
+                  Array.isArray(p.studentIds) &&
+                  p.studentIds.includes(u.id) &&
+                  (normalizePhoneKey(p.phone) === familyPhoneKey ||
+                    normalizePhoneKey(p.whatsappPhone) === familyPhoneKey)
+              );
+            })
+            .map((s) => s.id);
+
+          if (matchedLinkedParent) {
+            const baseSession = resolveStudentToParentSession(
+              { ...primaryStudent, tenantId: primaryStudent.tenantId || resolvedTenantId },
+              rawUsers
+            );
+            const mergedActiveIds = Array.from(
+              new Set([
+                ...(matchedLinkedParent.studentIds || []).filter((id) =>
+                  activeStudentIdSet.has(id)
+                ),
+                ...(baseSession.studentIds || []).filter((id) => activeStudentIdSet.has(id)),
+                ...verifiedFamilyMatches.map((m) => m.student.id),
+                ...phoneMatchedSiblingIds,
+              ])
+            );
+            const nowIso = new Date().toISOString();
+            const device = detectCurrentDeviceInfo();
+            recordUserSessionLogin(matchedLinkedParent.id, Date.now(), resolvedTenantId);
+            setActiveTenantId(resolvedTenantId);
+            reactiveStore.mutate(
+              'users',
+              'UPDATE',
+              {
+                ...matchedLinkedParent,
+                id: matchedLinkedParent.id,
+                lastLoginAt: nowIso,
+                lastLoginDevice: device.deviceLabel,
+                tenantId: resolvedTenantId,
+              } as any,
+              { targetTenantId: resolvedTenantId }
+            );
+            resetLoginRateLimit(rateLimitKey);
+            return sanitizeUser({
+              ...matchedLinkedParent,
+              lastLoginAt: nowIso,
+              lastLoginDevice: device.deviceLabel,
+              studentIds: mergedActiveIds,
+              regNo: primaryStudent.regNo,
+              tenantId: primaryStudent.tenantId || matchedLinkedParent.tenantId || resolvedTenantId,
+            });
+          }
+
+          try {
+            const parentSession = resolveStudentToParentSession(
+              { ...primaryStudent, tenantId: primaryStudent.tenantId || resolvedTenantId },
+              rawUsers
+            );
+            const mergedActiveIds = Array.from(
+              new Set([
+                ...(parentSession.studentIds || []).filter((id) => activeStudentIdSet.has(id)),
+                ...verifiedFamilyMatches.map((m) => m.student.id),
+                ...phoneMatchedSiblingIds,
+              ])
+            );
+            resetLoginRateLimit(rateLimitKey);
+            setActiveTenantId(resolvedTenantId);
+            return sanitizeUser({
+              ...parentSession,
+              studentIds: mergedActiveIds,
+            });
+          } catch (err) {
+            familyBlockedError =
+              err instanceof Error ? err.message : 'Parent account is disabled.';
+          }
+        }
+
+        if (familyBlockedError) {
+          recordFailedLoginAttempt(rateLimitKey);
+          throw new Error(familyBlockedError);
+        }
+
+        familyRegMismatchError =
+          'The mobile number does not match the registered guardian phone for this Child RegNo. Please verify both from your Fee Challan or contact the school office.';
       }
     }
   }
@@ -1626,7 +1953,10 @@ export const loginUser = async (
       for (const p of linkedParents) {
         const pPass = await verifyCredentialSecret(cleanPass, p.passwordHash, p.password);
         const pPin = await verifyCredentialSecret(cleanPass, p.pinHash, p.pin);
-        if (pPass.matched || pPin.matched) {
+        const pAccessMatch =
+          Boolean(p.parentAccessPassword) &&
+          String(p.parentAccessPassword).trim() === cleanPass;
+        if (pPass.matched || pPin.matched || pAccessMatch) {
           if (p.isArchived || p.status === 'inactive') {
             blockedLinkedParentError = 'Parent account has been deactivated by Administrator.';
             continue;
@@ -1685,13 +2015,20 @@ export const loginUser = async (
         const nowIso = new Date().toISOString();
         const device = detectCurrentDeviceInfo();
         recordUserSessionLogin(matchedLinkedParent.id, Date.now(), resolvedTenantId);
-        reactiveStore.mutate('users', 'UPDATE', {
-          id: matchedLinkedParent.id,
-          lastLoginAt: nowIso,
-          lastLoginDevice: device.deviceLabel,
-        } as any);
-        resetLoginRateLimit(rateLimitKey);
         setActiveTenantId(resolvedTenantId);
+        reactiveStore.mutate(
+          'users',
+          'UPDATE',
+          {
+            ...matchedLinkedParent,
+            id: matchedLinkedParent.id,
+            lastLoginAt: nowIso,
+            lastLoginDevice: device.deviceLabel,
+            tenantId: resolvedTenantId,
+          } as any,
+          { targetTenantId: resolvedTenantId }
+        );
+        resetLoginRateLimit(rateLimitKey);
         return sanitizeUser({
           ...matchedLinkedParent,
           lastLoginAt: nowIso,
@@ -1745,7 +2082,11 @@ export const loginUser = async (
   for (const candidate of candidateUsers) {
     const passCheck = await verifyCredentialSecret(cleanPass, candidate.passwordHash, candidate.password);
     const pinCheck = await verifyCredentialSecret(cleanPass, candidate.pinHash, candidate.pin);
-    if (passCheck.matched || pinCheck.matched) {
+    const parentAccessMatch =
+      candidate.role === 'parent' &&
+      Boolean(candidate.parentAccessPassword) &&
+      String(candidate.parentAccessPassword).trim() === cleanPass;
+    if (passCheck.matched || pinCheck.matched || parentAccessMatch) {
       found = candidate;
       foundNeedsPasswordRehash = passCheck.matched && passCheck.needsRehash;
       foundNeedsPinRehash = pinCheck.matched && pinCheck.needsRehash;
@@ -1785,14 +2126,27 @@ export const loginUser = async (
     if (foundNeedsPasswordRehash && found.password) {
       loginPatch.passwordHash = await hashCredentialSecret(found.password);
       loginPatch.password = '';
+      loginPatch.hasPassword = true;
     }
     if (foundNeedsPinRehash && found.pin) {
       loginPatch.pinHash = await hashCredentialSecret(String(found.pin).trim());
+      loginPatch.pin = '';
+      loginPatch.hasPin = true;
     }
-    reactiveStore.mutate('users', 'UPDATE', { id: found.id, ...loginPatch } as any);
+    setActiveTenantId(resolvedTenantId);
+    reactiveStore.mutate(
+      'users',
+      'UPDATE',
+      {
+        ...found,
+        ...loginPatch,
+        id: found.id,
+        tenantId: resolvedTenantId,
+      } as any,
+      { targetTenantId: resolvedTenantId }
+    );
     recordUserSessionLogin(found.id, Date.now(), resolvedTenantId);
     resetLoginRateLimit(rateLimitKey);
-    setActiveTenantId(resolvedTenantId);
     return sanitizeUser({
       ...found,
       ...(resolvedParentStudentIds ? { studentIds: resolvedParentStudentIds } : {}),
@@ -1803,6 +2157,9 @@ export const loginUser = async (
   }
 
   recordFailedLoginAttempt(rateLimitKey);
+  if (familyRegMismatchError) {
+    throw new Error(familyRegMismatchError);
+  }
   throw new Error('Invalid ID, Phone, Email, or Password/PIN. Please verify your credentials or contact the school office.');
 };
 
@@ -2844,12 +3201,32 @@ export const createAttendance = async (data: Omit<AttendanceRecord, 'id'>) => {
         records: mergedRecords,
         isLocked: data.isLocked ?? existing.isLocked ?? false,
         submittedAt: data.submittedAt || existing.submittedAt || new Date().toISOString(),
+        ...(data.approvalStatus !== undefined || existing.approvalStatus !== undefined
+          ? { approvalStatus: data.approvalStatus ?? existing.approvalStatus }
+          : {}),
+        ...(data.approvedBy !== undefined || existing.approvedBy !== undefined
+          ? { approvedBy: data.approvedBy ?? existing.approvedBy }
+          : {}),
+        ...(data.approvedByName !== undefined || existing.approvedByName !== undefined
+          ? { approvedByName: data.approvedByName ?? existing.approvedByName }
+          : {}),
+        ...(data.approvedAt !== undefined || existing.approvedAt !== undefined
+          ? { approvedAt: data.approvedAt ?? existing.approvedAt }
+          : {}),
+        ...(data.parentReportSentAt !== undefined || existing.parentReportSentAt !== undefined
+          ? { parentReportSentAt: data.parentReportSentAt ?? existing.parentReportSentAt }
+          : {}),
+        ...(data.windowClosedAt !== undefined || existing.windowClosedAt !== undefined
+          ? { windowClosedAt: data.windowClosedAt ?? existing.windowClosedAt }
+          : {}),
       },
       existing.id
     );
   }
+  const deterministicId = `attendance_${activeTenantId}_${data.classId}_${data.date}`;
   return executeLocalWrite<AttendanceRecord>('attendance', 'POST', {
     ...data,
+    id: deterministicId,
     isLocked: data.isLocked ?? true,
     submittedAt: data.submittedAt || new Date().toISOString(),
   });
@@ -2866,14 +3243,31 @@ export const updateAttendance = async (id: string, data: Partial<AttendanceRecor
       activeUser.status !== 'inactive' &&
       hasUserPermission(activeUser as User, 'attendance.unlock')
     : false;
-  if (existing.isLocked) {
+  const canApproveMeta = activeUser
+    ? !activeUser.isArchived &&
+      activeUser.status !== 'inactive' &&
+      (hasUserPermission(activeUser as User, 'approvals.review') ||
+        hasUserPermission(activeUser as User, 'attendance.unlock'))
+    : true;
+  const isApprovalMetaOnlyUpdate =
+    data.records === undefined &&
+    data.date === undefined &&
+    data.classId === undefined &&
+    data.isLocked === undefined &&
+    (data.approvalStatus !== undefined ||
+      data.approvedBy !== undefined ||
+      data.approvedByName !== undefined ||
+      data.approvedAt !== undefined ||
+      data.parentReportSentAt !== undefined ||
+      data.windowClosedAt !== undefined);
+  if (existing.isLocked !== false) {
     if (data.isLocked === false && canUnlock) {
       // Authorized unlock via attendance.unlock permission
+    } else if (isApprovalMetaOnlyUpdate && canApproveMeta) {
+      // Authorized Principal/Admin approval metadata update on locked register
     } else {
       throw new Error('Attendance has already been submitted and locked. It cannot be edited.');
     }
-  } else if (data.isLocked === false && activeUser && !canUnlock) {
-    throw new Error('Permission denied: missing "attendance.unlock" capability to unlock attendance.');
   }
   return executeLocalWrite<AttendanceRecord>('attendance', 'PATCH', data, id);
 };
@@ -2983,7 +3377,9 @@ export const getParentNotificationsByStudent = async (studentId: string) => {
     .filter(n => n.studentId === studentId)
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 };
-export const createParentNotification = async (data: Omit<ParentNotification, 'id'>) =>
+export const createParentNotification = async (
+  data: Omit<ParentNotification, 'id'> & { id?: string; targetDate?: string }
+) =>
   executeLocalWrite<ParentNotification>('parentNotifications', 'POST', {
     ...data,
     isRead: data.isRead ?? false,

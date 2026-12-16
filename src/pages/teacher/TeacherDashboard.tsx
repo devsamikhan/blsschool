@@ -45,18 +45,23 @@ function getDiaryEntryDate(hw: Homework): string {
 export function TeacherDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [todayDate, setTodayDate] = useState(() => todayLocalYmd());
   const [assignedClasses, setAssignedClasses] = useState<AssignedTeacherClass[]>([]);
   const [diaries, setDiaries] = useState<Homework[]>([]);
   const [todayAttendanceIds, setTodayAttendanceIds] = useState<Set<string>>(new Set());
   const [liveQrTodayIds, setLiveQrTodayIds] = useState<Set<string>>(new Set());
+  const [unlockedTodayIds, setUnlockedTodayIds] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(true);
   const [isDiaryPopupOpen, setIsDiaryPopupOpen] = useState(false);
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silent = false) => {
     if (!user) return;
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
     try {
       const todayStr = todayLocalYmd();
+      if (todayStr !== todayDate) {
+        setTodayDate(todayStr);
+      }
       const [tClasses, allClasses, myDiaries, allUsers, allAtt] = await Promise.all([
         getTeacherClasses(user.id),
         getAllClasses(),
@@ -76,11 +81,27 @@ export function TeacherDashboard() {
         todayClassAtt.filter((a) => a.isLocked !== false).map((a) => a.classId)
       );
       const liveQrToday = new Set(
-        todayClassAtt.filter((a) => a.isLocked === false).map((a) => a.classId)
+        todayClassAtt
+          .filter(
+            (a) =>
+              a.isLocked === false &&
+              (a.records || []).some((r) => r.scanMethod === 'qr' || r.scanMethod === 'usb')
+          )
+          .map((a) => a.classId)
+      );
+      const unlockedToday = new Set(
+        todayClassAtt
+          .filter(
+            (a) =>
+              a.isLocked === false &&
+              !(a.records || []).some((r) => r.scanMethod === 'qr' || r.scanMethod === 'usb')
+          )
+          .map((a) => a.classId)
       );
 
       setTodayAttendanceIds(lockedToday);
       setLiveQrTodayIds(liveQrToday);
+      setUnlockedTodayIds(unlockedToday);
       setAssignedClasses(resolvedClasses);
       setDiaries(myDiaries);
     } catch {
@@ -88,16 +109,34 @@ export function TeacherDashboard() {
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [user, todayDate]);
 
   useEffect(() => {
-    fetchData();
+    fetchData(false);
   }, [fetchData]);
 
-  useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
-  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
-  useEventListener(EVENTS.USER_CHANGE, fetchData);
-  useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchData);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.CLASS_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.USER_CHANGE, () => fetchData(true));
+  useEventListener(EVENTS.ATTENDANCE_CHANGE, () => fetchData(true));
+
+  // Midnight date-rollover listener on visibility/focus
+  useEffect(() => {
+    const checkRollover = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const nextToday = todayLocalYmd();
+      if (nextToday !== todayDate) {
+        setTodayDate(nextToday);
+        fetchData(true);
+      }
+    };
+    window.addEventListener('focus', checkRollover);
+    document.addEventListener('visibilitychange', checkRollover);
+    return () => {
+      window.removeEventListener('focus', checkRollover);
+      document.removeEventListener('visibilitychange', checkRollover);
+    };
+  }, [todayDate, fetchData]);
 
   const uniqueClasses = useMemo(
     () => Array.from(new Map(assignedClasses.map((c) => [c.classId || c.id, c])).values()),
@@ -129,17 +168,16 @@ export function TeacherDashboard() {
   );
 
   const todayDiaryCountByClass = useMemo(() => {
-    const todayStr = todayLocalYmd();
     const counts = new Map<string, number>();
     diaries.forEach((d) => {
       if (d.approvalStatus === 'rejected') return;
       const entryDate = getDiaryEntryDate(d);
-      if (entryDate === todayStr && d.classId) {
+      if (entryDate === todayDate && d.classId) {
         counts.set(d.classId, (counts.get(d.classId) || 0) + 1);
       }
     });
     return counts;
-  }, [diaries]);
+  }, [diaries, todayDate]);
 
   if (isLoading) {
     return (
@@ -277,7 +315,7 @@ export function TeacherDashboard() {
                   </div>
                   <Link
                     to={`/teacher/diary?classId=${encodeURIComponent(item.classId)}&editId=${encodeURIComponent(item.id)}`}
-                    className="min-h-[40px] px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-200 inline-flex items-center justify-center shrink-0 transition-colors"
+                    className="min-h-[44px] px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-200 inline-flex items-center justify-center shrink-0 transition-colors"
                   >
                     Revise Now &rarr;
                   </Link>
@@ -292,7 +330,7 @@ export function TeacherDashboard() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">My Classes</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">My Classes</p>
             <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{uniqueClasses.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Assigned classroom sections</p>
           </div>
@@ -303,13 +341,15 @@ export function TeacherDashboard() {
 
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Today Attendance</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Today Attendance</p>
             <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
               {todayAttendanceIds.size} / {uniqueClasses.length}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
               {liveQrTodayIds.size > 0
                 ? `${liveQrTodayIds.size} Live QR session active`
+                : unlockedTodayIds.size > 0
+                ? `${unlockedTodayIds.size} register unlocked`
                 : 'Classes marked today'}
             </p>
           </div>
@@ -320,7 +360,7 @@ export function TeacherDashboard() {
 
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Pending Principal</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Pending Principal</p>
             <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{pendingPrincipalCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Awaiting Principal approval</p>
           </div>
@@ -331,7 +371,7 @@ export function TeacherDashboard() {
 
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Published Diaries</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Published Diaries</p>
             <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{approvedCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Approved &amp; sent to Parents</p>
           </div>
@@ -359,6 +399,7 @@ export function TeacherDashboard() {
                 const cid = cls.classId || cls.id;
                 const isAttLocked = todayAttendanceIds.has(cid);
                 const isLiveQr = !isAttLocked && liveQrTodayIds.has(cid);
+                const isUnlocked = !isAttLocked && !isLiveQr && unlockedTodayIds.has(cid);
                 const todayDiaryCount = todayDiaryCountByClass.get(cid) || 0;
                 const totalSubjectsCount =
                   (cls.assignedSubjects?.length ? cls.assignedSubjects.length : cls.subjects?.length) || 0;
@@ -397,6 +438,10 @@ export function TeacherDashboard() {
                       ) : isLiveQr ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 shrink-0">
                           <QrCode className="h-2.5 w-2.5" /> Live QR
+                        </span>
+                      ) : isUnlocked ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800 shrink-0">
+                          <Clock className="h-2.5 w-2.5" /> Unlocked
                         </span>
                       ) : null}
                     </div>
@@ -527,6 +572,7 @@ export function TeacherDashboard() {
                 const cid = cls.classId || cls.id;
                 const isAttLocked = todayAttendanceIds.has(cid);
                 const isLiveQr = !isAttLocked && liveQrTodayIds.has(cid);
+                const isUnlocked = !isAttLocked && !isLiveQr && unlockedTodayIds.has(cid);
                 const todayDiaryCount = todayDiaryCountByClass.get(cid) || 0;
                 return (
                   <button
@@ -560,6 +606,10 @@ export function TeacherDashboard() {
                         ) : isLiveQr ? (
                           <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold">
                             <QrCode className="h-3 w-3" /> Live QR
+                          </span>
+                        ) : isUnlocked ? (
+                          <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-semibold">
+                            <Clock className="h-3 w-3" /> Unlocked
                           </span>
                         ) : null}
                       </div>

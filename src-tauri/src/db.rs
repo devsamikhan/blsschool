@@ -300,6 +300,9 @@ pub fn init_db() -> Result<Connection> {
         "
     )?;
 
+    // Ensure additive schema migrations for existing SQLite databases
+    ensure_users_data_json_column(&conn)?;
+
     // Ensure node has a unique device ID
     let _ = get_or_create_device_id(&conn);
 
@@ -325,14 +328,156 @@ pub fn init_db() -> Result<Connection> {
     Ok(conn)
 }
 
+fn ensure_users_data_json_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(users)")?;
+    let has_col = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|name| name == "data_json");
+    if !has_col {
+        if let Err(err) = conn.execute("ALTER TABLE users ADD COLUMN data_json TEXT", []) {
+            if !err.to_string().contains("duplicate column name") {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn non_empty_str_field<'a>(val: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    val.get(key).and_then(|x| x.as_str()).filter(|s| !s.is_empty())
+}
+
+fn merge_user_data_json(
+    existing_json: Option<&str>,
+    incoming: &serde_json::Value,
+) -> (String, String) {
+    let mut merged_obj = existing_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let incoming_pwd_at = incoming
+        .get("passwordUpdatedAt")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let existing_pwd_at = merged_obj
+        .get("passwordUpdatedAt")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let has_newer_pwd_ts = !incoming_pwd_at.is_empty() && incoming_pwd_at > existing_pwd_at;
+
+    let preserved_password_hash = non_empty_str_field(&serde_json::Value::Object(merged_obj.clone()), "passwordHash")
+        .map(str::to_string);
+    let preserved_pin_hash = non_empty_str_field(&serde_json::Value::Object(merged_obj.clone()), "pinHash")
+        .map(str::to_string);
+    let preserved_parent_pass = non_empty_str_field(&serde_json::Value::Object(merged_obj.clone()), "parentAccessPassword")
+        .map(str::to_string);
+    let preserved_plain_pwd = non_empty_str_field(&serde_json::Value::Object(merged_obj.clone()), "password")
+        .map(str::to_string);
+    let preserved_plain_pin = non_empty_str_field(&serde_json::Value::Object(merged_obj.clone()), "pin")
+        .map(str::to_string);
+
+    if let Some(inc_obj) = incoming.as_object() {
+        for (k, val) in inc_obj {
+            merged_obj.insert(k.clone(), val.clone());
+        }
+    }
+
+    let has_inc_pwd_hash = non_empty_str_field(incoming, "passwordHash").is_some();
+    if !has_inc_pwd_hash {
+        if let Some(prev_hash) = preserved_password_hash {
+            if !incoming.as_object().map(|o| o.contains_key("passwordHash")).unwrap_or(false)
+                || !has_newer_pwd_ts
+            {
+                merged_obj.insert(
+                    "passwordHash".to_string(),
+                    serde_json::Value::String(prev_hash),
+                );
+            }
+        }
+        if non_empty_str_field(incoming, "password").is_none() && !has_newer_pwd_ts {
+            if let Some(prev_pwd) = preserved_plain_pwd {
+                merged_obj.insert("password".to_string(), serde_json::Value::String(prev_pwd));
+            }
+        }
+    }
+
+    let has_inc_pin_hash = non_empty_str_field(incoming, "pinHash").is_some();
+    if !has_inc_pin_hash {
+        if let Some(prev_pin_hash) = preserved_pin_hash {
+            if !incoming.as_object().map(|o| o.contains_key("pinHash")).unwrap_or(false)
+                || !has_newer_pwd_ts
+            {
+                merged_obj.insert(
+                    "pinHash".to_string(),
+                    serde_json::Value::String(prev_pin_hash),
+                );
+            }
+        }
+        if non_empty_str_field(incoming, "pin").is_none() && !has_newer_pwd_ts {
+            if let Some(prev_pin) = preserved_plain_pin {
+                merged_obj.insert("pin".to_string(), serde_json::Value::String(prev_pin));
+            }
+        }
+    }
+
+    if non_empty_str_field(incoming, "parentAccessPassword").is_none() {
+        if let Some(prev_parent) = preserved_parent_pass {
+            if !incoming
+                .as_object()
+                .map(|o| o.contains_key("parentAccessPassword"))
+                .unwrap_or(false)
+                || !has_newer_pwd_ts
+            {
+                merged_obj.insert(
+                    "parentAccessPassword".to_string(),
+                    serde_json::Value::String(prev_parent),
+                );
+            }
+        }
+    }
+
+    let resolved_col_password = if let Some(inc_pwd) = non_empty_str_field(incoming, "password") {
+        inc_pwd.to_string()
+    } else if has_inc_pwd_hash {
+        String::new()
+    } else {
+        merged_obj
+            .get("password")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let json_str = serde_json::to_string(&serde_json::Value::Object(merged_obj))
+        .unwrap_or_else(|_| "{}".to_string());
+    (resolved_col_password, json_str)
+}
+
 pub fn sanitize_sync_payload(entity_type: &str, payload_json: &str) -> String {
     if entity_type == "users" || entity_type == "user" {
         if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(payload_json) {
             if let Some(obj) = val.as_object_mut() {
-                obj.remove("password");
-            }
-            if let Ok(cleaned) = serde_json::to_string(&val) {
-                return cleaned;
+                let has_password_hash = obj
+                    .get("passwordHash")
+                    .and_then(|x| x.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+                if has_password_hash {
+                    obj.insert("password".to_string(), serde_json::Value::String(String::new()));
+                }
+                let has_pin_hash = obj
+                    .get("pinHash")
+                    .and_then(|x| x.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+                if has_pin_hash {
+                    obj.insert("pin".to_string(), serde_json::Value::String(String::new()));
+                }
+                if let Ok(cleaned) = serde_json::to_string(&val) {
+                    return cleaned;
+                }
             }
         }
     }
@@ -433,10 +578,29 @@ pub fn apply_remote_delta(conn: &mut Connection, mutations: Vec<SyncMutation>) -
                     if m.mutation_type == "DELETE" {
                         let _ = tx.execute("DELETE FROM users WHERE id = ?1", params![m.entity_id]);
                     } else {
+                        let existing_row: Option<(String, Option<String>)> = tx
+                            .query_row(
+                                "SELECT password, data_json FROM users WHERE id = ?1",
+                                params![m.entity_id],
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )
+                            .ok();
+
+                        let existing_col_pwd = existing_row.as_ref().map(|r| r.0.clone());
+                        let mut existing_data_json = existing_row.and_then(|r| r.1);
+                        if existing_data_json.is_none() {
+                            if let Some(prev_pwd) = existing_col_pwd.filter(|p| !p.is_empty()) {
+                                existing_data_json = Some(
+                                    serde_json::json!({ "password": prev_pwd }).to_string(),
+                                );
+                            }
+                        }
+
+                        let (password, data_json) =
+                            merge_user_data_json(existing_data_json.as_deref(), &v);
                         let school_id = v.get("school_id").or_else(|| v.get("schoolId")).and_then(|x| x.as_str()).unwrap_or("STU-ID");
                         let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
                         let role = v.get("role").and_then(|x| x.as_str()).unwrap_or("student");
-                        let password = v.get("password").and_then(|x| x.as_str()).unwrap_or("welcome123");
                         let email = v.get("email").and_then(|x| x.as_str());
                         let phone = v.get("phone").and_then(|x| x.as_str());
                         let address = v.get("address").and_then(|x| x.as_str());
@@ -444,8 +608,20 @@ pub fn apply_remote_delta(conn: &mut Connection, mutations: Vec<SyncMutation>) -
                         let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("active");
 
                         let _ = tx.execute(
-                            "INSERT OR REPLACE INTO users (id, school_id, name, role, password, email, phone, address, class_id, status, updated_at)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            "INSERT INTO users (id, school_id, name, role, password, email, phone, address, class_id, status, updated_at, data_json)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                             ON CONFLICT(id) DO UPDATE SET
+                               school_id = excluded.school_id,
+                               name = excluded.name,
+                               role = excluded.role,
+                               password = excluded.password,
+                               email = excluded.email,
+                               phone = excluded.phone,
+                               address = excluded.address,
+                               class_id = excluded.class_id,
+                               status = excluded.status,
+                               updated_at = excluded.updated_at,
+                               data_json = excluded.data_json",
                             params![
                                 m.entity_id,
                                 school_id,
@@ -458,6 +634,7 @@ pub fn apply_remote_delta(conn: &mut Connection, mutations: Vec<SyncMutation>) -
                                 class_id,
                                 status,
                                 m.timestamp,
+                                data_json,
                             ],
                         );
                     }
@@ -1001,6 +1178,7 @@ mod tests {
         ).unwrap();
 
         // Seed Root Admin
+        ensure_users_data_json_column(&conn).unwrap();
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
             "INSERT OR REPLACE INTO users (id, school_id, name, role, password, email, phone, status, updated_at) VALUES 
@@ -1106,6 +1284,62 @@ mod tests {
             .unwrap();
         assert_eq!(content, "Meeting at 11 AM");
         assert_eq!(channel_id, "chan-faculty-lounge");
+    }
+
+    #[test]
+    fn test_user_data_json_migration_and_credential_preservation() {
+        let mut conn = create_test_conn();
+        let payload = r#"{"id":"usr-tch-1","schoolId":"TCH001","name":"Teacher Ali","role":"teacher","password":"","passwordHash":"pbkdf2$sha256$10000$abcd$1234","pinHash":"pbkdf2$sha256$10000$efgh$5678","parentAccessPassword":"BLS-9988"}"#;
+        let sanitized = sanitize_sync_payload("users", payload);
+        let parsed: serde_json::Value = serde_json::from_str(&sanitized).unwrap();
+        assert_eq!(parsed["passwordHash"], "pbkdf2$sha256$10000$abcd$1234");
+        assert_eq!(parsed["pinHash"], "pbkdf2$sha256$10000$efgh$5678");
+
+        let m1 = SyncMutation {
+            id: "mut-usr-1".to_string(),
+            entity_type: "users".to_string(),
+            entity_id: "usr-tch-1".to_string(),
+            mutation_type: "INSERT".to_string(),
+            payload_json: sanitized,
+            device_id: "node-remote-1".to_string(),
+            lamport_clock: 20,
+            timestamp: "2026-08-18T11:00:00Z".to_string(),
+        };
+        apply_remote_delta(&mut conn, vec![m1]).unwrap();
+
+        let (pwd, data_json): (String, String) = conn
+            .query_row(
+                "SELECT password, data_json FROM users WHERE id = 'usr-tch-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pwd, "", "Must never hardcode welcome123 on synced users");
+        let stored_json: serde_json::Value = serde_json::from_str(&data_json).unwrap();
+        assert_eq!(stored_json["passwordHash"], "pbkdf2$sha256$10000$abcd$1234");
+        assert_eq!(stored_json["pinHash"], "pbkdf2$sha256$10000$efgh$5678");
+        assert_eq!(stored_json["parentAccessPassword"], "BLS-9988");
+
+        // Subsequent partial metadata update must preserve existing hashes in data_json
+        let m2 = SyncMutation {
+            id: "mut-usr-2".to_string(),
+            entity_type: "users".to_string(),
+            entity_id: "usr-tch-1".to_string(),
+            mutation_type: "UPDATE".to_string(),
+            payload_json: r#"{"id":"usr-tch-1","schoolId":"TCH001","name":"Teacher Ali Updated","role":"teacher"}"#.to_string(),
+            device_id: "node-remote-2".to_string(),
+            lamport_clock: 21,
+            timestamp: "2026-08-18T11:05:00Z".to_string(),
+        };
+        apply_remote_delta(&mut conn, vec![m2]).unwrap();
+        let updated_json_str: String = conn
+            .query_row("SELECT data_json FROM users WHERE id = 'usr-tch-1'", [], |r| r.get(0))
+            .unwrap();
+        let updated_json: serde_json::Value = serde_json::from_str(&updated_json_str).unwrap();
+        assert_eq!(updated_json["name"], "Teacher Ali Updated");
+        assert_eq!(updated_json["passwordHash"], "pbkdf2$sha256$10000$abcd$1234");
+        assert_eq!(updated_json["pinHash"], "pbkdf2$sha256$10000$efgh$5678");
+        assert_eq!(updated_json["parentAccessPassword"], "BLS-9988");
     }
 }
 

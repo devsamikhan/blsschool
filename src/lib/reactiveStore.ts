@@ -127,7 +127,19 @@ class ReactiveStore {
   private cachedIsSuperAdmin: boolean = false;
   private subscribers: Set<StoreSubscriber> = new Set();
   private lamportClock: number = 1;
+  private idSeq: number = 0;
   private deviceId: string = 'node-' + Math.random().toString(36).substring(2, 9);
+
+  private generateUniqueId(prefix: string): string {
+    this.idSeq += 1;
+    if (
+      typeof globalThis.crypto !== 'undefined' &&
+      typeof globalThis.crypto.randomUUID === 'function'
+    ) {
+      return `${prefix}-${globalThis.crypto.randomUUID()}`;
+    }
+    return `${prefix}-${Date.now()}-${this.idSeq}-${Math.floor(Math.random() * 10000)}`;
+  }
   private syncChannel: BroadcastChannel | null = null;
   private supabaseBootPromise: Promise<void> | null = null;
   private supabaseBootTenantId: string | null = null;
@@ -414,6 +426,73 @@ class ReactiveStore {
     return this.cachedIsSuperAdmin;
   }
 
+  /**
+   * Merge user records without letting stripped fields or empty strings wipe valid credentials.
+   */
+  private mergeUserRecordsNonDestructively(
+    existing: any,
+    incoming: any,
+    options?: { allowTimestampedClear?: boolean }
+  ): any {
+    const merged = { ...existing, ...incoming };
+    const existingPwdAt = parseTimestampMs(existing?.passwordUpdatedAt);
+    const incomingPwdAt = parseTimestampMs(incoming?.passwordUpdatedAt);
+    const hasNewerPasswordTimestamp =
+      Boolean(options?.allowTimestampedClear) &&
+      incomingPwdAt > 0 &&
+      incomingPwdAt > existingPwdAt;
+
+    const hasIncomingPasswordHash =
+      typeof incoming?.passwordHash === 'string' && incoming.passwordHash.length > 0;
+    const hasIncomingPlainPassword =
+      typeof incoming?.password === 'string' && incoming.password.length > 0;
+    if (!hasIncomingPasswordHash) {
+      if (
+        existing?.passwordHash &&
+        (incoming?.passwordHash === undefined || !hasNewerPasswordTimestamp)
+      ) {
+        merged.passwordHash = existing.passwordHash;
+      }
+      if (!hasIncomingPlainPassword && existing?.password && !hasNewerPasswordTimestamp) {
+        merged.password = existing.password;
+      }
+    }
+
+    const hasIncomingPinHash =
+      typeof incoming?.pinHash === 'string' && incoming.pinHash.length > 0;
+    const hasIncomingPlainPin =
+      typeof incoming?.pin === 'string' && incoming.pin.length > 0;
+    if (!hasIncomingPinHash) {
+      if (existing?.pinHash && (incoming?.pinHash === undefined || !hasNewerPasswordTimestamp)) {
+        merged.pinHash = existing.pinHash;
+      }
+      if (!hasIncomingPlainPin && existing?.pin && !hasNewerPasswordTimestamp) {
+        merged.pin = existing.pin;
+      }
+    }
+
+    const hasIncomingParentAccess =
+      typeof incoming?.parentAccessPassword === 'string' &&
+      incoming.parentAccessPassword.length > 0;
+    if (!hasIncomingParentAccess && existing?.parentAccessPassword) {
+      if (incoming?.parentAccessPassword === undefined || !hasNewerPasswordTimestamp) {
+        merged.parentAccessPassword = existing.parentAccessPassword;
+      }
+    }
+
+    if (merged.password || merged.passwordHash || existing?.hasPassword) {
+      merged.hasPassword = true;
+    }
+    if (merged.pin || merged.pinHash || existing?.hasPin) {
+      merged.hasPin = true;
+    }
+    if (merged.parentAccessPassword || existing?.hasParentPin) {
+      merged.hasParentPin = true;
+    }
+
+    return merged;
+  }
+
   private applySingleOpToWorkingList(
     workingList: any[],
     indexMap: Map<string, number>,
@@ -426,9 +505,7 @@ class ReactiveStore {
     nowIso: string
   ): { committedItem: any; blocked?: boolean } {
     this.lamportClock += 1;
-    const targetId = String(
-      item?.id || `${resource}-${Date.now()}-${Math.floor(Math.random() * 1000)}`
-    );
+    const targetId = String(item?.id || this.generateUniqueId(resource));
     const fullItem = {
       ...item,
       id: targetId,
@@ -442,7 +519,10 @@ class ReactiveStore {
 
     if (mutationType === 'INSERT') {
       if (existingIdx !== undefined && existing) {
-        committedItem = { ...existing, ...fullItem };
+        committedItem =
+          resource === 'users'
+            ? this.mergeUserRecordsNonDestructively(existing, fullItem)
+            : { ...existing, ...fullItem };
         workingList[existingIdx] = committedItem;
       } else {
         indexMap.set(targetId, workingList.length);
@@ -450,11 +530,14 @@ class ReactiveStore {
       }
     } else if (mutationType === 'UPDATE') {
       if (existingIdx !== undefined && existing) {
-        committedItem = {
-          ...existing,
+        const nextUpdate = {
           ...fullItem,
           tenantId: item?.tenantId ? targetTenantId : existing.tenantId || targetTenantId,
         };
+        committedItem =
+          resource === 'users'
+            ? this.mergeUserRecordsNonDestructively(existing, nextUpdate)
+            : { ...existing, ...nextUpdate };
         workingList[existingIdx] = committedItem;
       } else {
         indexMap.set(targetId, workingList.length);
@@ -509,14 +592,22 @@ class ReactiveStore {
     rawResource: string,
     mutationType: 'INSERT' | 'UPDATE' | 'DELETE',
     item: T,
-    options?: { superadminContext?: boolean }
+    options?: {
+      silent?: boolean;
+      force?: boolean;
+      deferPersist?: boolean;
+      skipP2P?: boolean;
+      superadminContext?: boolean;
+      targetTenantId?: string;
+    }
   ): T {
     const resource = normalizeResource(rawResource);
     const activeTenantId = this.getActiveTenantId();
     const isSuperAdmin = this.isSuperAdminSession(options);
 
-    const targetTenantId =
-      isSuperAdmin && item?.tenantId
+    const targetTenantId = options?.targetTenantId
+      ? this.resolveBucketTenantId(options.targetTenantId)
+      : isSuperAdmin && item?.tenantId
         ? item.tenantId === SUPERADMIN_TENANT_ID
           ? SUPERADMIN_TENANT_ID
           : normalizeTenantId(item.tenantId)
@@ -556,10 +647,14 @@ class ReactiveStore {
     }
 
     // 1. Commit to memory synchronously & persist (coalesced when >250 items)
-    this.commitCollection(resource, targetTenantId, workingList, { skipIndexRebuild: true });
+    this.commitCollection(resource, targetTenantId, workingList, {
+      skipIndexRebuild: true,
+      deferPersist: options?.deferPersist,
+      skipNotify: options?.silent,
+    });
 
     // 2. Dispatch UI change event if mutation applies to currently active tenant
-    if (targetTenantId === activeTenantId) {
+    if (!options?.silent && targetTenantId === activeTenantId) {
       this.dispatchResourceEvent(resource);
     }
 
@@ -567,7 +662,7 @@ class ReactiveStore {
 
     // 3. Construct Delta Mutation using full merged entity
     const delta: DeltaMutation = {
-      id: `delta-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      id: this.generateUniqueId('delta'),
       resource,
       mutationType,
       item: committedItem,
@@ -583,11 +678,13 @@ class ReactiveStore {
     } catch { /* ignore */ }
 
     // 5. Broadcast to Tauri Native Mesh & SQLite changelog
-    try {
-      import('./p2p/tauriP2P').then(({ tauriP2PEngine }) => {
-        tauriP2PEngine.recordLocalMutation(resource, targetId, mutationType, committedItem);
-      });
-    } catch { /* ignore */ }
+    if (!options?.skipP2P) {
+      try {
+        import('./p2p/tauriP2P').then(({ tauriP2PEngine }) => {
+          tauriP2PEngine.recordLocalMutation(resource, targetId, mutationType, committedItem);
+        });
+      } catch { /* ignore */ }
+    }
 
     // 6. Push mutation to Supabase PostgreSQL Cloud Database (with offline outbox fallback)
     if (ALL_SYNCED_RESOURCES.includes(resource)) {
@@ -671,7 +768,7 @@ class ReactiveStore {
         if (blocked) continue;
 
         allDeltas.push({
-          id: `delta-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+          id: this.generateUniqueId('delta'),
           resource,
           mutationType,
           item: committedItem,
@@ -768,7 +865,7 @@ class ReactiveStore {
         onRemoteDelta: (resource, mutationType, item) => {
           this.applyIncomingDelta(
             {
-              id: `sb-rt-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              id: this.generateUniqueId('sb-rt'),
               resource,
               mutationType,
               item,
@@ -816,6 +913,82 @@ class ReactiveStore {
     return merged as T[];
   }
 
+  private mergeAttendanceIncomingItem(
+    existing: any,
+    incoming: any,
+    existingTs: number,
+    incomingTs: number,
+    existingClock: number,
+    incomingClock: number
+  ): any | null {
+    const existingLocked = existing.isLocked !== false;
+    const incomingLocked = incoming.isLocked !== false;
+    const incomingIsNewer =
+      existingTs > 0 && incomingTs > 0
+        ? incomingTs > existingTs || (incomingTs === existingTs && incomingClock > existingClock)
+        : incomingTs > existingTs || incomingClock > existingClock;
+
+    const isExplicitNewerUnlock =
+      existingLocked &&
+      incoming.isLocked === false &&
+      (incomingTs > existingTs ||
+        (existingTs === 0 && incomingTs === 0 && incomingClock > existingClock));
+
+    if (existingLocked && incoming.isLocked === false && !isExplicitNewerUnlock) {
+      // Stale or concurrent unlocked delta must never unlock an already-locked register
+      if (incomingTs > 0 && existingTs > 0 && incomingTs <= existingTs) {
+        return null;
+      }
+      if (incomingTs === 0 && existingTs === 0 && incomingClock <= existingClock) {
+        return null;
+      }
+    }
+
+    const existingRecs: any[] = Array.isArray(existing.records) ? existing.records : [];
+    const incomingRecs: any[] = Array.isArray(incoming.records) ? incoming.records : [];
+
+    let mergedRecords: any[];
+    if (incomingRecs.length === 0 && incomingIsNewer && !existingLocked) {
+      mergedRecords = [];
+    } else {
+      const byStudentId = new Map<string, any>();
+      const preferIncoming =
+        (incomingLocked && !existingLocked) ||
+        (incomingLocked === existingLocked && (incomingIsNewer || incomingTs === existingTs));
+
+      const lowerPriority = preferIncoming ? existingRecs : incomingRecs;
+      const higherPriority = preferIncoming ? incomingRecs : existingRecs;
+      for (const rec of lowerPriority) {
+        if (rec?.studentId) byStudentId.set(String(rec.studentId), rec);
+      }
+      for (const rec of higherPriority) {
+        if (rec?.studentId) byStudentId.set(String(rec.studentId), rec);
+      }
+      mergedRecords = Array.from(byStudentId.values());
+    }
+
+    const nextIsLocked = existingLocked
+      ? isExplicitNewerUnlock
+        ? false
+        : existing.isLocked ?? true
+      : incomingLocked
+        ? incoming.isLocked ?? true
+        : false;
+
+    const base = incomingIsNewer ? { ...existing, ...incoming } : { ...incoming, ...existing };
+    return {
+      ...base,
+      id: existing.id || incoming.id,
+      tenantId: existing.tenantId || incoming.tenantId,
+      isLocked: nextIsLocked,
+      records: mergedRecords,
+      updatedAt:
+        incomingTs >= existingTs
+          ? incoming.updatedAt || existing.updatedAt
+          : existing.updatedAt || incoming.updatedAt,
+    };
+  }
+
   private applyIncomingDeltaToWorkingList(
     workingList: any[],
     indexMap: Map<string, number>,
@@ -832,10 +1005,12 @@ class ReactiveStore {
       return false;
     }
 
+    const resource = normalizeResource(delta.resource);
     const existingIdx = indexMap.get(targetId);
     const existing = existingIdx !== undefined ? workingList[existingIdx] : undefined;
     const existingMeta = metaMap.get(targetId);
     const incomingClock = typeof delta.lamportClock === 'number' ? delta.lamportClock : 0;
+    const existingClock = existingMeta?.lamportClock ?? 0;
     const incomingTs =
       parseTimestampMs(delta.item?.updatedAt) || parseTimestampMs(delta.timestamp);
     const existingTs = parseTimestampMs(existing?.updatedAt);
@@ -849,15 +1024,31 @@ class ReactiveStore {
       if (existingIdx === undefined || !existing) {
         indexMap.set(targetId, workingList.length);
         workingList.push(stampedItem);
+      } else if (resource === 'attendance') {
+        const merged = this.mergeAttendanceIncomingItem(
+          existing,
+          stampedItem,
+          existingTs,
+          incomingTs,
+          existingClock,
+          incomingClock
+        );
+        if (!merged) return false;
+        workingList[existingIdx] = merged;
       } else {
         // LWW check on upsert-style INSERT collision
         if (existingTs > 0 && incomingTs > 0 && incomingTs < existingTs) {
           return false;
         }
-        workingList[existingIdx] = { ...existing, ...stampedItem };
+        workingList[existingIdx] =
+          resource === 'users'
+            ? this.mergeUserRecordsNonDestructively(existing, stampedItem, {
+                allowTimestampedClear: true,
+              })
+            : { ...existing, ...stampedItem };
       }
       metaMap.set(targetId, {
-        lamportClock: Math.max(existingMeta?.lamportClock ?? 0, incomingClock),
+        lamportClock: Math.max(existingClock, incomingClock),
         updatedAtMs: Math.max(existingTs, incomingTs),
         deviceId: delta.deviceId || '',
       });
@@ -866,36 +1057,52 @@ class ReactiveStore {
 
     if (delta.mutationType === 'UPDATE') {
       if (existingIdx !== undefined && existing) {
-        // LWW conflict guard: reject stale updates by updatedAt or Lamport clock
-        if (existingTs > 0 && incomingTs > 0) {
-          if (incomingTs < existingTs) {
-            return false;
-          }
-          if (
-            incomingTs === existingTs &&
-            existingMeta &&
-            existingMeta.lamportClock > 0 &&
+        if (resource === 'attendance') {
+          const merged = this.mergeAttendanceIncomingItem(
+            existing,
+            stampedItem,
+            existingTs,
+            incomingTs,
+            existingClock,
+            incomingClock
+          );
+          if (!merged) return false;
+          workingList[existingIdx] = merged;
+        } else {
+          // LWW conflict guard: reject stale updates by updatedAt or Lamport clock
+          if (existingTs > 0 && incomingTs > 0) {
+            if (incomingTs < existingTs) {
+              return false;
+            }
+            if (
+              incomingTs === existingTs &&
+              existingClock > 0 &&
+              incomingClock > 0 &&
+              incomingClock <= existingClock
+            ) {
+              return false;
+            }
+          } else if (
+            existingClock > 0 &&
             incomingClock > 0 &&
-            incomingClock <= existingMeta.lamportClock
+            incomingClock < existingClock
           ) {
             return false;
           }
-        } else if (
-          existingMeta &&
-          existingMeta.lamportClock > 0 &&
-          incomingClock > 0 &&
-          incomingClock < existingMeta.lamportClock
-        ) {
-          return false;
-        }
 
-        workingList[existingIdx] = { ...existing, ...stampedItem };
+          workingList[existingIdx] =
+            resource === 'users'
+              ? this.mergeUserRecordsNonDestructively(existing, stampedItem, {
+                  allowTimestampedClear: true,
+                })
+              : { ...existing, ...stampedItem };
+        }
       } else {
         indexMap.set(targetId, workingList.length);
         workingList.push(stampedItem);
       }
       metaMap.set(targetId, {
-        lamportClock: Math.max(existingMeta?.lamportClock ?? 0, incomingClock),
+        lamportClock: Math.max(existingClock, incomingClock),
         updatedAtMs: Math.max(existingTs, incomingTs),
         deviceId: delta.deviceId || '',
       });

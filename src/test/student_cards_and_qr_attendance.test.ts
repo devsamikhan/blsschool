@@ -1,5 +1,9 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import React from 'react';
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import jsQR from 'jsqr';
+import { StudentCardModal } from '@/components/cards/StudentCardModal';
 import { getQrBooleanMatrix, buildRealQrSvg } from '@/lib/pdf/qrMatrix';
 import {
   DEFAULT_CARD_VALIDITY_LABEL,
@@ -9,11 +13,23 @@ import {
 import { generateClientA4IdCardsPdfBytes } from '@/lib/pdf/clientA4PdfEngine';
 import {
   applyQrAttendanceScan,
+  approveClassAttendanceAndNotifyParents,
+  autoStageAttendanceAfterCutoff,
   extractQrCandidateCodes,
   finalizeQrAttendanceRegisters,
+  getAttendanceWindowState,
   resolveActiveStudentByQrCode,
   revertQrAttendanceScan,
 } from '@/lib/attendance/qrAttendanceEngine';
+import {
+  getStoredScannerSoundMode,
+  playWelcomeFeedback,
+  setStoredScannerSoundMode,
+  stopScannerSpeech,
+} from '@/lib/attendance/scannerAudio';
+import { AuthProvider, createSealedSessionToken } from '@/contexts/AuthContext';
+import { Login, formatPkMobileLoginInput } from '@/pages/auth/Login';
+import { createAttendance, getAllAttendance, getAllParentNotifications, loginUser } from '@/lib/api';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { setActiveTenantId } from '@/lib/saas/tenantManager';
 import { todayLocalYmd } from '@/lib/teacher/teacherScope';
@@ -309,5 +325,323 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
       date: today,
     });
     expect(postLock.status).toBe('register_locked');
+  });
+
+  afterEach(() => {
+    stopScannerSpeech();
+    vi.useRealTimers();
+    delete (window as { BlsNativeTts?: unknown }).BlsNativeTts;
+    localStorage.removeItem('bls_user');
+    localStorage.removeItem('bls_session');
+  });
+
+  it('triggers debounced Welcome Voice via BlsNativeTts and interrupts rapid consecutive scans cleanly', () => {
+    vi.useFakeTimers();
+    const speakMock = vi.fn();
+    const stopMock = vi.fn();
+    (window as unknown as { BlsNativeTts?: unknown }).BlsNativeTts = {
+      isAvailable: () => true,
+      speak: speakMock,
+      stop: stopMock,
+    };
+
+    expect(getStoredScannerSoundMode()).toBe('voice');
+    setStoredScannerSoundMode('chime');
+    expect(getStoredScannerSoundMode()).toBe('chime');
+    setStoredScannerSoundMode('voice');
+    expect(getStoredScannerSoundMode()).toBe('voice');
+
+    // Two rapid scans 20ms apart -> cancels first and speaks ONLY single word "Welcome"
+    playWelcomeFeedback('Ahmed Raza (Morning)', 'voice');
+    vi.advanceTimersByTime(20);
+    playWelcomeFeedback('Zainab Bibi', 'voice');
+    vi.advanceTimersByTime(90);
+
+    expect(stopMock).toHaveBeenCalled();
+    expect(speakMock).toHaveBeenCalledTimes(1);
+    expect(speakMock).toHaveBeenCalledWith('Welcome', 1.03);
+  });
+
+  it('merges concurrent class attendance creates deterministically, preserves late status on QR scan, and blocks accountant writes', async () => {
+    const today = todayLocalYmd();
+    const adminActor = {
+      id: 'adm-1',
+      name: 'Root Admin',
+      schoolId: 'ADM001',
+      role: 'admin' as const,
+      password: '',
+      email: '',
+      phone: '+923001112233',
+      address: '',
+      classId: '',
+      subjects: [],
+      profilePic: '',
+      status: 'active' as const,
+      tenantId: 'bls-test-campus',
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    localStorage.setItem('bls_user', JSON.stringify(adminActor));
+    localStorage.setItem('bls_session', createSealedSessionToken(adminActor, Date.now() + 60_000));
+
+    await createAttendance({
+      classId: 'cls-9a',
+      className: 'Class 9 (A)',
+      date: today,
+      records: [{ studentId: 'stu-1', studentName: 'Ahmed Raza', status: 'late', checkInTime: '08:20 AM', scanMethod: 'manual' }],
+      markedBy: 'tch-9',
+      markedByName: 'Sir Tariq',
+      submittedAt: new Date().toISOString(),
+      isLocked: false,
+    });
+
+    await createAttendance({
+      classId: 'cls-9a',
+      className: 'Class 9 (A)',
+      date: today,
+      records: [{ studentId: 'stu-2', studentName: 'Zainab Bibi', status: 'present', checkInTime: '08:21 AM', scanMethod: 'qr' }],
+      markedBy: 'adm-1',
+      markedByName: 'Root Admin',
+      submittedAt: new Date().toISOString(),
+      isLocked: false,
+    });
+
+    const all = await getAllAttendance();
+    expect(all).toHaveLength(1);
+    expect(all[0].id).toBe(`attendance_bls-test-campus_cls-9a_${today}`);
+    expect(all[0].records.map((r) => r.studentId)).toEqual(expect.arrayContaining(['stu-1', 'stu-2']));
+
+    // Re-scanning an already-marked Late student preserves 'late' instead of overwriting to 'present'
+    const lateScan = await applyQrAttendanceScan({
+      rawCode: 'BLS-202609A-0001',
+      classList: SAMPLE_CLASSES,
+      students: SAMPLE_STUDENTS,
+      existingAttendance: all,
+      actor: adminActor,
+      date: today,
+    });
+    expect(lateScan.status).toBe('already_marked');
+    expect(lateScan.attendanceRecord?.records.find((r) => r.studentId === 'stu-1')?.status).toBe('late');
+
+    // Accountant role must be blocked from mutating attendance
+    const accountantActor = { ...adminActor, id: 'acc-1', schoolId: 'ACC001', role: 'accountant' as const };
+    localStorage.setItem('bls_user', JSON.stringify(accountantActor));
+    localStorage.setItem('bls_session', createSealedSessionToken(accountantActor, Date.now() + 60_000));
+    await expect(
+      createAttendance({
+        classId: 'cls-9a',
+        className: 'Class 9 (A)',
+        date: today,
+        records: [],
+        markedBy: 'acc-1',
+        markedByName: 'Accountant',
+        submittedAt: new Date().toISOString(),
+        isLocked: false,
+      })
+    ).rejects.toThrow();
+  });
+
+  it('renders Both-Sided Minimalist StudentCardModal (Front w/ School Logo + Pure White Back Big QR) matching Print & PDF', () => {
+    const tinyLogoPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADklEQVR42mNkYPhfDwAEggH+J/V5twAAAABJRU5ErkJggg==';
+    const studentNoFather: User = {
+      ...SAMPLE_STUDENTS[0],
+      fatherName: '',
+    };
+
+    render(
+      React.createElement(StudentCardModal, {
+        isOpen: true,
+        onClose: () => {},
+        students: [studentNoFather],
+        classes: SAMPLE_CLASSES,
+        schoolName: 'BLS Model High School',
+        schoolLogoUrl: tinyLogoPng,
+      })
+    );
+
+    expect(screen.getAllByText('Ahmed Raza').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('BLS Model High School').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('+923001234567').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Valid from 2026 - 2028').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Guardian')).toBeNull();
+
+    const logoImg = document.querySelector(`img[src="${tinyLogoPng}"]`);
+    expect(logoImg).not.toBeNull();
+
+    // Print HTML & Client A4 PDF parity with custom logoDataUrl & Fold+Cut both-sided layout
+    const cards = mapUsersToIdCards([studentNoFather], SAMPLE_CLASSES);
+    const html = buildIdCardPrintHtml(cards, {
+      schoolName: 'BLS Model High School',
+      logoDataUrl: tinyLogoPng,
+      printLayoutMode: 'fold_pair',
+      classes: SAMPLE_CLASSES,
+    });
+    expect(html).toContain(tinyLogoPng);
+    expect(html).toContain('FOLD');
+    expect(html).not.toContain('Guardian');
+
+    const pdfBytes = generateClientA4IdCardsPdfBytes({
+      schoolName: 'BLS Model High School',
+      logoDataUrl: tinyLogoPng,
+      printLayoutMode: 'fold_pair',
+      cards,
+    });
+    expect(new TextDecoder('latin1').decode(pdfBytes.slice(0, 12))).toContain('%PDF-1.4');
+  });
+
+  it('enforces 06:00 AM - 09:30 AM window, auto-stages after 09:30 AM, and sends class-wise Principal-approved reports to Parents', async () => {
+    const beforeOpen = new Date(2026, 11, 15, 5, 45, 0);
+    const duringWindow = new Date(2026, 11, 15, 7, 30, 0);
+    const afterCutoff = new Date(2026, 11, 15, 9, 45, 0);
+    expect(getAttendanceWindowState(beforeOpen).phase).toBe('before_open');
+    expect(getAttendanceWindowState(duringWindow).isOpen).toBe(true);
+    expect(getAttendanceWindowState(afterCutoff).isAfterCutoff).toBe(true);
+
+    const principalActor = {
+      id: 'pri-1',
+      name: 'Tariq Aziz',
+      schoolId: 'PRI001',
+      role: 'principal' as const,
+      password: '',
+      email: '',
+      phone: '+923001112233',
+      address: '',
+      classId: '',
+      subjects: [],
+      profilePic: '',
+      status: 'active' as const,
+      tenantId: 'bls-test-campus',
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    localStorage.setItem('bls_user', JSON.stringify(principalActor));
+    localStorage.setItem('bls_session', createSealedSessionToken(principalActor, Date.now() + 60_000));
+
+    const targetDate = todayLocalYmd(afterCutoff);
+    // Morning QR scan for Ahmed Raza only (Zainab still unscanned)
+    await applyQrAttendanceScan({
+      rawCode: 'BLS-202609A-0001',
+      classList: SAMPLE_CLASSES,
+      students: SAMPLE_STUDENTS,
+      existingAttendance: [],
+      actor: principalActor,
+      date: targetDate,
+      sendNotification: false,
+    });
+
+    // Before 09:30 AM -> auto-stage must NOT run
+    const preCutoff = await autoStageAttendanceAfterCutoff({
+      date: targetDate,
+      now: duringWindow,
+      classList: SAMPLE_CLASSES,
+      students: SAMPLE_STUDENTS,
+      existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
+      actor: principalActor,
+    });
+    expect(preCutoff.stagedCount).toBe(0);
+
+    // At 09:45 AM -> auto-stages classes into pending_principal WITHOUT notifying parents yet
+    const postCutoff = await autoStageAttendanceAfterCutoff({
+      date: targetDate,
+      now: afterCutoff,
+      classList: SAMPLE_CLASSES,
+      students: SAMPLE_STUDENTS,
+      existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
+      actor: principalActor,
+    });
+    expect(postCutoff.stagedCount).toBeGreaterThanOrEqual(2);
+    expect(await getAllParentNotifications()).toHaveLength(0);
+
+    // Principal approves Class 9-A -> marks Zainab absent, sets approved, notifies ALL active students in Class 9-A
+    const approved = await approveClassAttendanceAndNotifyParents({
+      classIds: ['cls-9a'],
+      date: targetDate,
+      classList: SAMPLE_CLASSES,
+      students: SAMPLE_STUDENTS,
+      existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
+      actor: principalActor,
+    });
+    expect(approved.approvedCount).toBe(1);
+    expect(approved.notificationsSent).toBe(2);
+
+    const notifs = await getAllParentNotifications();
+    expect(notifs).toHaveLength(2);
+    expect(notifs.find((n) => n.studentId === 'stu-1')?.reportData?.status).toBe('present');
+    expect(notifs.find((n) => n.studentId === 'stu-2')?.reportData?.status).toBe('absent');
+    expect(notifs[0].approvedByName).toBe('Tariq Aziz');
+  });
+
+  it('allows Easy Parent Login via Registered Phone + Child RegNo even when no password or PIN was set', async () => {
+    const noPasswordStudent: User = {
+      ...SAMPLE_STUDENTS[0],
+      id: 'stu-nopass',
+      schoolId: 'STU999',
+      regNo: 'BLS-2026-9999',
+      phone: '+923007778899',
+      whatsappPhone: '+923007778899',
+      password: '',
+      passwordHash: '',
+      pin: '',
+      pinHash: '',
+      parentAccessPassword: '',
+      tenantId: 'bls-test-campus',
+    };
+    const siblingNoPass: User = {
+      ...SAMPLE_STUDENTS[1],
+      id: 'stu-nopass-2',
+      schoolId: 'STU998',
+      regNo: 'BLS-2026-9998',
+      phone: '+923007778899',
+      whatsappPhone: '+923007778899',
+      password: '',
+      passwordHash: '',
+      pin: '',
+      pinHash: '',
+      parentAccessPassword: '',
+      tenantId: 'bls-test-campus',
+    };
+    reactiveStore.setCollection('users', [noPasswordStudent, siblingNoPass], 'bls-test-campus', false);
+
+    // Phone + Child RegNo works with zero password
+    const parentSession = await loginUser('03007778899', 'BLS-2026-9999');
+    expect(parentSession.role).toBe('parent');
+    expect(parentSession.studentIds).toEqual(expect.arrayContaining(['stu-nopass', 'stu-nopass-2']));
+
+    // Mismatched phone + RegNo must still be rejected
+    await expect(loginUser('03001111111', 'BLS-2026-9999')).rejects.toThrow();
+  });
+
+  it('auto-formats Pakistani mobile input as 0300-1234567 and moves focus on 11 digits', async () => {
+    expect(formatPkMobileLoginInput('0300')).toEqual({ formatted: '0300', localDigits: '0300' });
+    expect(formatPkMobileLoginInput('03001234567')).toEqual({
+      formatted: '0300-1234567',
+      localDigits: '03001234567',
+    });
+    expect(formatPkMobileLoginInput('+92 300 1234567')).toEqual({
+      formatted: '0300-1234567',
+      localDigits: '03001234567',
+    });
+    expect(formatPkMobileLoginInput('BLS-2026-0001')).toEqual({
+      formatted: 'BLS-2026-0001',
+      localDigits: '',
+    });
+
+    render(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(AuthProvider, null, React.createElement(Login))
+      )
+    );
+
+    const mobileInput = screen.getByLabelText('Registered Mobile Number') as HTMLInputElement;
+    const regNoInput = screen.getByLabelText('Child Registration No') as HTMLInputElement;
+
+    mobileInput.focus();
+    fireEvent.change(mobileInput, { target: { value: '03001234567' } });
+
+    expect(mobileInput.value).toBe('0300-1234567');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(regNoInput);
+    });
   });
 });

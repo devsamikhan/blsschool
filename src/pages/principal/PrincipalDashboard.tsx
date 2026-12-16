@@ -30,6 +30,7 @@ import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { todayLocalYmd } from '@/lib/teacher/teacherScope';
 
 function AcademicChartTooltip({
   active,
@@ -76,6 +77,7 @@ export function PrincipalDashboard() {
   const [selectedTerm, setSelectedTerm] = useState<string>('ALL');
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [todayDate, setTodayDate] = useState(() => todayLocalYmd());
   const [approvalTick, setApprovalTick] = useState(0);
 
   const fetchData = useCallback(async (silent = false) => {
@@ -128,14 +130,30 @@ export function PrincipalDashboard() {
   useEventListener(EVENTS.CLASS_CHANGE, () => fetchData(true));
   useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, () => setApprovalTick((t) => t + 1));
 
+  // Midnight date-rollover listener on visibility/focus
+  useEffect(() => {
+    const checkRollover = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const nextToday = todayLocalYmd();
+      if (nextToday !== todayDate) {
+        setTodayDate(nextToday);
+        fetchData(true);
+      }
+    };
+    window.addEventListener('focus', checkRollover);
+    document.addEventListener('visibilitychange', checkRollover);
+    return () => {
+      window.removeEventListener('focus', checkRollover);
+      document.removeEventListener('visibilitychange', checkRollover);
+    };
+  }, [todayDate, fetchData]);
+
   const pendingApprovalsCount = useMemo(() => {
     void approvalTick;
     return listApprovalRequests(activeTenant?.id ?? user?.tenantId).filter(
       (r) => r.status === 'pending'
     ).length;
   }, [activeTenant?.id, user?.tenantId, approvalTick]);
-
-  const todayDate = useMemo(() => new Date().toLocaleDateString('en-CA'), []);
 
   const activeStudents = useMemo(
     () =>
@@ -164,39 +182,62 @@ export function PrincipalDashboard() {
     });
 
     let submittedCount = 0;
+    let inProgressCount = 0;
     let totalPresent = 0;
+    let totalLate = 0;
+    let totalLeave = 0;
     let totalAbsent = 0;
+    let rateDenominator = 0;
 
     const classRows = classes.map((cls) => {
       const rec = byClass.get(cls.id) || null;
-      const present = rec?.records?.filter((r) => r.status === 'present').length ?? 0;
-      const absent = rec?.records?.filter((r) => r.status === 'absent').length ?? 0;
+      const recs = rec?.records || [];
+      const present = recs.filter((r) => r.status === 'present').length;
+      const late = recs.filter((r) => r.status === 'late').length;
+      const leave = recs.filter((r) => r.status === 'leave').length;
+      const absent = recs.filter((r) => r.status === 'absent').length;
+      const enrolledCount = activeStudents.filter((s) => s.classId === cls.id).length;
+
       if (rec) {
-        submittedCount += 1;
+        if (rec.isLocked !== false) {
+          submittedCount += 1;
+        } else {
+          inProgressCount += 1;
+        }
         totalPresent += present;
+        totalLate += late;
+        totalLeave += leave;
         totalAbsent += absent;
+        rateDenominator += Math.max(enrolledCount, present + late + leave + absent);
       }
       return {
         cls,
         rec,
         present,
+        late,
+        leave,
         absent,
       };
     });
 
-    const totalMarked = totalPresent + totalAbsent;
-    const rate = totalMarked > 0 ? Math.round((totalPresent / totalMarked) * 100) : 0;
+    const rate =
+      rateDenominator > 0
+        ? Math.round(((totalPresent + totalLate) / rateDenominator) * 100)
+        : 0;
     const unsubmittedCount = Math.max(0, classes.length - submittedCount);
 
     return {
       submittedCount,
+      inProgressCount,
       unsubmittedCount,
       totalPresent,
+      totalLate,
+      totalLeave,
       totalAbsent,
       rate,
       classRows,
     };
-  }, [attendanceRecords, classes, todayDate]);
+  }, [attendanceRecords, classes, activeStudents, todayDate]);
 
   // Diaries Readiness for Today (aligned with PrincipalDiaries allSubjectsCollected check)
   const diariesSummary = useMemo(() => {
@@ -233,7 +274,7 @@ export function PrincipalDashboard() {
         const hwDate =
           hw.diaryDate ||
           (hw.createdAt && !Number.isNaN(Date.parse(hw.createdAt))
-            ? new Date(hw.createdAt).toLocaleDateString('en-CA')
+            ? todayLocalYmd(new Date(hw.createdAt))
             : hw.createdAt?.split('T')[0]);
         return hwDate === todayDate;
       });
@@ -279,7 +320,7 @@ export function PrincipalDashboard() {
     };
 
     const unsubmittedClasses = todayAttendanceSummary.classRows
-      .filter((row) => !row.rec)
+      .filter((row) => !row.rec || row.rec.isLocked === false)
       .map(({ cls }) => {
         const assignedTeacherIds = new Set<string>();
         teacherClasses.forEach((tc) => {
@@ -288,19 +329,26 @@ export function PrincipalDashboard() {
             if (tid) assignedTeacherIds.add(tid);
           }
         });
+        if (cls.teacherId) assignedTeacherIds.add(cls.teacherId);
         activeTeachers.forEach((t) => {
           if (t.classId === cls.id) assignedTeacherIds.add(t.id);
         });
         const matchedTeachers = activeTeachers.filter((t) => assignedTeacherIds.has(t.id));
-        const primaryTeacher = matchedTeachers[0] || null;
         const teacherName =
           matchedTeachers.length > 0
             ? matchedTeachers.map((t) => t.name).join(', ')
             : 'Unassigned';
-        const rawPhone = primaryTeacher
-          ? formatPkPhone(primaryTeacher.whatsappPhone || primaryTeacher.phone || '')
-          : '';
-        const waDigits = normalizeWaDigits(rawPhone);
+        let waDigits = '';
+        for (const teacher of matchedTeachers) {
+          for (const candidate of [teacher.whatsappPhone, teacher.phone]) {
+            const digits = normalizeWaDigits(formatPkPhone(candidate) || candidate);
+            if (digits) {
+              waDigits = digits;
+              break;
+            }
+          }
+          if (waDigits) break;
+        }
         return {
           cls,
           teacherName,
@@ -309,20 +357,28 @@ export function PrincipalDashboard() {
       });
 
     const activeStudentIds = new Set(activeStudents.map((s) => s.id));
-    const absenceCounts = new Map<string, number>();
+    const [y, m, d] = todayDate.split('-').map(Number);
+    const cutoffYmd = todayLocalYmd(new Date(y, m - 1, d - 29));
+    const absentDatesByStudent = new Map<string, Set<string>>();
     attendanceRecords.forEach((rec) => {
+      if (!rec.date || rec.date < cutoffYmd || rec.date > todayDate) return;
       (rec.records || []).forEach((st) => {
         if (st.status === 'absent' && activeStudentIds.has(st.studentId)) {
-          absenceCounts.set(st.studentId, (absenceCounts.get(st.studentId) || 0) + 1);
+          let dates = absentDatesByStudent.get(st.studentId);
+          if (!dates) {
+            dates = new Set<string>();
+            absentDatesByStudent.set(st.studentId, dates);
+          }
+          dates.add(rec.date);
         }
       });
     });
 
     const repeatAbsentees = activeStudents
-      .filter((s) => (absenceCounts.get(s.id) || 0) >= 3)
+      .filter((s) => (absentDatesByStudent.get(s.id)?.size || 0) >= 3)
       .map((s) => ({
         student: s,
-        absences: absenceCounts.get(s.id) || 0,
+        absences: absentDatesByStudent.get(s.id)?.size || 0,
       }))
       .sort((a, b) => b.absences - a.absences);
 
@@ -335,7 +391,7 @@ export function PrincipalDashboard() {
         diariesSummary.unreadyClasses > 0 ||
         repeatAbsentees.length > 0,
     };
-  }, [todayAttendanceSummary.classRows, teacherClasses, activeTeachers, activeStudents, attendanceRecords, diariesSummary.unreadyClasses]);
+  }, [todayAttendanceSummary.classRows, teacherClasses, activeTeachers, activeStudents, attendanceRecords, diariesSummary.unreadyClasses, todayDate]);
 
   // Fee Defaulter Risk Summary
   const feeRiskSummary = useMemo(() => {
@@ -578,20 +634,27 @@ export function PrincipalDashboard() {
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Today Attendance Rate
+                  Today Attendance Rate (P+L)
                 </span>
+                {todayAttendanceSummary.inProgressCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                    {todayAttendanceSummary.inProgressCount} live
+                  </span>
+                )}
                 {todayAttendanceSummary.unsubmittedCount > 0 && classes.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
                     {todayAttendanceSummary.unsubmittedCount} unsubmitted
                   </span>
                 )}
               </div>
-              <div className="flex items-baseline gap-2">
+              <div className="flex items-baseline gap-2 flex-wrap">
                 <span className="text-2xl font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {todayAttendanceSummary.submittedCount > 0 ? `${todayAttendanceSummary.rate}%` : 'Pending'}
+                  {todayAttendanceSummary.submittedCount > 0 || todayAttendanceSummary.inProgressCount > 0
+                    ? `${todayAttendanceSummary.rate}%`
+                    : 'Pending'}
                 </span>
-                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                  P: {todayAttendanceSummary.totalPresent} • A: {todayAttendanceSummary.totalAbsent}
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  P: {todayAttendanceSummary.totalPresent} • L: {todayAttendanceSummary.totalLate} • LV: {todayAttendanceSummary.totalLeave} • A: {todayAttendanceSummary.totalAbsent}
                 </span>
               </div>
             </div>
@@ -603,13 +666,13 @@ export function PrincipalDashboard() {
             <button
               type="button"
               onClick={() => setIsAttendanceModalOpen(true)}
-              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+              className="min-h-[44px] px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-bold inline-flex items-center gap-1 transition-colors"
             >
-              Inspect Registers <ArrowRight className="h-3 w-3" />
+              Inspect Registers <ArrowRight className="h-3.5 w-3.5" />
             </button>
             <Link
               to={todayAttendanceSummary.unsubmittedCount > 0 ? '/principal/attendance?filter=unsubmitted' : '/principal/attendance'}
-              className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1"
+              className="min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1"
             >
               {todayAttendanceSummary.unsubmittedCount > 0 ? 'Nudge Unsubmitted' : 'Attendance Hub'} <ChevronRight className="h-3.5 w-3.5" />
             </Link>
@@ -645,9 +708,9 @@ export function PrincipalDashboard() {
           <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
             <Link
               to="/principal/diaries"
-              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+              className="min-h-[44px] px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-xs font-bold inline-flex items-center gap-1 transition-colors"
             >
-              Review &amp; Publish <ArrowRight className="h-3 w-3" />
+              Review &amp; Publish <ArrowRight className="h-3.5 w-3.5" />
             </Link>
             <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
               {diariesSummary.pendingReviewClasses} in review
@@ -685,13 +748,13 @@ export function PrincipalDashboard() {
           <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
             <Link
               to="/principal/reports"
-              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+              className="min-h-[44px] px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-xs font-bold inline-flex items-center gap-1 transition-colors"
             >
-              Executive Reports <ArrowRight className="h-3 w-3" />
+              Executive Reports <ArrowRight className="h-3.5 w-3.5" />
             </Link>
             <Link
               to="/principal/students"
-              className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 inline-flex items-center gap-1"
+              className="min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 inline-flex items-center gap-1"
             >
               Student Roster <ChevronRight className="h-3.5 w-3.5" />
             </Link>
@@ -764,21 +827,21 @@ export function PrincipalDashboard() {
                             {teacherName}
                           </p>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           {waDigits && (
                             <a
                               href={`https://wa.me/${waDigits}?text=${encodeURIComponent(nudgeMsg)}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="min-h-[32px] px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1"
+                              className="min-h-[44px] px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1"
                               title={`WhatsApp nudge to ${teacherName}`}
                             >
-                              <MessageCircle className="h-3 w-3 shrink-0" /> Nudge
+                              <MessageCircle className="h-3.5 w-3.5 shrink-0" /> Nudge
                             </a>
                           )}
                           <Link
                             to={`/principal/attendance?classId=${encodeURIComponent(cls.id)}`}
-                            className="min-h-[32px] px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 font-semibold inline-flex items-center"
+                            className="min-h-[44px] px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 font-semibold inline-flex items-center"
                           >
                             Open
                           </Link>
@@ -1133,35 +1196,53 @@ export function PrincipalDashboard() {
       >
         <div className="space-y-5">
           {/* School-wide KPIs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-            <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 min-w-0">
-              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 uppercase">Submitted</p>
-              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 min-w-0">
+              <p className="text-[10px] font-semibold text-slate-500 uppercase">Submitted</p>
+              <p className="text-lg font-extrabold tabular-nums text-slate-900 dark:text-white mt-0.5">
                 {todayAttendanceSummary.submittedCount} / {classes.length}
               </p>
             </div>
-            <div className="p-3 sm:p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 min-w-0">
-              <p className="text-[10px] sm:text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase">
-                Total Present
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 min-w-0">
+              <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase">
+                Present
               </p>
-              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300 mt-0.5">
+              <p className="text-lg font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300 mt-0.5">
                 {todayAttendanceSummary.totalPresent}
               </p>
             </div>
-            <div className="p-3 sm:p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 min-w-0">
-              <p className="text-[10px] sm:text-[11px] font-semibold text-rose-600 dark:text-rose-400 uppercase">
-                Total Absent
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 min-w-0">
+              <p className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 uppercase">
+                Late
               </p>
-              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-rose-700 dark:text-rose-300 mt-0.5">
+              <p className="text-lg font-extrabold tabular-nums text-amber-700 dark:text-amber-300 mt-0.5">
+                {todayAttendanceSummary.totalLate}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 min-w-0">
+              <p className="text-[10px] font-semibold text-sky-600 dark:text-sky-400 uppercase">
+                Leave
+              </p>
+              <p className="text-lg font-extrabold tabular-nums text-sky-700 dark:text-sky-300 mt-0.5">
+                {todayAttendanceSummary.totalLeave}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 min-w-0">
+              <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 uppercase">
+                Absent
+              </p>
+              <p className="text-lg font-extrabold tabular-nums text-rose-700 dark:text-rose-300 mt-0.5">
                 {todayAttendanceSummary.totalAbsent}
               </p>
             </div>
-            <div className="p-3 sm:p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 min-w-0">
-              <p className="text-[10px] sm:text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 uppercase">
-                Attendance Rate
+            <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 min-w-0">
+              <p className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 uppercase">
+                Rate (P+L)
               </p>
-              <p className="text-lg sm:text-xl font-extrabold tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
-                {todayAttendanceSummary.rate}%
+              <p className="text-lg font-extrabold tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
+                {todayAttendanceSummary.submittedCount > 0 || todayAttendanceSummary.inProgressCount > 0
+                  ? `${todayAttendanceSummary.rate}%`
+                  : '—'}
               </p>
             </div>
           </div>
@@ -1175,7 +1256,10 @@ export function PrincipalDashboard() {
               {todayAttendanceSummary.classRows.length === 0 ? (
                 <p className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">No classes found.</p>
               ) : (
-                todayAttendanceSummary.classRows.map(({ cls, rec, present, absent }) => (
+                todayAttendanceSummary.classRows.map(({ cls, rec, present, late, leave, absent }) => {
+                  const isLockedRec = Boolean(rec && rec.isLocked !== false);
+                  const isUnlockedRec = Boolean(rec && rec.isLocked === false);
+                  return (
                   <button
                     key={cls.id}
                     type="button"
@@ -1190,24 +1274,42 @@ export function PrincipalDashboard() {
                         Grade {cls.name} {cls.section ? `(${cls.section})` : ''}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {rec
-                          ? `Submitted${rec.markedByName ? ` by ${rec.markedByName}` : ''}`
+                        {isLockedRec
+                          ? `Submitted${rec?.markedByName ? ` by ${rec.markedByName}` : ''}`
+                          : isUnlockedRec
+                          ? `In Progress / Unlocked${rec?.markedByName ? ` (${rec.markedByName})` : ''}`
                           : 'Awaiting teacher roll call'}
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
                       {rec ? (
                         <>
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-bold">
                             <CheckCircle2 className="h-3 w-3" /> P: {present}
                           </span>
+                          {late > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 font-bold">
+                              L: {late}
+                            </span>
+                          )}
+                          {leave > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300 font-bold">
+                              LV: {leave}
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 font-bold">
                             <XCircle className="h-3 w-3" /> A: {absent}
                           </span>
-                          <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-bold">
-                            <Lock className="h-2.5 w-2.5" /> Locked
-                          </span>
+                          {isLockedRec ? (
+                            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px] font-bold">
+                              <Lock className="h-2.5 w-2.5" /> Locked
+                            </span>
+                          ) : (
+                            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300 text-[10px] font-bold">
+                              <Clock className="h-2.5 w-2.5" /> In Progress
+                            </span>
+                          )}
                         </>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 text-[11px] font-bold border border-amber-200 dark:border-amber-800">
@@ -1217,7 +1319,8 @@ export function PrincipalDashboard() {
                       <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
                     </div>
                   </button>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

@@ -4,7 +4,12 @@ import { AttendanceRecord, Class, StudentAttendance, User } from '@/types';
 import { getAllClasses, getAllUsers, getAttendanceByDate } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { isActiveEnrolledStudent, todayLocalYmd } from '@/lib/teacher/teacherScope';
-import { revertQrAttendanceScan } from '@/lib/attendance/qrAttendanceEngine';
+import {
+  ATTENDANCE_WINDOW_END_LABEL,
+  ATTENDANCE_WINDOW_START_LABEL,
+  getAttendanceWindowState,
+  revertQrAttendanceScan,
+} from '@/lib/attendance/qrAttendanceEngine';
 import { QrAttendanceScannerModal } from '@/components/attendance/QrAttendanceScannerModal';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -31,9 +36,25 @@ interface GateLogRow extends StudentAttendance {
   isLocked: boolean;
 }
 
+function parseCheckInMinutes(timeStr?: string): number {
+  if (!timeStr) return -1;
+  const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+  if (!match) return -1;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const meridiem = match[3]?.toUpperCase();
+  if (Number.isNaN(hours) || Number.isNaN(minutes) || minutes < 0 || minutes > 59) {
+    return -1;
+  }
+  if (meridiem === 'PM' && hours < 12) hours += 12;
+  if (meridiem === 'AM' && hours === 12) hours = 0;
+  if (hours < 0 || hours > 23) return -1;
+  return hours * 60 + minutes;
+}
+
 export function AdminQrAttendance() {
   const { user } = useAuth();
-  const today = todayLocalYmd();
+  const [today, setToday] = useState<string>(() => todayLocalYmd());
 
   const [classes, setClasses] = useState<Class[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -45,6 +66,14 @@ export function AdminQrAttendance() {
   const [logSearch, setLogSearch] = useState('');
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [revertingKey, setRevertingKey] = useState<string | null>(null);
+  const [windowState, setWindowState] = useState(() => getAttendanceWindowState());
+
+  useEffect(() => {
+    const refreshWindow = () => setWindowState(getAttendanceWindowState());
+    refreshWindow();
+    const timer = window.setInterval(refreshWindow, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const loadGateData = useCallback(async () => {
     try {
@@ -68,6 +97,21 @@ export function AdminQrAttendance() {
   useEffect(() => {
     void loadGateData();
   }, [loadGateData]);
+
+  useEffect(() => {
+    const checkDateRollover = () => {
+      const current = todayLocalYmd();
+      setToday((prev) => (prev === current ? prev : current));
+    };
+    const timer = window.setInterval(checkDateRollover, 30000);
+    window.addEventListener('focus', checkDateRollover);
+    document.addEventListener('visibilitychange', checkDateRollover);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkDateRollover);
+      document.removeEventListener('visibilitychange', checkDateRollover);
+    };
+  }, []);
 
   useEventListener(EVENTS.ATTENDANCE_CHANGE, loadGateData);
   useEventListener(EVENTS.CLASS_CHANGE, loadGateData);
@@ -131,6 +175,7 @@ export function AdminQrAttendance() {
         qrCount,
         pct,
         status,
+        approvalStatus: rec?.approvalStatus,
       };
     });
   }, [classes, activeStudents, recordByClassId]);
@@ -192,7 +237,10 @@ export function AdminQrAttendance() {
       const aQr = a.scanMethod === 'qr' || a.scanMethod === 'usb' ? 1 : 0;
       const bQr = b.scanMethod === 'qr' || b.scanMethod === 'usb' ? 1 : 0;
       if (bQr !== aQr) return bQr - aQr;
-      if (a.checkInTime && b.checkInTime) {
+      const aMins = parseCheckInMinutes(a.checkInTime);
+      const bMins = parseCheckInMinutes(b.checkInTime);
+      if (bMins !== aMins) return bMins - aMins;
+      if (a.checkInTime && b.checkInTime && a.checkInTime !== b.checkInTime) {
         return b.checkInTime.localeCompare(a.checkInTime);
       }
       return a.studentName.localeCompare(b.studentName);
@@ -270,10 +318,24 @@ export function AdminQrAttendance() {
           <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
             Fast morning gate check-in using Phone/Webcam QR or USB 2D Barcode Scanner with real-time class progress.
           </p>
+          <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+            <Clock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span>
+              Morning Window: {ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL}
+            </span>
+            <span className="text-indigo-600/80 dark:text-indigo-300/80">
+              &bull;{' '}
+              {windowState.isAfterCutoff
+                ? '09:30 AM cutoff reached — staged for Principal approval'
+                : windowState.isOpen
+                ? `${windowState.minutesRemaining} min remaining before Principal approval`
+                : 'Closes at 09:30 AM & flows to Principal for approval'}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-stretch sm:justify-end shrink-0">
-          <div className="min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+          <div className="min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center sm:justify-start gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 flex-1 sm:flex-initial">
             <CalendarIcon className="h-4 w-4 text-emerald-600 shrink-0" />
             <span className="font-mono">{today}</span>
           </div>
@@ -286,7 +348,7 @@ export function AdminQrAttendance() {
               void loadGateData();
             }}
             disabled={isRefreshing}
-            className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold"
+            className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex-1 sm:flex-initial justify-center"
           >
             <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', isRefreshing && 'animate-spin')} />
             Refresh
@@ -295,7 +357,7 @@ export function AdminQrAttendance() {
           <Button
             type="button"
             onClick={() => setIsModalScannerOpen(true)}
-            className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 flex-1 sm:flex-initial justify-center"
+            className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 w-full sm:w-auto justify-center"
           >
             <Maximize2 className="h-3.5 w-3.5 shrink-0" />
             <span>Fullscreen Scanner</span>
@@ -374,18 +436,20 @@ export function AdminQrAttendance() {
         </div>
       </div>
 
-      {/* Embedded Live Scanner Panel (paused automatically when Fullscreen Modal is open) */}
-      {user && !isModalScannerOpen && (
-        <QrAttendanceScannerModal
-          embedded
-          isOpen
-          classes={classes}
-          students={users}
-          attendanceRecords={dateRecords}
-          actor={{ id: user.id, name: user.name, role: user.role }}
-          date={today}
-          onAttendanceUpdated={loadGateData}
-        />
+      {/* Embedded Live Scanner Panel (kept mounted to preserve state; camera paused when Fullscreen Modal is open) */}
+      {user && (
+        <div className={cn(isModalScannerOpen && 'hidden')}>
+          <QrAttendanceScannerModal
+            embedded
+            isOpen={!isModalScannerOpen}
+            classes={classes}
+            students={users}
+            attendanceRecords={dateRecords}
+            actor={{ id: user.id, name: user.name, role: user.role }}
+            date={today}
+            onAttendanceUpdated={loadGateData}
+          />
+        </div>
       )}
 
       {/* Class-wise Arrival Progress Bar Grid */}
@@ -444,8 +508,16 @@ export function AdminQrAttendance() {
                       {item.label}
                     </span>
                     {item.status === 'locked' ? (
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1 shrink-0">
-                        <Lock className="h-3 w-3" /> Locked
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 shrink-0',
+                          item.approvalStatus === 'approved'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                        )}
+                      >
+                        <Lock className="h-3 w-3" />{' '}
+                        {item.approvalStatus === 'approved' ? 'Approved' : 'Pending Principal'}
                       </span>
                     ) : item.status === 'live' ? (
                       <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold shrink-0">

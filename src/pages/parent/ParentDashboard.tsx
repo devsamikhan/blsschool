@@ -59,6 +59,7 @@ import {
   FileDown,
   ZoomIn,
   Clock,
+  ShieldCheck,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
@@ -71,6 +72,8 @@ import {
   exportSubjectWiseDiaryPdf,
   isAndroidWebViewEnvironment,
 } from '../../lib/pdf/diaryPdfGenerator';
+import { printHtmlContentSafely } from '../../lib/pdf/printBridge';
+import { downloadSmartA4Pdf } from '../../lib/pdf/pythonPrintClient';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import {
   extractHomeworkMedia,
@@ -133,27 +136,80 @@ const NOTIFICATION_TYPE_CONFIG: Record<
 
 interface ChildAttendanceLog {
   id: string;
+  classId: string;
   date: string;
   status: 'present' | 'absent' | 'late' | 'leave';
   className: string;
   markedByName: string;
   checkInTime?: string;
   scanMethod?: 'qr' | 'manual' | 'usb';
+  approvalStatus?: AttendanceRecord['approvalStatus'];
+  approvedByName?: string;
+  approvedAt?: string;
 }
 
-function formatCheckInBadgeText(log: Pick<ChildAttendanceLog, 'checkInTime' | 'scanMethod'>): string | null {
+function escapeAttendanceHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatCheckInBadgeText(
+  log: Pick<ChildAttendanceLog, 'status' | 'checkInTime' | 'scanMethod'>
+): string | null {
+  if (log.status !== 'present' && log.status !== 'late') return null;
   if (!log.checkInTime) return null;
   if (log.scanMethod === 'usb') return `USB Check-In at ${log.checkInTime}`;
   if (log.scanMethod === 'manual') return `Check-In at ${log.checkInTime}`;
   return `QR Check-In at ${log.checkInTime}`;
 }
 
-function extractAbsentNotifDateKey(notif: ParentNotification): string {
+function extractAbsentNotifDateKey(
+  notif: ParentNotification & { targetDate?: string }
+): string {
+  if (typeof notif.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(notif.targetDate.trim())) {
+    return notif.targetDate.trim();
+  }
   const match = /\b(\d{4}-\d{2}-\d{2})\b/.exec(notif.message || '');
   if (match) return match[1];
   const parsed = new Date(notif.createdAt);
   if (!Number.isNaN(parsed.getTime())) return todayLocalYmd(parsed);
   return todayLocalYmd();
+}
+
+function getAttendanceTimestampMs(record: AttendanceRecord & { updatedAt?: string }): number {
+  const raw = record.updatedAt || record.submittedAt || record.createdAt;
+  if (!raw) return 0;
+  const ms = new Date(raw).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function dedupeAttendanceByDateAndClass(records: AttendanceRecord[]): AttendanceRecord[] {
+  const byKey = new Map<string, AttendanceRecord>();
+  for (const rec of records) {
+    if (!rec?.date || !rec?.classId) continue;
+    const key = `${rec.date}::${rec.classId}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, rec);
+      continue;
+    }
+    const prevLocked = prev.isLocked !== false;
+    const nextLocked = rec.isLocked !== false;
+    if (nextLocked && !prevLocked) {
+      byKey.set(key, rec);
+    } else if (nextLocked === prevLocked) {
+      const prevTs = getAttendanceTimestampMs(prev as AttendanceRecord & { updatedAt?: string });
+      const nextTs = getAttendanceTimestampMs(rec as AttendanceRecord & { updatedAt?: string });
+      if (nextTs >= prevTs) {
+        byKey.set(key, rec);
+      }
+    }
+  }
+  return Array.from(byKey.values());
 }
 
 export function ParentDashboard() {
@@ -187,8 +243,15 @@ export function ParentDashboard() {
   const [showAllAnnouncements, setShowAllAnnouncements] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isDownloadingAttendancePdf, setIsDownloadingAttendancePdf] = useState(false);
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
   const [doneByHomeworkId, setDoneByHomeworkId] = useState<Record<string, boolean>>({});
+  const [todayKey, setTodayKey] = useState<string>(() => todayLocalYmd());
+  const todayKeyRef = useRef<string>(todayKey);
+
+  useEffect(() => {
+    todayKeyRef.current = todayKey;
+  }, [todayKey]);
 
   const childrenSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -294,13 +357,17 @@ export function ParentDashboard() {
         setLinkedChildren(childrenList);
 
         const activeChildIds = new Set(childrenList.map((c) => c.id));
+        const dedupedAttendance = dedupeAttendanceByDateAndClass(allAttendance);
 
         const todayYmd = todayLocalYmd();
+        if (todayYmd !== todayKeyRef.current) {
+          setTodayKey(todayYmd);
+        }
         const statusByChild: Record<string, 'present' | 'absent' | 'late' | 'leave' | 'unmarked'> = {};
         childrenList.forEach((c) => {
           statusByChild[c.id] = 'unmarked';
         });
-        allAttendance.forEach((record: AttendanceRecord) => {
+        dedupedAttendance.forEach((record: AttendanceRecord) => {
           if (record.date !== todayYmd) return;
           record.records?.forEach((r) => {
             if (activeChildIds.has(r.studentId)) {
@@ -364,26 +431,31 @@ export function ParentDashboard() {
         const childClass = allClasses.find((c) => c.id === child.classId) || null;
         setCls(childClass);
 
-        // Extract date-by-date attendance logs for this child (including QR checkInTime & scanMethod)
-        const logs: ChildAttendanceLog[] = [];
-        allAttendance.forEach((record: AttendanceRecord) => {
+        // Extract deduplicated date-by-date attendance logs for this child (including QR checkInTime & scanMethod)
+        const logsByDateClass = new Map<string, ChildAttendanceLog>();
+        dedupedAttendance.forEach((record: AttendanceRecord) => {
           const entry = record.records?.find((r) => r.studentId === child.id);
           if (entry) {
             const matchedCls = allClasses.find((c) => c.id === record.classId);
-            logs.push({
+            const showCheckIn = entry.status === 'present' || entry.status === 'late';
+            logsByDateClass.set(`${record.date}::${record.classId}`, {
               id: record.id,
+              classId: record.classId,
               date: record.date,
               status: entry.status,
               className:
                 record.className ||
                 (matchedCls ? `${matchedCls.name} ${matchedCls.section}`.trim() : 'Class'),
               markedByName: record.markedByName || 'Class Teacher',
-              checkInTime: entry.checkInTime,
-              scanMethod: entry.scanMethod,
+              checkInTime: showCheckIn ? entry.checkInTime : undefined,
+              scanMethod: showCheckIn ? entry.scanMethod : undefined,
+              approvalStatus: record.approvalStatus,
+              approvedByName: record.approvedByName,
+              approvedAt: record.approvedAt,
             });
           }
         });
-        logs.sort(
+        const logs = Array.from(logsByDateClass.values()).sort(
           (a, b) =>
             (parseLocalDate(b.date)?.getTime() || 0) - (parseLocalDate(a.date)?.getTime() || 0)
         );
@@ -416,49 +488,55 @@ export function ParentDashboard() {
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setExamResults(studentResults);
 
-        // Parent Notifications for currently selected child
-        const studentNotifs = allMyNotifs.filter((n) => n.studentId === child.id);
-
-        // Real-time push detection (seed per child once without resetting already-alerted refs)
-        // Deduplicate absent alerts by `${childId}-${date}` across ATTENDANCE_CHANGE and PARENT_NOTIFICATION_CHANGE
-        if (!initializedStudentsRef.current.has(child.id)) {
-          studentNotifs.forEach((n) => {
-            alertedNotifIdsRef.current.add(n.id);
-            if (n.type === 'absent') {
-              alertedAbsentKeysRef.current.add(`${child.id}-${extractAbsentNotifDateKey(n)}`);
+        // Real-time push detection across ALL linked active children (seed per child once without resetting refs)
+        // Deduplicate automated absent alerts by `${childId}-${date}`, while never suppressing explicit Principal alerts
+        for (const linkedChild of childrenList) {
+          const childNotifs = allMyNotifs.filter((n) => n.studentId === linkedChild.id);
+          const childAbsentDates: string[] = [];
+          dedupedAttendance.forEach((record: AttendanceRecord) => {
+            const entry = record.records?.find((r) => r.studentId === linkedChild.id);
+            if (entry?.status === 'absent') {
+              childAbsentDates.push(record.date);
             }
           });
-          logs
-            .filter((l) => l.status === 'absent')
-            .forEach((l) => alertedAbsentKeysRef.current.add(`${child.id}-${l.date}`));
-          initializedStudentsRef.current.add(child.id);
-        } else {
-          for (const notif of studentNotifs) {
-            if (!notif.isRead && !alertedNotifIdsRef.current.has(notif.id)) {
-              alertedNotifIdsRef.current.add(notif.id);
-              if (notif.type === 'absent') {
-                const absentKey = `${child.id}-${extractAbsentNotifDateKey(notif)}`;
-                if (alertedAbsentKeysRef.current.has(absentKey)) {
-                  continue;
-                }
-                alertedAbsentKeysRef.current.add(absentKey);
-              }
-              triggerParentPushNotification({
-                title: notif.title,
-                message: notif.message,
-                type: notif.type,
-              });
-            }
-          }
 
-          for (const log of logs) {
-            if (log.status === 'absent') {
-              const key = `${child.id}-${log.date}`;
+          if (!initializedStudentsRef.current.has(linkedChild.id)) {
+            childNotifs.forEach((n) => {
+              alertedNotifIdsRef.current.add(n.id);
+              if (n.type === 'absent' && n.senderRole !== 'principal') {
+                alertedAbsentKeysRef.current.add(`${linkedChild.id}-${extractAbsentNotifDateKey(n)}`);
+              }
+            });
+            childAbsentDates.forEach((d) =>
+              alertedAbsentKeysRef.current.add(`${linkedChild.id}-${d}`)
+            );
+            initializedStudentsRef.current.add(linkedChild.id);
+          } else {
+            for (const notif of childNotifs) {
+              if (!notif.isRead && !alertedNotifIdsRef.current.has(notif.id)) {
+                alertedNotifIdsRef.current.add(notif.id);
+                if (notif.type === 'absent' && notif.senderRole !== 'principal') {
+                  const absentKey = `${linkedChild.id}-${extractAbsentNotifDateKey(notif)}`;
+                  if (alertedAbsentKeysRef.current.has(absentKey)) {
+                    continue;
+                  }
+                  alertedAbsentKeysRef.current.add(absentKey);
+                }
+                triggerParentPushNotification({
+                  title: notif.title,
+                  message: notif.message,
+                  type: notif.type,
+                });
+              }
+            }
+
+            for (const absentDate of childAbsentDates) {
+              const key = `${linkedChild.id}-${absentDate}`;
               if (!alertedAbsentKeysRef.current.has(key)) {
                 alertedAbsentKeysRef.current.add(key);
                 triggerParentPushNotification({
-                  title: `Absent Alert: ${child.name}`,
-                  message: `${child.name} was marked absent on ${formatLocalDate(log.date)}.`,
+                  title: `Absent Alert: ${linkedChild.name}`,
+                  message: `${linkedChild.name} was marked absent on ${formatLocalDate(absentDate)}.`,
                   type: 'absent',
                 });
               }
@@ -551,6 +629,61 @@ export function ParentDashboard() {
   useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, handleReactiveRefresh);
   useEventListener(EVENTS.USER_CHANGE, handleReactiveRefresh);
 
+  // Midnight & visibility/focus date-rollover refresh so Today status/diary stay accurate overnight
+  useEffect(() => {
+    let midnightTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const checkRollover = () => {
+      const nextToday = todayLocalYmd();
+      if (nextToday !== todayKeyRef.current) {
+        todayKeyRef.current = nextToday;
+        setTodayKey(nextToday);
+        handleReactiveRefresh();
+      }
+    };
+
+    const scheduleMidnight = () => {
+      const now = new Date();
+      const nextMidnight = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + 1,
+        0,
+        0,
+        1
+      );
+      const delayMs = Math.max(1_000, nextMidnight.getTime() - now.getTime());
+      midnightTimer = setTimeout(() => {
+        checkRollover();
+        scheduleMidnight();
+      }, delayMs);
+    };
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        checkRollover();
+      }
+    };
+
+    scheduleMidnight();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', checkRollover);
+    }
+
+    return () => {
+      if (midnightTimer) clearTimeout(midnightTimer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', checkRollover);
+      }
+    };
+  }, [handleReactiveRefresh]);
+
   const handleStudentSwitch = (id: string) => {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem(PARENT_SELECTED_CHILD_KEY, id);
@@ -637,12 +770,290 @@ export function ParentDashboard() {
     const leave = attendanceLogs.filter((l) => l.status === 'leave').length;
     const total = attendanceLogs.length;
     const percent = total > 0 ? Math.round(((present + late) / total) * 100) : null;
-    const todayStr = todayLocalYmd();
+    const todayStr = todayKey;
     const todayLog = attendanceLogs.find((l) => l.date === todayStr) || null;
     const todayStatus: 'present' | 'absent' | 'late' | 'leave' | 'pending' =
       todayLog?.status || 'pending';
-    return { present, absent, late, leave, total, percent, todayStatus, todayLog, todayStr };
-  }, [attendanceLogs]);
+    const monthPrefix = todayStr.slice(0, 7);
+    const monthLogs = attendanceLogs.filter((l) => l.date.startsWith(monthPrefix));
+    const monthPresent = monthLogs.filter((l) => l.status === 'present').length;
+    const monthAbsent = monthLogs.filter((l) => l.status === 'absent').length;
+    const monthLate = monthLogs.filter((l) => l.status === 'late').length;
+    const monthLeave = monthLogs.filter((l) => l.status === 'leave').length;
+    const monthTotal = monthLogs.length;
+    const monthPercent =
+      monthTotal > 0 ? Math.round(((monthPresent + monthLate) / monthTotal) * 100) : null;
+    return {
+      present,
+      absent,
+      late,
+      leave,
+      total,
+      percent,
+      todayStatus,
+      todayLog,
+      todayStr,
+      monthPrefix,
+      monthPresent,
+      monthAbsent,
+      monthLate,
+      monthLeave,
+      monthTotal,
+      monthPercent,
+    };
+  }, [attendanceLogs, todayKey]);
+
+  const todayApprovedReportNotif = useMemo(() => {
+    const todayStr = attendanceStats.todayStr;
+    return (
+      parentNotifications.find(
+        (n) =>
+          n.targetDate === todayStr &&
+          (Boolean(n.reportData) || Boolean(n.approvedByName))
+      ) || null
+    );
+  }, [parentNotifications, attendanceStats.todayStr]);
+
+  const todayApprovedByName = useMemo(() => {
+    if (attendanceStats.todayLog?.approvalStatus === 'approved') {
+      return attendanceStats.todayLog.approvedByName || 'Principal';
+    }
+    return (
+      todayApprovedReportNotif?.reportData?.approvedByName ||
+      todayApprovedReportNotif?.approvedByName ||
+      ''
+    );
+  }, [attendanceStats.todayLog, todayApprovedReportNotif]);
+
+  const handlePrintStudentAttendanceReport = useCallback(() => {
+    if (!student) return;
+    const clsLabel = cls ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}` : 'Unassigned';
+    const regNo = student.regNo || student.schoolId || 'N/A';
+    const parentName = user?.name || 'Parent';
+    const printedBy = `${parentName} (Parent)`;
+    const printedAt = new Date().toLocaleString('en-GB');
+    const todayCheckIn =
+      attendanceStats.todayLog && formatCheckInBadgeText(attendanceStats.todayLog)
+        ? formatCheckInBadgeText(attendanceStats.todayLog)
+        : todayApprovedReportNotif?.checkInTime
+        ? `Check-In at ${todayApprovedReportNotif.checkInTime}`
+        : '—';
+    const approvalText = todayApprovedByName
+      ? `Approved by ${todayApprovedByName}`
+      : attendanceStats.todayLog
+      ? 'Pending Principal Approval'
+      : 'Not Yet Marked Today';
+
+    const historyRowsHtml = attendanceLogs
+      .map((log, idx) => {
+        const checkIn = formatCheckInBadgeText(log) || '—';
+        const approvalLabel =
+          log.approvalStatus === 'approved'
+            ? `Approved (${log.approvedByName || 'Principal'})`
+            : 'Pending Principal';
+        return `
+          <tr>
+            <td style="text-align:center;color:#64748b">${idx + 1}</td>
+            <td style="font-family:monospace">${escapeAttendanceHtml(log.date)}</td>
+            <td>${escapeAttendanceHtml(log.className)}</td>
+            <td style="font-weight:700;text-transform:uppercase">${escapeAttendanceHtml(log.status)}</td>
+            <td>${escapeAttendanceHtml(checkIn)}</td>
+            <td>${escapeAttendanceHtml(approvalLabel)}</td>
+          </tr>`;
+      })
+      .join('');
+
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Student Attendance Report - ${escapeAttendanceHtml(student.name)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0f172a; margin: 0; font-size: 12px; }
+    .header { background: #0f172a; color: #fff; padding: 14px 18px; border-radius: 8px; display: flex; justify-content: space-between; gap: 12px; }
+    .header h1 { margin: 0; font-size: 16px; }
+    .header p { margin: 4px 0 0; font-size: 11px; color: #cbd5e1; }
+    .profile { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 12px 0; }
+    .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; font-size: 11px; }
+    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 12px 0; }
+    .kpi { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; text-align: center; }
+    .kpi .lbl { font-size: 9px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+    .kpi .val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+    th { background: #e2e8f0; font-size: 10px; text-transform: uppercase; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 10px; color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${escapeAttendanceHtml(schoolDisplayName)}</h1>
+      <p>Student Daily Attendance Report</p>
+    </div>
+    <div style="text-align:right;font-size:11px">
+      <div><strong>Date:</strong> ${escapeAttendanceHtml(attendanceStats.todayStr)}</div>
+      <div><strong>Month:</strong> ${escapeAttendanceHtml(attendanceStats.monthPrefix)}</div>
+    </div>
+  </div>
+  <div class="profile">
+    <div class="box"><strong>Student Name:</strong> ${escapeAttendanceHtml(student.name)}</div>
+    <div class="box"><strong>Reg No:</strong> ${escapeAttendanceHtml(regNo)}</div>
+    <div class="box"><strong>Class:</strong> ${escapeAttendanceHtml(clsLabel)}</div>
+    <div class="box"><strong>Father Name:</strong> ${escapeAttendanceHtml(student.fatherName || '—')}</div>
+    <div class="box"><strong>Today's Status:</strong> ${escapeAttendanceHtml(attendanceStats.todayStatus.toUpperCase())} (${escapeAttendanceHtml(todayCheckIn || '—')})</div>
+    <div class="box"><strong>Principal Approval:</strong> ${escapeAttendanceHtml(approvalText)}</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">Month Present</div><div class="val" style="color:#047857">${attendanceStats.monthPresent}</div></div>
+    <div class="kpi"><div class="lbl">Month Late</div><div class="val" style="color:#b45309">${attendanceStats.monthLate}</div></div>
+    <div class="kpi"><div class="lbl">Month Leave</div><div class="val" style="color:#0369a1">${attendanceStats.monthLeave}</div></div>
+    <div class="kpi"><div class="lbl">Month Absent</div><div class="val" style="color:#be123c">${attendanceStats.monthAbsent}</div></div>
+    <div class="kpi"><div class="lbl">Month %</div><div class="val">${attendanceStats.monthPercent === null ? '—' : `${attendanceStats.monthPercent}%`}</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:32px;text-align:center">#</th>
+        <th>Date</th>
+        <th>Class</th>
+        <th>Status</th>
+        <th>Check-In Time</th>
+        <th>Principal Approval</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${historyRowsHtml || '<tr><td colspan="6" style="text-align:center;color:#64748b">No attendance history logged yet.</td></tr>'}
+    </tbody>
+  </table>
+  <div class="footer">
+    <span>Printed By: ${escapeAttendanceHtml(printedBy)} | ${escapeAttendanceHtml(printedAt)}</span>
+    <span>Overall: P ${attendanceStats.present} / L ${attendanceStats.late} / LV ${attendanceStats.leave} / A ${attendanceStats.absent} (${attendanceStats.percent === null ? '—' : `${attendanceStats.percent}%`})</span>
+  </div>
+  <script>window.onload = function () { setTimeout(function () { window.print(); }, 180); };</script>
+</body>
+</html>`;
+
+    const res = printHtmlContentSafely(html, {
+      title: `Attendance Report - ${student.name}`,
+      downloadFallbackFilename: `attendance_report_${regNo}_${attendanceStats.todayStr}.html`,
+    });
+    if (res.ok) {
+      toast.success(`Prepared printable attendance report for ${student.name}.`);
+    } else {
+      toast.error('Print was blocked. Please try Download A4 PDF.');
+    }
+  }, [
+    student,
+    cls,
+    user?.name,
+    schoolDisplayName,
+    attendanceStats,
+    attendanceLogs,
+    todayApprovedReportNotif,
+    todayApprovedByName,
+  ]);
+
+  const handleDownloadStudentAttendancePdf = useCallback(async () => {
+    if (!student) return;
+    try {
+      setIsDownloadingAttendancePdf(true);
+      const clsLabel = cls ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}` : 'Unassigned';
+      const regNo = student.regNo || student.schoolId || 'N/A';
+      const parentName = user?.name || 'Parent';
+      const printedBy = `${parentName} (Parent)`;
+      const todayCheckIn =
+        attendanceStats.todayLog && formatCheckInBadgeText(attendanceStats.todayLog)
+          ? formatCheckInBadgeText(attendanceStats.todayLog)
+          : todayApprovedReportNotif?.checkInTime || '-';
+      const approvalText = todayApprovedByName
+        ? `Approved by ${todayApprovedByName}`
+        : 'Pending Principal Approval';
+
+      const rows = attendanceLogs.map((log, idx) => [
+        idx + 1,
+        log.date,
+        log.className,
+        log.status.toUpperCase(),
+        formatCheckInBadgeText(log) || '-',
+        log.approvalStatus === 'approved'
+          ? `Approved (${log.approvedByName || 'Principal'})`
+          : 'Pending',
+      ]);
+
+      const safeSlug = `${student.name}_${attendanceStats.todayStr}`
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+
+      const res = await downloadSmartA4Pdf(
+        'report',
+        {
+          schoolName: schoolDisplayName,
+          title: `Student Attendance Report - ${student.name}`,
+          subtitle: `RegNo: ${regNo} | Class: ${clsLabel} | Father: ${student.fatherName || '-'} | ${approvalText}`,
+          docRef: `SAR-${regNo}`,
+          printedBy,
+          printedByName: parentName,
+          printedByRole: 'Parent',
+          printedAt: new Date().toLocaleString('en-GB'),
+          orientation: 'portrait',
+          summary: [
+            {
+              label: `Today (${attendanceStats.todayStr})`,
+              value: `${attendanceStats.todayStatus.toUpperCase()}${todayCheckIn && todayCheckIn !== '-' ? ` (${todayCheckIn})` : ''}`,
+            },
+            {
+              label: 'Month Present / Late',
+              value: `${attendanceStats.monthPresent} / ${attendanceStats.monthLate}`,
+            },
+            {
+              label: 'Month Leave / Absent',
+              value: `${attendanceStats.monthLeave} / ${attendanceStats.monthAbsent}`,
+            },
+            {
+              label: 'Month / Overall %',
+              value: `${attendanceStats.monthPercent === null ? '-' : `${attendanceStats.monthPercent}%`} / ${attendanceStats.percent === null ? '-' : `${attendanceStats.percent}%`}`,
+            },
+          ],
+          sections: [
+            {
+              heading: `Daily Attendance History (${attendanceLogs.length} day(s)) — ${approvalText}`,
+              headers: ['#', 'Date', 'Class', 'Status', 'Check-In', 'Approval'],
+              rows,
+              summary: [
+                { label: 'Student', value: `${student.name} (${regNo})` },
+                { label: 'Father', value: student.fatherName || '-' },
+                { label: 'Printed By', value: printedBy },
+              ],
+            },
+          ],
+        },
+        `student_attendance_${safeSlug}.pdf`
+      );
+
+      if (res.ok) {
+        toast.success(`Downloaded A4 PDF: ${res.filename}`);
+      } else {
+        toast.error('Could not generate A4 PDF. Please try Print Report.');
+      }
+    } catch {
+      toast.error('Failed to generate attendance PDF.');
+    } finally {
+      setIsDownloadingAttendancePdf(false);
+    }
+  }, [
+    student,
+    cls,
+    user?.name,
+    schoolDisplayName,
+    attendanceStats,
+    attendanceLogs,
+    todayApprovedReportNotif,
+    todayApprovedByName,
+  ]);
 
   const absentLogs = useMemo(
     () => attendanceLogs.filter((l) => l.status === 'absent'),
@@ -694,7 +1105,7 @@ export function ParentDashboard() {
   }, [billableFeeRecords, feeRecords]);
 
   const diarySummaryMeta = useMemo(() => {
-    const todayStr = todayLocalYmd();
+    const todayStr = todayKey;
     const getEntryDate = (hw: Homework) => {
       if (hw.diaryDate?.trim()) return hw.diaryDate.trim();
       if (hw.createdAt) {
@@ -721,7 +1132,7 @@ export function ParentDashboard() {
       latestDayEntries,
       getEntryDate,
     };
-  }, [childHomeworks]);
+  }, [childHomeworks, todayKey]);
 
   const popupDiaryEntries = useMemo(() => {
     const base = popupDiaryShowAll ? childHomeworks : diarySummaryMeta.latestDayEntries;
@@ -1317,33 +1728,66 @@ export function ParentDashboard() {
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           {/* Today's Attendance Arrival Card */}
-          <button
-            type="button"
-            onClick={() => setActivePopup('attendance')}
-            className="md:col-span-4 text-left p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:border-cyan-300 dark:hover:border-cyan-700 transition-all active:scale-[0.98] flex flex-col justify-between gap-2 min-w-0"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Today&apos;s Arrival
-              </span>
-              <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold border', todayBadge.cls)}>
-                {todayBadge.label}
-              </span>
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs text-slate-700 dark:text-slate-200 font-medium break-words">
-                {attendanceStats.todayLog
-                  ? `${attendanceStats.todayLog.className} • Marked by ${attendanceStats.todayLog.markedByName}`
-                  : 'Awaiting today’s classroom roll call'}
-              </p>
-              {attendanceStats.todayLog && formatCheckInBadgeText(attendanceStats.todayLog) && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold">
-                  <Clock className="h-3 w-3 shrink-0" />
-                  {formatCheckInBadgeText(attendanceStats.todayLog)}
+          <div className="md:col-span-4 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:border-cyan-300 dark:hover:border-cyan-700 transition-all flex flex-col justify-between gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActivePopup('attendance')}
+              className="text-left w-full space-y-2 focus:outline-none"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Today&apos;s Arrival
                 </span>
-              )}
+                <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold border', todayBadge.cls)}>
+                  {todayBadge.label}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                <p className="text-xs text-slate-700 dark:text-slate-200 font-medium break-words">
+                  {attendanceStats.todayLog
+                    ? `${attendanceStats.todayLog.className} • Marked by ${attendanceStats.todayLog.markedByName}`
+                    : 'Awaiting today’s classroom roll call'}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {attendanceStats.todayLog && formatCheckInBadgeText(attendanceStats.todayLog) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold">
+                      <Clock className="h-3 w-3 shrink-0" />
+                      {formatCheckInBadgeText(attendanceStats.todayLog)}
+                    </span>
+                  )}
+                  {todayApprovedByName && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 text-[10px] font-bold">
+                      <ShieldCheck className="h-3 w-3 shrink-0" />
+                      Approved by {todayApprovedByName}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handlePrintStudentAttendanceReport}
+                className="min-h-[36px] flex-1 px-2.5 rounded-lg text-[11px] font-semibold gap-1 bg-white dark:bg-slate-900"
+              >
+                <Printer className="h-3 w-3 shrink-0" /> Print Report
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isDownloadingAttendancePdf}
+                onClick={handleDownloadStudentAttendancePdf}
+                className="min-h-[36px] flex-1 px-2.5 rounded-lg text-[11px] font-semibold gap-1 bg-white dark:bg-slate-900 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
+              >
+                <FileDown className="h-3 w-3 shrink-0" />{' '}
+                {isDownloadingAttendancePdf ? 'Generating...' : 'Download A4 PDF'}
+              </Button>
             </div>
-          </button>
+          </div>
 
           {/* Today's / Latest Diary Subject Preview */}
           <div className="md:col-span-8 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2 min-w-0">
@@ -1618,6 +2062,44 @@ export function ParentDashboard() {
         maxWidth="lg"
       >
         <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                {todayApprovedByName
+                  ? `Today's Report Approved by ${todayApprovedByName}`
+                  : 'Official Student Attendance Report'}
+              </p>
+              <p className="text-[11px] text-indigo-700/90 dark:text-indigo-300/90">
+                Month ({attendanceStats.monthPrefix}): P {attendanceStats.monthPresent} &bull; L{' '}
+                {attendanceStats.monthLate} &bull; LV {attendanceStats.monthLeave} &bull; A{' '}
+                {attendanceStats.monthAbsent} (
+                {attendanceStats.monthPercent === null ? '—%' : `${attendanceStats.monthPercent}%`})
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handlePrintStudentAttendanceReport}
+                className="min-h-[40px] flex-1 sm:flex-initial px-3 rounded-xl text-xs font-semibold gap-1.5 bg-white dark:bg-slate-900"
+              >
+                <Printer className="h-3.5 w-3.5 shrink-0" /> Print Report
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isDownloadingAttendancePdf}
+                onClick={handleDownloadStudentAttendancePdf}
+                className="min-h-[40px] flex-1 sm:flex-initial px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1.5"
+              >
+                <FileDown className="h-3.5 w-3.5 shrink-0" />
+                {isDownloadingAttendancePdf ? 'Generating...' : 'Download A4 PDF'}
+              </Button>
+            </div>
+          </div>
+
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
@@ -1707,12 +2189,20 @@ export function ParentDashboard() {
                         <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                           {log.className} &bull; {log.markedByName}
                         </p>
-                        {checkInText && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold">
-                            <Clock className="h-3 w-3 shrink-0" />
-                            {checkInText}
-                          </span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {checkInText && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-bold">
+                              <Clock className="h-3 w-3 shrink-0" />
+                              {checkInText}
+                            </span>
+                          )}
+                          {log.approvalStatus === 'approved' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 text-[10px] font-bold">
+                              <ShieldCheck className="h-3 w-3 shrink-0" />
+                              Approved by {log.approvedByName || 'Principal'}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                     <span
@@ -1818,6 +2308,31 @@ export function ParentDashboard() {
                           <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed break-words">
                             {notif.message}
                           </p>
+                          {(notif.reportData || notif.approvedByName) && (
+                            <div className="mt-2 p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-indigo-200/80 dark:border-indigo-800/60 text-[11px] space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="inline-flex items-center gap-1 font-bold text-indigo-700 dark:text-indigo-300">
+                                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                                  Approved by {notif.reportData?.approvedByName || notif.approvedByName || 'Principal'}
+                                </span>
+                                {notif.reportData?.date && (
+                                  <span className="font-mono text-slate-500 dark:text-slate-400">
+                                    {notif.reportData.date}
+                                  </span>
+                                )}
+                              </div>
+                              {notif.reportData && (
+                                <p className="text-slate-600 dark:text-slate-300">
+                                  {notif.reportData.className} &bull; Status:{' '}
+                                  <strong className="uppercase">{notif.reportData.status}</strong>
+                                  {notif.reportData.checkInTime ? ` (${notif.reportData.checkInTime})` : ''}
+                                  {typeof notif.reportData.presentCount === 'number'
+                                    ? ` • Class: P ${notif.reportData.presentCount}, L ${notif.reportData.lateCount ?? 0}, LV ${notif.reportData.leaveCount ?? 0}, A ${notif.reportData.absentCount ?? 0}`
+                                    : ''}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {!notif.isRead ? (
@@ -2158,7 +2673,7 @@ export function ParentDashboard() {
               );
               const isHomeDone = Boolean(doneByHomeworkId[hw.id]);
               const entryDateKey = diarySummaryMeta.getEntryDate(hw);
-              const isTodayEntry = entryDateKey === todayLocalYmd();
+              const isTodayEntry = entryDateKey === todayKey;
               const displayBody = hw.aiSummary?.trim() || hw.description;
               const { images, files } = extractHomeworkMedia(hw);
 

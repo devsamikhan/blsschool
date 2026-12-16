@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { AppModal } from '@/components/common/AppModal';
 import { Button } from '@/components/ui/button';
 import { Class, User, UserRole } from '@/types';
-import { getAllClasses, getAllUsers, recordActivityLog, updateUser } from '@/lib/api';
+import { getAllClasses, getAllUsers, recordActivityLog } from '@/lib/api';
 import { createUserWithRelations } from '@/lib/DataManager';
 import { cn } from '@/lib/utils';
 import { normalizeWaDigits } from '@/lib/phoneUtils';
@@ -99,6 +99,13 @@ export function QuickAccountGeneratorModal({
   initialUserToShare = null,
   recordedBy = 'Administrator',
 }: QuickAccountGeneratorModalProps) {
+  const createFormId = useId();
+  const nameId = useId();
+  const emailId = useId();
+  const pinId = useId();
+  const passwordId = useId();
+  const classSelectId = useId();
+
   // Creation Form State
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -188,6 +195,15 @@ export function QuickAccountGeneratorModal({
 
   const pinValidation = useMemo(() => validatePasswordStrength(pin, 'pin'), [pin]);
   const isPinValid = pinValidation.valid;
+  const trimmedCustomPassword = customPassword.trim();
+  const passwordValidation = useMemo(
+    () =>
+      trimmedCustomPassword
+        ? validatePasswordStrength(trimmedCustomPassword, 'password')
+        : { valid: true },
+    [trimmedCustomPassword]
+  );
+  const isPasswordValid = passwordValidation.valid;
   const supportsClassAssignment = role === 'teacher' || role === 'student';
 
   const handleRegeneratePin = () => {
@@ -207,7 +223,9 @@ export function QuickAccountGeneratorModal({
 
     const cleanName = name.trim();
     const cleanPin = pin.trim();
-    const finalPassword = customPassword.trim() || 'welcome123';
+    const enteredCustomPassword = customPassword.trim();
+    const usedDefaultPassword = enteredCustomPassword.length === 0;
+    const finalPassword = usedDefaultPassword ? 'welcome123' : enteredCustomPassword;
 
     if (!cleanName) {
       setFormError('Please enter full name.');
@@ -226,6 +244,13 @@ export function QuickAccountGeneratorModal({
       setFormError(pinCheck.reason || 'Access PIN must be 4 strong numeric digits.');
       return;
     }
+    if (!usedDefaultPassword) {
+      const passCheck = validatePasswordStrength(enteredCustomPassword, 'password');
+      if (!passCheck.valid) {
+        setFormError(passCheck.reason || 'Password must be at least 6 characters long.');
+        return;
+      }
+    }
 
     setIsSubmitting(true);
     try {
@@ -234,12 +259,16 @@ export function QuickAccountGeneratorModal({
         role,
         email: cleanEmail,
         password: finalPassword,
+        pin: cleanPin,
+        mustChangePassword: usedDefaultPassword,
         classId: supportsClassAssignment && classId ? classId : undefined,
       });
 
-      // Persist the 4-digit PIN cleanly onto the created user record
-      await updateUser(saved.id, { pin: cleanPin });
-      const finalUser: User = { ...saved, pin: cleanPin };
+      const finalUser: User = {
+        ...saved,
+        pin: cleanPin,
+        mustChangePassword: usedDefaultPassword,
+      };
 
       await recordActivityLog({
         action: `Quick Account Generator created ${role.toUpperCase()} (${finalUser.schoolId}) for ${cleanName}`,
@@ -341,10 +370,67 @@ export function QuickAccountGeneratorModal({
     setCopied(false);
   };
 
+  const handleSafeClose = () => {
+    if (!isSubmitting) onClose();
+  };
+
+  const modalFooter = !createdUser ? (
+    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        disabled={isSubmitting}
+        onClick={handleSafeClose}
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold whitespace-normal text-center leading-tight"
+      >
+        Cancel
+      </Button>
+      <Button
+        type="submit"
+        form={createFormId}
+        disabled={
+          isSubmitting ||
+          !name.trim() ||
+          !isEmailFormatValid ||
+          isDuplicateEmail ||
+          !isPinValid ||
+          !isPasswordValid
+        }
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+      >
+        <UserPlus className="h-4 w-4 shrink-0" />
+        <span>{isSubmitting ? 'Creating Account...' : 'Create Account & Generate PIN'}</span>
+      </Button>
+    </div>
+  ) : (
+    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
+      {!initialUserToShare ? (
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={handleResetToCreateAnother}
+          className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400 whitespace-normal text-center leading-tight"
+        >
+          <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+          Create Another Account
+        </Button>
+      ) : (
+        <span className="hidden sm:inline" />
+      )}
+      <Button
+        type="button"
+        onClick={handleSafeClose}
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-bold px-5 sm:ml-auto whitespace-normal text-center leading-tight"
+      >
+        Done
+      </Button>
+    </div>
+  );
+
   return (
     <AppModal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleSafeClose}
       title={createdUser ? 'Send Access Instructions' : 'Quick Account & PIN Generator'}
       subtitle={
         createdUser
@@ -352,17 +438,22 @@ export function QuickAccountGeneratorModal({
           : 'Provision staff or member access with Email & 4-Digit Secret PIN'
       }
       maxWidth="lg"
+      footer={modalFooter}
     >
       {!createdUser ? (
-        <form onSubmit={handleCreateAccount} className="space-y-4">
+        <form id={createFormId} onSubmit={handleCreateAccount} className="space-y-4">
           {/* Full Name */}
           <div className="space-y-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            <label
+              htmlFor={nameId}
+              className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+            >
               Full Name <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
               <UserIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
+                id={nameId}
                 type="text"
                 required
                 value={name}
@@ -371,7 +462,7 @@ export function QuickAccountGeneratorModal({
                   setFormError('');
                 }}
                 placeholder="e.g. Mr. Usama Khan"
-                className="w-full min-h-[44px] h-11 sm:h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
               />
             </div>
           </div>
@@ -379,7 +470,10 @@ export function QuickAccountGeneratorModal({
           {/* Email Address with Live Duplicate Check */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              <label
+                htmlFor={emailId}
+                className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+              >
                 Email Address <span className="text-rose-500">*</span>
               </label>
               {cleanEmail.length > 0 && (
@@ -410,6 +504,7 @@ export function QuickAccountGeneratorModal({
             <div className="relative">
               <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
+                id={emailId}
                 type="email"
                 required
                 value={email}
@@ -419,7 +514,7 @@ export function QuickAccountGeneratorModal({
                 }}
                 placeholder="e.g. usama@blsschool.edu"
                 className={cn(
-                  'w-full min-h-[44px] h-11 sm:h-10 pl-9 pr-3 rounded-xl border bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2',
+                  'w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border bg-white dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2',
                   isDuplicateEmail
                     ? 'border-rose-400 focus:ring-rose-500/30 focus:border-rose-500'
                     : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500/40 focus:border-indigo-500'
@@ -467,15 +562,19 @@ export function QuickAccountGeneratorModal({
           </div>
 
           {/* 4-Digit Numeric PIN + Optional Custom Password */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <label
+                htmlFor={pinId}
+                className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+              >
                 4-Digit Secret PIN <span className="text-rose-500">*</span>
               </label>
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                <div className="relative flex-1 min-w-[130px]">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <div className="relative flex-1 min-w-[120px]">
                   <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-indigo-500" />
                   <input
+                    id={pinId}
                     type="text"
                     inputMode="numeric"
                     maxLength={4}
@@ -483,14 +582,14 @@ export function QuickAccountGeneratorModal({
                     value={pin}
                     onChange={(e) => handlePinChange(e.target.value)}
                     placeholder="1000–9999"
-                    className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono font-extrabold tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                    className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-mono font-extrabold tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                   />
                 </div>
                 <Button
                   type="button"
                   variant="outline"
                   onClick={handleRegeneratePin}
-                  className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-bold shrink-0 w-full min-[360px]:w-auto whitespace-normal text-center"
+                  className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold shrink-0 w-full min-[360px]:w-auto whitespace-normal text-center leading-tight"
                   title="Regenerate 4-digit PIN"
                 >
                   <RefreshCw className="h-3.5 w-3.5 mr-1.5 shrink-0" />
@@ -504,34 +603,50 @@ export function QuickAccountGeneratorModal({
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                Custom Password <span className="text-[10px] font-normal normal-case text-slate-400">(optional)</span>
+            <div className="space-y-1.5 min-w-0">
+              <label
+                htmlFor={passwordId}
+                className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+              >
+                Custom Password <span className="text-[10px] font-normal normal-case text-slate-500 dark:text-slate-400">(optional)</span>
               </label>
               <div className="relative">
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <input
+                  id={passwordId}
                   type="text"
                   value={customPassword}
-                  onChange={(e) => setCustomPassword(e.target.value)}
-                  placeholder="Default: welcome123"
-                  className="w-full min-h-[44px] h-11 sm:h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                  onChange={(e) => {
+                    setCustomPassword(e.target.value);
+                    setFormError('');
+                  }}
+                  placeholder="Default: welcome123 (prompts change on login)"
+                  className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                 />
               </div>
+              {trimmedCustomPassword.length > 0 && !passwordValidation.valid && passwordValidation.reason && (
+                <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                  {passwordValidation.reason}
+                </p>
+              )}
             </div>
           </div>
 
           {/* Optional Class Assignment for Teachers / Students */}
           {supportsClassAssignment && (
             <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+              <label
+                htmlFor={classSelectId}
+                className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5"
+              >
                 <GraduationCap className="h-3.5 w-3.5 text-indigo-500" />
-                Class Assignment <span className="text-[10px] font-normal normal-case text-slate-400">(optional)</span>
+                Class Assignment <span className="text-[10px] font-normal normal-case text-slate-500 dark:text-slate-400">(optional)</span>
               </label>
               <select
+                id={classSelectId}
                 value={classId}
                 onChange={(e) => setClassId(e.target.value)}
-                className="w-full min-h-[44px] h-11 sm:h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                className="w-full min-h-[44px] h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
               >
                 <option value="">No class assigned yet</option>
                 {availableClasses.map((cls) => (
@@ -549,25 +664,6 @@ export function QuickAccountGeneratorModal({
               <span className="min-w-0 break-words">{formError}</span>
             </div>
           )}
-
-          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onClose}
-              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold whitespace-normal text-center leading-tight"
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={isSubmitting || !name.trim() || !isEmailFormatValid || isDuplicateEmail || !isPinValid}
-              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
-            >
-              <UserPlus className="h-4 w-4 shrink-0" />
-              <span>{isSubmitting ? 'Creating Account...' : 'Create Account & Generate PIN'}</span>
-            </Button>
-          </div>
         </form>
       ) : (
         /* Share Credentials View (ported from ShareCredentialsDialog) */
@@ -594,13 +690,13 @@ export function QuickAccountGeneratorModal({
           {/* Highlighted Credential Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
-              <span className="text-[10px] font-bold uppercase text-slate-400 block">School ID</span>
+              <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">School ID</span>
               <span className="text-xs font-mono font-bold text-slate-900 dark:text-white select-all break-all mt-0.5 block">
                 {createdUser.schoolId}
               </span>
             </div>
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
-              <span className="text-[10px] font-bold uppercase text-slate-400 block">Registered Email</span>
+              <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Registered Email</span>
               <span className="text-xs font-semibold text-slate-900 dark:text-white select-all break-all sm:truncate mt-0.5 block">
                 {createdUser.email || 'N/A'}
               </span>
@@ -620,7 +716,7 @@ export function QuickAccountGeneratorModal({
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Formatted Access Instructions
             </label>
-            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words select-all max-h-56 overflow-y-auto">
+            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-all max-h-56 overflow-y-auto overscroll-contain">
               {shareMessage}
             </pre>
           </div>
@@ -643,29 +739,6 @@ export function QuickAccountGeneratorModal({
             >
               {copied ? <Check className="h-4 w-4 text-emerald-500 shrink-0" /> : <Copy className="h-4 w-4 text-indigo-500 shrink-0" />}
               {copied ? 'Copied Credentials!' : '1-Click Copy'}
-            </Button>
-          </div>
-
-          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            {!initialUserToShare ? (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={handleResetToCreateAnother}
-                className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400 whitespace-normal text-center leading-tight"
-              >
-                <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                Create Another Account
-              </Button>
-            ) : (
-              <span className="hidden sm:inline" />
-            )}
-            <Button
-              type="button"
-              onClick={onClose}
-              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 rounded-xl text-xs font-bold px-5 sm:ml-auto whitespace-normal text-center leading-tight"
-            >
-              Done
             </Button>
           </div>
         </div>

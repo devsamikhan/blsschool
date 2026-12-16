@@ -373,8 +373,9 @@ describe('Phase 2: Bulk User Import, Smart Directory Filters & A4 ID Cards', () 
 
       const html = buildIdCardPrintHtml(cards, { schoolName: 'BLS Esakhel Campus' });
 
-      expect(html).toContain('@page { size: A4 portrait; margin: 8mm; }');
-      expect(html).toContain('grid-template-columns: repeat(2, 1fr)');
+      expect(html).toContain('size: A4 portrait');
+      expect(html).toContain('85.6mm');
+      expect(html).toContain('FOLD');
       expect(html).toContain('break-inside: avoid');
       expect(html).toContain('TEACHER');
       expect(html).toContain('ACCOUNTANT');
@@ -382,8 +383,15 @@ describe('Phase 2: Bulk User Import, Smart Directory Filters & A4 ID Cards', () 
       expect(html).toContain('+923001234560');
       expect(html).toContain('<svg');
       expect(html).toContain('Printed By: <strong>Tariq Aziz (Principal)</strong>');
-      expect(html).toContain('Page 1 of 2');
-      expect(html).toContain('Page 2 of 2');
+      expect(html).toContain('Page 1 of 3');
+      expect(html).toContain('Page 3 of 3');
+
+      const duplexHtml = buildIdCardPrintHtml(cards, {
+        schoolName: 'BLS Esakhel Campus',
+        printLayoutMode: 'duplex_sheet',
+      });
+      expect(duplexHtml).toContain('Page 1 of 4');
+      expect(duplexHtml).toContain('Page 4 of 4');
     });
 
     it('uses Python PDF engine when online and falls back cleanly to window.open Print Preview when offline', async () => {

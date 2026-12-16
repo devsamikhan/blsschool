@@ -1,4 +1,4 @@
-import React, { useEffect, useId } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -9,17 +9,39 @@ interface AppModalProps {
   title: string;
   subtitle?: string;
   children: React.ReactNode;
-  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
-  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  footer?: React.ReactNode;
+  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl';
 }
 
 const maxWidthClasses = {
-  sm: 'max-w-sm',
-  md: 'max-w-md',
-  lg: 'max-w-lg',
-  xl: 'max-w-xl',
-  '2xl': 'max-w-2xl',
+  sm: 'sm:max-w-sm',
+  md: 'sm:max-w-md',
+  lg: 'sm:max-w-lg',
+  xl: 'sm:max-w-xl',
+  '2xl': 'sm:max-w-2xl',
+  '3xl': 'sm:max-w-3xl',
+  '4xl': 'sm:max-w-4xl',
+  '5xl': 'sm:max-w-5xl',
 };
+
+const openModalStack: symbol[] = [];
+let savedBodyOverflow: string | null = null;
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const selector = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) => el.getClientRects().length > 0 && !el.hasAttribute('disabled')
+  );
+}
 
 export function AppModal({
   isOpen,
@@ -27,28 +49,98 @@ export function AppModal({
   title,
   subtitle,
   children,
+  footer,
   maxWidth,
   size,
 }: AppModalProps) {
   const titleId = useId();
   const resolvedMaxWidth = maxWidth ?? size ?? 'md';
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+
+    const modalToken = Symbol('AppModal');
+    previouslyFocusedRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    if (openModalStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    openModalStack.push(modalToken);
+
+    const rafId = window.requestAnimationFrame(() => {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      if (dialog.contains(document.activeElement)) return;
+      const focusables = getFocusableElements(dialog);
+      (focusables[0] ?? dialog).focus({ preventScroll: true });
+    });
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== modalToken) return;
+
       if (e.key === 'Escape') {
-        onClose();
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const focusables = getFocusableElements(dialog);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialog.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+
+        if (e.shiftKey) {
+          if (active === first || !dialog.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialog.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', handleKeyDown);
+
+      const idx = openModalStack.lastIndexOf(modalToken);
+      if (idx !== -1) {
+        openModalStack.splice(idx, 1);
+      }
+
+      if (openModalStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? '';
+        savedBodyOverflow = null;
+      }
+
+      const prev = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
+      if (prev && prev.isConnected) {
+        window.requestAnimationFrame(() => {
+          prev.focus({ preventScroll: true });
+        });
+      }
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -60,11 +152,13 @@ export function AppModal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
         className={cn(
-          'bg-white dark:bg-slate-900 w-full min-w-0 rounded-t-2xl sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200 max-h-[90dvh] flex flex-col sm:my-auto pb-safe relative z-[100000]',
+          'bg-white dark:bg-slate-900 w-full min-w-0 rounded-t-2xl sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200 max-h-[90vh] max-h-[92dvh] flex flex-col sm:my-auto relative z-[100000] outline-none',
           maxWidthClasses[resolvedMaxWidth]
         )}
         onClick={(e) => e.stopPropagation()}
@@ -97,9 +191,21 @@ export function AppModal({
         </div>
 
         {/* Modal Body */}
-        <div className="p-3.5 sm:p-6 overflow-y-auto overflow-x-hidden overscroll-contain scroll-touch flex-1 min-h-0 min-w-0">
+        <div
+          className={cn(
+            'p-3.5 sm:p-6 overflow-y-auto overflow-x-hidden overscroll-contain scroll-touch flex-1 min-h-0 min-w-0',
+            !footer && 'pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-6'
+          )}
+        >
           {children}
         </div>
+
+        {/* Optional Anchored Modal Footer */}
+        {footer && (
+          <div className="shrink-0 border-t border-slate-100 dark:border-slate-800 px-3.5 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md">
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   );

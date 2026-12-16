@@ -77,23 +77,21 @@ export function ForcePasswordChangeModal({
           (u) => u.id === user.id || u.schoolId === 'SUP001' || u.role === 'superadmin'
         );
         const targetId = freshSuper?.id || user.id;
-        const mutated = reactiveStore.mutate(
+        const mutated = reactiveStore.mutate<Partial<User>>(
           'users',
           'UPDATE',
           {
-            ...(freshSuper || user),
+            ...(freshSuper ?? {}),
             id: targetId,
             passwordHash,
             password: '',
-            pin: '',
-            pinHash: '',
             mustChangePassword: false,
             passwordUpdatedAt,
             tenantId: SUPERADMIN_TENANT_ID,
           },
           { superadminContext: true }
         );
-        updated = sanitizeUser(mutated);
+        updated = sanitizeUser({ ...user, ...mutated } as User);
         dispatchCustomEvent(EVENTS.USER_CHANGE);
       } else {
         updated = await updateUser(user.id, {

@@ -233,13 +233,53 @@ export function SchoolLeavingCertificateModal({
     }
   };
 
+  const modalFooter = (
+    <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2.5">
+      <Button
+        variant="outline"
+        onClick={onClose}
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl whitespace-normal text-center leading-tight"
+      >
+        Close
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={isDownloadingPdf}
+        onClick={() => void handleDownloadPythonPdf()}
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl whitespace-normal text-center leading-tight"
+      >
+        <FileDown className="h-4 w-4 shrink-0" />
+        <span>{isDownloadingPdf ? 'Saving PDF...' : 'Save & Open PDF'}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={isDownloadingPdf}
+        onClick={() => void handleShareSlcWhatsApp()}
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 whitespace-normal text-center leading-tight"
+      >
+        <Share2 className="h-4 w-4 shrink-0" />
+        <span>WhatsApp / Share</span>
+      </Button>
+      <Button
+        onClick={handlePrint}
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 whitespace-normal text-center leading-tight"
+      >
+        <Printer className="h-4 w-4 shrink-0" />
+        <span>Print Official SLC</span>
+      </Button>
+    </div>
+  );
+
   return (
     <AppModal
       isOpen={isOpen}
       onClose={onClose}
       title="Exit Settlement & School Leaving Certificate (SLC)"
       subtitle="Official student clearance & leaving certificate"
-      maxWidth="lg"
+      maxWidth="2xl"
+      footer={modalFooter}
     >
       <div className="space-y-4 min-w-0">
         {pendingBalance > 0 ? (
@@ -310,35 +350,6 @@ export function SchoolLeavingCertificateModal({
             </span>
             <span className="font-mono text-slate-500">Printed: {printedTimestamp}</span>
           </div>
-        </div>
-
-        <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-2">
-          <Button variant="outline" onClick={onClose} className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl">
-            Close
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={isDownloadingPdf}
-            onClick={() => void handleDownloadPythonPdf()}
-            className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl"
-          >
-            <FileDown className="h-4 w-4 shrink-0" />
-            <span>{isDownloadingPdf ? 'Saving PDF...' : 'Save & Open PDF'}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={isDownloadingPdf}
-            onClick={() => void handleShareSlcWhatsApp()}
-            className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30"
-          >
-            <Share2 className="h-4 w-4 shrink-0" />
-            <span>WhatsApp / Share</span>
-          </Button>
-          <Button onClick={handlePrint} className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl bg-slate-900 text-white hover:bg-slate-800 whitespace-normal text-center leading-tight">
-            <Printer className="h-4 w-4 shrink-0" /> Print Official SLC
-          </Button>
         </div>
       </div>
     </AppModal>

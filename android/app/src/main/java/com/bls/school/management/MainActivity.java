@@ -3,6 +3,8 @@ package com.bls.school.management;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.speech.tts.TextToSpeech;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 import androidx.annotation.NonNull;
@@ -10,10 +12,20 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import java.util.Locale;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQUEST_CAMERA_PERMISSION = 10042;
+    private static final float DEFAULT_TTS_SPEECH_RATE = 1.03f;
+    private static final int MAX_TTS_CHARS = 160;
+
     private PermissionRequest pendingCameraPermissionRequest;
+    private final Object ttsLock = new Object();
+    private TextToSpeech textToSpeech;
+    private volatile boolean ttsReady = false;
+    private volatile boolean ttsInitFailed = false;
+    private String pendingUtterance = null;
+    private float pendingSpeechRate = DEFAULT_TTS_SPEECH_RATE;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -21,10 +33,112 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PdfSharePlugin.class);
         super.onCreate(savedInstanceState);
 
-        configureCameraWebChromeClient();
+        initTextToSpeech();
+        configureCameraAndAudioWebView();
     }
 
-    private void configureCameraWebChromeClient() {
+    private void initTextToSpeech() {
+        textToSpeech = new TextToSpeech(getApplicationContext(), status -> {
+            synchronized (ttsLock) {
+                if (textToSpeech == null) {
+                    return;
+                }
+                if (status != TextToSpeech.SUCCESS) {
+                    ttsReady = false;
+                    ttsInitFailed = true;
+                    pendingUtterance = null;
+                    return;
+                }
+
+                Locale targetLocale = Locale.US;
+                int ukSupport = textToSpeech.isLanguageAvailable(Locale.UK);
+                if (ukSupport >= TextToSpeech.LANG_AVAILABLE) {
+                    targetLocale = Locale.UK;
+                }
+                int langResult = textToSpeech.setLanguage(targetLocale);
+                if (langResult == TextToSpeech.LANG_MISSING_DATA
+                        || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    textToSpeech.setLanguage(Locale.US);
+                }
+
+                textToSpeech.setSpeechRate(DEFAULT_TTS_SPEECH_RATE);
+                ttsReady = true;
+                ttsInitFailed = false;
+
+                if (pendingUtterance != null && !pendingUtterance.isEmpty()) {
+                    String flushText = pendingUtterance;
+                    float flushRate = pendingSpeechRate;
+                    pendingUtterance = null;
+                    speakInternalLocked(flushText, flushRate);
+                }
+            }
+        });
+    }
+
+    private void speakInternalLocked(String text, float rate) {
+        if (textToSpeech == null || !ttsReady) {
+            return;
+        }
+        textToSpeech.setSpeechRate(rate);
+        textToSpeech.speak(
+                text,
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "bls-qr-tts-" + System.currentTimeMillis()
+        );
+    }
+
+    private void stopTts() {
+        synchronized (ttsLock) {
+            pendingUtterance = null;
+            if (textToSpeech != null) {
+                textToSpeech.stop();
+            }
+        }
+    }
+
+    private final class BlsTtsBridge {
+        @JavascriptInterface
+        public boolean isAvailable() {
+            return ttsReady && !ttsInitFailed && textToSpeech != null;
+        }
+
+        @JavascriptInterface
+        public void speak(String text, float rate) {
+            if (text == null) {
+                return;
+            }
+            String cleaned = text.trim();
+            if (cleaned.isEmpty()) {
+                return;
+            }
+            if (cleaned.length() > MAX_TTS_CHARS) {
+                cleaned = cleaned.substring(0, MAX_TTS_CHARS);
+            }
+            float safeRate = (Float.isNaN(rate) || rate < 0.5f || rate > 2.0f)
+                    ? DEFAULT_TTS_SPEECH_RATE
+                    : rate;
+
+            synchronized (ttsLock) {
+                if (textToSpeech == null || ttsInitFailed) {
+                    return;
+                }
+                if (!ttsReady) {
+                    pendingUtterance = cleaned;
+                    pendingSpeechRate = safeRate;
+                    return;
+                }
+                speakInternalLocked(cleaned, safeRate);
+            }
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            stopTts();
+        }
+    }
+
+    private void configureCameraAndAudioWebView() {
         if (getBridge() == null) {
             return;
         }
@@ -32,6 +146,9 @@ public class MainActivity extends BridgeActivity {
         if (webView == null) {
             return;
         }
+
+        webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        webView.addJavascriptInterface(new BlsTtsBridge(), "BlsNativeTts");
 
         webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
             @Override
@@ -70,6 +187,15 @@ public class MainActivity extends BridgeActivity {
                     );
                 }
             }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingCameraPermissionRequest != null
+                        && (request == null || pendingCameraPermissionRequest == request)) {
+                    pendingCameraPermissionRequest = null;
+                }
+                super.onPermissionRequestCanceled(request);
+            }
         });
     }
 
@@ -96,10 +222,25 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onPause() {
+        stopTts();
+        super.onPause();
+    }
+
+    @Override
     public void onDestroy() {
         if (pendingCameraPermissionRequest != null) {
             pendingCameraPermissionRequest.deny();
             pendingCameraPermissionRequest = null;
+        }
+        synchronized (ttsLock) {
+            ttsReady = false;
+            pendingUtterance = null;
+            if (textToSpeech != null) {
+                textToSpeech.stop();
+                textToSpeech.shutdown();
+                textToSpeech = null;
+            }
         }
         super.onDestroy();
     }

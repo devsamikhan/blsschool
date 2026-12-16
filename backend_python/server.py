@@ -22,6 +22,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from a4_pdf_engine import (  # noqa: E402
+    MAX_ID_CARD_ITEMS,
     MAX_PDF_ITEMS,
     generate_a4_3part_challan_pdf,
     generate_a4_id_cards_pdf,
@@ -337,10 +338,15 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
 
         for list_key in ("challans", "cards", "users", "items", "sections"):
             list_val = payload.get(list_key)
-            if isinstance(list_val, list) and len(list_val) > MAX_PDF_ITEMS:
+            item_limit = (
+                MAX_ID_CARD_ITEMS
+                if path in ("/api/pdf/id-cards", "/pdf/id-cards") and list_key in ("cards", "users")
+                else MAX_PDF_ITEMS
+            )
+            if isinstance(list_val, list) and len(list_val) > item_limit:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
-                    {"ok": False, "error": f"Field '{list_key}' exceeds maximum limit of {MAX_PDF_ITEMS} items."},
+                    {"ok": False, "error": f"Field '{list_key}' exceeds maximum limit of {item_limit} items."},
                     origin=origin,
                 )
                 return

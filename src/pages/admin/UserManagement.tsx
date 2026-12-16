@@ -1,7 +1,14 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { User, UserRole, Class } from '@/types';
-import { getAllUsers, getAllClasses, getFeeRecordsByStudent, recordActivityLog, updateUser } from '@/lib/api';
+import {
+  getAllUsers,
+  getAllClasses,
+  getFeeRecordsByStudent,
+  recordActivityLog,
+  updateUser,
+  generateDefaultParentFourDigitPin,
+} from '@/lib/api';
 import {
   createUserWithRelations,
   updateUserWithRelations,
@@ -10,7 +17,8 @@ import {
   generateParentAccessPassword,
 } from '@/lib/DataManager';
 import { DISCOUNT_POLICIES } from '@/lib/financeEngine';
-import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { formatPkPhone, formatPkPhoneInput, normalizeWaDigits } from '@/lib/phoneUtils';
+import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { useActivation } from '@/contexts/ActivationContext';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
@@ -31,7 +39,6 @@ import { ApprovalQueuePanel } from '@/components/admin/ApprovalQueuePanel';
 import {
   archiveUserRecord,
   isProtectedRootAccount,
-  maskCredentialSecret,
   restoreArchivedUser,
 } from '@/lib/users/userLifecycleEngine';
 import { downloadOrPrintA4IdCards } from '@/lib/pdf/idCardPrinter';
@@ -49,16 +56,16 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import {
   UserPlus, Edit2, Trash2, CheckCircle2, XCircle,
   GraduationCap, Users, ShieldAlert, Sparkles, FolderOpen,
-  ChevronDown, ChevronRight, QrCode, Award, KeyRound, Send,
+  ChevronDown, ChevronRight, QrCode, Award, KeyRound,
   Phone, MessageCircle, RefreshCw, AlertTriangle, Shield,
   Upload, IdCard, Archive, ArchiveRestore, ClipboardCheck, Eye,
-  MoreHorizontal, ChevronsUpDown
+  MoreHorizontal, ChevronsUpDown, Copy, Check, Share2, Lock, Search
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
-import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
 import { checkTenantQuota, getTenantUsageMetrics } from '@/lib/saas/tenantManager';
 
@@ -75,15 +82,19 @@ export function UserManagement() {
   const [users, setUsers] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const initialTabParam = searchParams.get('tab') as ViewTab | null;
   const [activeTab, setActiveTab] = useState<ViewTab>(() =>
     initialTabParam && VALID_TABS.includes(initialTabParam) ? initialTabParam : 'by_class'
   );
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const prevActiveTabRef = useRef<ViewTab>(activeTab);
+  const prevHasActiveFilterRef = useRef(false);
   const [expandedClasses, setExpandedClasses] = useState<Record<string, boolean>>({});
   const [directoryFilters, setDirectoryFilters] = useState<DirectoryFilters>(DEFAULT_DIRECTORY_FILTERS);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
-  const [hasInitializedExpansion, setHasInitializedExpansion] = useState(false);
+  const hasInitializedExpansionRef = useRef(false);
 
   // Bulk Assign Class Modal State
   const [isBulkAssignClassOpen, setIsBulkAssignClassOpen] = useState(false);
@@ -195,6 +206,19 @@ export function UserManagement() {
   const [isQuickPinModalOpen, setIsQuickPinModalOpen] = useState(false);
   const [userToShareCredentials, setUserToShareCredentials] = useState<User | null>(null);
 
+  // 1-Tap Quick 4-Digit Parent PIN Reset & WhatsApp Share Modal State
+  const [pinResetTarget, setPinResetTarget] = useState<User | null>(null);
+  const [pinResetValue, setPinResetValue] = useState('');
+  const [isSavingPinReset, setIsSavingPinReset] = useState(false);
+  const [pinResetSavedInfo, setPinResetSavedInfo] = useState<{
+    user: User;
+    pin: string;
+    phone: string;
+    regNo: string;
+    childNames: string[];
+  } | null>(null);
+  const [copiedPinDetails, setCopiedPinDetails] = useState(false);
+
   // Delete Confirmation Modal State
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -221,6 +245,7 @@ export function UserManagement() {
     address: '',
     classId: '',
     regNo: '',
+    pin: '',
     parentAccessPassword: '',
     studentIds: [],
     subjects: [],
@@ -228,6 +253,192 @@ export function UserManagement() {
     password: ''
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [parentChildSearch, setParentChildSearch] = useState('');
+
+  const activeStudentsForLinking = useMemo(
+    () =>
+      users
+        .filter((u) => u.role === 'student' && !u.isArchived && u.status !== 'inactive')
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+    [users]
+  );
+
+  const filteredStudentsForLinking = useMemo(() => {
+    const q = parentChildSearch.trim().toLowerCase();
+    if (!q) return activeStudentsForLinking;
+    return activeStudentsForLinking.filter(
+      (s) =>
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.regNo || '').toLowerCase().includes(q) ||
+        (s.schoolId || '').toLowerCase().includes(q) ||
+        (s.fatherName || '').toLowerCase().includes(q)
+    );
+  }, [activeStudentsForLinking, parentChildSearch]);
+
+  const editingCredentialStatus = useMemo(() => {
+    if (!editingUser) {
+      return { hasPassword: false, hasPin: false, hasParentPin: false };
+    }
+    const flags = editingUser as User & {
+      hasPassword?: boolean;
+      hasPin?: boolean;
+      hasParentPin?: boolean;
+    };
+    return {
+      hasPassword: Boolean(flags.hasPassword || flags.password || flags.passwordHash),
+      hasPin: Boolean(flags.hasPin || flags.pin || flags.pinHash),
+      hasParentPin: Boolean(flags.hasParentPin || flags.parentAccessPassword),
+    };
+  }, [editingUser]);
+
+  const getFamilyLoginSummary = useCallback(
+    (target: User) => {
+      const resolvedPhone = formatPkPhone(target.whatsappPhone || target.phone);
+      let resolvedRegNo = target.role === 'student' ? (target.regNo || '').trim() : '';
+      const childNames: string[] = [];
+
+      if (target.role === 'student') {
+        childNames.push(target.name);
+      } else if (target.role === 'parent') {
+        const linkedChildren = users.filter(
+          (u) =>
+            u.role === 'student' &&
+            !u.isArchived &&
+            u.status !== 'inactive' &&
+            Array.isArray(target.studentIds) &&
+            target.studentIds.includes(u.id)
+        );
+        for (const child of linkedChildren) {
+          childNames.push(child.name);
+          if (!resolvedRegNo && child.regNo?.trim()) {
+            resolvedRegNo = child.regNo.trim();
+          }
+        }
+        if (!resolvedRegNo && target.regNo?.trim()) {
+          resolvedRegNo = target.regNo.trim();
+        }
+      }
+
+      const isEasyLoginReady = Boolean(resolvedPhone && resolvedRegNo);
+      const hasPinConfigured = Boolean(
+        target.pin || (target as User & { hasPin?: boolean }).hasPin
+      );
+      return {
+        resolvedPhone,
+        resolvedRegNo,
+        childNames,
+        isEasyLoginReady,
+        hasPinConfigured,
+      };
+    },
+    [users]
+  );
+
+  const handleOpenPinResetModal = (target: User) => {
+    setPinResetTarget(target);
+    setPinResetValue(generateDefaultParentFourDigitPin(target.whatsappPhone || target.phone));
+    setPinResetSavedInfo(null);
+    setCopiedPinDetails(false);
+  };
+
+  const handleSaveParentPinReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinResetTarget) return;
+
+    const cleanPin = pinResetValue.trim();
+    const pinCheck = validatePasswordStrength(cleanPin, 'pin');
+    if (!pinCheck.valid) {
+      toast.error(pinCheck.reason || 'PIN must be 4 strong numeric digits.');
+      return;
+    }
+
+    setIsSavingPinReset(true);
+    try {
+      await updateUser(pinResetTarget.id, { pin: cleanPin });
+
+      if (pinResetTarget.role === 'student') {
+        const linkedParents = users.filter(
+          (u) =>
+            u.role === 'parent' &&
+            !u.isArchived &&
+            Array.isArray(u.studentIds) &&
+            u.studentIds.includes(pinResetTarget.id)
+        );
+        await Promise.all(
+          linkedParents.map((parent) => updateUser(parent.id, { pin: cleanPin }))
+        );
+      }
+
+      const summary = getFamilyLoginSummary(pinResetTarget);
+      await recordActivityLog({
+        action: `Set 4-digit Parent Portal PIN for ${pinResetTarget.name} (${summary.resolvedRegNo || pinResetTarget.schoolId})`,
+        user: authUser?.name || 'Administrator',
+        role: authUser?.role || 'admin',
+        type: 'user_management',
+        metadata: {
+          targetUserId: pinResetTarget.id,
+          targetRole: pinResetTarget.role,
+          regNo: summary.resolvedRegNo || null,
+        },
+      });
+
+      setPinResetSavedInfo({
+        user: pinResetTarget,
+        pin: cleanPin,
+        phone: summary.resolvedPhone,
+        regNo: summary.resolvedRegNo,
+        childNames: summary.childNames,
+      });
+      toast.success(`4-Digit PIN saved for ${pinResetTarget.name}`);
+      fetchUsers();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save 4-digit PIN.';
+      toast.error(message);
+    } finally {
+      setIsSavingPinReset(false);
+    }
+  };
+
+  const pinResetShareMessage = useMemo(() => {
+    if (!pinResetSavedInfo) return '';
+    const schoolName = (activeTenant?.schoolName || 'BLS School').trim();
+    const { user, pin, phone, regNo, childNames } = pinResetSavedInfo;
+    return [
+      `*${schoolName} — Parent Portal Login Details*`,
+      `Hello ${user.name}${childNames.length > 0 && user.role === 'parent' ? ` (Children: ${childNames.join(', ')})` : ''},`,
+      '',
+      '*Option 1: Easy Login (No Password Needed)*',
+      `• Registered Mobile: ${phone || 'Update phone at office'}`,
+      `• Child Reg No: ${regNo || user.schoolId || 'Ask school office'}`,
+      '',
+      '*Option 2: 4-Digit PIN Login*',
+      `• Login ID / Phone: ${regNo || phone || user.schoolId}`,
+      `• 4-Digit Secret PIN: *${pin}*`,
+      '',
+      `Open ${schoolName} App -> Parent Portal to sign in.`,
+    ].join('\n');
+  }, [pinResetSavedInfo, activeTenant?.schoolName]);
+
+  const handleCopyPinDetails = async () => {
+    if (!pinResetShareMessage) return;
+    try {
+      await navigator.clipboard.writeText(pinResetShareMessage);
+      setCopiedPinDetails(true);
+      toast.success('Parent login details copied!');
+      setTimeout(() => setCopiedPinDetails(false), 2000);
+    } catch {
+      toast.error('Unable to copy login details.');
+    }
+  };
+
+  const handleWhatsAppSharePinDetails = () => {
+    if (!pinResetShareMessage || !pinResetSavedInfo) return;
+    const waDigits = normalizeWaDigits(pinResetSavedInfo.phone);
+    const url = waDigits
+      ? `https://wa.me/${waDigits}?text=${encodeURIComponent(pinResetShareMessage)}`
+      : `https://wa.me/?text=${encodeURIComponent(pinResetShareMessage)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
 
   const handleOpenSlip = async (targetUser: User, pass?: string) => {
     try {
@@ -256,13 +467,14 @@ export function UserManagement() {
 
   const fetchUsers = useCallback(async () => {
     setIsLoading(true);
+    setFetchError(null);
     try {
       const [u, c] = await Promise.all([getAllUsers(), getAllClasses()]);
       setUsers(u);
       setClasses(c);
       // Default expand only first 2 classes initially (avoid rendering 14+ open accordions on mount)
       setExpandedClasses((prev) => {
-        if (hasInitializedExpansion && Object.keys(prev).length > 0) return prev;
+        if (hasInitializedExpansionRef.current && Object.keys(prev).length > 0) return prev;
         const expandMap: Record<string, boolean> = {};
         c.forEach((cls, idx) => {
           expandMap[cls.id] = idx < 2;
@@ -270,20 +482,23 @@ export function UserManagement() {
         expandMap['unassigned'] = false;
         return expandMap;
       });
-      setHasInitializedExpansion(true);
-      const approvals = listApprovalRequests(authUser?.tenantId);
+      hasInitializedExpansionRef.current = true;
+      const resolvedTenantId = activeTenant?.id ?? authUser?.tenantId;
+      const approvals = listApprovalRequests(resolvedTenantId);
       setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
     } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load directory records. Please try again.';
+      setFetchError(msg);
       toast.error('Failed to load user records');
     } finally {
       setIsLoading(false);
     }
-  }, [authUser?.tenantId]);
+  }, [activeTenant?.id, authUser?.tenantId]);
 
   const refreshApprovalBadge = useCallback(() => {
-    const approvals = listApprovalRequests(authUser?.tenantId);
+    const approvals = listApprovalRequests(activeTenant?.id ?? authUser?.tenantId);
     setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
-  }, [authUser?.tenantId]);
+  }, [activeTenant?.id, authUser?.tenantId]);
 
   useEffect(() => {
     fetchUsers();
@@ -344,13 +559,18 @@ export function UserManagement() {
 
   const handlePrintIdCardsBatch = async (targetIds?: string[]) => {
     const chosenIds = targetIds && targetIds.length > 0 ? targetIds : selectedUserIds;
-    const targetUsers =
-      chosenIds.length > 0
+    const isSingleOrSelected = chosenIds.length > 0;
+    const targetUsers = (
+      isSingleOrSelected
         ? users.filter((u) => chosenIds.includes(u.id))
-        : filteredDirectoryUsers.filter((u) => !u.isArchived);
+        : tabFilteredUsers
+    ).filter((u) => !u.isArchived);
     if (targetUsers.length === 0) {
-      toast.info('Select users or ensure active users are visible to generate A4 ID Cards.');
+      toast.info('Select active users or ensure active users are visible to generate A4 ID Cards.');
       return;
+    }
+    if (!isSingleOrSelected) {
+      toast.info(`Generating A4 ID Cards for ${targetUsers.length} active filtered user(s)...`);
     }
     const res = await downloadOrPrintA4IdCards(targetUsers, classes, {
       classes,
@@ -418,9 +638,11 @@ export function UserManagement() {
     }
   };
 
-  const handleBulkExportCsv = (userIds: string[]) => {
-    const chosen = users.filter((u) => userIds.includes(u.id));
-    if (chosen.length === 0) return;
+  const exportUsersToCsv = (chosen: User[], filenamePrefix: string) => {
+    if (chosen.length === 0) {
+      toast.info('No matching user records to export.');
+      return;
+    }
     const headers = ['School ID', 'Reg No', 'Name', 'Role', 'Call Phone', 'WhatsApp', 'Email', 'Status'];
     const escapeCsv = (val?: string) => `"${String(val || '').replace(/"/g, '""')}"`;
     const rows = chosen.map((u) =>
@@ -441,10 +663,15 @@ export function UserManagement() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `bls_selected_users_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `${filenamePrefix}_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast.success(`Exported ${chosen.length} user(s) to CSV.`);
+  };
+
+  const handleBulkExportCsv = (userIds: string[]) => {
+    const chosen = users.filter((u) => userIds.includes(u.id));
+    exportUsersToCsv(chosen, 'bls_selected_users');
   };
 
   const handleSoftArchiveSingle = async (targetUser: User) => {
@@ -495,6 +722,7 @@ export function UserManagement() {
   };
 
   const handleOpenModal = (user?: User, defaultRole: UserRole = 'teacher', defaultClassId: string = '') => {
+    setParentChildSearch('');
     if (!user && (defaultRole === 'student' || defaultRole === 'teacher')) {
       const kind = defaultRole === 'student' ? 'students' : 'teachers';
       const quota = checkTenantQuota(kind);
@@ -512,7 +740,9 @@ export function UserManagement() {
         phone: formatPkPhone(user.phone),
         whatsappPhone: formatPkPhone(user.whatsappPhone || user.phone),
         regNo: user.regNo || '',
-        parentAccessPassword: user.parentAccessPassword || '',
+        pin: '',
+        parentAccessPassword: '',
+        studentIds: Array.isArray(user.studentIds) ? user.studentIds : [],
         status: user.status || 'active',
         password: '',
       });
@@ -521,6 +751,7 @@ export function UserManagement() {
       const defaultClassObj = defaultClassId
         ? classes.find((c) => c.id === defaultClassId)
         : undefined;
+      const isFamilyRole = defaultRole === 'student' || defaultRole === 'parent';
       setFormData({
         name: '',
         role: defaultRole,
@@ -530,10 +761,8 @@ export function UserManagement() {
         address: '',
         classId: defaultClassId,
         regNo: defaultRole === 'student' ? generateNextRegNo(users, defaultClassObj?.name) : '',
-        parentAccessPassword:
-          defaultRole === 'student' || defaultRole === 'parent'
-            ? generateParentAccessPassword()
-            : '',
+        pin: isFamilyRole ? generateDefaultParentFourDigitPin() : '',
+        parentAccessPassword: isFamilyRole ? generateParentAccessPassword() : '',
         monthlyFee: defaultRole === 'student' ? defaultClassObj?.defaultMonthlyFee : undefined,
         studentIds: [],
         subjects: [],
@@ -550,26 +779,42 @@ export function UserManagement() {
       setIsSubmitting(true);
       const normalizedPhone = formatPkPhone(formData.phone);
       const resolvedWhatsapp = formatPkPhone(formData.whatsappPhone) || normalizedPhone;
+      const enteredPin = formData.pin?.trim() || '';
+      const enteredPassword = formData.password?.trim() || '';
+      const enteredParentPass = formData.parentAccessPassword?.trim() || '';
+      if (enteredPin) {
+        const pinCheck = validatePasswordStrength(enteredPin, 'pin');
+        if (!pinCheck.valid) {
+          toast.error(pinCheck.reason || 'PIN must be 4 strong numeric digits.');
+          setIsSubmitting(false);
+          return;
+        }
+      }
+      if (enteredPassword) {
+        const passCheck = validatePasswordStrength(enteredPassword, 'password');
+        if (!passCheck.valid) {
+          toast.error(passCheck.reason || 'Password must be at least 6 characters long.');
+          setIsSubmitting(false);
+          return;
+        }
+      }
       if (editingUser) {
+        const isFamilyEdit = editingUser.role === 'student' || editingUser.role === 'parent';
         await updateUserWithRelations(editingUser.id, {
           name: formData.name?.trim() || '',
           subjects: formData.subjects,
           newClassId: formData.classId,
           oldClassId: editingUser.classId,
-          studentIds: formData.studentIds,
+          studentIds: editingUser.role === 'parent' ? formData.studentIds || [] : formData.studentIds,
           email: formData.email?.trim(),
           phone: normalizedPhone,
           whatsappPhone: resolvedWhatsapp,
           status: formData.status,
           regNo: editingUser.role === 'student' ? formData.regNo?.trim() : undefined,
+          pin: isFamilyEdit && enteredPin ? enteredPin : undefined,
           parentAccessPassword:
-            editingUser.role === 'student' || editingUser.role === 'parent'
-              ? formData.parentAccessPassword
-              : undefined,
-          password:
-            editingUser.role === 'parent' && formData.parentAccessPassword?.trim()
-              ? formData.parentAccessPassword.trim()
-              : undefined,
+            isFamilyEdit && enteredParentPass ? enteredParentPass : undefined,
+          password: enteredPassword || undefined,
           address: formData.address,
           fatherName: formData.fatherName,
           fatherCnic: formData.fatherCnic,
@@ -582,6 +827,20 @@ export function UserManagement() {
           qualification: formData.qualification,
           monthlySalary: formData.monthlySalary,
         });
+
+        if (editingUser.role === 'student' && enteredPin) {
+          const linkedParents = users.filter(
+            (u) =>
+              u.role === 'parent' &&
+              !u.isArchived &&
+              Array.isArray(u.studentIds) &&
+              u.studentIds.includes(editingUser.id)
+          );
+          await Promise.all(
+            linkedParents.map((parent) => updateUser(parent.id, { pin: enteredPin }))
+          );
+        }
+
         toast.success('User updated successfully');
         setIsModalOpen(false);
         fetchUsers();
@@ -598,11 +857,18 @@ export function UserManagement() {
             return;
           }
         }
-        const customPass = formData.password?.trim() || 'welcome123';
-        const resolvedParentPass =
-          targetRole === 'student' || targetRole === 'parent'
-            ? formData.parentAccessPassword?.trim() || generateParentAccessPassword()
-            : undefined;
+        const isFamilyRole = targetRole === 'student' || targetRole === 'parent';
+        const resolvedFamilyPin = isFamilyRole
+          ? enteredPin || generateDefaultParentFourDigitPin(normalizedPhone)
+          : undefined;
+        const resolvedParentPass = isFamilyRole
+          ? enteredParentPass || generateParentAccessPassword()
+          : undefined;
+        const customPass =
+          enteredPassword ||
+          (targetRole === 'parent'
+            ? resolvedParentPass || generateParentAccessPassword()
+            : 'welcome123');
         const selectedClsName = formData.classId
           ? classes.find((c) => c.id === formData.classId)?.name
           : undefined;
@@ -614,8 +880,7 @@ export function UserManagement() {
         const saved = await createUserWithRelations({
           name: formData.name?.trim() || '',
           role: formData.role || 'student',
-          password:
-            formData.role === 'parent' && resolvedParentPass ? resolvedParentPass : customPass,
+          password: customPass,
           classId: formData.classId,
           studentIds: formData.studentIds,
           subjects: formData.subjects,
@@ -623,6 +888,7 @@ export function UserManagement() {
           phone: normalizedPhone,
           whatsappPhone: resolvedWhatsapp,
           regNo: resolvedRegNo,
+          pin: resolvedFamilyPin,
           parentAccessPassword: resolvedParentPass,
           address: formData.address,
           fatherName: formData.fatherName,
@@ -643,8 +909,8 @@ export function UserManagement() {
 
         // Automatically launch the Digital Welcome Pass with signed QR & Token!
         const slipPass =
-          formData.role === 'parent' && resolvedParentPass
-            ? resolvedParentPass
+          formData.role === 'parent'
+            ? enteredPassword || resolvedParentPass || resolvedFamilyPin || customPass
             : customPass;
         await handleOpenSlip(saved, slipPass);
       }
@@ -699,6 +965,413 @@ export function UserManagement() {
     }
   };
 
+  const renderRowMoreMenu = (target: User) => {
+    const isRootMaster = isProtectedRootAccount(target);
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={`More actions for ${target.name}`}
+            className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-56">
+          {!target.isArchived && (
+            <>
+              <DropdownMenuItem onClick={() => void handlePrintIdCardsBatch([target.id])} className="gap-2 cursor-pointer">
+                <IdCard className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                <span>Print A4 ID Card</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void handleOpenSlip(target)} className="gap-2 cursor-pointer">
+                <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <span>Welcome Slip / QR</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  setUserToShareCredentials(target);
+                  setIsQuickPinModalOpen(true);
+                }}
+                className="gap-2 cursor-pointer"
+              >
+                <Share2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span>WhatsApp Share / Pass</span>
+              </DropdownMenuItem>
+            </>
+          )}
+          {target.role === 'student' && (
+            <DropdownMenuItem onClick={() => void handleOpenSlc(target)} className="gap-2 cursor-pointer">
+              <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <span>SLC Certificate</span>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onClick={() => setSecurityModalUser(target)} className="gap-2 cursor-pointer">
+            <Shield className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+            <span>Security &amp; RBAC</span>
+          </DropdownMenuItem>
+          {(target.role === 'student' || target.role === 'parent') && !target.isArchived && (
+            <DropdownMenuItem
+              onClick={() => handleOpenPinResetModal(target)}
+              className="gap-2 cursor-pointer"
+            >
+              <KeyRound className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+              <span>Set / Reset Parent PIN</span>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          {isRootMaster ? (
+            <DropdownMenuItem disabled className="gap-2 text-purple-600 dark:text-purple-400">
+              <span>🔒 Root Master (Protected)</span>
+            </DropdownMenuItem>
+          ) : target.isArchived ? (
+            <DropdownMenuItem
+              onClick={() => void handleRestoreArchivedSingle(target)}
+              className="gap-2 cursor-pointer text-emerald-600 dark:text-emerald-400"
+            >
+              <ArchiveRestore className="h-4 w-4" />
+              <span>Restore User</span>
+            </DropdownMenuItem>
+          ) : (
+            <>
+              <DropdownMenuItem
+                onClick={() => void handleSoftArchiveSingle(target)}
+                className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400"
+              >
+                <Archive className="h-4 w-4" />
+                <span>Archive</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => requestDelete(target)}
+                className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Delete</span>
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
+
+  const renderUserStatusBadge = (target: User) => {
+    if (target.isArchived) {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 whitespace-nowrap">
+          <Archive className="h-3.5 w-3.5 shrink-0" />
+          <span>Archived</span>
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          void handleToggleStatus(target);
+        }}
+        className={cn(
+          'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap',
+          target.status === 'active'
+            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+            : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
+        )}
+      >
+        {target.status === 'active' ? (
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+        ) : (
+          <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+        )}
+        <span>{target.status === 'active' ? 'Active' : 'Inactive'}</span>
+      </button>
+    );
+  };
+
+  const renderUserContactBlock = (target: User) => {
+    const callPhone = formatPkPhone(target.phone);
+    const waPhone = formatPkPhone(target.whatsappPhone || target.phone);
+    const showSeparateWa = Boolean(waPhone && waPhone !== callPhone);
+    const isFamily = target.role === 'student' || target.role === 'parent';
+    const family = isFamily ? getFamilyLoginSummary(target) : null;
+
+    return (
+      <div className="space-y-1 min-w-0">
+        {target.email ? (
+          <div
+            title={target.email}
+            className="text-xs text-slate-700 dark:text-slate-200 font-medium truncate max-w-[200px]"
+          >
+            {target.email}
+          </div>
+        ) : (
+          <div className="text-xs text-slate-500 dark:text-slate-400">—</div>
+        )}
+        <div className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
+          {callPhone ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono">
+              <Phone className="h-2.5 w-2.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              <span>{callPhone}</span>
+            </span>
+          ) : (
+            <span className="text-slate-500 dark:text-slate-400">No phone</span>
+          )}
+          {showSeparateWa && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-mono">
+              <MessageCircle className="h-2.5 w-2.5 shrink-0" />
+              <span>{waPhone}</span>
+            </span>
+          )}
+        </div>
+        {family && (family.isEasyLoginReady || family.hasPinConfigured) && (
+          <div className="flex flex-wrap items-center gap-1">
+            {family.isEasyLoginReady ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70 text-[10px] font-semibold">
+                <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                <span>Easy Login Ready</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/70 text-[10px] font-semibold">
+                <KeyRound className="h-2.5 w-2.5 shrink-0" />
+                <span>PIN Set</span>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderDesktopRowActions = (target: User) => (
+    <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => setProfileDrawerUser(target)}
+        className="h-11 min-h-[44px] px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5"
+        title="Open 360° Profile"
+      >
+        <Eye className="h-4 w-4 shrink-0" />
+        <span className="hidden xl:inline">View 360°</span>
+      </Button>
+      {target.isArchived ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void handleRestoreArchivedSingle(target)}
+          className="h-11 min-h-[44px] px-2.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+          title="Restore Archived User"
+        >
+          <ArchiveRestore className="h-4 w-4 shrink-0" />
+          <span className="hidden xl:inline">Restore</span>
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => handleOpenModal(target)}
+          className="h-11 min-h-[44px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold flex items-center gap-1.5"
+          title={`Edit ${target.name}`}
+        >
+          <Edit2 className="h-4 w-4 shrink-0" />
+          <span className="hidden xl:inline">Edit</span>
+        </Button>
+      )}
+      {renderRowMoreMenu(target)}
+    </div>
+  );
+
+  const renderMobileCardBase = (row: User, variant: 'student' | 'universal') => {
+    const isSelected = selectedUserIds.includes(row.id);
+    const callPhone = formatPkPhone(row.phone);
+    const waPhone = formatPkPhone(row.whatsappPhone || row.phone);
+    const waDigits = normalizeWaDigits(waPhone);
+    const cls = row.classId ? classes.find((c) => c.id === row.classId) : null;
+    const isFamily = row.role === 'student' || row.role === 'parent';
+    const family = isFamily ? getFamilyLoginSummary(row) : null;
+
+    return (
+      <div className="space-y-3 min-w-0">
+        {/* Card Header: 44x44 Select + Avatar + Identity + Status Pill */}
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <label
+              onClick={(e) => e.stopPropagation()}
+              className="h-11 w-11 min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center rounded-xl cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            >
+              <input
+                type="checkbox"
+                checked={isSelected}
+                onChange={() => toggleSelectUser(row.id)}
+                aria-label={`Select ${row.name}`}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+              />
+            </label>
+            <div
+              className={cn(
+                'h-10 w-10 rounded-xl flex items-center justify-center font-bold text-sm border shrink-0',
+                variant === 'student'
+                  ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+                  : 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+              )}
+            >
+              {row.name.charAt(0).toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="font-bold text-slate-900 dark:text-white text-sm truncate">
+                {row.name}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
+                {row.regNo && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
+                    {row.regNo}
+                  </span>
+                )}
+                <span>{row.schoolId}</span>
+                {variant === 'universal' && (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-sans font-semibold capitalize">
+                    {row.role}
+                  </span>
+                )}
+                {cls && (
+                  <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-sans font-semibold">
+                    {cls.name} ({cls.section})
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div onClick={(e) => e.stopPropagation()} className="shrink-0">
+            {renderUserStatusBadge(row)}
+          </div>
+        </div>
+
+        {/* Middle Info Block: Contact & Credential Strip */}
+        <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 p-2.5 space-y-1.5 min-w-0">
+          {row.email && (
+            <div className="text-xs text-slate-700 dark:text-slate-200 font-medium truncate" title={row.email}>
+              {row.email}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {callPhone ? (
+              <a
+                href={`tel:${callPhone}`}
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-mono text-[11px] font-semibold hover:border-indigo-400"
+              >
+                <Phone className="h-3 w-3 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span>{callPhone}</span>
+              </a>
+            ) : (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">No phone number</span>
+            )}
+            {waDigits && (
+              <a
+                href={`https://wa.me/${waDigits}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+              >
+                <MessageCircle className="h-3 w-3 shrink-0" />
+                <span>WhatsApp</span>
+              </a>
+            )}
+            {family && (family.isEasyLoginReady || family.hasPinConfigured) && (
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border',
+                  family.isEasyLoginReady
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                )}
+              >
+                {family.isEasyLoginReady ? (
+                  <>
+                    <CheckCircle2 className="h-3 w-3 shrink-0" />
+                    <span>Easy Login Ready</span>
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="h-3 w-3 shrink-0" />
+                    <span>4-Digit PIN</span>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+          {row.role === 'parent' && family && (
+            <div className="text-[11px] text-slate-600 dark:text-slate-300 font-medium line-clamp-1">
+              {family.childNames.length > 0
+                ? `Children (${family.childNames.length}): ${family.childNames.join(', ')}`
+                : 'No linked students yet'}
+            </div>
+          )}
+          {row.role === 'teacher' && row.subjects && row.subjects.length > 0 && (
+            <div className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-1">
+              Subjects: {row.subjects.join(', ')}
+            </div>
+          )}
+        </div>
+
+        {/* Footer Action Strip */}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center gap-2 pt-1 min-w-0"
+        >
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setProfileDrawerUser(row)}
+            className="flex-1 min-h-[44px] h-11 px-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 gap-1.5"
+          >
+            <Eye className="h-4 w-4 shrink-0" />
+            <span>View 360°</span>
+          </Button>
+          {!row.isArchived && isFamily && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => handleOpenPinResetModal(row)}
+              className="flex-1 min-h-[44px] h-11 px-2.5 rounded-xl text-xs font-semibold border-teal-200 dark:border-teal-800 bg-teal-50/60 dark:bg-teal-950/30 text-teal-700 dark:text-teal-300 gap-1.5"
+            >
+              <KeyRound className="h-4 w-4 shrink-0" />
+              <span>PIN</span>
+            </Button>
+          )}
+          {row.isArchived ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void handleRestoreArchivedSingle(row)}
+              className="flex-1 min-h-[44px] h-11 px-2.5 rounded-xl text-xs font-bold border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 gap-1.5"
+            >
+              <ArchiveRestore className="h-4 w-4 shrink-0" />
+              <span>Restore</span>
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => handleOpenModal(row)}
+              className="flex-1 min-h-[44px] h-11 px-2.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 gap-1.5"
+            >
+              <Edit2 className="h-4 w-4 shrink-0" />
+              <span>Edit</span>
+            </Button>
+          )}
+          {renderRowMoreMenu(row)}
+        </div>
+      </div>
+    );
+  };
+
+  const renderMobileStudentCard = (student: User) => renderMobileCardBase(student, 'student');
+  const renderMobileUserCard = (user: User) => renderMobileCardBase(user, 'universal');
+
   // Student specific Columns
   const studentColumns: Column<User>[] = [
     {
@@ -728,9 +1401,9 @@ export function UserManagement() {
           </div>
           <div className="min-w-0">
             <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{student.name}</div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono mt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 font-mono mt-0.5">
               {student.regNo && (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
                   {student.regNo}
                 </span>
               )}
@@ -744,131 +1417,19 @@ export function UserManagement() {
       header: 'Contact / Parent Info',
       accessorKey: 'email',
       className: 'min-w-[175px]',
-      cell: (student) => (
-        <div className="space-y-0.5">
-          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{student.email || '—'}</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-end md:justify-start gap-x-2 gap-y-0.5">
-            <span>Call: <span className="font-mono">{formatPkPhone(student.phone) || '—'}</span></span>
-            {formatPkPhone(student.whatsappPhone) && formatPkPhone(student.whatsappPhone) !== formatPkPhone(student.phone) && (
-              <span className="text-emerald-600 dark:text-emerald-400">
-                WA: <span className="font-mono">{formatPkPhone(student.whatsappPhone)}</span>
-              </span>
-            )}
-          </div>
-          {student.parentAccessPassword && (
-            <div className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400">
-              Parent Key: {maskCredentialSecret(student.parentAccessPassword)}
-            </div>
-          )}
-        </div>
-      ),
+      cell: (student) => renderUserContactBlock(student),
     },
     {
       header: 'Status',
       accessorKey: 'status',
       sortable: true,
       className: 'md:whitespace-nowrap',
-      cell: (student) => (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            void handleToggleStatus(student);
-          }}
-          className={cn(
-            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-[11px] font-semibold rounded-lg border transition-colors md:whitespace-nowrap',
-            student.status === 'active'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
-              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
-          )}
-        >
-          {student.status === 'active' ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          ) : (
-            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-          )}
-          <span>{student.status === 'active' ? 'Active' : 'Inactive'}</span>
-        </button>
-      ),
+      cell: (student) => renderUserStatusBadge(student),
     },
     {
       header: 'Actions',
       className: 'text-right md:whitespace-nowrap',
-      cell: (student) => (
-        <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setProfileDrawerUser(student)}
-            className="h-11 min-h-[44px] px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1"
-            title="Open 360° Student Profile"
-          >
-            <Eye className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline">View 360°</span>
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => handleOpenModal(student)}
-            className="h-11 min-h-[44px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold flex items-center gap-1"
-            title="Edit Student"
-          >
-            <Edit2 className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline">Edit</span>
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={`More actions for ${student.name}`}
-                className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onClick={() => void handleOpenSlip(student)} className="gap-2 cursor-pointer">
-                <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                <span>Pass / QR</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void handleOpenSlc(student)} className="gap-2 cursor-pointer">
-                <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                <span>SLC Certificate</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setSecurityModalUser(student)} className="gap-2 cursor-pointer">
-                <Shield className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-                <span>Security &amp; RBAC</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => {
-                  setUserToShareCredentials(student);
-                  setIsQuickPinModalOpen(true);
-                }}
-                className="gap-2 cursor-pointer"
-              >
-                <Send className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-                <span>Send PIN</span>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => void handleSoftArchiveSingle(student)}
-                className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400"
-              >
-                <Archive className="h-4 w-4" />
-                <span>Archive</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => requestDelete(student)}
-                className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400"
-              >
-                <Trash2 className="h-4 w-4" />
-                <span>Delete</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ),
+      cell: (student) => renderDesktopRowActions(student),
     },
   ];
 
@@ -901,9 +1462,9 @@ export function UserManagement() {
           </div>
           <div className="min-w-0">
             <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{user.name}</div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono mt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 font-mono mt-0.5">
               {user.role === 'student' && user.regNo && (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
                   {user.regNo}
                 </span>
               )}
@@ -917,9 +1478,10 @@ export function UserManagement() {
       header: 'Role & Assignment',
       accessorKey: 'role',
       sortable: true,
-      className: 'min-w-[130px]',
+      className: 'min-w-[140px]',
       cell: (user) => {
         const cls = user.classId ? classes.find((c) => c.id === user.classId) : null;
+        const parentSummary = user.role === 'parent' ? getFamilyLoginSummary(user) : null;
         return (
           <div className="space-y-1 flex flex-col items-end md:items-start">
             <span
@@ -936,13 +1498,31 @@ export function UserManagement() {
               {user.role}
             </span>
             {cls && (
-              <p className="text-[11px] text-slate-500 font-medium">
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 font-medium">
                 {cls.name} ({cls.section})
               </p>
             )}
             {user.role === 'teacher' && user.subjects && user.subjects.length > 0 && (
-              <p className="text-[10px] text-slate-400">
+              <p
+                title={user.subjects.join(', ')}
+                className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-1 max-w-[200px]"
+              >
                 Subjects: {user.subjects.join(', ')}
+              </p>
+            )}
+            {parentSummary && (
+              <p
+                title={parentSummary.childNames.join(', ')}
+                className={cn(
+                  'text-[11px] font-medium line-clamp-1 max-w-[200px]',
+                  parentSummary.childNames.length > 0
+                    ? 'text-slate-600 dark:text-slate-300'
+                    : 'text-amber-700 dark:text-amber-400'
+                )}
+              >
+                {parentSummary.childNames.length > 0
+                  ? `Children (${parentSummary.childNames.length}): ${parentSummary.childNames.join(', ')}`
+                  : 'No linked student'}
               </p>
             )}
           </div>
@@ -953,173 +1533,19 @@ export function UserManagement() {
       header: 'Contact Info',
       accessorKey: 'email',
       className: 'min-w-[175px]',
-      cell: (user) => (
-        <div className="space-y-0.5">
-          <div className="text-xs text-slate-700 dark:text-slate-200 font-medium break-all">{user.email || '—'}</div>
-          <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-end md:justify-start gap-x-2 gap-y-0.5">
-            <span>Call: <span className="font-mono">{formatPkPhone(user.phone) || '—'}</span></span>
-            {formatPkPhone(user.whatsappPhone) && formatPkPhone(user.whatsappPhone) !== formatPkPhone(user.phone) && (
-              <span className="text-emerald-600 dark:text-emerald-400">
-                WA: <span className="font-mono">{formatPkPhone(user.whatsappPhone)}</span>
-              </span>
-            )}
-            {(user.pin || (user as User & { hasPin?: boolean }).hasPin) && (
-              <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold">
-                PIN: {maskCredentialSecret(user.pin || '••••')}
-              </span>
-            )}
-            {user.parentAccessPassword && (
-              <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-bold">
-                Key: {maskCredentialSecret(user.parentAccessPassword)}
-              </span>
-            )}
-          </div>
-        </div>
-      ),
+      cell: (user) => renderUserContactBlock(user),
     },
     {
       header: 'Status',
       accessorKey: 'status',
       sortable: true,
       className: 'md:whitespace-nowrap',
-      cell: (user) => (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            void handleToggleStatus(user);
-          }}
-          className={cn(
-            'inline-flex items-center gap-1.5 px-3 min-h-[44px] py-1.5 text-xs font-semibold rounded-lg border transition-colors md:whitespace-nowrap',
-            user.status === 'active'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
-              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50'
-          )}
-        >
-          {user.status === 'active' ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          ) : (
-            <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-          )}
-          <span>{user.status === 'active' ? 'Active' : 'Inactive'}</span>
-        </button>
-      ),
+      cell: (user) => renderUserStatusBadge(user),
     },
     {
       header: 'Actions',
       className: 'text-right md:whitespace-nowrap',
-      cell: (user) => {
-        const isRootMaster =
-          user.id === 'user-root-admin' ||
-          user.schoolId === 'ADM001' ||
-          user.email?.trim().toLowerCase() === 'admin@blsschool.edu.pk';
-        return (
-          <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-end gap-1">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setProfileDrawerUser(user)}
-              className="h-11 min-h-[44px] px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1"
-              title="Open 360° Profile Drawer"
-            >
-              <Eye className="h-4 w-4 shrink-0" />
-              <span className="hidden sm:inline">View 360°</span>
-            </Button>
-            {user.isArchived ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => void handleRestoreArchivedSingle(user)}
-                className="h-11 min-h-[44px] px-2.5 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
-                title="Restore Archived User"
-              >
-                <ArchiveRestore className="h-4 w-4 shrink-0" />
-                <span>Restore</span>
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => handleOpenModal(user)}
-                className="h-11 min-h-[44px] px-2.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold flex items-center gap-1"
-                title="Edit User"
-              >
-                <Edit2 className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline">Edit</span>
-              </Button>
-            )}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={`More actions for ${user.name}`}
-                  className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-52">
-                <DropdownMenuItem onClick={() => void handleOpenSlip(user)} className="gap-2 cursor-pointer">
-                  <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                  <span>Pass / QR</span>
-                </DropdownMenuItem>
-                {user.role === 'student' && (
-                  <DropdownMenuItem onClick={() => void handleOpenSlc(user)} className="gap-2 cursor-pointer">
-                    <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>SLC Certificate</span>
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem onClick={() => setSecurityModalUser(user)} className="gap-2 cursor-pointer">
-                  <Shield className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-                  <span>Security &amp; RBAC</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => {
-                    setUserToShareCredentials(user);
-                    setIsQuickPinModalOpen(true);
-                  }}
-                  className="gap-2 cursor-pointer"
-                >
-                  <Send className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-                  <span>Send PIN</span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                {isRootMaster ? (
-                  <DropdownMenuItem disabled className="gap-2 text-purple-600 dark:text-purple-400">
-                    <span>🔒 Root Master (Protected)</span>
-                  </DropdownMenuItem>
-                ) : user.isArchived ? (
-                  <DropdownMenuItem
-                    onClick={() => void handleRestoreArchivedSingle(user)}
-                    className="gap-2 cursor-pointer text-emerald-600 dark:text-emerald-400"
-                  >
-                    <ArchiveRestore className="h-4 w-4" />
-                    <span>Restore</span>
-                  </DropdownMenuItem>
-                ) : (
-                  <>
-                    <DropdownMenuItem
-                      onClick={() => void handleSoftArchiveSingle(user)}
-                      className="gap-2 cursor-pointer text-amber-600 dark:text-amber-400"
-                    >
-                      <Archive className="h-4 w-4" />
-                      <span>Archive</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => requestDelete(user)}
-                      className="gap-2 cursor-pointer text-rose-600 dark:text-rose-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                      <span>Delete</span>
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        );
-      },
+      cell: (user) => renderDesktopRowActions(user),
     },
   ];
 
@@ -1139,10 +1565,54 @@ export function UserManagement() {
     () => filteredDirectoryUsers.filter((u) => u.role === 'student' && !u.isArchived),
     [filteredDirectoryUsers]
   );
+  const filteredTeachers = useMemo(
+    () => filteredDirectoryUsers.filter((u) => u.role === 'teacher' && !u.isArchived),
+    [filteredDirectoryUsers]
+  );
+  const filteredStaff = useMemo(
+    () =>
+      filteredDirectoryUsers.filter(
+        (u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived
+      ),
+    [filteredDirectoryUsers]
+  );
+  const filteredParents = useMemo(
+    () => filteredDirectoryUsers.filter((u) => u.role === 'parent' && !u.isArchived),
+    [filteredDirectoryUsers]
+  );
   const filteredArchivedUsers = useMemo(
     () => filteredDirectoryUsers.filter((u) => Boolean(u.isArchived)),
     [filteredDirectoryUsers]
   );
+
+  const tabScopedUsers = useMemo(() => {
+    if (activeTab === 'by_class') return students;
+    if (activeTab === 'teachers') return teachers;
+    if (activeTab === 'staff') return staff;
+    if (activeTab === 'parents') return parents;
+    if (activeTab === 'archived') return archivedUsers;
+    if (activeTab === 'approvals') return [];
+    return users;
+  }, [activeTab, students, teachers, staff, parents, archivedUsers, users]);
+
+  const tabFilteredUsers = useMemo(() => {
+    if (activeTab === 'by_class') return filteredActiveStudents;
+    if (activeTab === 'teachers') return filteredTeachers;
+    if (activeTab === 'staff') return filteredStaff;
+    if (activeTab === 'parents') return filteredParents;
+    if (activeTab === 'archived') return filteredArchivedUsers;
+    if (activeTab === 'approvals') return [];
+    return filteredDirectoryUsers;
+  }, [
+    activeTab,
+    filteredActiveStudents,
+    filteredTeachers,
+    filteredStaff,
+    filteredParents,
+    filteredArchivedUsers,
+    filteredDirectoryUsers,
+  ]);
+
   const hasActiveDirectoryFilter = useMemo(
     () =>
       directoryFilters.searchQuery.trim() !== '' ||
@@ -1173,28 +1643,57 @@ export function UserManagement() {
   const teacherQuota = checkTenantQuota('teachers');
   const usageMetrics = getTenantUsageMetrics();
 
-  const visibleSelectableIds = useMemo(() => {
-    if (activeTab === 'by_class') return filteredActiveStudents.map((u) => u.id);
-    if (activeTab === 'all') return filteredDirectoryUsers.map((u) => u.id);
-    if (activeTab === 'teachers') {
-      return filteredDirectoryUsers.filter((u) => u.role === 'teacher' && !u.isArchived).map((u) => u.id);
+  useEffect(() => {
+    if (prevActiveTabRef.current !== activeTab) {
+      prevActiveTabRef.current = activeTab;
+      tabRefs.current[activeTab]?.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'nearest',
+        block: 'nearest',
+      });
     }
-    if (activeTab === 'staff') {
-      return filteredDirectoryUsers
-        .filter((u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived)
-        .map((u) => u.id);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'approvals') {
+      setSelectedUserIds((prev) => (prev.length === 0 ? prev : []));
+      return;
     }
-    if (activeTab === 'parents') {
-      return filteredDirectoryUsers.filter((u) => u.role === 'parent' && !u.isArchived).map((u) => u.id);
+    const allowedIds = new Set(tabScopedUsers.map((u) => u.id));
+    setSelectedUserIds((prev) => {
+      const next = prev.filter((id) => allowedIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [activeTab, tabScopedUsers]);
+
+  useEffect(() => {
+    if (hasActiveDirectoryFilter && !prevHasActiveFilterRef.current) {
+      setExpandedClasses((prev) => {
+        const next = { ...prev };
+        for (const cls of visibleClassesByFilter) {
+          next[cls.id] = true;
+        }
+        if (visibleUnassignedStudents.length > 0) {
+          next['unassigned'] = true;
+        }
+        return next;
+      });
     }
-    if (activeTab === 'archived') return filteredArchivedUsers.map((u) => u.id);
-    return [];
-  }, [activeTab, filteredActiveStudents, filteredDirectoryUsers, filteredArchivedUsers]);
+    prevHasActiveFilterRef.current = hasActiveDirectoryFilter;
+  }, [hasActiveDirectoryFilter, visibleClassesByFilter, visibleUnassignedStudents.length]);
+
+  const visibleSelectableIds = useMemo(
+    () => tabFilteredUsers.map((u) => u.id),
+    [tabFilteredUsers]
+  );
 
   const allClassesExpanded = useMemo(() => {
-    if (visibleClassesByFilter.length === 0) return false;
-    return visibleClassesByFilter.every((c) => Boolean(expandedClasses[c.id]));
-  }, [visibleClassesByFilter, expandedClasses]);
+    if (visibleClassesByFilter.length === 0 && visibleUnassignedStudents.length === 0) return false;
+    const classesOpen = visibleClassesByFilter.every((c) => Boolean(expandedClasses[c.id]));
+    const unassignedOpen =
+      visibleUnassignedStudents.length === 0 || Boolean(expandedClasses['unassigned']);
+    return classesOpen && unassignedOpen;
+  }, [visibleClassesByFilter, visibleUnassignedStudents.length, expandedClasses]);
 
   const handleToggleExpandAllClasses = () => {
     const nextState = !allClassesExpanded;
@@ -1208,68 +1707,166 @@ export function UserManagement() {
     setExpandedClasses(nextMap);
   };
 
+  const handleExportFilteredCsv = () => {
+    const filenameByTab: Record<ViewTab, string> = {
+      by_class: 'bls_filtered_students',
+      all: 'bls_filtered_users',
+      teachers: 'bls_filtered_teachers',
+      staff: 'bls_filtered_staff',
+      parents: 'bls_filtered_parents',
+      archived: 'bls_filtered_archived',
+      approvals: 'bls_approvals',
+    };
+    exportUsersToCsv(tabFilteredUsers, filenameByTab[activeTab]);
+  };
+
+  const renderDirectoryEmptyState = (title: string, description: string, icon = Users) => (
+    <EmptyState
+      icon={icon}
+      topic="users"
+      title={hasActiveDirectoryFilter ? 'No Matching Directory Records' : title}
+      description={
+        hasActiveDirectoryFilter
+          ? 'Try clearing your search, role, status, or audit flags to see matching accounts.'
+          : description
+      }
+      action={
+        hasActiveDirectoryFilter ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setDirectoryFilters(DEFAULT_DIRECTORY_FILTERS)}
+            className="min-h-[44px] rounded-xl px-4 text-xs font-semibold"
+          >
+            Reset Filters
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+
+  const studentQuotaPct = studentQuota.max > 0 ? Math.min(100, Math.round((studentQuota.current / studentQuota.max) * 100)) : 0;
+  const teacherQuotaPct = teacherQuota.max > 0 ? Math.min(100, Math.round((teacherQuota.current / teacherQuota.max) * 100)) : 0;
+  const getQuotaTone = (pct: number, allowed: boolean) => {
+    if (!allowed || pct >= 100) return { bar: 'bg-rose-500', text: 'text-rose-700 dark:text-rose-300' };
+    if (pct >= 85) return { bar: 'bg-amber-500', text: 'text-amber-700 dark:text-amber-300' };
+    return { bar: 'bg-emerald-500', text: 'text-emerald-700 dark:text-emerald-300' };
+  };
+  const studentTone = getQuotaTone(studentQuotaPct, studentQuota.allowed);
+  const teacherTone = getQuotaTone(teacherQuotaPct, teacherQuota.allowed);
+
+  const directoryTabs: Array<{
+    id: ViewTab;
+    label: string;
+    count: number;
+    icon: React.ComponentType<{ className?: string }>;
+    activeClass: string;
+  }> = [
+    {
+      id: 'by_class',
+      label: 'Students by Class',
+      count: students.length,
+      icon: GraduationCap,
+      activeClass: 'bg-blue-600 text-white border-blue-600 shadow-sm',
+    },
+    {
+      id: 'all',
+      label: 'All Users Directory',
+      count: users.length,
+      icon: Users,
+      activeClass: 'bg-indigo-600 text-white border-indigo-600 shadow-sm',
+    },
+    {
+      id: 'teachers',
+      label: 'Teaching Faculty',
+      count: teachers.length,
+      icon: Sparkles,
+      activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
+    },
+    {
+      id: 'staff',
+      label: 'Management & Staff',
+      count: staff.length,
+      icon: ShieldAlert,
+      activeClass: 'bg-purple-600 text-white border-purple-600 shadow-sm',
+    },
+    {
+      id: 'parents',
+      label: 'Parents & Guardians',
+      count: parents.length,
+      icon: Users,
+      activeClass: 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 shadow-sm',
+    },
+    {
+      id: 'archived',
+      label: 'Archived Trash',
+      count: archivedUsers.length,
+      icon: Archive,
+      activeClass: 'bg-amber-700 text-white border-amber-700 shadow-sm',
+    },
+    {
+      id: 'approvals',
+      label: 'Approvals Queue',
+      count: pendingApprovalCount,
+      icon: ClipboardCheck,
+      activeClass: 'bg-rose-600 text-white border-rose-600 shadow-sm',
+    },
+  ];
+
+  const isUnassignedExpanded = expandedClasses['unassigned'] ?? false;
+  const unassignedStudentIds = visibleUnassignedStudents.map((s) => s.id);
+  const allUnassignedSelected =
+    unassignedStudentIds.length > 0 && unassignedStudentIds.every((id) => selectedUserIds.includes(id));
+
   return (
-    <div className="space-y-6 pb-12">
-      {/* Clean Page Header Card (kept visible during load) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4">
-        <div className="min-w-0 w-full space-y-1.5">
+    <div
+      className={cn(
+        'space-y-6 min-w-0',
+        selectedUserIds.length > 0 ? 'pb-24 lg:pb-12' : 'pb-16 lg:pb-12'
+      )}
+    >
+      {/* Hero Header Card (kept visible during load) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+        <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
               {usageMetrics.tier.name}
-            </span>
-            <span
-              className={cn(
-                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border tabular-nums',
-                studentQuota.allowed
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-              )}
-            >
-              Students: {studentQuota.current}/{studentQuota.max}
-            </span>
-            <span
-              className={cn(
-                'px-2.5 py-0.5 rounded-md text-[11px] font-semibold border tabular-nums',
-                teacherQuota.allowed
-                  ? 'bg-slate-50 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-              )}
-            >
-              Teachers: {teacherQuota.current}/{teacherQuota.max}
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             User Accounts &amp; Directory
           </h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
+          <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm">
             BLS Admission Wizard, 4-Digit PIN Account Generator, class rosters &amp; staff directory.
           </p>
         </div>
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap xl:flex-nowrap items-stretch sm:items-center gap-2 w-full xl:w-auto xl:shrink-0">
           <Button
             onClick={() => handleOpenAdmissionWizard('')}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug whitespace-nowrap"
           >
-            <GraduationCap className="h-4 w-4 shrink-0" /> <span>+ Admit Student</span>
+            <GraduationCap className="h-4 w-4 shrink-0" />
+            <span>Admit Student</span>
           </Button>
           <Button
             onClick={() => handleOpenModal()}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug"
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug whitespace-nowrap"
           >
-            <UserPlus className="h-4 w-4 shrink-0" /> <span>+ Add User Account</span>
+            <UserPlus className="h-4 w-4 shrink-0" />
+            <span>Add User</span>
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2"
+                className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-4 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <span>More Actions</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-56">
+            <DropdownMenuContent align="end" className="w-56">
               <DropdownMenuItem onClick={() => setIsBulkImportOpen(true)} className="gap-2 cursor-pointer">
                 <Upload className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Bulk CSV Import</span>
@@ -1298,448 +1895,614 @@ export function UserManagement() {
 
       {isLoading ? (
         <div className="space-y-6">
-          <div className="flex gap-2 overflow-hidden">
-            {[1, 2, 3, 4, 5].map((i) => (
+          {/* 4-Card KPI Strip Skeleton */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5"
+              >
+                <Skeleton className="h-3.5 w-24 rounded" />
+                <Skeleton className="h-6 w-20 rounded" />
+                <Skeleton className="h-1.5 w-full rounded-full" />
+              </div>
+            ))}
+          </div>
+          {/* 7 Directory Tabs Skeleton */}
+          <div className="flex gap-2 overflow-hidden pb-3 border-b border-slate-200 dark:border-slate-800">
+            {[1, 2, 3, 4, 5, 6, 7].map((i) => (
               <Skeleton key={i} className="h-11 w-36 rounded-xl shrink-0" />
             ))}
           </div>
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
-            <TableSkeleton />
+          {/* Toolbar Skeleton */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+              <Skeleton className="h-11 md:col-span-6 rounded-xl" />
+              <Skeleton className="h-11 md:col-span-3 rounded-xl" />
+              <Skeleton className="h-11 md:col-span-3 rounded-xl" />
+            </div>
+            <div className="flex gap-2 overflow-hidden">
+              {[1, 2, 3, 4].map((i) => (
+                <Skeleton key={i} className="h-8 w-24 rounded-lg shrink-0" />
+              ))}
+            </div>
           </div>
+          {/* Collapsed Class Row Skeletons */}
+          <div className="space-y-3">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <Skeleton className="h-10 w-10 rounded-xl shrink-0" />
+                  <div className="space-y-2 flex-1 max-w-xs">
+                    <Skeleton className="h-4 w-40 rounded" />
+                    <Skeleton className="h-3 w-28 rounded" />
+                  </div>
+                </div>
+                <Skeleton className="h-10 w-28 rounded-lg shrink-0" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : fetchError ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-rose-200 dark:border-rose-900/60 p-6 sm:p-8 shadow-sm">
+          <EmptyState
+            icon={AlertTriangle}
+            topic="users"
+            title="Unable to Load User Directory"
+            description={fetchError}
+            action={
+              <Button
+                type="button"
+                onClick={() => void fetchUsers()}
+                className="min-h-[44px] rounded-xl px-5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold gap-2"
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span>Retry Loading</span>
+              </Button>
+            }
+          />
         </div>
       ) : (
         <>
+          {/* 4-Card Compact Executive KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
+                  Active Students
+                </span>
+                <GraduationCap className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className={cn('text-lg sm:text-xl font-extrabold tabular-nums', studentTone.text)}>
+                  {studentQuota.current}
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    {' '}
+                    / {studentQuota.max}
+                  </span>
+                </span>
+                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                  {studentQuotaPct}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className={cn('h-full rounded-full transition-all', studentTone.bar)}
+                  style={{ width: `${studentQuotaPct}%` }}
+                />
+              </div>
+            </div>
 
-      {/* Directory Section Navigation Tabs (Scrollable on mobile, wrapping on md+) */}
-      <div className="relative">
-        <div className="flex flex-nowrap md:flex-wrap overflow-x-auto md:overflow-visible scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pr-8 md:pr-0 no-scrollbar">
-          <button
-            onClick={() => handleTabChange('by_class')}
-            className={cn(
-              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-              activeTab === 'by_class'
-                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            )}
-          >
-            <GraduationCap className="h-4 w-4 shrink-0" />
-            <span>Students by Class ({students.length})</span>
-          </button>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
+                  Teaching Faculty
+                </span>
+                <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className={cn('text-lg sm:text-xl font-extrabold tabular-nums', teacherTone.text)}>
+                  {teacherQuota.current}
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    {' '}
+                    / {teacherQuota.max}
+                  </span>
+                </span>
+                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                  {teacherQuotaPct}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className={cn('h-full rounded-full transition-all', teacherTone.bar)}
+                  style={{ width: `${teacherQuotaPct}%` }}
+                />
+              </div>
+            </div>
 
-          <button
-            onClick={() => handleTabChange('all')}
-            className={cn(
-              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-              activeTab === 'all'
-                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            )}
-          >
-            <Users className="h-4 w-4 shrink-0" />
-            <span>All Users Directory ({users.length})</span>
-          </button>
-
-          <button
-            onClick={() => handleTabChange('teachers')}
-            className={cn(
-              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-              activeTab === 'teachers'
-                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            )}
-          >
-            <Sparkles className="h-4 w-4 shrink-0" />
-            <span>Teaching Faculty ({teachers.length})</span>
-          </button>
-
-          <button
-            onClick={() => handleTabChange('staff')}
-            className={cn(
-              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-              activeTab === 'staff'
-                ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            )}
-          >
-            <ShieldAlert className="h-4 w-4 shrink-0" />
-            <span>Management &amp; Staff ({staff.length})</span>
-          </button>
-
-          <button
-            onClick={() => handleTabChange('parents')}
-            className={cn(
-              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-              activeTab === 'parents'
-                ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-700 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            )}
-          >
-            <Users className="h-4 w-4 shrink-0" />
-            <span>Parents &amp; Guardians ({parents.length})</span>
-          </button>
-
-          <button
-            onClick={() => handleTabChange('archived')}
-            className={cn(
-              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-              activeTab === 'archived'
-                ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            )}
-          >
-            <Archive className="h-4 w-4 shrink-0" />
-            <span>Archived Trash ({archivedUsers.length})</span>
-          </button>
-
-          <button
-            onClick={() => handleTabChange('approvals')}
-            className={cn(
-              'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0',
-              activeTab === 'approvals'
-                ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            )}
-          >
-            <ClipboardCheck className="h-4 w-4 shrink-0" />
-            <span>
-              Approvals Queue{pendingApprovalCount > 0 ? ` (${pendingApprovalCount})` : ''}
-            </span>
-          </button>
-        </div>
-        <div className="pointer-events-none absolute right-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent md:hidden" />
-      </div>
-
-      {activeTab !== 'approvals' && (
-        <UserBulkToolbar
-          users={users}
-          classes={classes}
-          filters={directoryFilters}
-          onFiltersChange={setDirectoryFilters}
-          selectedUserIds={selectedUserIds}
-          hideRoleFilter={
-            activeTab === 'by_class' ||
-            activeTab === 'teachers' ||
-            activeTab === 'staff' ||
-            activeTab === 'parents'
-          }
-          hideArchivedChip={activeTab !== 'all'}
-          hideStatusChips={activeTab === 'archived'}
-          visibleSelectableIds={visibleSelectableIds}
-          onToggleSelectAllVisible={() => {
-            const allSelected =
-              visibleSelectableIds.length > 0 &&
-              visibleSelectableIds.every((id) => selectedUserIds.includes(id));
-            toggleSelectGroup(visibleSelectableIds, !allSelected);
-          }}
-          onPrintIdCards={(ids) => void handlePrintIdCardsBatch(ids)}
-          onBulkActivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'active')}
-          onBulkDeactivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'inactive')}
-          onBulkArchive={(ids) => void handleBulkArchive(ids)}
-          onBulkWhatsAppPass={(ids) => {
-            const selectedList = users.filter((u) => ids.includes(u.id));
-            if (selectedList.length === 0) return;
-            if (selectedList.length > 1) {
-              toast.info(
-                `Opening credential pass for ${selectedList[0].name} (1 of ${selectedList.length} selected — WhatsApp credential passes open 1-by-1).`
-              );
-            }
-            setUserToShareCredentials(selectedList[0]);
-            setIsQuickPinModalOpen(true);
-          }}
-          onBulkResetPass={(ids) => {
-            const target = users.find((u) => ids.includes(u.id));
-            if (!target) return;
-            if (ids.length > 1) {
-              toast.info(`Opening Security & Password Reset for ${target.name} (1 of ${ids.length} selected).`);
-            }
-            setSecurityModalUser(target);
-          }}
-          onBulkAssignClass={(ids) => {
-            const hasStudent = users.some((u) => ids.includes(u.id) && u.role === 'student' && !u.isArchived);
-            if (!hasStudent) {
-              toast.info('Select at least one active student to assign a classroom.');
-              return;
-            }
-            setBulkTargetClassId(classes[0]?.id || '');
-            setIsBulkAssignClassOpen(true);
-          }}
-          onExportCsv={handleBulkExportCsv}
-          onClearSelection={() => setSelectedUserIds([])}
-        />
-      )}
-
-      {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
-      {activeTab === 'by_class' && (
-        <div className="space-y-4">
-          {visibleClassesByFilter.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Showing {visibleClassesByFilter.length} class{visibleClassesByFilter.length === 1 ? '' : 'es'} ({filteredActiveStudents.length} active student{filteredActiveStudents.length === 1 ? '' : 's'})
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
+                  Parents &amp; Staff
+                </span>
+                <Users className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              </div>
+              <div className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+                {parents.length + staff.length}
+              </div>
+              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate tabular-nums">
+                {parents.length} parents &bull; {staff.length} staff
               </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleToggleExpandAllClasses}
-                className="min-h-[44px] h-10 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 gap-1.5"
-              >
-                <ChevronsUpDown className="h-3.5 w-3.5" />
-                <span>{allClassesExpanded ? 'Collapse All' : 'Expand All'}</span>
-              </Button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => handleTabChange('approvals')}
+              className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-700 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-1.5 min-w-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
+                  Approvals &amp; Archive
+                </span>
+                <ClipboardCheck
+                  className={cn(
+                    'h-4 w-4 shrink-0',
+                    pendingApprovalCount > 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  )}
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={cn(
+                    'text-lg sm:text-xl font-extrabold tabular-nums',
+                    pendingApprovalCount > 0
+                      ? 'text-rose-700 dark:text-rose-300'
+                      : 'text-slate-900 dark:text-white'
+                  )}
+                >
+                  {pendingApprovalCount}
+                </span>
+                {pendingApprovalCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white animate-pulse">
+                    Pending
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate tabular-nums">
+                {pendingApprovalCount} pending &bull; {archivedUsers.length} archived
+              </p>
+            </button>
+          </div>
+
+          {/* Directory Section Navigation Tabs (Single-row scrollable rail below xl:) */}
+          <div className="relative">
+            <div
+              role="tablist"
+              aria-label="User Directory Sections"
+              className="flex flex-nowrap xl:flex-wrap overflow-x-auto xl:overflow-visible scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pe-8 xl:pe-0 no-scrollbar"
+            >
+              {directoryTabs.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                const isApprovalsAlert = tab.id === 'approvals' && tab.count > 0;
+                return (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      tabRefs.current[tab.id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => handleTabChange(tab.id)}
+                    className={cn(
+                      'px-3.5 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 border whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
+                      isActive
+                        ? tab.activeClass
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    )}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{tab.label}</span>
+                    <span
+                      className={cn(
+                        'px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums leading-none',
+                        isApprovalsAlert && !isActive
+                          ? 'bg-rose-600 text-white animate-pulse'
+                          : isActive
+                            ? 'bg-white/20 text-current'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              className="pointer-events-none absolute end-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent xl:hidden"
+              aria-hidden="true"
+            />
+          </div>
+
+          {activeTab !== 'approvals' && (
+            <UserBulkToolbar
+              users={users}
+              scopedUsers={tabScopedUsers}
+              classes={classes}
+              filters={directoryFilters}
+              onFiltersChange={setDirectoryFilters}
+              selectedUserIds={selectedUserIds}
+              hideRoleFilter={
+                activeTab === 'by_class' ||
+                activeTab === 'teachers' ||
+                activeTab === 'staff' ||
+                activeTab === 'parents'
+              }
+              hideClassFilter={activeTab !== 'by_class' && activeTab !== 'all'}
+              hideArchivedChip={activeTab !== 'all'}
+              hideStatusChips={activeTab === 'archived'}
+              visibleSelectableIds={visibleSelectableIds}
+              onToggleSelectAllVisible={() => {
+                const allSelected =
+                  visibleSelectableIds.length > 0 &&
+                  visibleSelectableIds.every((id) => selectedUserIds.includes(id));
+                toggleSelectGroup(visibleSelectableIds, !allSelected);
+              }}
+              onPrintIdCards={(ids) => void handlePrintIdCardsBatch(ids)}
+              onBulkActivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'active')}
+              onBulkDeactivate={(ids) => void handleBulkActivateOrDeactivate(ids, 'inactive')}
+              onBulkArchive={(ids) => void handleBulkArchive(ids)}
+              onBulkWhatsAppPass={(ids) => {
+                const selectedList = users.filter((u) => ids.includes(u.id));
+                if (selectedList.length === 0) return;
+                if (selectedList.length > 1) {
+                  toast.info(
+                    `Opening credential pass for ${selectedList[0].name} (1 of ${selectedList.length} selected — WhatsApp credential passes open 1-by-1).`
+                  );
+                }
+                setUserToShareCredentials(selectedList[0]);
+                setIsQuickPinModalOpen(true);
+              }}
+              onBulkResetPass={(ids) => {
+                const target = users.find((u) => ids.includes(u.id));
+                if (!target) return;
+                if (ids.length > 1) {
+                  toast.info(`Opening Security & Password Reset for ${target.name} (1 of ${ids.length} selected).`);
+                }
+                setSecurityModalUser(target);
+              }}
+              onBulkAssignClass={(ids) => {
+                const hasStudent = users.some((u) => ids.includes(u.id) && u.role === 'student' && !u.isArchived);
+                if (!hasStudent) {
+                  toast.info('Select at least one active student to assign a classroom.');
+                  return;
+                }
+                setBulkTargetClassId(classes[0]?.id || '');
+                setIsBulkAssignClassOpen(true);
+              }}
+              onExportCsv={handleBulkExportCsv}
+              onExportFilteredCsv={handleExportFilteredCsv}
+              onClearSelection={() => setSelectedUserIds([])}
+            />
           )}
-          {classes.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
-              <EmptyState
-                icon={FolderOpen}
-                topic="classes"
-                title="No Classes Created Yet"
-                description="Please create classes in Class Management before enrolling students."
-              />
-            </div>
-          ) : visibleClassesByFilter.length === 0 && visibleUnassignedStudents.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
-              <EmptyState
-                icon={FolderOpen}
-                topic="users"
-                title="No Active Students Match Filters"
-                description="Try clearing your search, class filter, or audit flags to view class rosters."
-                action={
+
+          {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
+          {activeTab === 'by_class' && (
+            <div className="space-y-4">
+              {(visibleClassesByFilter.length > 0 || visibleUnassignedStudents.length > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                    Showing {visibleClassesByFilter.length} class{visibleClassesByFilter.length === 1 ? '' : 'es'} ({filteredActiveStudents.length} active student{filteredActiveStudents.length === 1 ? '' : 's'})
+                  </p>
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setDirectoryFilters(DEFAULT_DIRECTORY_FILTERS)}
-                    className="min-h-[44px] rounded-xl px-4 text-xs font-semibold"
+                    size="sm"
+                    onClick={handleToggleExpandAllClasses}
+                    className="min-h-[44px] h-11 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 gap-1.5"
                   >
-                    Reset Filters
+                    <ChevronsUpDown className="h-3.5 w-3.5" />
+                    <span>{allClassesExpanded ? 'Collapse All' : 'Expand All'}</span>
                   </Button>
-                }
-              />
-            </div>
-          ) : (
-            visibleClassesByFilter.map((cls) => {
-              const classStudents = filteredActiveStudents.filter((s) => s.classId === cls.id);
-              const isExpanded = hasActiveDirectoryFilter ? true : (expandedClasses[cls.id] ?? false);
-              const classStudentIds = classStudents.map((s) => s.id);
-              const allClassSelected =
-                classStudentIds.length > 0 && classStudentIds.every((id) => selectedUserIds.includes(id));
+                </div>
+              )}
+              {classes.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+                  <EmptyState
+                    icon={FolderOpen}
+                    topic="classes"
+                    title="No Classes Created Yet"
+                    description="Please create classes in Class Management before enrolling students."
+                  />
+                </div>
+              ) : visibleClassesByFilter.length === 0 && visibleUnassignedStudents.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+                  {renderDirectoryEmptyState(
+                    'No Active Students Enrolled',
+                    'Admit your first student or check another tab to view users.',
+                    FolderOpen
+                  )}
+                </div>
+              ) : (
+                visibleClassesByFilter.map((cls) => {
+                  const classStudents = filteredActiveStudents.filter((s) => s.classId === cls.id);
+                  const isExpanded = expandedClasses[cls.id] ?? false;
+                  const classStudentIds = classStudents.map((s) => s.id);
+                  const allClassSelected =
+                    classStudentIds.length > 0 && classStudentIds.every((id) => selectedUserIds.includes(id));
 
-              return (
-                <div
-                  key={cls.id}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden"
-                >
-                  {/* Class Section Header */}
-                  <div
-                    onClick={() => toggleClassExpand(cls.id)}
-                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 cursor-pointer select-none bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors border-b border-slate-200 dark:border-slate-800"
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-sm shadow-sm shrink-0">
-                        {cls.name.charAt(0)}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                            {cls.name} <span className="text-slate-400 font-normal">({cls.section})</span>
-                          </h2>
-                          <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 shrink-0 whitespace-nowrap tabular-nums">
-                            {classStudents.length} Students
+                  return (
+                    <div
+                      key={cls.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden"
+                    >
+                      {/* Squeeze-Proof Class Section Header */}
+                      <div
+                        className={cn(
+                          'p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/40',
+                          isExpanded && 'border-b border-slate-200 dark:border-slate-800'
+                        )}
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleClassExpand(cls.id)}
+                          className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left rounded-xl p-1.5 -m-1.5 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-sm shadow-sm shrink-0">
+                              {cls.name.charAt(0)}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                                  {cls.name}{' '}
+                                  <span className="text-slate-600 dark:text-slate-400 font-normal">
+                                    ({cls.section})
+                                  </span>
+                                </h2>
+                                <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 shrink-0 whitespace-nowrap tabular-nums">
+                                  {classStudents.length} Students
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
+                                Capacity: {classStudents.length} / {cls.maxStudents || 40} students enrolled
+                              </p>
+                            </div>
+                          </div>
+                          <span className="p-1.5 text-slate-500 dark:text-slate-400 shrink-0">
+                            {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
                           </span>
+                        </button>
+
+                        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+                          {classStudentIds.length > 0 && (
+                            <label className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                              <input
+                                type="checkbox"
+                                checked={allClassSelected}
+                                onChange={() => toggleSelectGroup(classStudentIds, !allClassSelected)}
+                                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                              />
+                              <span>Select Class</span>
+                            </label>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Add student to ${cls.name}`}
+                            onClick={() => handleOpenAdmissionWizard(cls.id)}
+                            className="min-h-[44px] h-11 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700 gap-1.5 whitespace-nowrap"
+                          >
+                            <UserPlus className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                            <span>Add Student</span>
+                          </Button>
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                          Capacity: {classStudents.length} / {cls.maxStudents || 40} students enrolled
-                        </p>
                       </div>
+
+                      {/* Class Students Table */}
+                      {isExpanded && (
+                        <div className="p-2.5 sm:p-4">
+                          {classStudents.length === 0 ? (
+                            <EmptyState
+                              icon={GraduationCap}
+                              topic="users"
+                              title={`No Students in ${cls.name} (${cls.section})`}
+                              description={`Click "Add Student" above to enroll a pupil into this section.`}
+                            />
+                          ) : (
+                            <DataTable
+                              data={classStudents}
+                              columns={studentColumns}
+                              hideToolbar
+                              mobileCardRender={renderMobileStudentCard}
+                              exportFilename={`students_${cls.name.toLowerCase().replace(/\s+/g, '_')}`}
+                              pageSize={8}
+                              onRowClick={(stu) => setProfileDrawerUser(stu)}
+                            />
+                          )}
+                        </div>
+                      )}
                     </div>
+                  );
+                })
+              )}
+
+              {/* Unassigned Students Section (If Any) */}
+              {visibleUnassignedStudents.length > 0 && (
+                <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 rounded-2xl shadow-sm overflow-hidden">
+                  <div
+                    className={cn(
+                      'p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-amber-50/50 dark:bg-amber-950/20',
+                      isUnassignedExpanded && 'border-b border-amber-200 dark:border-amber-900/50'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isUnassignedExpanded}
+                      onClick={() => toggleClassExpand('unassigned')}
+                      className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left rounded-xl p-1.5 -m-1.5 hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="h-10 w-10 rounded-xl bg-amber-600 text-white flex items-center justify-center font-extrabold text-sm shrink-0">
+                          ?
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                              Unassigned Students
+                            </h2>
+                            <span className="px-2.5 py-0.5 bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-xs font-semibold rounded-md border border-amber-200 dark:border-amber-800 shrink-0 whitespace-nowrap tabular-nums">
+                              {visibleUnassignedStudents.length} Students
+                            </span>
+                          </div>
+                          <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 tabular-nums">
+                            {visibleUnassignedStudents.length} student{visibleUnassignedStudents.length === 1 ? '' : 's'} without an assigned class
+                          </p>
+                        </div>
+                      </div>
+                      <span className="p-1.5 text-slate-500 dark:text-slate-400 shrink-0">
+                        {isUnassignedExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+                      </span>
+                    </button>
 
                     <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
-                      {classStudentIds.length > 0 && (
-                        <label
-                          onClick={(e) => e.stopPropagation()}
-                          className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={allClassSelected}
-                            onChange={() => toggleSelectGroup(classStudentIds, !allClassSelected)}
-                            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span>Select Class</span>
-                        </label>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenAdmissionWizard(cls.id);
-                        }}
-                        className="min-h-[44px] h-auto py-2 px-3 rounded-lg text-xs font-semibold border-slate-200 dark:border-slate-700 whitespace-normal text-center leading-tight"
-                      >
-                        <UserPlus className="h-3.5 w-3.5 mr-1 text-blue-600 dark:text-blue-400 shrink-0" /> Add Student to {cls.name}
-                      </Button>
-                      <div className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0">
-                        {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
-                      </div>
+                      <label className="min-h-[44px] px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer hover:bg-amber-50 dark:hover:bg-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={allUnassignedSelected}
+                          onChange={() => toggleSelectGroup(unassignedStudentIds, !allUnassignedSelected)}
+                          className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>Select Unassigned</span>
+                      </label>
                     </div>
                   </div>
 
-                  {/* Class Students Table */}
-                  {isExpanded && (
+                  {isUnassignedExpanded && (
                     <div className="p-2.5 sm:p-4">
-                      {classStudents.length === 0 ? (
-                        <EmptyState
-                          icon={GraduationCap}
-                          topic="users"
-                          title={`No Students in ${cls.name} (${cls.section})`}
-                          description={`Click "Add Student to ${cls.name}" to enroll a pupil into this section.`}
-                          className="py-6"
-                        />
-                      ) : (
-                        <DataTable
-                          data={classStudents}
-                          columns={studentColumns}
-                          searchPlaceholder={`Search ${cls.name} students...`}
-                          searchKeys={['name', 'regNo', 'email', 'phone', 'whatsappPhone', 'schoolId']}
-                          exportFilename={`students_${cls.name.toLowerCase().replace(/\s+/g, '_')}`}
-                          pageSize={8}
-                          onRowClick={(stu) => setProfileDrawerUser(stu)}
-                        />
-                      )}
+                      <DataTable
+                        data={visibleUnassignedStudents}
+                        columns={studentColumns}
+                        hideToolbar
+                        mobileCardRender={renderMobileStudentCard}
+                        exportFilename="unassigned_students"
+                        pageSize={8}
+                        onRowClick={(stu) => setProfileDrawerUser(stu)}
+                      />
                     </div>
                   )}
-                </div>
-              );
-            })
-          )}
-
-          {/* Unassigned Students Section (If Any) */}
-          {visibleUnassignedStudents.length > 0 && (
-            <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 rounded-2xl shadow-sm overflow-hidden">
-              <div
-                onClick={() => toggleClassExpand('unassigned')}
-                className="p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer select-none bg-amber-50/50 dark:bg-amber-950/20 border-b border-amber-200 dark:border-amber-900/50"
-              >
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="h-10 w-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-extrabold text-sm shrink-0">
-                    ?
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                      Unassigned Students
-                    </h2>
-                    <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
-                      {visibleUnassignedStudents.length} students without an assigned class
-                    </p>
-                  </div>
-                </div>
-                <div className="p-1 text-slate-400 shrink-0">
-                  {hasActiveDirectoryFilter || expandedClasses['unassigned'] ? (
-                    <ChevronDown className="h-5 w-5" />
-                  ) : (
-                    <ChevronRight className="h-5 w-5" />
-                  )}
-                </div>
-              </div>
-
-              {(hasActiveDirectoryFilter || expandedClasses['unassigned']) && (
-                <div className="p-2.5 sm:p-4">
-                  <DataTable
-                    data={visibleUnassignedStudents}
-                    columns={studentColumns}
-                    searchPlaceholder="Search unassigned students..."
-                    exportFilename="unassigned_students"
-                    pageSize={8}
-                    onRowClick={(stu) => setProfileDrawerUser(stu)}
-                  />
                 </div>
               )}
             </div>
           )}
-        </div>
-      )}
 
-      {/* ── TAB 2: MASTER DIRECTORY (ALL USERS) ── */}
-      {activeTab === 'all' && (
-        <DataTable
-          data={filteredDirectoryUsers}
-          columns={universalColumns}
-          hideToolbar
-          exportFilename="all_school_users"
-          pageSize={12}
-          onRowClick={(u) => setProfileDrawerUser(u)}
-        />
-      )}
-
-      {/* ── TAB 3: TEACHING FACULTY ── */}
-      {activeTab === 'teachers' && (
-        <DataTable
-          data={filteredDirectoryUsers.filter((u) => u.role === 'teacher' && !u.isArchived)}
-          columns={universalColumns}
-          hideToolbar
-          exportFilename="teaching_faculty"
-          pageSize={10}
-          onRowClick={(u) => setProfileDrawerUser(u)}
-        />
-      )}
-
-      {/* ── TAB 4: MANAGEMENT & STAFF ── */}
-      {activeTab === 'staff' && (
-        <DataTable
-          data={filteredDirectoryUsers.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived)}
-          columns={universalColumns}
-          hideToolbar
-          exportFilename="management_staff"
-          pageSize={10}
-          onRowClick={(u) => setProfileDrawerUser(u)}
-        />
-      )}
-
-      {/* ── TAB 5: PARENTS & GUARDIANS ── */}
-      {activeTab === 'parents' && (
-        <DataTable
-          data={filteredDirectoryUsers.filter((u) => u.role === 'parent' && !u.isArchived)}
-          columns={universalColumns}
-          hideToolbar
-          exportFilename="parents_directory"
-          pageSize={10}
-          onRowClick={(u) => setProfileDrawerUser(u)}
-        />
-      )}
-
-      {/* ── TAB 6: SOFT-ARCHIVED USERS (RESTORE WITHOUT DATA LOSS) ── */}
-      {activeTab === 'archived' && (
-        <DataTable
-          data={filteredArchivedUsers}
-          columns={universalColumns}
-          hideToolbar
-          exportFilename="archived_users"
-          pageSize={10}
-          onRowClick={(u) => setProfileDrawerUser(u)}
-          emptyState={
-            <EmptyState
-              icon={Archive}
-              topic="users"
-              title="No Archived Users in Trash"
-              description="Archived members retain all historical fee vouchers and attendance logs."
-              className="py-8"
+          {/* ── TAB 2: MASTER DIRECTORY (ALL USERS) ── */}
+          {activeTab === 'all' && (
+            <DataTable
+              data={filteredDirectoryUsers}
+              columns={universalColumns}
+              hideToolbar
+              mobileCardRender={renderMobileUserCard}
+              exportFilename="all_school_users"
+              pageSize={12}
+              onRowClick={(u) => setProfileDrawerUser(u)}
+              emptyState={renderDirectoryEmptyState(
+                'No Users Found',
+                'Create your first user or admit a student to populate the school directory.'
+              )}
             />
-          }
-        />
-      )}
+          )}
 
-      {/* ── TAB 7: MAKER-CHECKER APPROVALS QUEUE ── */}
-      {activeTab === 'approvals' && (
-        <ApprovalQueuePanel
-          currentUser={authUser}
-          tenantId={authUser?.tenantId}
-          onApprovedAction={() => {
-            refreshApprovalBadge();
-            fetchUsers();
-          }}
-        />
-      )}
+          {/* ── TAB 3: TEACHING FACULTY ── */}
+          {activeTab === 'teachers' && (
+            <DataTable
+              data={filteredTeachers}
+              columns={universalColumns}
+              hideToolbar
+              mobileCardRender={renderMobileUserCard}
+              exportFilename="teaching_faculty"
+              pageSize={10}
+              onRowClick={(u) => setProfileDrawerUser(u)}
+              emptyState={renderDirectoryEmptyState(
+                'No Teaching Faculty Yet',
+                'Add teacher accounts to assign subjects, timetables, and attendance duties.',
+                Sparkles
+              )}
+            />
+          )}
+
+          {/* ── TAB 4: MANAGEMENT & STAFF ── */}
+          {activeTab === 'staff' && (
+            <DataTable
+              data={filteredStaff}
+              columns={universalColumns}
+              hideToolbar
+              mobileCardRender={renderMobileUserCard}
+              exportFilename="management_staff"
+              pageSize={10}
+              onRowClick={(u) => setProfileDrawerUser(u)}
+              emptyState={renderDirectoryEmptyState(
+                'No Management or Staff Accounts',
+                'Add principal or accountant accounts to delegate school operations.',
+                ShieldAlert
+              )}
+            />
+          )}
+
+          {/* ── TAB 5: PARENTS & GUARDIANS ── */}
+          {activeTab === 'parents' && (
+            <DataTable
+              data={filteredParents}
+              columns={universalColumns}
+              hideToolbar
+              mobileCardRender={renderMobileUserCard}
+              exportFilename="parents_directory"
+              pageSize={10}
+              onRowClick={(u) => setProfileDrawerUser(u)}
+              emptyState={renderDirectoryEmptyState(
+                'No Parent Accounts Found',
+                'Parent accounts are linked automatically during student admission or can be added manually.'
+              )}
+            />
+          )}
+
+          {/* ── TAB 6: SOFT-ARCHIVED USERS (RESTORE WITHOUT DATA LOSS) ── */}
+          {activeTab === 'archived' && (
+            <DataTable
+              data={filteredArchivedUsers}
+              columns={universalColumns}
+              hideToolbar
+              mobileCardRender={renderMobileUserCard}
+              exportFilename="archived_users"
+              pageSize={10}
+              onRowClick={(u) => setProfileDrawerUser(u)}
+              emptyState={renderDirectoryEmptyState(
+                'No Archived Users in Trash',
+                'Archived members retain all historical fee vouchers and attendance logs.',
+                Archive
+              )}
+            />
+          )}
+
+          {/* ── TAB 7: MAKER-CHECKER APPROVALS QUEUE ── */}
+          {activeTab === 'approvals' && (
+            <ApprovalQueuePanel
+              currentUser={authUser}
+              tenantId={activeTenant?.id ?? authUser?.tenantId}
+              onApprovedAction={() => {
+                refreshApprovalBadge();
+                fetchUsers();
+              }}
+            />
+          )}
 
       {/* Accessible Creation & Edit Modal */}
       <AppModal
@@ -1748,49 +2511,117 @@ export function UserManagement() {
         title={editingUser ? 'Edit User Details' : 'Create New User Account'}
         subtitle="Fill in the member details and permissions below."
         maxWidth="lg"
+        footer={
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 w-full">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="w-full sm:w-auto min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="user-account-form"
+              disabled={isSubmitting}
+              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm whitespace-normal text-center leading-tight"
+            >
+              {isSubmitting ? 'Saving...' : editingUser ? 'Update Details' : 'Create Account & Generate Pass'}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form id="user-account-form" onSubmit={handleSubmit} className="space-y-4">
+          {editingUser && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/50 px-3 py-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
+                <Lock className="h-3.5 w-3.5 text-indigo-500" />
+                Saved Credentials:
+              </span>
+              <span
+                className={cn(
+                  'px-2 py-0.5 rounded-full font-semibold',
+                  editingCredentialStatus.hasPassword
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                )}
+              >
+                Password: {editingCredentialStatus.hasPassword ? 'Configured' : 'Not set'}
+              </span>
+              {(editingUser.role === 'student' || editingUser.role === 'parent') && (
+                <>
+                  <span
+                    className={cn(
+                      'px-2 py-0.5 rounded-full font-semibold',
+                      editingCredentialStatus.hasPin
+                        ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                        : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                    )}
+                  >
+                    4-Digit PIN: {editingCredentialStatus.hasPin ? 'Configured' : 'Not set'}
+                  </span>
+                  <span
+                    className={cn(
+                      'px-2 py-0.5 rounded-full font-semibold',
+                      editingCredentialStatus.hasParentPin
+                        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                        : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                    )}
+                  >
+                    Parent Key: {editingCredentialStatus.hasParentPin ? 'Configured' : 'Not set'}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label htmlFor="user-full-name" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Full Name *
               </label>
               <input
+                id="user-full-name"
                 required
                 type="text"
                 placeholder="e.g. Ali Ahmed"
                 value={formData.name || ''}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label htmlFor="user-role-select" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Role *
               </label>
               <select
+                id="user-role-select"
+                required
                 disabled={!!editingUser}
                 value={formData.role}
                 onChange={(e) => {
                   const nextRole = e.target.value as UserRole;
+                  const isFamily = nextRole === 'student' || nextRole === 'parent';
                   setFormData((prev) => ({
                     ...prev,
                     role: nextRole,
                     classId: '',
                     subjects: [],
                     regNo: nextRole === 'student' ? prev.regNo : '',
-                    parentAccessPassword:
-                      nextRole === 'student' || nextRole === 'parent'
-                        ? prev.parentAccessPassword
-                        : '',
+                    pin: isFamily
+                      ? prev.pin || generateDefaultParentFourDigitPin(prev.phone)
+                      : '',
+                    parentAccessPassword: isFamily
+                      ? prev.parentAccessPassword || generateParentAccessPassword()
+                      : '',
                   }));
                 }}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               >
                 {(editingUser
                   ? ROLES
-                  : ROLES.filter((r) => r !== 'admin' && r !== 'parent' && r !== 'student')
+                  : ROLES.filter((r) => r !== 'admin' && r !== 'student')
                 ).map((r) => (
                   <option key={r} value={r} className="capitalize">
                     {r.charAt(0).toUpperCase() + r.slice(1)}
@@ -1800,30 +2631,32 @@ export function UserManagement() {
             </div>
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label htmlFor="user-email-input" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 {formData.role === 'student' ? 'Email Address (Optional)' : 'Email Address *'}
               </label>
               <input
+                id="user-email-input"
                 required={formData.role !== 'student'}
                 type="email"
                 placeholder="e.g. user@blsschool.edu.pk"
                 value={formData.email || ''}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
             {editingUser && (
               <div>
-                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label htmlFor="user-status-select" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Account Status
                 </label>
                 <select
+                  id="user-status-select"
                   value={formData.status || 'active'}
                   onChange={(e) =>
                     setFormData({ ...formData, status: e.target.value as 'active' | 'inactive' })
                   }
-                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="active">Active</option>
                   <option value="inactive">Inactive</option>
@@ -1832,46 +2665,47 @@ export function UserManagement() {
             )}
 
             <div>
-              <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+              <label htmlFor="user-call-phone" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
                 <Phone className="h-3 w-3 text-slate-500" />
-                Call Phone Number
+                <span>Call Phone Number</span>
               </label>
               <input
+                id="user-call-phone"
                 type="tel"
                 inputMode="tel"
                 placeholder="+923001234567"
                 value={formData.phone || ''}
                 onChange={(e) => setFormData({ ...formData, phone: formatPkPhoneInput(e.target.value) })}
                 onBlur={() => setFormData((prev) => ({ ...prev, phone: formatPkPhone(prev.phone) }))}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                <label htmlFor="user-whatsapp-phone" className="form-label mb-0 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
                   <MessageCircle className="h-3 w-3 text-emerald-600" />
-                  WhatsApp Number
+                  <span>WhatsApp Number</span>
                 </label>
                 {formData.phone && formatPkPhone(formData.whatsappPhone) !== formatPkPhone(formData.phone) && (
                   <button
                     type="button"
-                    data-compact="true"
                     onClick={() => setFormData({ ...formData, whatsappPhone: formatPkPhone(formData.phone) })}
-                    className="text-[10px] font-bold text-emerald-600 hover:underline"
+                    className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
                   >
                     Same as Call #
                   </button>
                 )}
               </div>
               <input
+                id="user-whatsapp-phone"
                 type="tel"
                 inputMode="tel"
                 placeholder="+923001234567 (same as Call # if empty)"
                 value={formData.whatsappPhone || ''}
                 onChange={(e) => setFormData({ ...formData, whatsappPhone: formatPkPhoneInput(e.target.value) })}
                 onBlur={() => setFormData((prev) => ({ ...prev, whatsappPhone: formatPkPhone(prev.whatsappPhone) }))}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -1879,51 +2713,87 @@ export function UserManagement() {
             {formData.role === 'student' && (
               <>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-reg-no" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Registration No (RegNo)
                   </label>
                   <input
+                    id="student-reg-no"
                     type="text"
                     placeholder="e.g. BLS-25-0001"
                     value={formData.regNo || ''}
                     onChange={(e) => setFormData({ ...formData, regNo: e.target.value })}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Parent Portal Password
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                    <label htmlFor="student-parent-pin" className="form-label mb-0 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {editingUser ? 'Reset 4-Digit Parent PIN (Optional)' : '4-Digit Parent PIN'}
                     </label>
                     <button
                       type="button"
-                      data-compact="true"
+                      onClick={() =>
+                        setFormData({
+                          ...formData,
+                          pin: generateDefaultParentFourDigitPin(formData.phone),
+                        })
+                      }
+                      className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 inline-flex items-center gap-1 transition-colors"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Generate PIN</span>
+                    </button>
+                  </div>
+                  <input
+                    id="student-parent-pin"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    placeholder={editingUser ? 'Leave blank to keep existing PIN' : 'e.g. 4829'}
+                    value={formData.pin || ''}
+                    onChange={(e) =>
+                      setFormData({ ...formData, pin: e.target.value.replace(/\D/g, '').slice(0, 4) })
+                    }
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono font-bold tracking-widest text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                    <label htmlFor="student-parent-password" className="form-label mb-0 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {editingUser ? 'Reset Parent Portal Password (Optional)' : 'Parent Portal Password'}
+                    </label>
+                    <button
+                      type="button"
                       onClick={() =>
                         setFormData({
                           ...formData,
                           parentAccessPassword: generateParentAccessPassword(),
                         })
                       }
-                      className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5"
+                      className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 inline-flex items-center gap-1 transition-colors"
                     >
-                      <RefreshCw className="h-2.5 w-2.5" /> Generate
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Generate</span>
                     </button>
                   </div>
                   <input
+                    id="student-parent-password"
                     type="text"
-                    placeholder="e.g. BLS-7K9M"
+                    placeholder={editingUser ? 'Leave blank to keep existing' : 'e.g. BLS-7K9M'}
                     value={formData.parentAccessPassword || ''}
                     onChange={(e) =>
                       setFormData({ ...formData, parentAccessPassword: e.target.value })
                     }
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-class-select" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Assign Classroom *
                   </label>
                   <select
+                    id="student-class-select"
+                    required
                     value={formData.classId || ''}
                     onChange={(e) => {
                       const nextClassId = e.target.value;
@@ -1941,7 +2811,7 @@ export function UserManagement() {
                             : formData.monthlyFee,
                       });
                     }}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   >
                     <option value="">-- Select Class --</option>
                     {classes.map((c) => (
@@ -1952,58 +2822,63 @@ export function UserManagement() {
                   </select>
                 </div>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-father-name" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Father / Guardian Name
                   </label>
                   <input
+                    id="student-father-name"
                     type="text"
                     placeholder="e.g. Muhammad Tariq"
                     value={formData.fatherName || ''}
                     onChange={(e) => setFormData({ ...formData, fatherName: e.target.value })}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-father-cnic" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Father CNIC (13-digit)
                   </label>
                   <input
+                    id="student-father-cnic"
                     type="text"
                     placeholder="e.g. 38302-1234567-1"
                     value={formData.fatherCnic || ''}
                     onChange={(e) => setFormData({ ...formData, fatherCnic: e.target.value })}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-bform" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Student B-Form / NADRA ID
                   </label>
                   <input
+                    id="student-bform"
                     type="text"
                     placeholder="e.g. 38302-1234567-1"
                     value={formData.bFormNumber || ''}
                     onChange={(e) => setFormData({ ...formData, bFormNumber: e.target.value })}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-address" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Residential Address
                   </label>
                   <input
+                    id="student-address"
                     type="text"
                     placeholder="Mohalla / Street / Tehsil"
                     value={formData.address || ''}
                     onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-monthly-fee" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Monthly Tuition Fee (Rs)
                   </label>
                   <input
+                    id="student-monthly-fee"
                     type="number"
                     min="0"
                     placeholder="2500"
@@ -2014,17 +2889,18 @@ export function UserManagement() {
                         monthlyFee: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
                       })
                     }
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="student-discount-policy" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Fee Concession Policy
                   </label>
                   <select
+                    id="student-discount-policy"
                     value={formData.discountType || 'None'}
                     onChange={(e) => setFormData({ ...formData, discountType: e.target.value })}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   >
                     {DISCOUNT_POLICIES.map((p) => (
                       <option key={p} value={p}>{p}</option>
@@ -2032,7 +2908,7 @@ export function UserManagement() {
                   </select>
                 </div>
                 <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-                  <span className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 block mb-2">
+                  <span className="text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 block mb-2">
                     Verified Admission Documents Checklist
                   </span>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-200">
@@ -2045,7 +2921,7 @@ export function UserManagement() {
                       <label key={doc.key} className="flex items-center gap-2 cursor-pointer min-h-[44px]">
                         <input
                           type="checkbox"
-                          checked={Boolean((formData.documents as any)?.[doc.key])}
+                          checked={Boolean((formData.documents as Record<string, boolean> | undefined)?.[doc.key])}
                           onChange={(e) =>
                             setFormData({
                               ...formData,
@@ -2073,22 +2949,24 @@ export function UserManagement() {
             {formData.role === 'teacher' && (
               <>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="teacher-designation" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Designation
                   </label>
                   <input
+                    id="teacher-designation"
                     type="text"
                     placeholder="e.g. Senior Science Teacher"
                     value={formData.designation || ''}
                     onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label htmlFor="teacher-monthly-salary" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Monthly Salary (Rs)
                   </label>
                   <input
+                    id="teacher-monthly-salary"
                     type="number"
                     min="0"
                     placeholder="e.g. 35000"
@@ -2099,20 +2977,21 @@ export function UserManagement() {
                         monthlySalary: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
                       })
                     }
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2 block">
+                  <span className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2 block">
                     Assign Teaching Subjects
-                  </label>
+                  </span>
                   <div className="flex flex-wrap gap-2">
                     {SUBJECTS.map((sub) => {
-                      const isSelected = formData.subjects?.includes(sub);
+                      const isSelected = Boolean(formData.subjects?.includes(sub));
                       return (
                         <button
                           type="button"
                           key={sub}
+                          aria-pressed={isSelected}
                           onClick={() => {
                             const subs = formData.subjects || [];
                             setFormData({
@@ -2124,7 +3003,7 @@ export function UserManagement() {
                             'px-3 py-2 min-h-[44px] rounded-lg text-xs font-medium border transition-colors',
                             isSelected
                               ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                           )}
                         >
                           {sub}
@@ -2138,70 +3017,164 @@ export function UserManagement() {
 
             {/* Parent Specific Portal Access */}
             {formData.role === 'parent' && (
-              <div className="sm:col-span-2">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Parent Portal Access Password
-                  </label>
-                  <button
-                    type="button"
-                    data-compact="true"
-                    onClick={() =>
-                      setFormData({
-                        ...formData,
-                        parentAccessPassword: generateParentAccessPassword(),
-                      })
+              <>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                    <label htmlFor="parent-pin-input" className="form-label mb-0 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {editingUser ? 'Reset 4-Digit Parent PIN (Optional)' : '4-Digit Parent PIN'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData({
+                          ...formData,
+                          pin: generateDefaultParentFourDigitPin(formData.phone),
+                        })
+                      }
+                      className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 inline-flex items-center gap-1 transition-colors"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Generate PIN</span>
+                    </button>
+                  </div>
+                  <input
+                    id="parent-pin-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    placeholder={editingUser ? 'Leave blank to keep existing PIN' : 'e.g. 4829'}
+                    value={formData.pin || ''}
+                    onChange={(e) =>
+                      setFormData({ ...formData, pin: e.target.value.replace(/\D/g, '').slice(0, 4) })
                     }
-                    className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5"
-                  >
-                    <RefreshCw className="h-2.5 w-2.5" /> Generate
-                  </button>
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono font-bold tracking-widest text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  />
                 </div>
-                <input
-                  type="text"
-                  placeholder="e.g. BLS-7K9M"
-                  value={formData.parentAccessPassword || ''}
-                  onChange={(e) =>
-                    setFormData({ ...formData, parentAccessPassword: e.target.value })
-                  }
-                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                    <label htmlFor="parent-access-key-input" className="form-label mb-0 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {editingUser ? 'Reset Parent Portal Access Key (Optional)' : 'Parent Portal Access Key'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData({
+                          ...formData,
+                          parentAccessPassword: generateParentAccessPassword(),
+                        })
+                      }
+                      className="min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 inline-flex items-center gap-1 transition-colors"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Generate</span>
+                    </button>
+                  </div>
+                  <input
+                    id="parent-access-key-input"
+                    type="text"
+                    placeholder={editingUser ? 'Leave blank to keep existing' : 'e.g. BLS-7K9M'}
+                    value={formData.parentAccessPassword || ''}
+                    onChange={(e) =>
+                      setFormData({ ...formData, parentAccessPassword: e.target.value })
+                    }
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5 text-indigo-500" />
+                      Linked Children ({(formData.studentIds || []).length} selected)
+                    </span>
+                    <div className="relative w-full sm:w-56">
+                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={parentChildSearch}
+                        onChange={(e) => setParentChildSearch(e.target.value)}
+                        placeholder="Search student or RegNo..."
+                        aria-label="Search students to link to parent"
+                        className="w-full min-h-[36px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                  {activeStudentsForLinking.length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      No active students found to link yet.
+                    </p>
+                  ) : filteredStudentsForLinking.length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      No students match "{parentChildSearch}".
+                    </p>
+                  ) : (
+                    <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
+                      {filteredStudentsForLinking.map((stu) => {
+                        const checked = Boolean(formData.studentIds?.includes(stu.id));
+                        const stuClass = classes.find((c) => c.id === stu.classId);
+                        return (
+                          <label
+                            key={stu.id}
+                            className={cn(
+                              'flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-colors min-h-[44px]',
+                              checked
+                                ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 dark:border-indigo-700 text-indigo-900 dark:text-indigo-100'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const current = formData.studentIds || [];
+                                const next = e.target.checked
+                                  ? Array.from(new Set([...current, stu.id]))
+                                  : current.filter((id) => id !== stu.id);
+                                setFormData({ ...formData, studentIds: next });
+                              }}
+                              className="h-4 w-4 rounded shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold truncate">{stu.name}</div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono">
+                                {stu.regNo || stu.schoolId}
+                                {stuClass ? ` • ${stuClass.name} (${stuClass.section})` : ''}
+                                {stu.fatherName ? ` • ${stu.fatherName}` : ''}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
             )}
 
-            {/* Password Field (Only on Create) */}
-            {!editingUser && (
-              <div className="sm:col-span-2">
-                <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Account Password
-                </label>
-                <input
-                  type="password"
-                  placeholder="Leave empty for default (welcome123)"
-                  value={formData.password || ''}
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="pt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsModalOpen(false)}
-              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={isSubmitting}
-              className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm whitespace-normal text-center leading-tight"
-            >
-              {isSubmitting ? 'Saving...' : editingUser ? 'Update Details' : 'Create Account & Generate Pass'}
-            </Button>
+            {/* Password Field (Create & Edit — leave blank on edit to preserve existing) */}
+            <div className="sm:col-span-2">
+              <label htmlFor="user-account-password" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {editingUser ? 'Account Password (Optional)' : 'Account Password'}
+              </label>
+              <input
+                id="user-account-password"
+                type="password"
+                placeholder={
+                  editingUser
+                    ? 'Leave blank to keep existing'
+                    : formData.role === 'parent'
+                      ? 'Leave blank to use generated Parent Key'
+                      : 'Leave empty for default (welcome123)'
+                }
+                value={formData.password || ''}
+                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+              />
+              {formData.password && formData.password.trim().length > 0 && !validatePasswordStrength(formData.password.trim(), 'password').valid && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {validatePasswordStrength(formData.password.trim(), 'password').reason}
+                </p>
+              )}
+            </div>
           </div>
         </form>
       </AppModal>
@@ -2213,38 +3186,15 @@ export function UserManagement() {
         title="Delete User Account"
         subtitle="Confirm permanent removal of user and associated relations"
         maxWidth="sm"
-      >
-        {deleteTarget && (
-          <div className="space-y-4">
-            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <p>
-                Are you sure you want to delete <span className="font-bold">{deleteTarget.name}</span>? All associated relations will be removed.
-              </p>
-            </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
-              <div className="flex justify-between gap-2">
-                <span>Role:</span>
-                <span className="font-bold capitalize text-slate-900 dark:text-white text-right break-words">{deleteTarget.role}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span>School ID:</span>
-                <span className="font-mono font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.schoolId || '—'}</span>
-              </div>
-              {deleteTarget.regNo && (
-                <div className="flex justify-between gap-2">
-                  <span>Reg No:</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.regNo}</span>
-                </div>
-              )}
-            </div>
-            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+        footer={
+          deleteTarget ? (
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 w-full">
               <Button
                 type="button"
                 variant="outline"
                 disabled={isDeleting}
                 onClick={() => setDeleteTarget(null)}
-                className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
+                className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
               >
                 Cancel
               </Button>
@@ -2252,10 +3202,37 @@ export function UserManagement() {
                 type="button"
                 disabled={isDeleting}
                 onClick={confirmDelete}
-                className="min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+                className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
               >
                 {isDeleting ? 'Deleting...' : 'Delete User'}
               </Button>
+            </div>
+          ) : undefined
+        }
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p className="min-w-0 break-words">
+                Are you sure you want to delete <span className="font-bold">{deleteTarget.name}</span>? All associated relations will be removed.
+              </p>
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5">
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0">Role:</span>
+                <span className="font-bold capitalize text-slate-900 dark:text-white text-right min-w-0 break-all">{deleteTarget.role}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0">School ID:</span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white text-right min-w-0 break-all">{deleteTarget.schoolId || '—'}</span>
+              </div>
+              {deleteTarget.regNo && (
+                <div className="flex justify-between gap-3">
+                  <span className="shrink-0">Reg No:</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white text-right min-w-0 break-all">{deleteTarget.regNo}</span>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2367,6 +3344,208 @@ export function UserManagement() {
         onUserUpdated={() => fetchUsers()}
       />
 
+      {/* Quick 4-Digit Parent PIN Set / Reset & WhatsApp Share Modal */}
+      {(() => {
+        const pinResetCheck = pinResetValue.trim()
+          ? validatePasswordStrength(pinResetValue.trim(), 'pin')
+          : { valid: false, reason: 'Enter 4 numeric digits.' };
+        return (
+          <AppModal
+            isOpen={Boolean(pinResetTarget)}
+            onClose={() => {
+              if (!isSavingPinReset) {
+                setPinResetTarget(null);
+                setPinResetSavedInfo(null);
+              }
+            }}
+            title={pinResetSavedInfo ? 'Parent Login Details Ready' : 'Set / Reset 4-Digit Parent PIN'}
+            subtitle={
+              pinResetTarget
+                ? `${pinResetTarget.name} (${pinResetTarget.regNo || pinResetTarget.schoolId})`
+                : ''
+            }
+            maxWidth="md"
+            footer={
+              pinResetTarget && !pinResetSavedInfo ? (
+                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 w-full">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSavingPinReset}
+                    onClick={() => setPinResetTarget(null)}
+                    className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    form="quick-pin-reset-form"
+                    disabled={isSavingPinReset || !pinResetCheck.valid}
+                    className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl px-5 bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal"
+                  >
+                    <KeyRound className="h-4 w-4 shrink-0" />
+                    <span>{isSavingPinReset ? 'Saving...' : 'Save 4-Digit PIN'}</span>
+                  </Button>
+                </div>
+              ) : pinResetSavedInfo ? (
+                <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setPinResetTarget(null);
+                      setPinResetSavedInfo(null);
+                    }}
+                    className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
+                  >
+                    Done
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handleCopyPinDetails()}
+                    className="w-full sm:w-auto min-h-[44px] h-auto py-2 rounded-xl px-4 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal"
+                  >
+                    {copiedPinDetails ? (
+                      <>
+                        <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4 shrink-0" />
+                        <span>Copy Login Details</span>
+                      </>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={handleWhatsAppSharePinDetails}
+                    className="w-full sm:w-auto min-h-[44px] h-auto py-2 rounded-xl px-4 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal"
+                  >
+                    <Share2 className="h-4 w-4 shrink-0" />
+                    <span>WhatsApp Share</span>
+                  </Button>
+                </div>
+              ) : undefined
+            }
+          >
+            {pinResetTarget && !pinResetSavedInfo && (
+              <form id="quick-pin-reset-form" onSubmit={handleSaveParentPinReset} className="space-y-4">
+                {(() => {
+                  const summary = getFamilyLoginSummary(pinResetTarget);
+                  return (
+                    <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-1 text-xs">
+                      <div className="font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        <span>
+                          {summary.isEasyLoginReady
+                            ? 'Easy Login (Phone + Child RegNo) is already active!'
+                            : 'Set a 4-Digit PIN or ensure Phone & Child RegNo are configured.'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-4 gap-y-1 pt-0.5">
+                        <span>
+                          Phone: <strong className="font-mono break-all">{summary.resolvedPhone || 'Not set'}</strong>
+                        </span>
+                        <span>
+                          Child RegNo: <strong className="font-mono break-all">{summary.resolvedRegNo || 'Not set'}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="quick-parent-pin-input"
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      New 4-Digit Parent PIN
+                    </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setPinResetValue(
+                          generateDefaultParentFourDigitPin(
+                            pinResetTarget.whatsappPhone || pinResetTarget.phone
+                          )
+                        )
+                      }
+                      className="min-h-[44px] h-auto py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-normal"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                      <span>Generate Strong PIN</span>
+                    </Button>
+                  </div>
+                  <input
+                    id="quick-parent-pin-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    value={pinResetValue}
+                    onChange={(e) => setPinResetValue(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="4829"
+                    className="w-full min-h-[44px] h-12 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-4 text-center text-lg font-mono font-bold tracking-[0.4em] text-slate-900 dark:text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                  />
+                  <p
+                    className={cn(
+                      'text-[11px] font-medium',
+                      pinResetCheck.valid
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    )}
+                  >
+                    {pinResetCheck.valid
+                      ? 'Strong 4-digit PIN ready to save.'
+                      : pinResetCheck.reason || 'Avoid sequences like 0000 or 1234.'}
+                  </p>
+                </div>
+              </form>
+            )}
+
+            {pinResetSavedInfo && (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2 text-xs">
+                  <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>PIN Saved &amp; Ready to Share</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                    <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-emerald-800/60 min-w-0">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400">Phone</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white break-all">
+                        {pinResetSavedInfo.phone || '—'}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-emerald-800/60 min-w-0">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400">Child RegNo</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white break-all">
+                        {pinResetSavedInfo.regNo || '—'}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-emerald-800/60 min-w-0">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400">4-Digit PIN</div>
+                      <div className="font-mono font-bold text-teal-700 dark:text-teal-300 text-sm">
+                        {pinResetSavedInfo.pin}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <pre className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-48 overflow-y-auto leading-relaxed">
+                  {pinResetShareMessage}
+                </pre>
+              </div>
+            )}
+          </AppModal>
+        );
+      })()}
+
       {/* Bulk Assign Class Modal */}
       <AppModal
         isOpen={isBulkAssignClassOpen}
@@ -2374,17 +3553,38 @@ export function UserManagement() {
         title="Bulk Assign Classroom"
         subtitle="Move selected active students into a target classroom section"
         maxWidth="sm"
+        footer={
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 w-full">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isAssigningClass}
+              onClick={() => setIsBulkAssignClassOpen(false)}
+              className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isAssigningClass || !bulkTargetClassId}
+              onClick={() => void handleConfirmBulkAssignClass()}
+              className="w-full sm:w-auto min-h-[44px] h-11 rounded-xl px-5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+            >
+              {isAssigningClass ? 'Assigning...' : 'Assign Classroom'}
+            </Button>
+          </div>
+        }
       >
         <div className="space-y-4">
           <div>
-            <label className="form-label" htmlFor="bulk-assign-class">
+            <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300" htmlFor="bulk-assign-class">
               Target Classroom
             </label>
             <select
               id="bulk-assign-class"
               value={bulkTargetClassId}
               onChange={(e) => setBulkTargetClassId(e.target.value)}
-              className="form-select"
+              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
             >
               <option value="">-- Select Target Class --</option>
               {classes.map((cls) => (
@@ -2393,25 +3593,6 @@ export function UserManagement() {
                 </option>
               ))}
             </select>
-          </div>
-          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={isAssigningClass}
-              onClick={() => setIsBulkAssignClassOpen(false)}
-              className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold"
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              disabled={isAssigningClass || !bulkTargetClassId}
-              onClick={() => void handleConfirmBulkAssignClass()}
-              className="min-h-[44px] h-11 rounded-xl px-5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
-            >
-              {isAssigningClass ? 'Assigning...' : 'Assign Classroom'}
-            </Button>
           </div>
         </div>
       </AppModal>

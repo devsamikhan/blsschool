@@ -23,6 +23,7 @@ import { AppModal } from '@/components/common/AppModal';
 import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
 import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
@@ -185,7 +186,7 @@ export function PrincipalStudents() {
       address: student.address,
       classId: student.classId || '',
       password: '',
-      pin: student.pin || '',
+      pin: '',
     });
     setParentData({
       name: linkedParent?.name || student.fatherName || '',
@@ -197,13 +198,47 @@ export function PrincipalStudents() {
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    const normalizedStudentPhone = formatPkPhone(formData.phone);
+    const normalizedParentPhone = formatPkPhone(parentData.phone);
+    const cleanPin = formData.pin?.trim() || undefined;
+    const customPassword = formData.password?.trim();
+
+    if (cleanPin) {
+      const pinCheck = validatePasswordStrength(cleanPin, 'pin');
+      if (!pinCheck.valid) {
+        toast.error(pinCheck.reason || 'PIN must be 4 to 6 strong numeric digits.');
+        return;
+      }
+    }
+    if (customPassword) {
+      const passCheck = validatePasswordStrength(customPassword, 'password');
+      if (!passCheck.valid) {
+        toast.error(passCheck.reason || 'Password must be at least 6 characters long.');
+        return;
+      }
+    }
+
+    const normalizeDigits = (val?: string) => formatPkPhone(val).replace(/\D/g, '');
+    const targetParentDigits = normalizeDigits(normalizedParentPhone);
+    const targetParentEmail = (parentData.email || '').trim().toLowerCase();
+    const findExistingParent = () =>
+      parents.find((p) => {
+        if (p.isArchived || p.status === 'inactive') return false;
+        if (
+          targetParentDigits.length >= 7 &&
+          (normalizeDigits(p.phone) === targetParentDigits ||
+            normalizeDigits(p.whatsappPhone) === targetParentDigits)
+        ) {
+          return true;
+        }
+        if (targetParentEmail && (p.email || '').trim().toLowerCase() === targetParentEmail) {
+          return true;
+        }
+        return false;
+      });
+
     setIsSubmitting(true);
     try {
-      const normalizedStudentPhone = formatPkPhone(formData.phone);
-      const normalizedParentPhone = formatPkPhone(parentData.phone);
-      const cleanPin = formData.pin?.trim() || undefined;
-      const customPassword = formData.password?.trim();
-
       if (editingStudent) {
         await updateUserWithRelations(editingStudent.id, {
           name: formData.name || '',
@@ -217,25 +252,48 @@ export function PrincipalStudents() {
           ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
         });
 
-        const linkedParent = parents.find((p) => p.studentIds?.includes(editingStudent.id));
-        if (linkedParent) {
-          await updateUserWithRelations(linkedParent.id, {
-            name: parentData.name || linkedParent.name,
-            phone: normalizedParentPhone,
-            whatsappPhone: normalizedParentPhone,
+        const linkedParents = parents.filter((p) => p.studentIds?.includes(editingStudent.id));
+        const primaryLinkedParent = linkedParents[0];
+        if (primaryLinkedParent) {
+          await updateUserWithRelations(primaryLinkedParent.id, {
+            name: parentData.name || primaryLinkedParent.name,
+            phone: normalizedParentPhone || primaryLinkedParent.phone,
+            whatsappPhone: normalizedParentPhone || primaryLinkedParent.whatsappPhone,
             email: parentData.email || undefined,
+            ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
           });
-        } else if (parentData.name && (normalizedParentPhone || parentData.email)) {
-          await createUserWithRelations({
-            name: parentData.name,
-            role: 'parent',
-            email: parentData.email,
-            phone: normalizedParentPhone,
-            whatsappPhone: normalizedParentPhone,
-            password: customPassword || 'welcome123',
-            pin: cleanPin,
-            studentIds: [editingStudent.id],
-          });
+          if (cleanPin !== undefined && linkedParents.length > 1) {
+            await Promise.all(
+              linkedParents.slice(1).map((extraParent) =>
+                updateUserWithRelations(extraParent.id, {
+                  name: extraParent.name,
+                  pin: cleanPin,
+                })
+              )
+            );
+          }
+        } else {
+          const matchedParent = findExistingParent();
+          if (matchedParent) {
+            await updateUserWithRelations(matchedParent.id, {
+              name: parentData.name || matchedParent.name,
+              studentIds: Array.from(
+                new Set([...(matchedParent.studentIds || []), editingStudent.id])
+              ),
+              ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
+            });
+          } else if (parentData.name && (normalizedParentPhone || parentData.email)) {
+            await createUserWithRelations({
+              name: parentData.name,
+              role: 'parent',
+              email: parentData.email,
+              phone: normalizedParentPhone,
+              whatsappPhone: normalizedParentPhone,
+              password: customPassword || 'welcome123',
+              pin: cleanPin,
+              studentIds: [editingStudent.id],
+            });
+          }
         }
         toast.success('Student profile updated successfully.');
       } else {
@@ -255,16 +313,27 @@ export function PrincipalStudents() {
 
         let savedParent: User | null = null;
         if (parentData.name && (normalizedParentPhone || parentData.email)) {
-          savedParent = await createUserWithRelations({
-            name: parentData.name,
-            role: 'parent',
-            email: parentData.email,
-            phone: normalizedParentPhone,
-            whatsappPhone: normalizedParentPhone,
-            password: assignedPassword,
-            pin: cleanPin,
-            studentIds: [savedStudent.id],
-          });
+          const existingParent = findExistingParent();
+          if (existingParent) {
+            savedParent = await updateUserWithRelations(existingParent.id, {
+              name: existingParent.name,
+              studentIds: Array.from(
+                new Set([...(existingParent.studentIds || []), savedStudent.id])
+              ),
+              ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
+            });
+          } else {
+            savedParent = await createUserWithRelations({
+              name: parentData.name,
+              role: 'parent',
+              email: parentData.email,
+              phone: normalizedParentPhone,
+              whatsappPhone: normalizedParentPhone,
+              password: assignedPassword,
+              pin: cleanPin,
+              studentIds: [savedStudent.id],
+            });
+          }
         }
         toast.success('Student and guardian registered successfully.');
         setCopiedCreds(false);
@@ -275,7 +344,10 @@ export function PrincipalStudents() {
           pin: cleanPin,
           guardianName: savedParent?.name,
           guardianSchoolId: savedParent?.schoolId,
-          guardianPhone: normalizedParentPhone || undefined,
+          guardianPhone:
+            normalizedParentPhone ||
+            formatPkPhone(savedParent?.whatsappPhone || savedParent?.phone) ||
+            undefined,
         });
       }
 
@@ -1044,26 +1116,36 @@ export function PrincipalStudents() {
                 </label>
                 <input
                   type="text"
-                  placeholder={editingStudent ? 'Leave blank to keep current' : 'Default: welcome123'}
+                  placeholder={editingStudent ? 'Leave blank to keep existing' : 'Default: welcome123'}
                   value={formData.password || ''}
                   onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                   className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
+                {formData.password && formData.password.trim().length > 0 && !validatePasswordStrength(formData.password.trim(), 'password').valid && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    {validatePasswordStrength(formData.password.trim(), 'password').reason}
+                  </p>
+                )}
               </div>
 
               <div>
                 <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  4-Digit Quick PIN (Optional)
+                  {editingStudent ? 'Reset Quick PIN (Optional)' : '4-Digit Quick PIN (Optional)'}
                 </label>
                 <input
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
-                  placeholder="e.g. 1234"
+                  placeholder={editingStudent ? 'Leave blank to keep existing' : 'e.g. 4829'}
                   value={formData.pin || ''}
                   onChange={(e) => setFormData({ ...formData, pin: e.target.value.replace(/\D/g, '') })}
                   className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
+                {formData.pin && formData.pin.trim().length > 0 && !validatePasswordStrength(formData.pin.trim(), 'pin').valid && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    {validatePasswordStrength(formData.pin.trim(), 'pin').reason}
+                  </p>
+                )}
               </div>
             </div>
           </div>

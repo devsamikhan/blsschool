@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Search, Download, ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { Button } from '../ui/button';
 import { toast } from 'sonner';
@@ -50,6 +50,16 @@ export function DataTable<T extends object>({
   const [sortKey, setSortKey] = useState<keyof T | null>(null);
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [currentPage, setCurrentPage] = useState(1);
+  const [currentPageSize, setCurrentPageSize] = useState(pageSize);
+
+  useEffect(() => {
+    setCurrentPageSize(pageSize);
+  }, [pageSize]);
+
+  const pageSizeOptions = useMemo(
+    () => Array.from(new Set([pageSize, 25, 50])).sort((a, b) => a - b),
+    [pageSize]
+  );
 
   // Filter & Search Logic
   const filteredData = useMemo(() => {
@@ -91,14 +101,21 @@ export function DataTable<T extends object>({
     });
   }, [filteredData, sortKey, sortOrder]);
 
+  // Sync currentPage when external filtering shrinks data below the current page's first item
+  useEffect(() => {
+    if (currentPage > 1 && sortedData.length < (currentPage - 1) * currentPageSize + 1) {
+      setCurrentPage(1);
+    }
+  }, [sortedData.length, currentPage, currentPageSize]);
+
   // Pagination Logic
-  const totalPages = Math.max(1, Math.ceil(sortedData.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(sortedData.length / currentPageSize));
   const safePage = Math.min(currentPage, totalPages);
 
   const paginatedData = useMemo(() => {
-    const start = (safePage - 1) * pageSize;
-    return sortedData.slice(start, start + pageSize);
-  }, [sortedData, safePage, pageSize]);
+    const start = (safePage - 1) * currentPageSize;
+    return sortedData.slice(start, start + currentPageSize);
+  }, [sortedData, safePage, currentPageSize]);
 
   const handleSort = (key?: keyof T) => {
     if (!key) return;
@@ -145,7 +162,10 @@ export function DataTable<T extends object>({
   const renderCellContent = (col: Column<T>, row: T) =>
     col.cell ? col.cell(row) : col.accessorKey ? String(row[col.accessorKey] ?? '') : null;
 
-  const primaryColumn = columns[0];
+  const isSelectColumn = (col: Column<T>) =>
+    col.header.trim().toLowerCase() === 'select' ||
+    (!col.accessorKey && !col.header.trim());
+
   const lastColumn = columns.length > 1 ? columns[columns.length - 1] : undefined;
   const hasActionColumn = Boolean(
     lastColumn &&
@@ -153,8 +173,10 @@ export function DataTable<T extends object>({
         (lastColumn.className?.includes('text-right') && !lastColumn.accessorKey))
   );
   const actionColumn = hasActionColumn ? lastColumn : undefined;
+  const selectColumn = columns.find((col) => col !== actionColumn && isSelectColumn(col));
+  const primaryColumn = columns.find((col) => col !== actionColumn && !isSelectColumn(col));
   const detailColumns = columns.filter(
-    (col) => col !== primaryColumn && col !== actionColumn
+    (col) => col !== primaryColumn && col !== actionColumn && col !== selectColumn
   );
 
   return (
@@ -252,11 +274,21 @@ export function DataTable<T extends object>({
                     onRowClick && 'cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                   )}
                 >
-                  {primaryColumn && (
-                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800/80 min-w-0">
-                      <div className="min-w-0 flex-1 text-slate-900 dark:text-white font-semibold text-sm [overflow-wrap:anywhere]">
-                        {renderCellContent(primaryColumn, row)}
-                      </div>
+                  {(primaryColumn || selectColumn) && (
+                    <div className="flex items-start justify-between gap-2.5 pb-2 border-b border-slate-100 dark:border-slate-800/80 min-w-0">
+                      {selectColumn && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="shrink-0 pt-0.5 flex items-center"
+                        >
+                          {renderCellContent(selectColumn, row)}
+                        </div>
+                      )}
+                      {primaryColumn && (
+                        <div className="min-w-0 flex-1 text-slate-900 dark:text-white font-semibold text-sm [overflow-wrap:anywhere]">
+                          {renderCellContent(primaryColumn, row)}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -290,13 +322,14 @@ export function DataTable<T extends object>({
         </div>
 
         {/* Desktop Table View (md+) */}
-        <div className="hidden md:block overflow-x-auto scroll-touch">
+        <div className="hidden md:block overflow-x-auto overscroll-x-contain scroll-touch">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider font-semibold">
               <tr>
                 {columns.map((col, index) => {
                   const isSortable = Boolean(col.sortable && col.accessorKey);
                   const isSorted = isSortable && sortKey === col.accessorKey;
+                  const isRightAligned = Boolean(col.className?.includes('text-right'));
                   const ariaSort: React.AriaAttributes['aria-sort'] = isSortable
                     ? isSorted
                       ? sortOrder === 'asc'
@@ -310,13 +343,16 @@ export function DataTable<T extends object>({
                       key={index}
                       scope="col"
                       aria-sort={ariaSort}
-                      className={cn('px-5 py-3.5 select-none', col.className)}
+                      className={cn('px-3 py-3 lg:px-4 select-none whitespace-nowrap', col.className)}
                     >
                       {isSortable ? (
                         <button
                           type="button"
                           onClick={() => handleSort(col.accessorKey)}
-                          className="inline-flex items-center gap-1.5 uppercase tracking-wider font-semibold text-left hover:text-slate-900 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded px-1 -mx-1 py-0.5 min-h-[32px] transition-colors"
+                          className={cn(
+                            'inline-flex items-center gap-1.5 uppercase tracking-wider font-semibold hover:text-slate-900 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded px-1 -mx-1 py-1 min-h-[40px] transition-colors whitespace-nowrap',
+                            isRightAligned ? 'justify-end text-right ml-auto' : 'text-left'
+                          )}
                         >
                           <span>{col.header}</span>
                           {isSorted ? (
@@ -330,7 +366,7 @@ export function DataTable<T extends object>({
                           )}
                         </button>
                       ) : (
-                        <div className="flex items-center gap-1.5">
+                        <div className={cn('flex items-center gap-1.5 whitespace-nowrap', isRightAligned && 'justify-end')}>
                           <span>{col.header}</span>
                         </div>
                       )}
@@ -357,7 +393,7 @@ export function DataTable<T extends object>({
                     )}
                   >
                     {columns.map((col, cIdx) => (
-                      <td key={cIdx} className={cn('px-5 py-3.5 text-slate-700 dark:text-slate-200', col.className)}>
+                      <td key={cIdx} className={cn('px-3 py-3 lg:px-4 text-slate-700 dark:text-slate-200', col.className)}>
                         {col.cell ? col.cell(row) : col.accessorKey ? String(row[col.accessorKey] ?? '') : null}
                       </td>
                     ))}
@@ -370,11 +406,31 @@ export function DataTable<T extends object>({
 
         {/* Pagination Bar */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-200 dark:border-slate-800">
-          <span className="text-xs text-slate-600 dark:text-slate-400 text-center sm:text-left">
-            Showing <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length === 0 ? 0 : (safePage - 1) * pageSize + 1}</span> to{' '}
-            <span className="font-semibold text-slate-800 dark:text-slate-200">{Math.min(safePage * pageSize, sortedData.length)}</span> of{' '}
-            <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length}</span> entries
-          </span>
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-xs text-slate-600 dark:text-slate-400">
+            <span className="text-center sm:text-left">
+              Showing <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length === 0 ? 0 : (safePage - 1) * currentPageSize + 1}</span> to{' '}
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{Math.min(safePage * currentPageSize, sortedData.length)}</span> of{' '}
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length}</span> entries
+            </span>
+            <label className="inline-flex items-center gap-1.5">
+              <span className="sr-only">Rows per page</span>
+              <select
+                aria-label="Rows per page"
+                value={currentPageSize}
+                onChange={(e) => {
+                  setCurrentPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
+                className="h-9 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                {pageSizeOptions.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt} / page
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Button

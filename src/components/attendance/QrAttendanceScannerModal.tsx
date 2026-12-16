@@ -14,6 +14,18 @@ import {
   revertQrAttendanceScan,
 } from '@/lib/attendance/qrAttendanceEngine';
 import {
+  getStoredScannerSoundMode,
+  playDuplicateFeedback,
+  playSuccessChime,
+  playWarningFeedback,
+  playWelcomeFeedback,
+  ScannerSoundMode,
+  setStoredScannerSoundMode,
+  stopScannerSpeech,
+  testScannerWelcomeVoice,
+  unlockScannerAudio,
+} from '@/lib/attendance/scannerAudio';
+import {
   AlertTriangle,
   Bell,
   Camera,
@@ -74,14 +86,31 @@ export interface QrAttendanceScannerModalProps {
 const DUPLICATE_COOLDOWN_MS = 3000;
 const FRAME_INTERVAL_MS = 90; // ~11 fps
 const NOTIFY_PARENT_PREF_KEY = 'bls_qr_notify_parent_on_arrival';
+const MORNING_ATTENDANCE_WINDOW_START_MIN = 6 * 60; // 06:00 AM
+const MORNING_ATTENDANCE_WINDOW_END_MIN = 9 * 60 + 30; // 09:30 AM
+
+function getMorningWindowStatus(now: Date = new Date()): {
+  isInsideWindow: boolean;
+  timeLabel: string;
+} {
+  const mins = now.getHours() * 60 + now.getMinutes();
+  const isInsideWindow =
+    mins >= MORNING_ATTENDANCE_WINDOW_START_MIN &&
+    mins <= MORNING_ATTENDANCE_WINDOW_END_MIN;
+  const timeLabel = now.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return { isInsideWindow, timeLabel };
+}
 
 function readNotifyParentPref(): boolean {
-  if (typeof localStorage === 'undefined') return true;
+  if (typeof localStorage === 'undefined') return false;
   try {
     const saved = localStorage.getItem(NOTIFY_PARENT_PREF_KEY);
-    return saved === null ? true : saved === 'true';
+    return saved === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -96,47 +125,38 @@ function detectCoarsePointer(): boolean {
   }
 }
 
-function playScannerBeep(kind: 'success' | 'info' | 'warning', soundEnabled: boolean) {
-  if (!soundEnabled || typeof window === 'undefined') return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+interface QueuedScanItem {
+  rawCode: string;
+  source: 'qr' | 'usb';
+  normalizedKey: string;
+}
 
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    const playTone = (freq: number, startOffset: number, duration: number, gainPeak: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = kind === 'warning' ? 'sawtooth' : 'sine';
-      osc.frequency.setValueAtTime(freq, now + startOffset);
-      gain.gain.setValueAtTime(0.0001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(gainPeak, now + startOffset + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + startOffset);
-      osc.stop(now + startOffset + duration + 0.01);
-    };
-
-    if (kind === 'success') {
-      playTone(880, 0, 0.08, 0.14);
-      playTone(1320, 0.085, 0.11, 0.16);
-    } else if (kind === 'info') {
-      playTone(660, 0, 0.08, 0.09);
-    } else {
-      playTone(280, 0, 0.11, 0.12);
-      playTone(220, 0.12, 0.13, 0.12);
+function stopMediaStreamTracks(stream: MediaStream | null) {
+  if (!stream) return;
+  stream.getTracks().forEach((track) => {
+    if (track.kind === 'video' && typeof track.applyConstraints === 'function') {
+      try {
+        const caps =
+          typeof track.getCapabilities === 'function'
+            ? (track.getCapabilities() as MediaTrackCapabilities & { torch?: boolean })
+            : null;
+        if (caps?.torch) {
+          void track
+            .applyConstraints({
+              advanced: [{ torch: false } as MediaTrackConstraintSet],
+            })
+            .catch(() => {});
+        }
+      } catch {
+        /* ignore torch reset errors */
+      }
     }
-
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 450);
-  } catch {
-    /* ignore audio errors on restricted devices */
-  }
+    try {
+      track.stop();
+    } catch {
+      /* ignore track stop errors */
+    }
+  });
 }
 
 export function QrAttendanceScannerModal({
@@ -155,7 +175,7 @@ export function QrAttendanceScannerModal({
   subtitle = 'Scan Student ID Card QR via Camera or USB 2D Barcode Gun to auto-mark Present today',
 }: QrAttendanceScannerModalProps) {
   const effectiveDate = date || todayLocalYmd();
-  const isActivePanel = embedded || isOpen;
+  const isActivePanel = isOpen;
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(true);
@@ -165,8 +185,11 @@ export function QrAttendanceScannerModal({
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
 
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [soundMode, setSoundMode] = useState<ScannerSoundMode>(getStoredScannerSoundMode);
   const [notifyParentOnArrival, setNotifyParentOnArrival] = useState<boolean>(readNotifyParentPref);
+  const [morningWindowStatus, setMorningWindowStatus] = useState(() =>
+    getMorningWindowStatus()
+  );
   const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(detectCoarsePointer);
   const [mobilePanel, setMobilePanel] = useState<'scanner' | 'roster'>('scanner');
   const [manualInput, setManualInput] = useState('');
@@ -181,6 +204,7 @@ export function QrAttendanceScannerModal({
   const [scanSequenceMap, setScanSequenceMap] = useState<Record<string, number>>({});
   const [revertingId, setRevertingId] = useState<string | null>(null);
   const [confirmLockOpen, setConfirmLockOpen] = useState(false);
+  const [sendAbsenteeAlerts, setSendAbsenteeAlerts] = useState(true);
   const [isLocking, setIsLocking] = useState(false);
   const [lockTargetClassId, setLockTargetClassId] = useState<string>(targetClassId || 'all_started');
 
@@ -193,12 +217,57 @@ export function QrAttendanceScannerModal({
   const detectorRef = useRef<NativeBarcodeDetector | null>(null);
   const cooldownMapRef = useRef<Map<string, number>>(new Map());
   const scanCounterRef = useRef<number>(0);
-  const processingLockRef = useRef<boolean>(false);
+  const scanQueueRef = useRef<QueuedScanItem[]>([]);
+  const isDrainingQueueRef = useRef<boolean>(false);
+  const activeProcessingKeyRef = useRef<string | null>(null);
+  const latestAttendanceRef = useRef<AttendanceRecord[]>(attendanceRecords);
+  const cameraSessionIdRef = useRef<number>(0);
+  const trackEndedCleanupRef = useRef<(() => void) | null>(null);
+  const jsQrFrameCounterRef = useRef<number>(0);
+  const confirmLockOpenRef = useRef<boolean>(confirmLockOpen);
+  const soundModeRef = useRef<ScannerSoundMode>(soundMode);
   const usbInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    latestAttendanceRef.current = attendanceRecords;
+  }, [attendanceRecords]);
+
+  useEffect(() => {
+    confirmLockOpenRef.current = confirmLockOpen;
+  }, [confirmLockOpen]);
+
+  useEffect(() => {
+    soundModeRef.current = soundMode;
+  }, [soundMode]);
 
   useEffect(() => {
     setLockTargetClassId(targetClassId || 'all_started');
   }, [targetClassId]);
+
+  useEffect(() => {
+    if (isActivePanel) {
+      setSoundMode(getStoredScannerSoundMode());
+      setNotifyParentOnArrival(readNotifyParentPref());
+      setMorningWindowStatus(getMorningWindowStatus());
+      unlockScannerAudio();
+    } else {
+      stopScannerSpeech();
+    }
+  }, [isActivePanel]);
+
+  useEffect(() => {
+    if (!isActivePanel) return;
+    const timer = setInterval(() => {
+      setMorningWindowStatus(getMorningWindowStatus());
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [isActivePanel]);
+
+  useEffect(() => {
+    return () => {
+      stopScannerSpeech();
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -213,6 +282,7 @@ export function QrAttendanceScannerModal({
   }, []);
 
   const handleToggleNotifyParent = (checked: boolean) => {
+    unlockScannerAudio();
     setNotifyParentOnArrival(checked);
     try {
       localStorage.setItem(NOTIFY_PARENT_PREF_KEY, String(checked));
@@ -221,19 +291,28 @@ export function QrAttendanceScannerModal({
     }
   };
 
+  const handleChangeSoundMode = (nextMode: ScannerSoundMode) => {
+    unlockScannerAudio();
+    soundModeRef.current = nextMode;
+    setSoundMode(nextMode);
+    setStoredScannerSoundMode(nextMode);
+    if (nextMode === 'mute') {
+      stopScannerSpeech();
+    }
+  };
+
   const stopCameraStream = useCallback(() => {
+    cameraSessionIdRef.current += 1;
+    if (trackEndedCleanupRef.current) {
+      trackEndedCleanupRef.current();
+      trackEndedCleanupRef.current = null;
+    }
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {
-          /* ignore */
-        }
-      });
+      stopMediaStreamTracks(streamRef.current);
       streamRef.current = null;
     }
     if (videoRef.current) {
@@ -331,7 +410,14 @@ export function QrAttendanceScannerModal({
   const startedUnlockedIds = useMemo(
     () =>
       new Set(
-        todayRecordsInScope.filter((r) => r.isLocked === false).map((r) => r.classId)
+        todayRecordsInScope
+          .filter(
+            (r) =>
+              r.isLocked === false &&
+              Array.isArray(r.records) &&
+              r.records.length > 0
+          )
+          .map((r) => r.classId)
       ),
     [todayRecordsInScope]
   );
@@ -350,15 +436,16 @@ export function QrAttendanceScannerModal({
         return [];
       }
       if (lockedClassIds.has(targetClassId)) return [];
+      if ((activeStudentsByClassCount.get(targetClassId) || 0) === 0) return [];
       const cls = classMap.get(targetClassId);
       return cls ? [cls] : [];
     }
 
-    // Include started unlocked classes AND unstarted active classes (with >=1 enrolled student and not locked today)
+    // Include unlocked classes with >= 1 active enrolled student
     return scopedClasses.filter(
       (cls) =>
         !lockedClassIds.has(cls.id) &&
-        (startedUnlockedIds.has(cls.id) || (activeStudentsByClassCount.get(cls.id) || 0) > 0)
+        (activeStudentsByClassCount.get(cls.id) || 0) > 0
     );
   }, [
     targetClassId,
@@ -366,7 +453,6 @@ export function QrAttendanceScannerModal({
     lockedClassIds,
     classMap,
     scopedClasses,
-    startedUnlockedIds,
     activeStudentsByClassCount,
   ]);
 
@@ -438,137 +524,234 @@ export function QrAttendanceScannerModal({
     };
   }, [lockTargetClassId, lockableClasses, startedUnlockedClasses, students, todayRecordsInScope]);
 
+  useEffect(() => {
+    if (confirmLockOpen && lockSummary.targetIds.length === 0) {
+      setConfirmLockOpen(false);
+    }
+  }, [confirmLockOpen, lockSummary.targetIds.length]);
+
+  const scanContextRef = useRef({
+    classes,
+    students,
+    actor,
+    effectiveAllowedClassIds,
+    effectiveDate,
+    notifyParentOnArrival,
+    onAttendanceUpdated,
+  });
+  useEffect(() => {
+    scanContextRef.current = {
+      classes,
+      students,
+      actor,
+      effectiveAllowedClassIds,
+      effectiveDate,
+      notifyParentOnArrival,
+      onAttendanceUpdated,
+    };
+  }, [
+    classes,
+    students,
+    actor,
+    effectiveAllowedClassIds,
+    effectiveDate,
+    notifyParentOnArrival,
+    onAttendanceUpdated,
+  ]);
+
+  const processSingleScan = useCallback(async (item: QueuedScanItem) => {
+    const { rawCode, source, normalizedKey } = item;
+    const now = Date.now();
+    const lastAt = cooldownMapRef.current.get(normalizedKey) || 0;
+    if (now - lastAt < DUPLICATE_COOLDOWN_MS) {
+      if (source === 'usb') {
+        setLastFeedback({
+          tone: 'info',
+          headline: `Cooldown (3s): ${normalizedKey}`,
+          detail: 'Already scanned via USB/manual entry just now — wait 3 seconds before re-scanning.',
+          code: normalizedKey,
+        });
+      }
+      return;
+    }
+
+    const ctx = scanContextRef.current;
+    try {
+      const result: ApplyQrAttendanceScanResult = await applyQrAttendanceScan({
+        rawCode,
+        classList: ctx.classes,
+        students: ctx.students,
+        existingAttendance: latestAttendanceRef.current,
+        actor: ctx.actor,
+        allowedClassIds: ctx.effectiveAllowedClassIds,
+        date: ctx.effectiveDate,
+        autoCreateMissingRecord: true,
+        scanMethod: source,
+        notifyParentOnArrival: ctx.notifyParentOnArrival,
+      });
+
+      if (result.attendanceRecord) {
+        const updatedRec = result.attendanceRecord;
+        const prev = latestAttendanceRef.current;
+        const exists = prev.some(
+          (r) =>
+            r.id === updatedRec.id ||
+            (r.classId === updatedRec.classId && r.date === updatedRec.date)
+        );
+        latestAttendanceRef.current = exists
+          ? prev.map((r) =>
+              r.id === updatedRec.id ||
+              (r.classId === updatedRec.classId && r.date === updatedRec.date)
+                ? updatedRec
+                : r
+            )
+          : [...prev, updatedRec];
+      }
+
+      if (
+        result.status === 'marked' ||
+        result.status === 'already_marked' ||
+        result.status === 'register_locked'
+      ) {
+        const stamp = Date.now();
+        cooldownMapRef.current.set(normalizedKey, stamp);
+        if (result.normalizedCode) {
+          cooldownMapRef.current.set(result.normalizedCode, stamp);
+        }
+      }
+
+      const activeSoundMode = soundModeRef.current;
+
+      if (result.status === 'marked' && result.student) {
+        scanCounterRef.current += 1;
+        const seq = scanCounterRef.current;
+        setScanSequenceMap((prev) => ({
+          ...prev,
+          [result.student!.id]: seq,
+        }));
+        playWelcomeFeedback(result.student.name, activeSoundMode);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(80);
+          } catch {
+            /* ignore */
+          }
+        }
+        setLastFeedback({
+          tone: 'success',
+          headline: `Welcome ${result.student.name}`,
+          detail: `${result.studentClass ? `${result.studentClass.name}${result.studentClass.section ? ` (${result.studentClass.section})` : ''}` : 'Class'} • ${result.checkInTime || 'Marked'}${result.notifiedParent ? ' • Parent Notified' : ''}`,
+          code: result.student.regNo || result.student.schoolId,
+        });
+        void Promise.resolve(ctx.onAttendanceUpdated?.()).catch(() => {});
+      } else if (result.status === 'already_marked' && result.student) {
+        playDuplicateFeedback(activeSoundMode);
+        setLastFeedback({
+          tone: 'info',
+          headline: `Already Marked Present: ${result.student.name}`,
+          detail: result.checkInTime
+            ? `Checked in today at ${result.checkInTime}`
+            : 'Already marked Present in today’s register.',
+          code: result.student.regNo || result.student.schoolId,
+        });
+      } else if (result.status === 'class_not_allowed') {
+        playWarningFeedback(activeSoundMode);
+        setLastFeedback({
+          tone: 'warning',
+          headline: 'Outside Assigned Scope',
+          detail: result.message,
+          code: result.normalizedCode,
+        });
+      } else if (result.status === 'inactive_student') {
+        playWarningFeedback(activeSoundMode);
+        setLastFeedback({
+          tone: 'warning',
+          headline: 'Inactive / Archived Student',
+          detail: result.message,
+          code: result.normalizedCode,
+        });
+      } else if (result.status === 'register_locked') {
+        playWarningFeedback(activeSoundMode);
+        setLastFeedback({
+          tone: 'warning',
+          headline: 'Register Already Locked',
+          detail: result.message,
+          code: result.normalizedCode,
+        });
+      } else {
+        playWarningFeedback(activeSoundMode);
+        setLastFeedback({
+          tone: 'error',
+          headline: 'Student Not Found',
+          detail: result.message,
+          code: result.normalizedCode,
+        });
+      }
+    } catch (err) {
+      playWarningFeedback(soundModeRef.current);
+      const msg = err instanceof Error ? err.message : 'Failed to record QR attendance.';
+      setLastFeedback({
+        tone: 'error',
+        headline: 'Scan Error',
+        detail: msg,
+      });
+      toast.error(msg);
+    }
+  }, []);
+
+  const drainScanQueue = useCallback(async () => {
+    if (isDrainingQueueRef.current) return;
+    isDrainingQueueRef.current = true;
+    setIsProcessingScan(true);
+    try {
+      while (scanQueueRef.current.length > 0) {
+        const nextItem = scanQueueRef.current.shift();
+        if (!nextItem) continue;
+        activeProcessingKeyRef.current = nextItem.normalizedKey;
+        await processSingleScan(nextItem);
+        activeProcessingKeyRef.current = null;
+      }
+    } finally {
+      activeProcessingKeyRef.current = null;
+      isDrainingQueueRef.current = false;
+      setIsProcessingScan(false);
+    }
+  }, [processSingleScan]);
+
   const handleScanPayload = useCallback(
-    async (rawCode: string, source: 'qr' | 'usb') => {
+    (rawCode: string, source: 'qr' | 'usb'): boolean => {
       const trimmed = rawCode.trim();
-      if (!trimmed) return;
+      if (!trimmed) return false;
 
       const normalizedKey = extractRegNoFromQrPayload(trimmed) || trimmed.toUpperCase();
       const now = Date.now();
       const lastAt = cooldownMapRef.current.get(normalizedKey) || 0;
 
       if (now - lastAt < DUPLICATE_COOLDOWN_MS) {
-        setLastFeedback({
-          tone: 'info',
-          headline: `Cooldown (3s): ${normalizedKey}`,
-          detail:
-            source === 'qr'
-              ? 'Already scanned just now — hold the next student card in front of the camera.'
-              : 'Already scanned via USB/manual entry just now — wait 3 seconds before re-scanning.',
-          code: normalizedKey,
-        });
-        return;
-      }
-
-      if (processingLockRef.current) return;
-      processingLockRef.current = true;
-      setIsProcessingScan(true);
-      cooldownMapRef.current.set(normalizedKey, now);
-
-      try {
-        const result: ApplyQrAttendanceScanResult = await applyQrAttendanceScan({
-          rawCode: trimmed,
-          classList: classes,
-          students,
-          existingAttendance: attendanceRecords,
-          actor,
-          allowedClassIds: effectiveAllowedClassIds,
-          date: effectiveDate,
-          autoCreateMissingRecord: true,
-          scanMethod: source,
-          notifyParentOnArrival,
-        });
-
-        if (result.status === 'marked' && result.student) {
-          scanCounterRef.current += 1;
-          const seq = scanCounterRef.current;
-          setScanSequenceMap((prev) => ({
-            ...prev,
-            [result.student!.id]: seq,
-          }));
-          playScannerBeep('success', soundEnabled);
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            try {
-              navigator.vibrate(80);
-            } catch {
-              /* ignore */
-            }
-          }
-          setLastFeedback({
-            tone: 'success',
-            headline: `Present: ${result.student.name}`,
-            detail: `${result.studentClass ? `${result.studentClass.name}${result.studentClass.section ? ` (${result.studentClass.section})` : ''}` : 'Class'} • ${result.checkInTime || 'Marked'}${result.notifiedParent ? ' • Parent Notified' : ''}`,
-            code: result.student.regNo || result.student.schoolId,
-          });
-          await onAttendanceUpdated?.();
-        } else if (result.status === 'already_marked' && result.student) {
-          playScannerBeep('info', soundEnabled);
+        if (source === 'usb') {
           setLastFeedback({
             tone: 'info',
-            headline: `Already Marked Present: ${result.student.name}`,
-            detail: result.checkInTime
-              ? `Checked in today at ${result.checkInTime}`
-              : 'Already marked Present in today’s register.',
-            code: result.student.regNo || result.student.schoolId,
-          });
-        } else if (result.status === 'class_not_allowed') {
-          playScannerBeep('warning', soundEnabled);
-          setLastFeedback({
-            tone: 'warning',
-            headline: 'Outside Assigned Scope',
-            detail: result.message,
-            code: result.normalizedCode,
-          });
-        } else if (result.status === 'inactive_student') {
-          playScannerBeep('warning', soundEnabled);
-          setLastFeedback({
-            tone: 'warning',
-            headline: 'Inactive / Archived Student',
-            detail: result.message,
-            code: result.normalizedCode,
-          });
-        } else if (result.status === 'register_locked') {
-          playScannerBeep('warning', soundEnabled);
-          setLastFeedback({
-            tone: 'warning',
-            headline: 'Register Already Locked',
-            detail: result.message,
-            code: result.normalizedCode,
-          });
-        } else {
-          playScannerBeep('warning', soundEnabled);
-          setLastFeedback({
-            tone: 'error',
-            headline: 'Student Not Found',
-            detail: result.message,
-            code: result.normalizedCode,
+            headline: `Cooldown (3s): ${normalizedKey}`,
+            detail:
+              'Already scanned via USB/manual entry just now — wait 3 seconds before re-scanning.',
+            code: normalizedKey,
           });
         }
-      } catch (err) {
-        playScannerBeep('warning', soundEnabled);
-        const msg = err instanceof Error ? err.message : 'Failed to record QR attendance.';
-        setLastFeedback({
-          tone: 'error',
-          headline: 'Scan Error',
-          detail: msg,
-        });
-        toast.error(msg);
-      } finally {
-        processingLockRef.current = false;
-        setIsProcessingScan(false);
+        return false;
       }
+
+      if (
+        activeProcessingKeyRef.current === normalizedKey ||
+        scanQueueRef.current.some((q) => q.normalizedKey === normalizedKey)
+      ) {
+        return false;
+      }
+
+      scanQueueRef.current.push({ rawCode: trimmed, source, normalizedKey });
+      void drainScanQueue();
+      return true;
     },
-    [
-      effectiveAllowedClassIds,
-      classes,
-      students,
-      attendanceRecords,
-      actor,
-      effectiveDate,
-      notifyParentOnArrival,
-      soundEnabled,
-      onAttendanceUpdated,
-    ]
+    [drainScanQueue]
   );
 
   // Keep latest scan handler in ref for requestAnimationFrame loop without restarting camera
@@ -577,13 +760,54 @@ export function QrAttendanceScannerModal({
     handleScanPayloadRef.current = handleScanPayload;
   }, [handleScanPayload]);
 
+  // Scoped USB Wedge keyboard capture on desktop when focus isn't inside another input
+  useEffect(() => {
+    if (!isActivePanel || isCoarsePointer || confirmLockOpen) return;
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.length !== 1) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      if (active) {
+        if (active === usbInputRef.current) return;
+        const tag = active.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          active.isContentEditable
+        ) {
+          return;
+        }
+        if ((tag === 'BUTTON' || tag === 'A') && e.key === ' ') {
+          return;
+        }
+      }
+
+      if (usbInputRef.current) {
+        e.preventDefault();
+        usbInputRef.current.focus();
+        setManualInput((prev) => prev + e.key);
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+    };
+  }, [isActivePanel, isCoarsePointer, confirmLockOpen]);
+
   const startCameraAndScanner = useCallback(async () => {
     stopCameraStream();
+    const sessionId = ++cameraSessionIdRef.current;
 
     if (!isActivePanel || !cameraActive) {
       setCameraState('idle');
       return;
     }
+
+    unlockScannerAudio();
 
     if (
       typeof navigator === 'undefined' ||
@@ -611,6 +835,7 @@ export function QrAttendanceScannerModal({
             const formats = Ctor.getSupportedFormats
               ? await Ctor.getSupportedFormats()
               : ['qr_code'];
+            if (sessionId !== cameraSessionIdRef.current) return;
             if (formats.includes('qr_code')) {
               nativeDetector = new Ctor({ formats: ['qr_code'] });
             }
@@ -619,17 +844,37 @@ export function QrAttendanceScannerModal({
           }
         }
       }
+      if (sessionId !== cameraSessionIdRef.current) return;
       detectorRef.current = nativeDetector;
       setScannerEngineLabel(nativeDetector ? 'BarcodeDetector' : 'jsQR');
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facingMode },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+      } catch (primaryErr) {
+        const errName = primaryErr instanceof Error ? primaryErr.name : '';
+        if (errName === 'OverconstrainedError' || errName === 'NotReadableError') {
+          if (sessionId !== cameraSessionIdRef.current) return;
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: facingMode } },
+            audio: false,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      if (sessionId !== cameraSessionIdRef.current) {
+        stopMediaStreamTracks(stream);
+        return;
+      }
 
       streamRef.current = stream;
       const videoEl = videoRef.current;
@@ -638,27 +883,70 @@ export function QrAttendanceScannerModal({
         return;
       }
 
+      const [videoTrack] = stream.getVideoTracks();
+      if (videoTrack) {
+        const handleTrackEnded = () => {
+          if (sessionId !== cameraSessionIdRef.current) return;
+          stopCameraStream();
+          setCameraState('error');
+          setCameraError(
+            'Camera stream ended unexpectedly. Tap Retry Camera to resume scanning.'
+          );
+        };
+        videoTrack.addEventListener('ended', handleTrackEnded);
+        trackEndedCleanupRef.current = () => {
+          videoTrack.removeEventListener('ended', handleTrackEnded);
+        };
+      }
+
       videoEl.srcObject = stream;
       await videoEl.play().catch(() => {});
+      if (sessionId !== cameraSessionIdRef.current) {
+        stopCameraStream();
+        return;
+      }
 
-      const [videoTrack] = stream.getVideoTracks();
       if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
         try {
           const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
             torch?: boolean;
+            focusMode?: string[];
           };
           setTorchSupported(Boolean(caps?.torch));
+          if (
+            Array.isArray(caps?.focusMode) &&
+            caps.focusMode.includes('continuous') &&
+            typeof videoTrack.applyConstraints === 'function'
+          ) {
+            await videoTrack
+              .applyConstraints({
+                advanced: [{ focusMode: 'continuous' } as unknown as MediaTrackConstraintSet],
+              })
+              .catch(() => {});
+            if (sessionId !== cameraSessionIdRef.current) {
+              stopCameraStream();
+              return;
+            }
+          }
         } catch {
           setTorchSupported(false);
         }
       }
 
+      if (sessionId !== cameraSessionIdRef.current) {
+        stopCameraStream();
+        return;
+      }
       setCameraState('active');
+      jsQrFrameCounterRef.current = 0;
 
       const tick = (timestamp: number) => {
-        if (!streamRef.current || !videoRef.current) return;
+        if (sessionId !== cameraSessionIdRef.current || !streamRef.current || !videoRef.current) {
+          return;
+        }
 
         if (
+          !confirmLockOpenRef.current &&
           timestamp - lastFrameAtRef.current >= FRAME_INTERVAL_MS &&
           !isDecodingRef.current &&
           videoRef.current.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA &&
@@ -675,9 +963,14 @@ export function QrAttendanceScannerModal({
             detector
               .detect(v)
               .then((barcodes) => {
-                const raw = barcodes?.[0]?.rawValue?.trim();
-                if (raw) {
-                  void handleScanPayloadRef.current(raw, 'qr');
+                if (confirmLockOpenRef.current || sessionId !== cameraSessionIdRef.current) return;
+                if (barcodes && barcodes.length > 0) {
+                  for (const barcode of barcodes) {
+                    const raw = barcode?.rawValue?.trim();
+                    if (raw) {
+                      handleScanPayloadRef.current(raw, 'qr');
+                    }
+                  }
                 }
               })
               .catch(() => {
@@ -692,21 +985,40 @@ export function QrAttendanceScannerModal({
             try {
               const canvas = canvasRef.current;
               if (canvas) {
-                const maxW = 640;
-                const scale = Math.min(1, maxW / v.videoWidth);
-                const w = Math.max(1, Math.round(v.videoWidth * scale));
-                const h = Math.max(1, Math.round(v.videoHeight * scale));
-                if (canvas.width !== w) canvas.width = w;
-                if (canvas.height !== h) canvas.height = h;
+                const vw = v.videoWidth;
+                const vh = v.videoHeight;
+                const frameIdx = (jsQrFrameCounterRef.current += 1);
+                const cropSide = Math.max(1, Math.round(Math.min(vw, vh) * 0.72));
+                const sx = Math.max(0, Math.round((vw - cropSide) / 2));
+                const sy = Math.max(0, Math.round((vh - cropSide) / 2));
+                const roiTarget = Math.min(680, cropSide);
+
+                if (canvas.width !== roiTarget) canvas.width = roiTarget;
+                if (canvas.height !== roiTarget) canvas.height = roiTarget;
                 const ctx = canvas.getContext('2d', { willReadFrequently: true });
                 if (ctx) {
-                  ctx.drawImage(v, 0, 0, w, h);
-                  const imageData = ctx.getImageData(0, 0, w, h);
-                  const decoded = jsQR(imageData.data, w, h, {
-                    inversionAttempts: 'attemptBoth',
+                  ctx.drawImage(v, sx, sy, cropSide, cropSide, 0, 0, roiTarget, roiTarget);
+                  const roiImageData = ctx.getImageData(0, 0, roiTarget, roiTarget);
+                  let decoded = jsQR(roiImageData.data, roiTarget, roiTarget, {
+                    inversionAttempts: 'dontInvert',
                   });
+
+                  // Every 3rd frame run 960px full-frame fallback with attemptBoth
+                  if (!decoded?.data?.trim() && frameIdx % 3 === 0) {
+                    const scale = Math.min(1, 960 / Math.max(vw, vh));
+                    const fw = Math.max(1, Math.round(vw * scale));
+                    const fh = Math.max(1, Math.round(vh * scale));
+                    if (canvas.width !== fw) canvas.width = fw;
+                    if (canvas.height !== fh) canvas.height = fh;
+                    ctx.drawImage(v, 0, 0, fw, fh);
+                    const fullImageData = ctx.getImageData(0, 0, fw, fh);
+                    decoded = jsQR(fullImageData.data, fw, fh, {
+                      inversionAttempts: 'attemptBoth',
+                    });
+                  }
+
                   if (decoded?.data?.trim()) {
-                    void handleScanPayloadRef.current(decoded.data, 'qr');
+                    handleScanPayloadRef.current(decoded.data, 'qr');
                   }
                 }
               }
@@ -723,6 +1035,7 @@ export function QrAttendanceScannerModal({
 
       rafRef.current = requestAnimationFrame(tick);
     } catch (err) {
+      if (sessionId !== cameraSessionIdRef.current) return;
       stopCameraStream();
       setCameraState('error');
       const errName = err instanceof Error ? err.name : '';
@@ -755,6 +1068,7 @@ export function QrAttendanceScannerModal({
   }, [isActivePanel, cameraActive, facingMode, startCameraAndScanner, stopCameraStream]);
 
   const handleToggleTorch = async () => {
+    unlockScannerAudio();
     const stream = streamRef.current;
     if (!stream) return;
     const [track] = stream.getVideoTracks();
@@ -770,12 +1084,14 @@ export function QrAttendanceScannerModal({
     }
   };
 
-  const handleManualSubmit = async (e: React.FormEvent) => {
+  const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    unlockScannerAudio();
     const code = manualInput.trim();
     if (!code) return;
+    // Clear manualInput right as we dispatch into the FIFO queue so rapid USB gun scans never concatenate
     setManualInput('');
-    await handleScanPayload(code, 'usb');
+    handleScanPayload(code, 'usb');
     if (!isCoarsePointer) {
       requestAnimationFrame(() => {
         usbInputRef.current?.focus();
@@ -785,17 +1101,34 @@ export function QrAttendanceScannerModal({
 
   const handleUndoScan = async (item: ScannedRosterItem) => {
     if (item.isLocked) return;
+    unlockScannerAudio();
+    const revertKey = `${item.classId}-${item.studentId}`;
     try {
-      setRevertingId(item.studentId);
+      setRevertingId(revertKey);
       const res = await revertQrAttendanceScan({
         studentId: item.studentId,
         classId: item.classId,
         date: effectiveDate,
-        existingAttendance: attendanceRecords,
+        existingAttendance: latestAttendanceRef.current,
         actor,
         allowedClassIds: effectiveAllowedClassIds,
       });
       if (res.ok) {
+        if (res.attendanceRecord) {
+          const updatedRec = res.attendanceRecord;
+          latestAttendanceRef.current = latestAttendanceRef.current.map((r) =>
+            r.id === updatedRec.id ||
+            (r.classId === updatedRec.classId && r.date === updatedRec.date)
+              ? updatedRec
+              : r
+          );
+        }
+        const stu = students.find((s) => s.id === item.studentId);
+        const clearKeys = [item.studentId, item.regNo, stu?.regNo, stu?.schoolId, stu?.id];
+        clearKeys.forEach((k) => {
+          const norm = k?.trim().toUpperCase();
+          if (norm) cooldownMapRef.current.delete(norm);
+        });
         toast.info(`Reverted ${item.studentName} back to unmarked.`);
         await onAttendanceUpdated?.();
       } else {
@@ -810,20 +1143,21 @@ export function QrAttendanceScannerModal({
 
   const handleConfirmLockRegisters = async () => {
     if (lockSummary.targetIds.length === 0) return;
+    unlockScannerAudio();
     try {
       setIsLocking(true);
       const res = await finalizeQrAttendanceRegisters({
         classIds: lockSummary.targetIds,
         classList: classes,
         students,
-        existingAttendance: attendanceRecords,
+        existingAttendance: latestAttendanceRef.current,
         actor,
         date: effectiveDate,
-        sendAbsenteeNotifications: true,
+        sendAbsenteeNotifications: sendAbsenteeAlerts,
         allowedClassIds: effectiveAllowedClassIds,
       });
       setConfirmLockOpen(false);
-      playScannerBeep('success', soundEnabled);
+      playSuccessChime(soundModeRef.current);
       toast.success(
         `Locked ${res.lockedCount} register(s): ${res.totalPresent} Present, ${res.totalAbsent} Marked Absent${res.alertsSent > 0 ? `, ${res.alertsSent} Parent Alert(s) sent` : ''}.`
       );
@@ -837,12 +1171,39 @@ export function QrAttendanceScannerModal({
 
   const scannerBody = (
     <div className="space-y-4 min-w-0">
+      {/* Scanner Header: Morning Attendance Window Live Badge */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+        <div
+          className={cn(
+            'inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold border',
+            morningWindowStatus.isInsideWindow
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+              : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+          )}
+        >
+          <Clock className="h-3.5 w-3.5 shrink-0" />
+          <span>06:00 AM – 09:30 AM Morning Attendance Window</span>
+          <span className="font-bold">
+            &bull;{' '}
+            {morningWindowStatus.isInsideWindow
+              ? 'Inside Window (Direct Mark)'
+              : 'Outside Window (Staged for Principal Approval)'}
+          </span>
+        </div>
+        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+          Local Time: {morningWindowStatus.timeLabel}
+        </span>
+      </div>
+
       {/* Top Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setCameraActive((prev) => !prev)}
+            onClick={() => {
+              unlockScannerAudio();
+              setCameraActive((prev) => !prev);
+            }}
             className={cn(
               'min-h-[44px] px-3 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
               cameraActive
@@ -856,8 +1217,11 @@ export function QrAttendanceScannerModal({
 
           <button
             type="button"
-            disabled={!cameraActive}
-            onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+            disabled={!cameraActive || cameraState === 'starting'}
+            onClick={() => {
+              unlockScannerAudio();
+              setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'));
+            }}
             className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5"
           >
             <SwitchCamera className="h-4 w-4 shrink-0" />
@@ -893,15 +1257,42 @@ export function QrAttendanceScannerModal({
             <span>Notify Parent on Arrival</span>
           </label>
 
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((prev) => !prev)}
-            aria-label={soundEnabled ? 'Mute scanner beep' : 'Enable scanner beep'}
-            className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 text-xs font-semibold"
-          >
-            {soundEnabled ? <Volume2 className="h-4 w-4 text-emerald-600" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
-            <span className="hidden sm:inline">{soundEnabled ? 'Beep On' : 'Muted'}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex items-center">
+              {soundMode === 'mute' ? (
+                <VolumeX className="h-4 w-4 text-slate-400 absolute left-3 pointer-events-none" />
+              ) : (
+                <Volume2 className="h-4 w-4 text-emerald-600 absolute left-3 pointer-events-none" />
+              )}
+              <select
+                aria-label="Scanner sound mode"
+                value={soundMode === 'voice_chime' ? 'voice' : soundMode}
+                onChange={(e) => handleChangeSoundMode(e.target.value as ScannerSoundMode)}
+                className="min-h-[44px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                <option value="voice">Welcome Voice (Default)</option>
+                <option value="chime">Soft Chime</option>
+                <option value="mute">Muted</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              disabled={soundMode === 'mute'}
+              onClick={() => testScannerWelcomeVoice(soundMode)}
+              title={
+                soundMode === 'mute'
+                  ? 'Unmute sound mode to test audio feedback'
+                  : soundMode === 'chime'
+                    ? 'Test soft chime'
+                    : 'Test welcome voice ("Welcome")'
+              }
+              className="min-h-[44px] px-3 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              <Volume2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Test Voice</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -955,12 +1346,13 @@ export function QrAttendanceScannerModal({
 
             {/* Scanning Reticle Overlay */}
             {cameraActive && cameraState === 'active' && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-                <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.38)] relative">
-                  <span className="absolute -top-6 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-slate-950/80 text-emerald-300 text-[10px] font-bold tracking-wider uppercase whitespace-nowrap border border-emerald-500/40">
-                    Align Student QR ({scannerEngineLabel})
-                  </span>
-                </div>
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+                <span className="absolute top-2 left-1/2 -translate-x-1/2 z-10 px-2.5 py-0.5 rounded-full bg-slate-950/85 text-emerald-300 text-[10px] font-bold tracking-wider uppercase whitespace-nowrap border border-emerald-500/40">
+                  {confirmLockOpen
+                    ? 'Scanner Paused (Locking)'
+                    : `Align Student QR (${scannerEngineLabel})`}
+                </span>
+                <div className="w-36 h-36 min-[420px]:w-44 min-[420px]:h-44 sm:w-52 sm:h-52 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.38)]" />
               </div>
             )}
 
@@ -1032,11 +1424,11 @@ export function QrAttendanceScannerModal({
               />
               <Button
                 type="submit"
-                disabled={!manualInput.trim() || isProcessingScan}
+                disabled={!manualInput.trim()}
                 className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0"
               >
                 <QrCode className="h-3.5 w-3.5 mr-1.5" />
-                {isProcessingScan ? 'Marking...' : 'Mark Present'}
+                {isProcessingScan ? 'Queueing...' : 'Mark Present'}
               </Button>
             </div>
           </form>
@@ -1149,7 +1541,7 @@ export function QrAttendanceScannerModal({
                   {!item.isLocked ? (
                     <button
                       type="button"
-                      disabled={revertingId === item.studentId}
+                      disabled={revertingId === `${item.classId}-${item.studentId}`}
                       onClick={() => void handleUndoScan(item)}
                       className="min-h-[44px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 hover:border-rose-300 dark:hover:text-rose-400 inline-flex items-center gap-1 shrink-0"
                       title="Revert accidental scan"
@@ -1218,8 +1610,17 @@ export function QrAttendanceScannerModal({
                     </>
                   )}
                   , <strong>{lockSummary.remainingAbsent}</strong> remaining unscanned student(s) will be marked{' '}
-                  <strong>Absent</strong> &amp; notified.
+                  <strong>Absent</strong>{sendAbsenteeAlerts ? ' & notified' : ''}.
                 </p>
+                <label className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer select-none min-h-[36px]">
+                  <input
+                    type="checkbox"
+                    checked={sendAbsenteeAlerts}
+                    onChange={(e) => setSendAbsenteeAlerts(e.target.checked)}
+                    className="h-4 w-4 rounded border-amber-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Send Absentee Push Alerts</span>
+                </label>
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
@@ -1274,7 +1675,7 @@ export function QrAttendanceScannerModal({
       onClose={onClose || (() => {})}
       title={title}
       subtitle={subtitle}
-      maxWidth="2xl"
+      maxWidth="5xl"
     >
       {scannerBody}
     </AppModal>

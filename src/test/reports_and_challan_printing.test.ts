@@ -260,14 +260,27 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
 
       const pdf = decodePdfBytes(bytes);
       expect(pdf.startsWith('%PDF-1.4\n')).toBe(true);
-      expect(pdf).toContain('/Count 2');
+      expect(pdf).toContain('/Count 3');
       expect(pdf).toContain('TEACHER');
       expect(pdf).toContain('ACCOUNTANT');
       expect(pdf).toContain('STUDENT');
       expect(pdf).toContain('+923019876500');
       expect(pdf).toContain('Printed By: Admin Zahid (Admin)');
-      expect(pdf).toContain('Page 1 of 2');
-      expect(pdf).toContain('Page 2 of 2');
+      expect(pdf).toContain('Page 1 of 3');
+      expect(pdf).toContain('Page 3 of 3');
+
+      // Explicit duplex_sheet mode: 8 cards per 2-page cycle (10 cards => 4 pages)
+      const duplexPdf = decodePdfBytes(
+        generateClientA4IdCardsPdfBytes({
+          schoolName: 'BLS Esakhel Campus',
+          academicYear: '2026-2027',
+          printedBy: 'Admin Zahid (Admin)',
+          printLayoutMode: 'duplex_sheet',
+          cards,
+        })
+      );
+      expect(duplexPdf).toContain('/Count 4');
+      expect(duplexPdf).toContain('Page 4 of 4');
     });
   });
 

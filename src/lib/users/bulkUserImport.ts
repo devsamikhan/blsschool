@@ -8,9 +8,12 @@ import {
 } from '@/lib/DataManager';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { checkTenantQuota, getActiveTenantId, normalizeTenantId } from '@/lib/saas/tenantManager';
-import { hashCredentialSecretsBatch } from '@/lib/security/credentialCrypto';
+import {
+  hashCredentialSecretsBatch,
+  validatePasswordStrength,
+} from '@/lib/security/credentialCrypto';
 import { getActiveAuthenticatedUser, hasUserPermission } from '@/lib/security/rbacEngine';
-import { recordActivityLog } from '@/lib/api';
+import { generateDefaultParentFourDigitPin, recordActivityLog } from '@/lib/api';
 
 export type BulkImportTemplateMode = 'student' | 'staff';
 export type BulkRowStatus = 'valid' | 'warning' | 'error';
@@ -33,7 +36,8 @@ export type BulkCanonicalField =
   | 'discountType'
   | 'address'
   | 'qualification'
-  | 'password';
+  | 'password'
+  | 'pin';
 
 export interface ParsedBulkUserRow {
   rowNumber: number;
@@ -58,6 +62,7 @@ export interface ParsedBulkUserRow {
   address: string;
   qualification: string;
   password: string;
+  pin: string;
 }
 
 export interface ParsedUsersCsvResult {
@@ -94,6 +99,7 @@ export interface ValidatedBulkUserRow {
     address: string;
     qualification: string;
     password?: string;
+    pin?: string;
     studentLifecycleStatus?: StudentLifecycleStatus;
   };
 }
@@ -126,9 +132,21 @@ export interface ExecuteBulkUserImportParams {
   tenantId?: string;
 }
 
+export interface IssuedBulkCredential {
+  id: string;
+  name: string;
+  role: string;
+  schoolId: string;
+  regNo?: string;
+  phone?: string;
+  issuedPassword?: string;
+  issuedPin?: string;
+}
+
 export interface ExecuteBulkUserImportResult {
   created: User[];
   failed: Array<{ rowNumber: number; name: string; error: string }>;
+  issuedCredentials?: IssuedBulkCredential[];
 }
 
 const ALLOWED_IMPORT_ROLES: ReadonlySet<UserRole> = new Set([
@@ -239,6 +257,12 @@ const HEADER_ALIASES: Record<string, BulkCanonicalField> = {
 
   password: 'password',
   initialpassword: 'password',
+
+  pin: 'pin',
+  pin4digit: 'pin',
+  portalpin: 'pin',
+  parentpin: 'pin',
+  quickpin: 'pin',
 };
 
 function normalizeHeaderKey(rawHeader: string): string {
@@ -380,6 +404,7 @@ export function parseUsersCsvText(rawText: string): ParsedUsersCsvResult {
       address: '',
       qualification: '',
       password: '',
+      pin: '',
     };
 
     for (let c = 0; c < headers.length; c += 1) {
@@ -420,6 +445,7 @@ export function parseUsersCsvText(rawText: string): ParsedUsersCsvResult {
       address: record.address,
       qualification: record.qualification,
       password: record.password,
+      pin: record.pin,
     });
   }
 
@@ -648,6 +674,15 @@ export function validateBulkUserRows({
       }
     }
 
+    // Optional 4-digit PIN validation
+    const cleanPin = (row.pin || '').trim();
+    if (cleanPin) {
+      const pinCheck = validatePasswordStrength(cleanPin, 'pin');
+      if (!pinCheck.valid) {
+        errors.push(pinCheck.reason || `PIN "${cleanPin}" must be 4 to 6 strong numeric digits.`);
+      }
+    }
+
     const status: BulkRowStatus =
       errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
 
@@ -678,6 +713,7 @@ export function validateBulkUserRows({
         address: row.address.trim(),
         qualification: row.qualification.trim(),
         password: row.password.trim() || undefined,
+        pin: cleanPin || undefined,
         studentLifecycleStatus: resolvedRole === 'student' ? 'Active' : undefined,
       },
     };
@@ -863,6 +899,7 @@ export async function executeBulkUserImport({
 
   const created: User[] = [];
   const failed: Array<{ rowNumber: number; name: string; error: string }> = [];
+  const issuedCredentials: IssuedBulkCredential[] = [];
 
   // Single O(N) upfront index across store users + passed existingUsers
   const storeUsers = reactiveStore.getCollection<User>('users', targetTenantId);
@@ -930,10 +967,40 @@ export async function executeBulkUserImport({
     eligibleRows.push(row);
   }
 
-  const passwordHashes = await hashCredentialSecretsBatch(
-    eligibleRows.map((row) => row.normalized.password || 'welcome123'),
-    25
-  );
+  const pinTargetIndices: number[] = [];
+  const pinSecretsToHash: string[] = [];
+  const plainPasswordByIndex = new Map<number, string>();
+  const plainPinByIndex = new Map<number, string>();
+  for (let i = 0; i < eligibleRows.length; i += 1) {
+    const { normalized } = eligibleRows[i];
+    const resolvedPlainPassword = normalized.password || 'welcome123';
+    plainPasswordByIndex.set(i, resolvedPlainPassword);
+
+    const resolvedPin =
+      normalized.pin ||
+      (normalized.role === 'student' || normalized.role === 'parent'
+        ? generateDefaultParentFourDigitPin(normalized.phone)
+        : undefined);
+    if (resolvedPin) {
+      pinTargetIndices.push(i);
+      pinSecretsToHash.push(resolvedPin);
+      plainPinByIndex.set(i, resolvedPin);
+    }
+  }
+
+  const [passwordHashes, defaultPinHashes] = await Promise.all([
+    hashCredentialSecretsBatch(
+      eligibleRows.map((_, i) => plainPasswordByIndex.get(i) || 'welcome123'),
+      25
+    ),
+    pinSecretsToHash.length > 0
+      ? hashCredentialSecretsBatch(pinSecretsToHash, 25)
+      : Promise.resolve([] as string[]),
+  ]);
+  const pinHashByIndex = new Map<number, string>();
+  for (let j = 0; j < pinTargetIndices.length; j += 1) {
+    pinHashByIndex.set(pinTargetIndices[j], defaultPinHashes[j]);
+  }
   const passwordUpdatedAt = new Date().toISOString();
   const refDate = new Date();
 
@@ -961,6 +1028,7 @@ export async function executeBulkUserImport({
         role: normalized.role,
         schoolId: allocatedSchoolId,
         passwordHash: passwordHashes[i],
+        pinHash: pinHashByIndex.get(i),
         passwordUpdatedAt,
         skipUserScan: true,
         classId: normalized.classId || undefined,
@@ -982,6 +1050,16 @@ export async function executeBulkUserImport({
       });
 
       created.push(saved);
+      issuedCredentials.push({
+        id: saved.id,
+        name: saved.name,
+        role: saved.role,
+        schoolId: saved.schoolId,
+        regNo: saved.regNo || undefined,
+        phone: saved.phone || undefined,
+        issuedPassword: plainPasswordByIndex.get(i),
+        issuedPin: plainPinByIndex.get(i),
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to create user record.';
       failed.push({
@@ -1013,5 +1091,5 @@ export async function executeBulkUserImport({
     // Non-blocking audit log write
   }
 
-  return { created, failed };
+  return { created, failed, issuedCredentials };
 }

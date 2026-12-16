@@ -1,4 +1,5 @@
 import { Class, Homework, TeacherClass, User } from '@/types';
+import { assertTenantIsolation } from '@/lib/saas/tenantManager';
 
 export interface HomeworkMediaBundle {
   images: string[];
@@ -90,6 +91,19 @@ export function isActiveEnrolledStudent(user: User): boolean {
   return true;
 }
 
+function unwrapTeacherScopeId(
+  value: unknown,
+  nestedKey: 'teacherId' | 'classId'
+): string {
+  if (typeof value === 'string') return value.trim();
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const nested = obj[nestedKey] ?? obj.id;
+    if (typeof nested === 'string') return nested.trim();
+  }
+  return '';
+}
+
 /**
  * Unifies teacher class assignment resolution across:
  * 1) teacherClasses junction entries
@@ -103,7 +117,24 @@ export function resolveTeacherClassesAndStudents(
   allTeacherClasses: TeacherClass[],
   allUsers: User[]
 ): TeacherScopeResult {
-  const allActiveStudents = allUsers.filter(isActiveEnrolledStudent);
+  if (!user) {
+    return {
+      assignedClasses: [],
+      activeStudentsByClass: new Map<string, User[]>(),
+      allActiveStudents: [],
+      usingAllClassesFallback: false,
+    };
+  }
+
+  const scopedTenantId = typeof user.tenantId === 'string' ? user.tenantId.trim() : '';
+  const inTenant = (recordTenantId?: string): boolean =>
+    !scopedTenantId || assertTenantIsolation(recordTenantId, scopedTenantId);
+
+  const scopedClasses = allClasses.filter((cls) => inTenant(cls?.tenantId));
+  const scopedTeacherClasses = allTeacherClasses.filter((tc) => inTenant(tc?.tenantId));
+  const scopedUsers = allUsers.filter((u) => inTenant(u?.tenantId));
+
+  const allActiveStudents = scopedUsers.filter(isActiveEnrolledStudent);
   const activeStudentsByClass = new Map<string, User[]>();
 
   allActiveStudents.forEach((student) => {
@@ -116,42 +147,40 @@ export function resolveTeacherClassesAndStudents(
     }
   });
 
-  if (!user) {
-    return {
-      assignedClasses: [],
-      activeStudentsByClass: new Map<string, User[]>(),
-      allActiveStudents: [],
-      usingAllClassesFallback: false,
-    };
-  }
-
-  const teacherEntries = allTeacherClasses.filter(
-    (tc) => Boolean(tc.teacherId) && tc.teacherId === user.id
+  const teacherIds = new Set(
+    [user.id, user.schoolId].filter((v): v is string => typeof v === 'string' && v.trim() !== '')
   );
+
+  const teacherEntries = scopedTeacherClasses.filter((tc) => {
+    const rawTId = unwrapTeacherScopeId(tc?.teacherId, 'teacherId');
+    return Boolean(rawTId) && teacherIds.has(rawTId);
+  });
 
   const subjectsByClassId = new Map<string, string[]>();
   const assignedClassIds = new Set<string>();
 
   teacherEntries.forEach((tc) => {
-    if (!tc.classId) return;
-    assignedClassIds.add(tc.classId);
+    const rawCId = unwrapTeacherScopeId(tc?.classId, 'classId');
+    if (!rawCId) return;
+    assignedClassIds.add(rawCId);
     const cleanSub = (tc.subject || '').trim();
     if (cleanSub && cleanSub !== 'All Subjects') {
-      const existing = subjectsByClassId.get(tc.classId) || [];
+      const existing = subjectsByClassId.get(rawCId) || [];
       if (!existing.some((s) => s.toLowerCase() === cleanSub.toLowerCase())) {
         existing.push(cleanSub);
       }
-      subjectsByClassId.set(tc.classId, existing);
+      subjectsByClassId.set(rawCId, existing);
     }
   });
 
-  allClasses.forEach((cls) => {
-    if (cls.teacherId && cls.teacherId === user.id) {
+  scopedClasses.forEach((cls) => {
+    const clsTeacherId = typeof cls.teacherId === 'string' ? cls.teacherId.trim() : '';
+    if (clsTeacherId && teacherIds.has(clsTeacherId)) {
       assignedClassIds.add(cls.id);
     }
   });
 
-  if (user.classId && allClasses.some((cls) => cls.id === user.classId)) {
+  if (user.classId && scopedClasses.some((cls) => cls.id === user.classId)) {
     assignedClassIds.add(user.classId);
   }
 
@@ -170,7 +199,7 @@ export function resolveTeacherClassesAndStudents(
     };
   };
 
-  const matchedClasses = allClasses
+  const matchedClasses = scopedClasses
     .filter((cls) => assignedClassIds.has(cls.id))
     .map(buildMappedClass);
 
@@ -198,7 +227,7 @@ export function resolveTeacherClassesAndStudents(
     assignedClasses: [],
     activeStudentsByClass: new Map<string, User[]>(),
     allActiveStudents: [],
-    usingAllClassesFallback: allClasses.length > 0,
+    usingAllClassesFallback: scopedClasses.length > 0,
   };
 }
 

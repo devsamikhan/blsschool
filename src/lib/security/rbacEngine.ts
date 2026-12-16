@@ -3,6 +3,7 @@
  */
 
 import type {
+  StudentLifecycleStatus,
   User,
   UserApprovalRequest,
   UserPermissionKey,
@@ -10,7 +11,13 @@ import type {
   UserSessionRecord,
 } from '@/types';
 import { dispatchCustomEvent, EVENTS } from '@/lib/events';
-import { getActiveTenantId, normalizeTenantId } from '@/lib/saas/tenantManager';
+import { reactiveStore } from '@/lib/reactiveStore';
+import {
+  getActiveTenantId,
+  normalizeTenantId,
+  SUPERADMIN_TENANT_ID,
+} from '@/lib/saas/tenantManager';
+import { pushMutationToSupabase } from '@/lib/supabase/supabaseSync';
 import { recordActivityLog } from '@/lib/api';
 
 export type PermissionGroup =
@@ -130,15 +137,215 @@ const MAX_SESSIONS_PER_TENANT = 150;
 const MAX_APPROVALS_PER_TENANT = 250;
 
 const memoryFallbackStore = new Map<string, string>();
+const executedRequestIds = new Set<string>();
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_SEAL_DOMAIN = 'bls-school-auth-seal-v1';
+const VALID_LIFECYCLE_STATUSES = new Set<StudentLifecycleStatus>([
+  'Active',
+  'Left',
+  'Alumni',
+  'Struck Off',
+]);
+
+function isHeadlessTestEnvironment(): boolean {
+  const metaEnv =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as { env?: { MODE?: string } }).env
+      : undefined;
+  if (metaEnv?.MODE === 'test') return true;
+  return typeof process !== 'undefined' && Boolean(process.env?.VITEST);
+}
+
+function computeRbacSessionSeal(payload: {
+  id: string;
+  role: string;
+  tenantId: string;
+  iat: number;
+  exp: number;
+  nonce: string;
+}): string {
+  const input = `${SESSION_SEAL_DOMAIN}|${payload.nonce}|${payload.id}|${payload.role}|${payload.tenantId}|${payload.iat}|${payload.exp}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 ^= h2 >>> 15;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 16;
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function verifySealedSessionTokenForUser(
+  rawSession: string,
+  user: User
+): { valid: boolean; iat: number } {
+  if (!rawSession || typeof rawSession !== 'string') {
+    return { valid: false, iat: 0 };
+  }
+  let decoded = '';
+  try {
+    decoded = decodeURIComponent(escape(atob(rawSession)));
+  } catch {
+    try {
+      decoded = atob(rawSession);
+    } catch {
+      return { valid: false, iat: 0 };
+    }
+  }
+  if (!decoded.trim().startsWith('{')) {
+    return { valid: false, iat: 0 };
+  }
+  try {
+    const parsed = JSON.parse(decoded) as {
+      v?: number;
+      id?: string;
+      role?: string;
+      tenantId?: string;
+      iat?: number;
+      exp?: number;
+      nonce?: string;
+      seal?: string;
+    };
+    const now = Date.now();
+    const expectedTenantId =
+      user.role === 'superadmin' ? SUPERADMIN_TENANT_ID : normalizeTenantId(user.tenantId);
+
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.id !== 'string' ||
+      typeof parsed.role !== 'string' ||
+      typeof parsed.tenantId !== 'string' ||
+      typeof parsed.iat !== 'number' ||
+      !Number.isFinite(parsed.iat) ||
+      parsed.iat < 0 ||
+      parsed.iat > now + 60_000 ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.iat > parsed.exp ||
+      typeof parsed.nonce !== 'string' ||
+      parsed.nonce.length < 16 ||
+      typeof parsed.seal !== 'string'
+    ) {
+      return { valid: false, iat: 0 };
+    }
+    if (now > parsed.exp || parsed.exp - now > SESSION_TTL_MS + 60_000) {
+      return { valid: false, iat: 0 };
+    }
+    if (
+      parsed.id !== user.id ||
+      parsed.role !== user.role ||
+      parsed.tenantId !== expectedTenantId
+    ) {
+      return { valid: false, iat: 0 };
+    }
+
+    const expectedSeal = computeRbacSessionSeal({
+      id: parsed.id,
+      role: parsed.role,
+      tenantId: parsed.tenantId,
+      iat: parsed.iat,
+      exp: parsed.exp,
+      nonce: parsed.nonce,
+    });
+    if (parsed.seal !== expectedSeal) {
+      return { valid: false, iat: 0 };
+    }
+    return { valid: true, iat: parsed.iat };
+  } catch {
+    return { valid: false, iat: 0 };
+  }
+}
+
+type ActorSessionResolution =
+  | { status: 'none' }
+  | { status: 'valid'; user: User }
+  | { status: 'invalid'; reason: string };
+
+function resolveAuthenticatedActorState(): ActorSessionResolution {
+  if (typeof localStorage === 'undefined') return { status: 'none' };
+  let rawUser: string | null = null;
+  let rawSession: string | null = null;
+  try {
+    rawUser = localStorage.getItem('bls_user');
+    rawSession = localStorage.getItem('bls_session');
+  } catch {
+    return { status: 'none' };
+  }
+  if (!rawUser) return { status: 'none' };
+
+  let parsed: User;
+  try {
+    parsed = JSON.parse(rawUser) as User;
+  } catch {
+    return { status: 'invalid', reason: 'Malformed active session payload.' };
+  }
+  if (!parsed || typeof parsed !== 'object' || !parsed.id || !parsed.role) {
+    return { status: 'invalid', reason: 'Malformed active session payload.' };
+  }
+  if (parsed.isArchived || parsed.status === 'inactive') {
+    return { status: 'invalid', reason: 'active user account is inactive or archived.' };
+  }
+
+  const expectedTenant =
+    parsed.role === 'superadmin'
+      ? SUPERADMIN_TENANT_ID
+      : normalizeTenantId(parsed.tenantId || getActiveTenantId());
+  const storeUsers = reactiveStore.getCollection<User>('users', expectedTenant);
+  const authoritativeUser = storeUsers.find((u) => u.id === parsed.id);
+
+  if (
+    authoritativeUser &&
+    (authoritativeUser.isArchived ||
+      authoritativeUser.status === 'inactive' ||
+      authoritativeUser.role !== parsed.role)
+  ) {
+    return { status: 'invalid', reason: 'active user account is inactive, archived, or mismatched.' };
+  }
+
+  if (!rawSession) {
+    if (!isHeadlessTestEnvironment()) {
+      return { status: 'invalid', reason: 'missing sealed session token.' };
+    }
+    return { status: 'valid', user: parsed };
+  }
+
+  const tokenCheck = verifySealedSessionTokenForUser(rawSession, parsed);
+  if (!tokenCheck.valid) {
+    return { status: 'invalid', reason: 'invalid or expired session token.' };
+  }
+
+  const revokedBefore =
+    authoritativeUser?.sessionRevokedBefore ?? parsed.sessionRevokedBefore;
+  if (Boolean(revokedBefore) && tokenCheck.iat < Number(revokedBefore)) {
+    return { status: 'invalid', reason: 'active session has been revoked.' };
+  }
+
+  const trackedSessions = getUserTrackedSessions(parsed.id, revokedBefore, expectedTenant);
+  const matchingTracked = trackedSessions.find((s) => s.issuedAt === tokenCheck.iat);
+  if (matchingTracked?.revoked) {
+    return { status: 'invalid', reason: 'active session has been revoked.' };
+  }
+
+  return { status: 'valid', user: parsed };
+}
 
 function readTenantStorage<T>(key: string, fallback: T): T {
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(key);
-      if (raw) return JSON.parse(raw) as T;
+      return raw ? (JSON.parse(raw) as T) : fallback;
     }
   } catch {
-    // Fall back to in-memory storage when localStorage is unavailable
+    // Fall back to in-memory storage when localStorage is unavailable or throws
   }
   const memRaw = memoryFallbackStore.get(key);
   if (memRaw) {
@@ -234,21 +441,11 @@ export function getEffectivePermissions(
 
 /**
  * Returns the currently authenticated user from localStorage (`bls_user`), or `null`
- * in headless/unauthenticated contexts.
+ * in headless/unauthenticated or invalid-session contexts.
  */
 export function getActiveAuthenticatedUser(): User | null {
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem('bls_user');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as User;
-    if (!parsed || typeof parsed !== 'object' || !parsed.id || !parsed.role) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
+  const resolved = resolveAuthenticatedActorState();
+  return resolved.status === 'valid' ? resolved.user : null;
 }
 
 /**
@@ -269,20 +466,19 @@ export function hasUserPermission(
 
 /**
  * Enforces that any active authenticated session holds one of `allowedRoles`.
- * When no user session is active (headless unit tests), returns `null` for backwards compatibility.
+ * When no user session is active (headless unit tests), returns `null` for backwards compatibility,
+ * while failing closed on forged, expired, or revoked sessions.
  */
 export function assertActiveRoleOrHeadless(
   allowedRoles: readonly UserRole[],
   actionName: string
 ): User | null {
-  const activeUser = getActiveAuthenticatedUser();
-  if (!activeUser) return null;
-
-  if (activeUser.isArchived || activeUser.status === 'inactive') {
-    throw new Error(
-      `Permission denied for ${actionName}: active user account is inactive or archived.`
-    );
+  const resolved = resolveAuthenticatedActorState();
+  if (resolved.status === 'none') return null;
+  if (resolved.status === 'invalid') {
+    throw new Error(`Permission denied for ${actionName}: ${resolved.reason}`);
   }
+  const activeUser = resolved.user;
   if (!allowedRoles.includes(activeUser.role)) {
     throw new Error(
       `Permission denied for ${actionName}: role "${activeUser.role}" is not authorized.`
@@ -293,20 +489,19 @@ export function assertActiveRoleOrHeadless(
 
 /**
  * Enforces that any active authenticated session holds `permission` (accounting for role defaults
- * and custom per-user `permissions` overrides). Returns `null` when headless (no `bls_user` session).
+ * and custom per-user `permissions` overrides). Returns `null` when headless (no `bls_user` session),
+ * while failing closed on forged, expired, or revoked sessions.
  */
 export function assertActivePermission(
   permission: UserPermissionKey,
   actionName: string
 ): User | null {
-  const activeUser = getActiveAuthenticatedUser();
-  if (!activeUser) return null;
-
-  if (activeUser.isArchived || activeUser.status === 'inactive') {
-    throw new Error(
-      `Permission denied for ${actionName}: active user account is inactive or archived.`
-    );
+  const resolved = resolveAuthenticatedActorState();
+  if (resolved.status === 'none') return null;
+  if (resolved.status === 'invalid') {
+    throw new Error(`Permission denied for ${actionName}: ${resolved.reason}`);
   }
+  const activeUser = resolved.user;
   if (!hasUserPermission(activeUser, permission)) {
     throw new Error(
       `Permission denied for ${actionName}: missing "${permission}" capability.`
@@ -509,9 +704,187 @@ export interface ReviewApprovalRequestInput {
   tenantId?: string;
 }
 
+type TrackedApprovalRequest = UserApprovalRequest & { executedAt?: string };
+
+export interface ExecuteApprovedActionResult {
+  executed: boolean;
+  reason?:
+    | 'invalid_request'
+    | 'not_pending'
+    | 'already_executed'
+    | 'target_not_found'
+    | 'unsupported_action';
+  updatedUser?: User;
+}
+
+function buildPatchForApprovedRequest(
+  req: UserApprovalRequest,
+  targetUser: User,
+  actorName?: string
+): Partial<User> | null {
+  const payload = (req.payload && typeof req.payload === 'object' ? req.payload : {}) as Record<
+    string,
+    unknown
+  >;
+  const isProtectedAccount =
+    targetUser.id === 'user-root-admin' ||
+    targetUser.schoolId === 'ADM001' ||
+    targetUser.id === 'user-superadmin' ||
+    targetUser.schoolId === 'SUP001' ||
+    targetUser.role === 'superadmin';
+
+  switch (req.actionType) {
+    case 'fee_concession_change': {
+      const rawDiscount = payload.discountType ?? payload.requestedDiscount;
+      const rawFee = payload.monthlyFee;
+      const patch: Partial<User> = {};
+      if (typeof rawDiscount === 'string' && rawDiscount.trim()) {
+        patch.discountType = rawDiscount.trim();
+      }
+      if (rawFee !== undefined && rawFee !== null && rawFee !== '') {
+        const parsedFee = Number(rawFee);
+        if (Number.isFinite(parsedFee) && parsedFee >= 0) {
+          patch.monthlyFee = parsedFee;
+        }
+      }
+      return Object.keys(patch).length > 0 ? patch : null;
+    }
+    case 'salary_change': {
+      const rawSalary = payload.monthlySalary ?? payload.salary;
+      const parsedSalary = Number(rawSalary);
+      if (!Number.isFinite(parsedSalary) || parsedSalary < 0) {
+        return null;
+      }
+      return { monthlySalary: parsedSalary };
+    }
+    case 'student_strike_off': {
+      if (isProtectedAccount) {
+        throw new Error('Protected Root Admin / SuperAdmin account cannot be struck off.');
+      }
+      const rawLifecycle = payload.studentLifecycleStatus ?? payload.lifecycleStatus;
+      const lifecycle: StudentLifecycleStatus =
+        typeof rawLifecycle === 'string' &&
+        VALID_LIFECYCLE_STATUSES.has(rawLifecycle as StudentLifecycleStatus)
+          ? (rawLifecycle as StudentLifecycleStatus)
+          : 'Struck Off';
+      return {
+        studentLifecycleStatus: lifecycle,
+        status: 'inactive',
+      };
+    }
+    case 'user_archive': {
+      if (isProtectedAccount) {
+        throw new Error('Protected Root Admin / SuperAdmin account cannot be archived.');
+      }
+      const archiveReason =
+        typeof payload.archiveReason === 'string' && payload.archiveReason.trim()
+          ? payload.archiveReason.trim()
+          : req.reason || 'Approved archive request';
+      return {
+        isArchived: true,
+        status: 'inactive',
+        archivedAt: new Date().toISOString(),
+        archivedBy: actorName || req.reviewedBy || req.requestedBy || 'Administrator',
+        archiveReason,
+      };
+    }
+    case 'permission_escalation': {
+      const rawPerms = Array.isArray(payload.permissions) ? payload.permissions : [];
+      const validIncoming = rawPerms.filter(
+        (p): p is UserPermissionKey =>
+          typeof p === 'string' && VALID_PERMISSION_SET.has(p as UserPermissionKey)
+      );
+      const merged = Array.from(
+        new Set<UserPermissionKey>([...getEffectivePermissions(targetUser), ...validIncoming])
+      );
+      return { permissions: merged };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Atomically executes an approved Maker-Checker request payload against `reactiveStore`
+ * without ever wiping or overwriting user credentials. Guards against duplicate execution.
+ */
+export function executeApprovedRequestAction(
+  req: UserApprovalRequest,
+  tenantId?: string,
+  actorName?: string
+): ExecuteApprovedActionResult {
+  if (!req || !req.id) {
+    return { executed: false, reason: 'invalid_request' };
+  }
+  if (req.status !== 'pending') {
+    return { executed: false, reason: 'not_pending' };
+  }
+  if (executedRequestIds.has(req.id)) {
+    return { executed: false, reason: 'already_executed' };
+  }
+
+  const resolvedTenant = resolveTenantScope(tenantId || req.tenantId);
+  const approvalsKey = getApprovalsStorageKey(resolvedTenant);
+  const existingApprovals = readTenantStorage<TrackedApprovalRequest[]>(approvalsKey, []);
+  const persistedIdx = existingApprovals.findIndex((item) => item.id === req.id);
+  const persisted = persistedIdx !== -1 ? existingApprovals[persistedIdx] : undefined;
+
+  if (persisted && (persisted.status !== 'pending' || Boolean(persisted.executedAt))) {
+    return { executed: false, reason: 'already_executed' };
+  }
+
+  const tenantUsers = reactiveStore.getCollection<User>('users', resolvedTenant);
+  const targetIdx = tenantUsers.findIndex((u) => u.id === req.targetUserId);
+  if (targetIdx === -1) {
+    return { executed: false, reason: 'target_not_found' };
+  }
+
+  const targetUser = tenantUsers[targetIdx];
+  const patch = buildPatchForApprovedRequest(req, targetUser, actorName);
+  if (!patch) {
+    return { executed: false, reason: 'unsupported_action' };
+  }
+
+  const nowIso = new Date().toISOString();
+  let updatedUser: User;
+
+  if (resolvedTenant === getActiveTenantId() || targetUser.role === 'superadmin') {
+    updatedUser = reactiveStore.mutate<User>('users', 'UPDATE', {
+      id: targetUser.id,
+      ...patch,
+      tenantId: targetUser.tenantId || resolvedTenant,
+    } as User);
+  } else {
+    updatedUser = {
+      ...targetUser,
+      ...patch,
+      tenantId: targetUser.tenantId || resolvedTenant,
+      updatedAt: nowIso,
+    } as User & { updatedAt: string };
+    const nextUsers = [...tenantUsers];
+    nextUsers[targetIdx] = updatedUser;
+    reactiveStore.setCollection('users', nextUsers, resolvedTenant);
+    void pushMutationToSupabase('users', 'UPDATE', updatedUser as unknown as Record<string, unknown>).catch(
+      () => {}
+    );
+  }
+
+  executedRequestIds.add(req.id);
+  if (persistedIdx !== -1) {
+    const nextApprovals = [...existingApprovals];
+    nextApprovals[persistedIdx] = {
+      ...nextApprovals[persistedIdx],
+      executedAt: nowIso,
+    };
+    writeTenantStorage(approvalsKey, nextApprovals);
+  }
+
+  return { executed: true, updatedUser };
+}
+
 /**
  * Approves or rejects a pending Maker-Checker request. Restricted to Admin, Principal, or SuperAdmin.
- * Enforces Maker != Checker separation and uses authoritative active session role when logged in.
+ * Enforces Maker != Checker separation, authoritative session verification, and atomic action execution.
  */
 export function reviewApprovalRequest(
   params: ReviewApprovalRequestInput
@@ -519,12 +892,11 @@ export function reviewApprovalRequest(
   const { requestId, decision, reviewerName, reviewerRole, reviewerId, reviewNote, tenantId } =
     params;
 
-  const activeUser = getActiveAuthenticatedUser();
-  if (activeUser && (activeUser.isArchived || activeUser.status === 'inactive')) {
-    throw new Error(
-      'Permission denied: active user account is inactive or archived.'
-    );
+  const actorState = resolveAuthenticatedActorState();
+  if (actorState.status === 'invalid') {
+    throw new Error(`Permission denied: ${actorState.reason}`);
   }
+  const activeUser = actorState.status === 'valid' ? actorState.user : null;
 
   const effectiveRole: UserRole = activeUser ? activeUser.role : reviewerRole;
   const effectiveReviewerId = activeUser ? activeUser.id : reviewerId;
@@ -543,7 +915,7 @@ export function reviewApprovalRequest(
 
   const resolvedTenant = resolveTenantScope(tenantId);
   const key = getApprovalsStorageKey(resolvedTenant);
-  const existing = readTenantStorage<UserApprovalRequest[]>(key, []);
+  const existing = readTenantStorage<TrackedApprovalRequest[]>(key, []);
   const idx = existing.findIndex((item) => item.id === requestId);
 
   if (idx === -1) {
@@ -559,16 +931,27 @@ export function reviewApprovalRequest(
     throw new Error('Self-approval blocked: Maker cannot approve own request.');
   }
 
-  const updated: UserApprovalRequest = {
-    ...current,
+  if (decision === 'approved') {
+    executeApprovedRequestAction(current, resolvedTenant, effectiveReviewerName);
+  }
+
+  const latestApprovals = readTenantStorage<TrackedApprovalRequest[]>(key, []);
+  const latestIdx = latestApprovals.findIndex((item) => item.id === requestId);
+  const targetIdx = latestIdx !== -1 ? latestIdx : idx;
+  const targetRecord = latestApprovals[targetIdx] ?? current;
+
+  const nowIso = new Date().toISOString();
+  const updated: TrackedApprovalRequest = {
+    ...targetRecord,
     status: decision,
     reviewedBy: effectiveReviewerName,
-    reviewedAt: new Date().toISOString(),
+    reviewedAt: nowIso,
+    ...(decision === 'approved' ? { executedAt: targetRecord.executedAt || nowIso } : {}),
     reviewNote: reviewNote?.trim() || undefined,
   };
 
-  const nextList = [...existing];
-  nextList[idx] = updated;
+  const nextList = [...latestApprovals];
+  nextList[targetIdx] = updated;
   writeTenantStorage(key, nextList);
 
   logSecurityActivityBestEffort(

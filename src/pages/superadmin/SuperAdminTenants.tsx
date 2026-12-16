@@ -59,6 +59,8 @@ import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { cn } from '@/lib/utils';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import { reactiveStore } from '@/lib/reactiveStore';
 import type { SaaSModuleKey, SaaSTenant, TenantStatus, User } from '@/types';
 
 const MODULE_DEFINITIONS: Array<{
@@ -208,6 +210,7 @@ export function SuperAdminTenants() {
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState(() => generateTempPassword());
+  const [isCustomAdminPassword, setIsCustomAdminPassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [campusPhone, setCampusPhone] = useState('');
   const [campusAddress, setCampusAddress] = useState('');
@@ -410,6 +413,7 @@ export function SuperAdminTenants() {
     setAdminName('');
     setAdminEmail('');
     setAdminPassword(generateTempPassword());
+    setIsCustomAdminPassword(false);
     setShowPassword(false);
     setCampusPhone('');
     setCampusAddress('');
@@ -437,6 +441,13 @@ export function SuperAdminTenants() {
       return;
     }
 
+    const cleanAdminPassword = adminPassword.trim();
+    const passCheck = validatePasswordStrength(cleanAdminPassword, 'password');
+    if (!passCheck.valid) {
+      toast.error(passCheck.reason || 'Admin password must be at least 6 characters long.');
+      return;
+    }
+
     setIsOnboarding(true);
     try {
       const trialEnd =
@@ -451,14 +462,24 @@ export function SuperAdminTenants() {
         trialEndsAt: trialEnd,
         adminName: adminName.trim(),
         adminEmail: adminEmail.trim(),
-        adminPassword,
+        adminPassword: cleanAdminPassword,
         address: campusAddress.trim(),
         phone: formatPkPhone(campusPhone),
         academicYear: academicYear.trim() || '2026-2027',
       });
 
+      let finalAdminUser = adminUser;
+      if (isCustomAdminPassword && adminUser.mustChangePassword) {
+        finalAdminUser = reactiveStore.mutate(
+          'users',
+          'UPDATE',
+          { ...adminUser, mustChangePassword: false },
+          { superadminContext: true }
+        );
+      }
+
       await queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
-      setOnboardResult({ tenant, adminUser, password: adminPassword });
+      setOnboardResult({ tenant, adminUser: finalAdminUser, password: cleanAdminPassword });
       toast.success(`Campus "${tenant.schoolName}" onboarded successfully!`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to onboard campus.');
@@ -1472,7 +1493,10 @@ export function SuperAdminTenants() {
                       type={showPassword ? 'text' : 'password'}
                       required
                       value={adminPassword}
-                      onChange={(e) => setAdminPassword(e.target.value)}
+                      onChange={(e) => {
+                        setAdminPassword(e.target.value);
+                        setIsCustomAdminPassword(true);
+                      }}
                       className="form-input pr-12 font-mono"
                     />
                     <button
@@ -1487,13 +1511,21 @@ export function SuperAdminTenants() {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setAdminPassword(generateTempPassword())}
+                    onClick={() => {
+                      setAdminPassword(generateTempPassword());
+                      setIsCustomAdminPassword(false);
+                    }}
                     className="min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold shrink-0 border-slate-200 dark:border-slate-700"
                   >
                     <KeyRound className="h-3.5 w-3.5 mr-1 shrink-0" />
                     Generate
                   </Button>
                 </div>
+                {adminPassword.trim().length > 0 && !validatePasswordStrength(adminPassword.trim(), 'password').valid && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    {validatePasswordStrength(adminPassword.trim(), 'password').reason}
+                  </p>
+                )}
               </div>
 
               <div>

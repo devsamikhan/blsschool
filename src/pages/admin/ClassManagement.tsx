@@ -11,7 +11,8 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Search, Plus, Edit2, Trash2, Users, ArrowUpRight, ArrowDownRight, BookOpen, AlertTriangle, ArrowRightLeft, GraduationCap, Tag } from 'lucide-react';
 import { toast } from 'sonner';
 
-const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th'];
+const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'];
+const OTHER_CLASS_VALUE = '__OTHER__';
 const SECTIONS = ['A', 'B', 'C', 'D'];
 
 interface ClassFormState {
@@ -36,6 +37,7 @@ export function ClassManagement() {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<Class | null>(null);
+  const [customClassName, setCustomClassName] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
   // Delete Confirmation Modal State
@@ -90,9 +92,11 @@ export function ClassManagement() {
 
   const handleOpenModal = (cls?: Class) => {
     if (cls) {
+      const trimmedName = (cls.name || '').trim();
+      const isStandardName = CLASS_NAMES.includes(trimmedName);
       setEditingClass(cls);
       setFormData({
-        name: cls.name,
+        name: isStandardName ? trimmedName : OTHER_CLASS_VALUE,
         section: cls.section,
         maxStudents: String(cls.maxStudents ?? 30),
         defaultMonthlyFee: String(cls.defaultMonthlyFee ?? 2500),
@@ -102,6 +106,7 @@ export function ClassManagement() {
         dueDayOfMonth: String(cls.dueDayOfMonth ?? 8),
         defaultLateFine: String(cls.defaultLateFine ?? 300),
       });
+      setCustomClassName(isStandardName ? '' : trimmedName);
     } else {
       setEditingClass(null);
       setFormData({
@@ -115,20 +120,28 @@ export function ClassManagement() {
         dueDayOfMonth: '8',
         defaultLateFine: '300',
       });
+      setCustomClassName('');
     }
     setIsModalOpen(true);
   };
 
+  const resolvedClassName =
+    formData.name === OTHER_CLASS_VALUE ? customClassName.trim() : formData.name.trim();
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!resolvedClassName) {
+      toast.error('Please enter a valid class name.');
+      return;
+    }
     if (duplicateClassExists) {
-      toast.error(`Class ${formData.name} (${formData.section}) already exists in this campus.`);
+      toast.error(`Class ${resolvedClassName} (${formData.section}) already exists in this campus.`);
       return;
     }
     const parsedMax = Math.min(100, Math.max(1, parseInt(formData.maxStudents, 10) || 30));
     const parsedDueDay = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
     const payload = {
-      name: formData.name,
+      name: resolvedClassName,
       section: formData.section,
       maxStudents: parsedMax,
       defaultMonthlyFee: Math.max(0, parseInt(formData.defaultMonthlyFee, 10) || 0),
@@ -143,14 +156,14 @@ export function ClassManagement() {
       setIsSaving(true);
       if (editingClass) {
         await updateClass(editingClass.id, payload);
-        toast.success('Class updated successfully.');
+        toast.success(`Class ${resolvedClassName} (${formData.section}) updated successfully.`);
       } else {
         const newClass = {
           ...payload,
           createdAt: new Date().toISOString(),
         } as Omit<Class, 'id'>;
         await createClass(newClass);
-        toast.success('Class created successfully.');
+        toast.success(`Class ${resolvedClassName} (${formData.section}) created successfully.`);
       }
       setIsModalOpen(false);
     } catch {
@@ -207,7 +220,8 @@ export function ClassManagement() {
   const isDemote = rolloverDirection === 'demote';
 
   const duplicateClassExists = useMemo(() => {
-    const targetName = formData.name.trim().toLowerCase();
+    const targetName = resolvedClassName.toLowerCase();
+    if (!targetName) return false;
     const targetSection = formData.section.trim().toLowerCase();
     return classes.some(
       (c) =>
@@ -215,7 +229,7 @@ export function ClassManagement() {
         c.name.trim().toLowerCase() === targetName &&
         c.section.trim().toLowerCase() === targetSection
     );
-  }, [classes, editingClass?.id, formData.name, formData.section]);
+  }, [classes, editingClass?.id, resolvedClassName, formData.section]);
 
   const classAllocationMap = useMemo(() => {
     const activeTeachers = users.filter((u) => u.role === 'teacher' && !u.isArchived);
@@ -446,12 +460,31 @@ export function ClassManagement() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="form-label">Class Name</label>
-              <select required value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} className="form-select">
-                {editingClass?.name && !CLASS_NAMES.includes(editingClass.name) && (
-                  <option value={editingClass.name}>{editingClass.name}</option>
-                )}
+              <select
+                required
+                value={formData.name}
+                onChange={e => {
+                  const value = e.target.value;
+                  setFormData({ ...formData, name: value });
+                  if (value !== OTHER_CLASS_VALUE) {
+                    setCustomClassName('');
+                  }
+                }}
+                className="form-select"
+              >
                 {CLASS_NAMES.map(n => <option key={n} value={n}>{n}</option>)}
+                <option value={OTHER_CLASS_VALUE}>Other (Enter Custom Class Name...)</option>
               </select>
+              {formData.name === OTHER_CLASS_VALUE && (
+                <input
+                  required
+                  type="text"
+                  value={customClassName}
+                  onChange={e => setCustomClassName(e.target.value)}
+                  className="form-input mt-2"
+                  placeholder="Enter custom class name (e.g. 9th, 10th, O-Level, Hifz)"
+                />
+              )}
             </div>
             <div>
               <label className="form-label">Academic Section</label>
@@ -465,7 +498,7 @@ export function ClassManagement() {
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <p>
-                A classroom for <strong>{formData.name} ({formData.section})</strong> already exists. Choose a different section to avoid duplicate rosters.
+                A classroom for <strong>{resolvedClassName} ({formData.section})</strong> already exists. Choose a different section to avoid duplicate rosters.
               </p>
             </div>
           )}

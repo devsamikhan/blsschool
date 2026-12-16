@@ -108,7 +108,21 @@ class TestPdfSecurityAndLimits(unittest.TestCase):
             engine.generate_a4_3part_challan_pdf({"challans": [{"studentName": f"S{i}"} for i in range(61)]})
 
         with self.assertRaises(ValueError):
-            engine.generate_a4_id_cards_pdf({"cards": [{"name": f"User {i}"} for i in range(61)]})
+            engine.generate_a4_id_cards_pdf({"cards": [{"name": f"User {i}"} for i in range(engine.MAX_ID_CARD_ITEMS + 1)]})
+
+        # Verify fold_pair vs duplex_sheet layouts render cleanly on valid batch
+        fold_pdf = engine.generate_a4_id_cards_pdf({
+            "schoolName": "BLS Model School",
+            "printLayoutMode": "fold_pair",
+            "cards": [{"id": "s1", "name": "Ayesha", "role": "student", "regNo": "BLS-001", "emergencyPhone": "03001234567"}],
+        })
+        self.assertTrue(fold_pdf.startswith(b"%PDF-"))
+        duplex_pdf = engine.generate_a4_id_cards_pdf({
+            "schoolName": "BLS Model School",
+            "printLayoutMode": "duplex_sheet",
+            "cards": [{"id": "s1", "name": "Ayesha", "role": "student", "regNo": "BLS-001", "emergencyPhone": "03001234567"}],
+        })
+        self.assertTrue(duplex_pdf.startswith(b"%PDF-"))
 
         with self.assertRaises(ValueError):
             engine.generate_a4_receipt_pdf(

@@ -134,10 +134,9 @@ export function DashboardLayout() {
               </div>
               <button
                 type="button"
-                data-compact="true"
                 onClick={() => setGraceBannerDismissed(true)}
                 aria-label="Dismiss grace period warning"
-                className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg flex items-center justify-center text-amber-700 hover:text-amber-950 hover:bg-amber-200/60 dark:text-amber-300 dark:hover:text-white dark:hover:bg-amber-900/60 transition-colors shrink-0"
+                className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-amber-700 hover:text-amber-950 hover:bg-amber-200/60 dark:text-amber-300 dark:hover:text-white dark:hover:bg-amber-900/60 transition-colors shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -145,10 +144,10 @@ export function DashboardLayout() {
           </div>
         )}
 
-        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden print:h-auto print:overflow-visible scroll-touch pl-safe pr-safe bg-slate-50 dark:bg-slate-950 transition-colors">
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-clip print:h-auto print:overflow-visible scroll-touch pl-safe pr-safe bg-slate-50 dark:bg-slate-950 transition-colors">
           <div
             className={cn(
-              'px-2.5 pt-2.5 sm:px-5 sm:pt-5 md:px-6 md:pt-6 lg:px-8 lg:pt-8 print:p-0',
+              'mx-auto w-full max-w-[1440px] px-3 pt-3 sm:px-5 sm:pt-5 lg:px-6 lg:pt-6 print:p-0',
               user?.role !== 'student'
                 ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
                 : 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
@@ -160,6 +159,7 @@ export function DashboardLayout() {
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                className="min-w-0 w-full"
               >
                 <Outlet />
               </motion.div>

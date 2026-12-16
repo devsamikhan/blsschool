@@ -159,13 +159,102 @@ export function BulkUserImportModal({
     }
   };
 
+  const handleDownloadIssuedCredentials = () => {
+    const creds = importResult?.issuedCredentials;
+    if (!creds || creds.length === 0) return;
+
+    const escapeCell = (val: string) => {
+      const safe = val ?? '';
+      return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    };
+
+    const headers = [
+      'Name',
+      'Role',
+      'School_ID',
+      'Reg_No',
+      'Phone',
+      'Password',
+      'PIN_4Digit',
+    ];
+    const rows = creds.map((c) =>
+      [
+        c.name || '',
+        c.role || '',
+        c.schoolId || '',
+        c.regNo || '',
+        c.phone || '',
+        c.issuedPassword || '',
+        c.issuedPin || '',
+      ]
+        .map(escapeCell)
+        .join(',')
+    );
+
+    const csv = [headers.join(','), ...rows].join('\r\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `BLS_Issued_Credentials_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast.success(`Downloaded credentials CSV for ${creds.length} imported user(s).`);
+  };
+
+  const modalFooter = (
+    <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="text-xs text-slate-500 dark:text-slate-400 min-w-0 break-words">
+        {importProgress ||
+          (validated.summary.total > 0
+            ? `${validated.summary.importable} of ${validated.summary.total} row(s) ready to import (error rows are skipped).`
+            : 'Upload a CSV/TSV file or paste Excel data to preview rows.')}
+      </div>
+
+      <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 w-full sm:w-auto shrink-0">
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 whitespace-normal text-center leading-tight"
+          onClick={onClose}
+          disabled={isImporting}
+        >
+          Close
+        </Button>
+        <Button
+          type="button"
+          className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 gap-2 whitespace-normal text-center leading-tight"
+          disabled={validated.summary.importable === 0 || isImporting}
+          onClick={handleExecuteImport}
+        >
+          {isImporting ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              <span>Importing...</span>
+            </>
+          ) : (
+            <>
+              <Upload className="h-4 w-4 shrink-0" />
+              <span>Import Valid Users ({validated.summary.importable})</span>
+            </>
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
     <AppModal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={() => {
+        if (!isImporting) onClose();
+      }}
       title="Bulk User Import (CSV / Excel)"
       subtitle="Upload a CSV/TSV file or paste directly from Excel. Pakistani phones auto-normalize to +923..."
-      maxWidth="2xl"
+      maxWidth="5xl"
+      footer={modalFooter}
     >
       <div className="space-y-4">
         {/* Template Mode Switcher & Template Download */}
@@ -173,6 +262,7 @@ export function BulkUserImportModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              aria-pressed={templateMode === 'student'}
               onClick={() => setTemplateMode('student')}
               className={cn(
                 'min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors',
@@ -186,6 +276,7 @@ export function BulkUserImportModal({
             </button>
             <button
               type="button"
+              aria-pressed={templateMode === 'staff'}
               onClick={() => setTemplateMode('staff')}
               className={cn(
                 'min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors',
@@ -225,12 +316,12 @@ export function BulkUserImportModal({
 
         {/* File Upload & Excel Paste Area */}
         <div className="grid grid-cols-1 gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
-              <ClipboardPaste className="h-4 w-4 text-indigo-500" />
-              Upload CSV/TSV File or Paste Excel Rows
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+              <ClipboardPaste className="h-4 w-4 text-indigo-500 shrink-0" />
+              <span>Upload CSV/TSV File or Paste Excel Rows</span>
               {selectedFileName && (
-                <span className="ml-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium">
+                <span className="inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium">
                   {selectedFileName}
                 </span>
               )}
@@ -282,7 +373,7 @@ export function BulkUserImportModal({
                 ? 'Paste from Excel or CSV here...\nname,role,class,father_name,phone,whatsapp,discount_type,monthly_fee\nMuhammad Bilal,student,Class 5 (A),Haji Abdul Rehman,03001234567,0300-1234567,None,3000'
                 : 'Paste from Excel or CSV here...\nname,role,designation,class,phone,email,monthly_salary\nUstad Tariq Mahmood,teacher,Senior Math Teacher,Class 5 (A),03001122334,tariq@blsschool.edu.pk,38000'
             }
-            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-xs font-mono text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-base sm:text-xs font-mono text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
 
@@ -292,9 +383,10 @@ export function BulkUserImportModal({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                aria-pressed={statusFilter === 'all'}
                 onClick={() => setStatusFilter('all')}
                 className={cn(
-                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border transition-colors',
+                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors',
                   statusFilter === 'all'
                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
@@ -304,41 +396,44 @@ export function BulkUserImportModal({
               </button>
               <button
                 type="button"
+                aria-pressed={statusFilter === 'valid'}
                 onClick={() => setStatusFilter('valid')}
                 className={cn(
-                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'valid'
                     ? 'bg-emerald-600 text-white border-emerald-600'
                     : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                 )}
               >
-                <CheckCircle2 className="h-3.5 w-3.5" />
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                 Valid: {validated.summary.valid}
               </button>
               <button
                 type="button"
+                aria-pressed={statusFilter === 'warning'}
                 onClick={() => setStatusFilter('warning')}
                 className={cn(
-                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'warning'
                     ? 'bg-amber-600 text-white border-amber-600'
                     : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                 )}
               >
-                <AlertTriangle className="h-3.5 w-3.5" />
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 Warnings: {validated.summary.warning}
               </button>
               <button
                 type="button"
+                aria-pressed={statusFilter === 'error'}
                 onClick={() => setStatusFilter('error')}
                 className={cn(
-                  'min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'error'
                     ? 'bg-rose-600 text-white border-rose-600'
                     : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                 )}
               >
-                <XCircle className="h-3.5 w-3.5" />
+                <XCircle className="h-3.5 w-3.5 shrink-0" />
                 Errors: {validated.summary.error}
               </button>
             </div>
@@ -353,7 +448,7 @@ export function BulkUserImportModal({
         {validated.summary.total > 0 && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
             {/* Mobile Stacked Preview Cards */}
-            <div className="md:hidden max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
               {visibleRows.map((row) => (
                 <div
                   key={row.rowNumber}
@@ -366,7 +461,7 @@ export function BulkUserImportModal({
                   <div className="flex items-start justify-between gap-2 min-w-0">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono text-[10px] font-bold text-slate-400">
+                        <span className="font-mono text-[10px] font-bold text-slate-500 dark:text-slate-400">
                           #{row.rowNumber}
                         </span>
                         <span className="font-bold text-slate-900 dark:text-slate-100 break-words">
@@ -399,14 +494,14 @@ export function BulkUserImportModal({
 
                   <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800/70">
                     <div className="min-w-0">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Role / Class</span>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Role / Class</span>
                       <span className="capitalize text-slate-700 dark:text-slate-300 font-medium break-words">
                         {row.normalized.role}
                         {row.normalized.classLabel ? ` • ${row.normalized.classLabel}` : ''}
                       </span>
                     </div>
                     <div className="min-w-0 text-right">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Phone / WA</span>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Phone / WA</span>
                       <span className="font-mono text-slate-700 dark:text-slate-300 break-all block">
                         {row.normalized.phone || '—'}
                       </span>
@@ -431,16 +526,16 @@ export function BulkUserImportModal({
             </div>
 
             {/* Desktop Preview Table */}
-            <div className="hidden md:block max-h-64 overflow-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase text-[10px] tracking-wider">
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[720px] text-left border-collapse text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase text-[10px] tracking-wider">
                   <tr>
-                    <th className="py-2.5 px-3 font-bold">#</th>
-                    <th className="py-2.5 px-3 font-bold">Name</th>
-                    <th className="py-2.5 px-3 font-bold">Role</th>
-                    <th className="py-2.5 px-3 font-bold">Class</th>
-                    <th className="py-2.5 px-3 font-bold">Phone / WhatsApp</th>
-                    <th className="py-2.5 px-3 font-bold">Status & Notes</th>
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">#</th>
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Name</th>
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Role</th>
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Class</th>
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Phone / WhatsApp</th>
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">Status &amp; Notes</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
@@ -522,23 +617,45 @@ export function BulkUserImportModal({
 
         {/* Import Result Banner */}
         {importResult && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2">
-            <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
-              <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="h-4 w-4" />
-                Created: {importResult.created.length}
-              </span>
-              {importResult.failed.length > 0 && (
-                <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
-                  <XCircle className="h-4 w-4" />
-                  Failed: {importResult.failed.length}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Created: {importResult.created.length}
                 </span>
+                {importResult.failed.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
+                    <XCircle className="h-4 w-4" />
+                    Failed: {importResult.failed.length}
+                  </span>
+                )}
+              </div>
+
+              {(importResult.issuedCredentials?.length ?? 0) > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleDownloadIssuedCredentials}
+                  className="min-h-[44px] h-auto py-2 px-3.5 gap-1.5 rounded-xl border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 text-xs font-bold shrink-0"
+                >
+                  <Download className="h-4 w-4 shrink-0" />
+                  <span>Download Issued Credentials CSV</span>
+                </Button>
               )}
             </div>
+
+            {(importResult.issuedCredentials?.length ?? 0) > 0 && (
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Save or print the auto-generated 4-digit PINs and passwords now — plaintext credentials are only available in this session before closing.
+              </p>
+            )}
+
             {importResult.failed.length > 0 && (
-              <ul className="text-xs text-rose-600 dark:text-rose-400 space-y-1 max-h-28 overflow-auto">
+              <ul className="text-xs text-rose-600 dark:text-rose-400 space-y-1">
                 {importResult.failed.map((f) => (
-                  <li key={`${f.rowNumber}-${f.name}`}>
+                  <li key={`${f.rowNumber}-${f.name}`} className="break-words">
                     Row {f.rowNumber} ({f.name}): {f.error}
                   </li>
                 ))}
@@ -546,46 +663,6 @@ export function BulkUserImportModal({
             )}
           </div>
         )}
-
-        {/* Footer Actions */}
-        <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {importProgress ||
-              (validated.summary.total > 0
-                ? `${validated.summary.importable} of ${validated.summary.total} row(s) ready to import (error rows are skipped).`
-                : 'Upload a CSV/TSV file or paste Excel data to preview rows.')}
-          </div>
-
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-[44px]"
-              onClick={onClose}
-              disabled={isImporting}
-            >
-              Close
-            </Button>
-            <Button
-              type="button"
-              className="min-h-[44px] gap-2"
-              disabled={validated.summary.importable === 0 || isImporting}
-              onClick={handleExecuteImport}
-            >
-              {isImporting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Importing...
-                </>
-              ) : (
-                <>
-                  <Upload className="h-4 w-4" />
-                  Import Valid Users ({validated.summary.importable})
-                </>
-              )}
-            </Button>
-          </div>
-        </div>
       </div>
     </AppModal>
   );

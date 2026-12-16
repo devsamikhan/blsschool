@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useId, useMemo, useRef } from 'react';
 import {
   GraduationCap,
   User as UserIcon,
@@ -84,6 +84,8 @@ export function StudentAdmissionModal({
   recordedByRole,
 }: StudentAdmissionModalProps) {
   const { user: authUser } = useAuth();
+  const admissionFormId = useId();
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const touchedFeeFieldsRef = useRef({
     monthlyFee: false,
@@ -206,6 +208,19 @@ export function StudentAdmissionModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
+
+  // Scroll AppModal body back to top cleanly when switching steps or showing completion screen
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = contentRef.current;
+    if (!el) return;
+    const scrollParent = el.parentElement;
+    if (scrollParent && typeof scrollParent.scrollTo === 'function') {
+      scrollParent.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }, [isOpen, step, completedResult]);
 
   useEffect(() => {
     if (isOpen && defaultClassId) {
@@ -397,7 +412,7 @@ export function StudentAdmissionModal({
             size="sm"
             onClick={handleApplyFamilyMatch}
             className={cn(
-              'min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shrink-0',
+              'w-full sm:w-auto min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-normal text-center leading-tight',
               isHouseholdMatchApplied
                 ? 'bg-emerald-700 hover:bg-emerald-700 text-white'
                 : 'bg-indigo-600 hover:bg-indigo-500 text-white'
@@ -406,12 +421,12 @@ export function StudentAdmissionModal({
             {isHouseholdMatchApplied ? (
               <>
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                Household Linked ({householdId})
+                <span>Household Linked ({householdId})</span>
               </>
             ) : (
               <>
                 <Link2 className="h-3.5 w-3.5 shrink-0" />
-                Apply Sibling Discount &amp; Link Household
+                <span>Apply Sibling Discount &amp; Link Household</span>
               </>
             )}
           </Button>
@@ -545,8 +560,10 @@ export function StudentAdmissionModal({
   const handleCopyParentCredentials = async () => {
     if (!completedResult) return;
     const studentRegNo = completedResult.student.regNo || completedResult.regNo;
-    const parentPass =
-      completedResult.parentAccessPassword || completedResult.student.parentAccessPassword || '';
+    const isExistingPreserved = completedResult.credentialStatus === 'existing_preserved';
+    const parentPass = isExistingPreserved
+      ? 'Existing Parent Login & PIN Preserved'
+      : completedResult.parentAccessPassword || completedResult.student.parentAccessPassword || '';
     const text = `BLS Parent Portal Access\nStudent: ${completedResult.student.name}\nPortal Login ID (RegNo): ${studentRegNo}\nPassword: ${parentPass}`;
     try {
       await navigator.clipboard.writeText(text);
@@ -676,7 +693,10 @@ export function StudentAdmissionModal({
             completedResult.initialVoucherNo ? ` • ${completedResult.initialVoucherNo}` : ''
           })\n`
         : '';
-    const parentPass = completedResult.parentAccessPassword || s.parentAccessPassword || '—';
+    const isExistingPreserved = completedResult.credentialStatus === 'existing_preserved';
+    const parentPass = isExistingPreserved
+      ? 'Existing Parent Login & PIN Preserved'
+      : completedResult.parentAccessPassword || s.parentAccessPassword || '—';
 
     const msg = `*BLENDED LEARNING SCHOOL (BLS)*
 *Official Admission Confirmation*
@@ -719,10 +739,125 @@ Welcome to the BLS School Community!`;
   const receivedByName = recordedBy || authUser?.name || 'Admissions Office';
   const receivedByRole = recordedByRole || authUser?.role || 'principal';
 
+  const handleSafeClose = () => {
+    if (!isSubmitting) onClose();
+  };
+
+  const modalFooter = completedResult ? (
+    <div className="space-y-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <Button
+          type="button"
+          onClick={handlePrintAdmissionForm}
+          className="w-full min-h-[44px] h-auto py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
+        >
+          <Printer className="h-4 w-4 shrink-0" />
+          <span>Print Admission Form</span>
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={handleShareWhatsApp}
+          className="w-full min-h-[44px] h-auto py-2.5 px-3 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
+        >
+          <Share2 className="h-4 w-4 shrink-0" />
+          <span>Share WhatsApp Welcome</span>
+        </Button>
+      </div>
+      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={resetForm}
+          className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 text-slate-600 dark:text-slate-300 whitespace-normal text-center leading-tight"
+        >
+          <Plus className="h-3.5 w-3.5 shrink-0" />
+          <span>Admit Another Student</span>
+        </Button>
+        <Button
+          type="button"
+          onClick={handleSafeClose}
+          className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold whitespace-normal text-center leading-tight sm:ml-auto"
+        >
+          Done
+        </Button>
+      </div>
+    </div>
+  ) : (
+    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div className="flex items-center gap-2 w-full sm:w-auto">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isSubmitting}
+          onClick={handleSafeClose}
+          className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-normal text-center leading-tight"
+        >
+          Cancel
+        </Button>
+        {step > 1 && (
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={isSubmitting}
+            onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
+            className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-normal text-center leading-tight"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> Back
+          </Button>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 w-full sm:w-auto sm:ml-auto">
+        {step < 3 ? (
+          <Button
+            key="wizard-next-step-btn"
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (step === 1) {
+                setStep1Touched(true);
+                if (!isSection1Valid) {
+                  toast.error(missingValidationMessage);
+                  return;
+                }
+                setStep(2);
+              } else {
+                setStep(3);
+              }
+            }}
+            className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+          >
+            <span>Next Step</span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+          </Button>
+        ) : (
+          <Button
+            key="wizard-submit-admission-btn"
+            type="submit"
+            form={admissionFormId}
+            disabled={isSubmitting || !isFormValid}
+            className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>
+              {isSubmitting
+                ? 'Processing Admission...'
+                : collectInitialFeeNow && parsedCollected > 0
+                ? `Save Admission & Receive Rs. ${parsedCollected.toLocaleString()}`
+                : 'Register Student'}
+            </span>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <AppModal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleSafeClose}
       title={completedResult ? 'Admission Registered Successfully!' : 'BLS Student Admission Wizard'}
       subtitle={
         completedResult
@@ -730,7 +865,9 @@ Welcome to the BLS School Community!`;
           : '3-step registration, NADRA document verification & 4-head waterfall fee allocation'
       }
       maxWidth="2xl"
+      footer={modalFooter}
     >
+      <div ref={contentRef} className="min-w-0">
       {completedResult ? (
         /* ==============================================================
            COMPLETION SCREEN (Ported from AdmissionSuccessDialog)
@@ -743,7 +880,7 @@ Welcome to the BLS School Community!`;
             <h4 className="text-lg font-extrabold text-slate-900 dark:text-white">
               {completedResult.student.name}
             </h4>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Reg No:{' '}
               <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
                 {completedResult.student.regNo}
@@ -756,7 +893,7 @@ Welcome to the BLS School Community!`;
           </div>
 
           {/* Summary Card */}
-          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 p-4">
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 p-3 sm:p-4">
             <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
               {completedResult.student.profilePic ? (
                 <img
@@ -772,37 +909,37 @@ Welcome to the BLS School Community!`;
 
               <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-3 flex-1 w-full text-xs min-w-0">
                 <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Student RegNo</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Student RegNo</span>
                   <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400 break-all block">
                     {completedResult.student.regNo || completedResult.regNo}
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Class</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Class</span>
                   <span className="font-bold text-slate-900 dark:text-white break-words block">
                     {selectedClass ? `${selectedClass.name} (${selectedClass.section})` : 'Assigned'}
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Father / Guardian</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Father / Guardian</span>
                   <span className="font-bold text-slate-900 dark:text-white break-words block">
                     {completedResult.student.fatherName || '—'}
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Call Number</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Call Number</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white break-all block">
                     {completedResult.student.phone || '—'}
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">WhatsApp Number</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">WhatsApp Number</span>
                   <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 break-all block">
                     {completedResult.student.whatsappPhone || completedResult.student.phone || '—'}
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Net Monthly Fee</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Net Monthly Fee</span>
                   <span className="font-bold text-emerald-600 dark:text-emerald-400 break-all block">
                     Rs.{' '}
                     {calculateDiscountedFee(
@@ -835,12 +972,23 @@ Welcome to the BLS School Community!`;
                       </span>
                     </div>
                     <div className="min-w-0">
-                      <span className="text-slate-500 dark:text-slate-400">App-Generated Password: </span>
-                      <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800 break-all inline-block">
-                        {completedResult.parentAccessPassword ||
-                          completedResult.student.parentAccessPassword ||
-                          '—'}
-                      </span>
+                      {completedResult.credentialStatus === 'existing_preserved' ? (
+                        <>
+                          <span className="text-slate-500 dark:text-slate-400">Parent Access: </span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 break-words inline-block">
+                            Existing Parent Login &amp; PIN Preserved
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-slate-500 dark:text-slate-400">App-Generated Password: </span>
+                          <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800 break-all inline-block">
+                            {completedResult.parentAccessPassword ||
+                              completedResult.student.parentAccessPassword ||
+                              '—'}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -889,7 +1037,7 @@ Welcome to the BLS School Community!`;
                         <span className="font-bold capitalize text-slate-800 dark:text-slate-200">
                           {fr.feeType} Fee
                         </span>
-                        <span className="block text-[10px] text-slate-400">
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400">
                           Paid Rs. {fr.paid.toLocaleString()} / Rs. {fr.totalFee.toLocaleString()}
                         </span>
                       </div>
@@ -957,9 +1105,11 @@ Welcome to the BLS School Community!`;
                       <span className="text-slate-500">Parent Portal ID / Password:</span>
                       <span className="font-bold font-mono">
                         {completedResult.student.regNo} /{' '}
-                        {completedResult.parentAccessPassword ||
-                          completedResult.student.parentAccessPassword ||
-                          '—'}
+                        {completedResult.credentialStatus === 'existing_preserved'
+                          ? 'Existing Parent Login & PIN Preserved'
+                          : completedResult.parentAccessPassword ||
+                            completedResult.student.parentAccessPassword ||
+                            '—'}
                       </span>
                       <span className="text-slate-500">Admission Date:</span>
                       <span className="font-bold">
@@ -1104,49 +1254,12 @@ Welcome to the BLS School Community!`;
             </div>
           </div>
 
-          {/* Action Buttons */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Button
-              type="button"
-              onClick={handlePrintAdmissionForm}
-              className="min-h-[44px] h-auto py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
-            >
-              <Printer className="h-4 w-4 shrink-0" /> Print Admission Form
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleShareWhatsApp}
-              className="min-h-[44px] h-auto py-2.5 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 whitespace-normal text-center leading-tight"
-            >
-              <Share2 className="h-4 w-4 shrink-0" /> Share WhatsApp Welcome
-            </Button>
-          </div>
-
-          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={resetForm}
-              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 text-slate-600 dark:text-slate-300 whitespace-normal text-center leading-tight"
-            >
-              <Plus className="h-3.5 w-3.5 shrink-0" /> Admit Another Student
-            </Button>
-            <Button
-              type="button"
-              onClick={onClose}
-              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold whitespace-normal text-center leading-tight"
-            >
-              Done
-            </Button>
-          </div>
         </div>
       ) : (
         /* ==============================================================
            3-STEP SECTIONED ADMISSION FORM
            ============================================================== */
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form id={admissionFormId} onSubmit={handleSubmit} className="space-y-4">
           {/* 3-Step Navigation Pills */}
           <div className="grid grid-cols-3 gap-1 sm:gap-3 p-1 sm:p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
             {steps.map((s) => {
@@ -1155,6 +1268,7 @@ Welcome to the BLS School Community!`;
                 <button
                   key={s.id}
                   type="button"
+                  aria-current={active ? 'step' : undefined}
                   onClick={() => {
                     if (s.id > 1 && step === 1 && !isSection1Valid) {
                       setStep1Touched(true);
@@ -1195,7 +1309,7 @@ Welcome to the BLS School Community!`;
 
           {/* SECTION 1: STUDENT & GUARDIAN PROFILE + PHOTO */}
           {step === 1 && (
-            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 bg-white dark:bg-slate-900/60">
+            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 bg-white dark:bg-slate-900/60">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1205,7 +1319,7 @@ Welcome to the BLS School Community!`;
                     <h4 className="text-xs font-extrabold text-slate-900 dark:text-white">
                       Student &amp; Guardian Profile
                     </h4>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Registration details, classroom placement &amp; photo
                     </p>
                   </div>
@@ -1238,8 +1352,8 @@ Welcome to the BLS School Community!`;
                     <img src={profilePic} alt="Student Preview" className="h-full w-full object-cover" />
                   ) : (
                     <>
-                      <Camera className="h-5 w-5 text-emerald-600" />
-                      <span className="text-[9px] font-semibold text-slate-500 mt-0.5">Photo</span>
+                      <Camera className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="text-[9px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">Photo</span>
                     </>
                   )}
                 </button>
@@ -1247,14 +1361,14 @@ Welcome to the BLS School Community!`;
                   <p className="text-xs font-bold text-slate-900 dark:text-white">
                     {profilePic ? 'Passport Photo Attached ✓' : 'Student Photograph (Optional)'}
                   </p>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Click the squircle to upload a passport-size photo (DataURL stored locally).
                   </p>
                   {profilePic && (
                     <button
                       type="button"
                       onClick={() => setProfilePic('')}
-                      className="mt-1.5 min-h-[44px] px-2.5 -ml-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
+                      className="mt-1.5 min-h-[44px] px-2.5 -ml-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 hover:text-rose-500 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
                     >
                       <X className="h-3.5 w-3.5 shrink-0" /> Remove Photo
                     </button>
@@ -1275,7 +1389,7 @@ Welcome to the BLS School Community!`;
                           setIsRegNoCustom(false);
                           setRegNo(autoRegNo);
                         }}
-                        className="min-h-[44px] px-2 rounded-lg text-[11px] font-bold text-emerald-600 hover:underline inline-flex items-center gap-1"
+                        className="min-h-[44px] px-2 rounded-lg text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
                       >
                         <RotateCcw className="h-3 w-3 shrink-0" /> Auto ({autoRegNo})
                       </button>
@@ -1289,7 +1403,7 @@ Welcome to the BLS School Community!`;
                       setIsRegNoCustom(true);
                     }}
                     placeholder={autoRegNo}
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1301,7 +1415,7 @@ Welcome to the BLS School Community!`;
                     type="date"
                     value={admissionDate}
                     onChange={(e) => setAdmissionDate(e.target.value)}
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1316,7 +1430,7 @@ Welcome to the BLS School Community!`;
                     onChange={(e) => setName(e.target.value)}
                     onBlur={() => setStep1Touched(true)}
                     placeholder="e.g. Muhammad Hamza"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1331,7 +1445,7 @@ Welcome to the BLS School Community!`;
                     onChange={(e) => setFatherName(e.target.value)}
                     onBlur={() => setStep1Touched(true)}
                     placeholder="e.g. Tariq Mahmood"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1342,7 +1456,7 @@ Welcome to the BLS School Community!`;
                   <select
                     value={classId}
                     onChange={(e) => setClassId(e.target.value)}
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   >
                     <option value="">Select Classroom</option>
                     {classes.map((c) => (
@@ -1356,11 +1470,11 @@ Welcome to the BLS School Community!`;
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
-                      <Phone className="h-3 w-3 text-slate-500" />
+                      <Phone className="h-3 w-3 text-slate-500 dark:text-slate-400" />
                       Call Phone Number *
                     </label>
                     {isPkMobile && (
-                      <span className="text-[10px] font-bold text-emerald-600">✓ Valid PK Mobile</span>
+                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">✓ Valid PK Mobile</span>
                     )}
                   </div>
                   <input
@@ -1385,7 +1499,7 @@ Welcome to the BLS School Community!`;
                       }
                     }}
                     placeholder="+923001234567"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1426,7 +1540,7 @@ Welcome to the BLS School Community!`;
                     }}
                     placeholder="+923001234567"
                     className={cn(
-                      'w-full min-h-[44px] h-11 sm:h-10 rounded-xl border px-3 text-xs font-mono focus:ring-2 focus:ring-emerald-500',
+                      'w-full min-h-[44px] h-11 rounded-xl border px-3 text-base sm:text-xs font-mono focus:ring-2 focus:ring-emerald-500',
                       sameAsCallPhone
                         ? 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-slate-600 dark:text-slate-300 cursor-not-allowed'
                         : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
@@ -1443,7 +1557,7 @@ Welcome to the BLS School Community!`;
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="parent@blsschool.edu.pk"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1456,7 +1570,7 @@ Welcome to the BLS School Community!`;
                     value={previousSchoolName}
                     onChange={(e) => setPreviousSchoolName(e.target.value)}
                     placeholder="Fresh Admission or School Name"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1470,7 +1584,7 @@ Welcome to the BLS School Community!`;
                       value={address}
                       onChange={(e) => setAddress(e.target.value)}
                       placeholder="Mohalla / Street / Tehsil"
-                      className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                      className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
                   <div>
@@ -1485,7 +1599,7 @@ Welcome to the BLS School Community!`;
                       onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                       placeholder="e.g. 4829"
                       className={cn(
-                        'w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500',
+                        'w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border px-3 text-base sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500',
                         !isPinValid ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700'
                       )}
                     />
@@ -1500,19 +1614,19 @@ Welcome to the BLS School Community!`;
 
               {renderFamilyGraphBanner()}
 
-              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900 cursor-pointer">
+              <label className="min-h-[44px] flex items-center gap-2.5 p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={createParentAccount}
                   onChange={(e) => setCreateParentAccount(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
                 />
-                <div className="text-xs">
+                <div className="text-xs min-w-0">
                   <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <Users className="h-3.5 w-3.5 text-blue-600" />
+                    <Users className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                     Auto-Create / Link Parent Portal Account
                   </span>
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
                     Links this student to an existing guardian with the same mobile number or creates a new parent login.
                   </span>
                 </div>
@@ -1522,7 +1636,7 @@ Welcome to the BLS School Community!`;
 
           {/* SECTION 2: NADRA & VERIFIED DOCUMENT CHECKLIST */}
           {step === 2 && (
-            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 bg-white dark:bg-slate-900/60">
+            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 bg-white dark:bg-slate-900/60">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="h-7 w-7 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
@@ -1532,7 +1646,7 @@ Welcome to the BLS School Community!`;
                     <h4 className="text-xs font-extrabold text-slate-900 dark:text-white">
                       NADRA &amp; Verified Document Checklist
                     </h4>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Child Form-B, Father CNIC &amp; physical admission file verification
                     </p>
                   </div>
@@ -1552,7 +1666,7 @@ Welcome to the BLS School Community!`;
                     value={bFormNumber}
                     onChange={(e) => setBFormNumber(formatCnicDigits(e.target.value))}
                     placeholder="XXXXX-XXXXXXX-X"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1565,7 +1679,7 @@ Welcome to the BLS School Community!`;
                     value={fatherCnic}
                     onChange={(e) => setFatherCnic(formatCnicDigits(e.target.value))}
                     placeholder="XXXXX-XXXXXXX-X"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
@@ -1612,10 +1726,10 @@ Welcome to the BLS School Community!`;
                       <label
                         key={item.key}
                         className={cn(
-                          'flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors',
+                          'min-h-[44px] flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors',
                           checked
                             ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
-                            : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                            : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
                         )}
                       >
                         <input
@@ -1627,13 +1741,13 @@ Welcome to the BLS School Community!`;
                               [item.key]: e.target.checked,
                             }))
                           }
-                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
                         />
-                        <div className="text-xs">
+                        <div className="text-xs min-w-0">
                           <span className="font-bold text-slate-900 dark:text-white block">
                             {item.label}
                           </span>
-                          <span className="text-[10px] text-slate-500">{item.desc}</span>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400">{item.desc}</span>
                         </div>
                       </label>
                     );
@@ -1645,7 +1759,7 @@ Welcome to the BLS School Community!`;
 
           {/* SECTION 3: FEE STRUCTURE, SMART DISCOUNT & INSTANT COUNTER COLLECTION */}
           {step === 3 && (
-            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 bg-white dark:bg-slate-900/60">
+            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 bg-white dark:bg-slate-900/60">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1655,7 +1769,7 @@ Welcome to the BLS School Community!`;
                     <h4 className="text-xs font-extrabold text-slate-900 dark:text-white">
                       Fee Package, Discount Policy &amp; Counter Receipt
                     </h4>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       4-head waterfall allocation (Admission → 1st Month Tuition → Annual → Other)
                     </p>
                   </div>
@@ -1665,8 +1779,8 @@ Welcome to the BLS School Community!`;
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
+              <div className="grid grid-cols-1 min-[380px]:grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Monthly Fee (Rs.) *
                   </label>
@@ -1680,11 +1794,11 @@ Welcome to the BLS School Community!`;
                       setMonthlyFee(e.target.value);
                     }}
                     placeholder="3000"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
-                <div>
+                <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Admission Fee (Rs.)
                   </label>
@@ -1697,11 +1811,11 @@ Welcome to the BLS School Community!`;
                       setAdmissionFee(e.target.value);
                     }}
                     placeholder="2000"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
-                <div>
+                <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Annual Charges (Rs.)
                   </label>
@@ -1714,11 +1828,11 @@ Welcome to the BLS School Community!`;
                       setAnnualCharges(e.target.value);
                     }}
                     placeholder="0"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
-                <div>
+                <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Other Charges (Rs.)
                   </label>
@@ -1731,7 +1845,7 @@ Welcome to the BLS School Community!`;
                       setOtherCharges(e.target.value);
                     }}
                     placeholder="0"
-                    className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
@@ -1743,7 +1857,7 @@ Welcome to the BLS School Community!`;
                 <select
                   value={discountType}
                   onChange={(e) => setDiscountType(e.target.value as DiscountPolicyType)}
-                  className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 >
                   {DISCOUNT_POLICIES.map((policy) => (
                     <option key={policy} value={policy}>
@@ -1770,7 +1884,7 @@ Welcome to the BLS School Community!`;
                       <span>Monthly Concession ({discountType}):</span>
                       <span className="shrink-0">-Rs. {monthlyConcessionAmount.toLocaleString()}</span>
                     </div>
-                    <p className="text-[10px] text-slate-500">
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
                       Note: Discount applies strictly to monthly tuition only.
                     </p>
                   </>
@@ -1807,7 +1921,7 @@ Welcome to the BLS School Community!`;
                     <span className="font-extrabold text-slate-900 dark:text-white block">
                       Total Initial Payable:
                     </span>
-                    <span className="text-[10px] text-slate-500 break-words">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 break-words">
                       {convertNumberToWords(totalInitialPayable)}
                     </span>
                   </div>
@@ -1831,7 +1945,7 @@ Welcome to the BLS School Community!`;
                     <p className="text-xs font-extrabold text-slate-900 dark:text-white">
                       Collect Initial Fee Now?
                     </p>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Receive counter payment now and allocate across the 4 fee heads automatically.
                     </p>
                   </div>
@@ -1878,7 +1992,7 @@ Welcome to the BLS School Community!`;
                           value={initialFeeCollected}
                           onChange={(e) => setInitialFeeCollected(e.target.value)}
                           placeholder={String(totalInitialPayable)}
-                          className="w-full min-h-[44px] h-11 sm:h-10 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-3 text-xs font-extrabold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                          className="w-full min-h-[44px] h-11 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 px-3 text-base sm:text-xs font-extrabold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
 
@@ -1925,10 +2039,10 @@ Welcome to the BLS School Community!`;
                       ].map((item) => (
                         <div
                           key={item.label}
-                          className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                          className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 min-w-0 break-words"
                         >
                           <div className="font-bold text-slate-700 dark:text-slate-300">{item.label}</div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 break-words">
                             Rs. {item.data.paid.toLocaleString()} / {item.data.due.toLocaleString()}
                           </div>
                         </div>
@@ -1936,9 +2050,9 @@ Welcome to the BLS School Community!`;
                     </div>
 
                     {waterfallPreview.excess > 0 && (
-                      <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
-                        <span>Advance / Excess Beyond Initial Package:</span>
-                        <span className="font-mono font-extrabold">Rs. {waterfallPreview.excess.toLocaleString()}</span>
+                      <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2 min-w-0">
+                        <span className="min-w-0 break-words">Advance / Excess Beyond Initial Package:</span>
+                        <span className="font-mono font-extrabold shrink-0">Rs. {waterfallPreview.excess.toLocaleString()}</span>
                       </div>
                     )}
                   </div>
@@ -1949,79 +2063,14 @@ Welcome to the BLS School Community!`;
 
           {/* Validation Helper Banner */}
           {!isFormValid && (step === 3 || (step === 1 && step1Touched && !isSection1Valid)) && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-medium">
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-medium min-w-0">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{missingValidationMessage}</span>
+              <span className="min-w-0 break-words">{missingValidationMessage}</span>
             </div>
           )}
-
-          {/* Footer Navigation & Submit */}
-          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={onClose}
-                className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-semibold whitespace-normal text-center leading-tight"
-              >
-                Cancel
-              </Button>
-              {step > 1 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
-                  className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-normal text-center leading-tight"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> Back
-                </Button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 w-full sm:w-auto sm:ml-auto">
-              {step < 3 ? (
-                <Button
-                  key="wizard-next-step-btn"
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (step === 1) {
-                      setStep1Touched(true);
-                      if (!isSection1Valid) {
-                        toast.error(missingValidationMessage);
-                        return;
-                      }
-                      setStep(2);
-                    } else {
-                      setStep(3);
-                    }
-                  }}
-                  className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
-                >
-                  Next Step <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-                </Button>
-              ) : (
-                <Button
-                  key="wizard-submit-admission-btn"
-                  type="submit"
-                  disabled={isSubmitting || !isFormValid}
-                  className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
-                >
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>
-                    {isSubmitting
-                      ? 'Processing Admission...'
-                      : collectInitialFeeNow && parsedCollected > 0
-                      ? `Save Admission & Receive Rs. ${parsedCollected.toLocaleString()}`
-                      : 'Register Student'}
-                  </span>
-                </Button>
-              )}
-            </div>
-          </div>
         </form>
       )}
+      </div>
     </AppModal>
   );
 }

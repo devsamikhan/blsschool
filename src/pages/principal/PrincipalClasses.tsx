@@ -18,6 +18,9 @@ import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 
+const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'];
+const OTHER_CLASS_VALUE = '__OTHER__';
+
 interface ClassRow {
   id: string;
   name: string;
@@ -43,6 +46,7 @@ export function PrincipalClasses() {
     name: '',
     section: '',
   });
+  const [customClassName, setCustomClassName] = useState('');
   const [maxStudentsInput, setMaxStudentsInput] = useState('40');
   const [defaultFeeInput, setDefaultFeeInput] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string; studentCount: number } | null>(null);
@@ -75,6 +79,7 @@ export function PrincipalClasses() {
       setIsModalOpen(false);
       setEditingClass(null);
       setFormData({ name: '', section: '' });
+      setCustomClassName('');
       setMaxStudentsInput('40');
       setDefaultFeeInput('');
     },
@@ -88,6 +93,7 @@ export function PrincipalClasses() {
       toast.success('Classroom details updated successfully.');
       setIsModalOpen(false);
       setEditingClass(null);
+      setCustomClassName('');
     },
     onError: () => toast.error('Failed to update class entry.'),
   });
@@ -95,14 +101,21 @@ export function PrincipalClasses() {
   const openCreateClassModal = () => {
     setEditingClass(null);
     setFormData({ name: '', section: '' });
+    setCustomClassName('');
     setMaxStudentsInput('40');
     setDefaultFeeInput('');
     setIsModalOpen(true);
   };
 
   const openEditClassModal = (cls: Class) => {
+    const trimmedName = (cls.name || '').trim();
+    const isStandardName = CLASS_NAMES.includes(trimmedName);
     setEditingClass(cls);
-    setFormData({ name: cls.name || '', section: cls.section || '' });
+    setFormData({
+      name: trimmedName ? (isStandardName ? trimmedName : OTHER_CLASS_VALUE) : '',
+      section: cls.section || '',
+    });
+    setCustomClassName(trimmedName && !isStandardName ? trimmedName : '');
     setMaxStudentsInput(String(cls.maxStudents || 40));
     setDefaultFeeInput(
       cls.defaultMonthlyFee !== undefined && cls.defaultMonthlyFee !== null
@@ -116,6 +129,17 @@ export function PrincipalClasses() {
     e.preventDefault();
     if (!canManageClasses) {
       toast.error('Only Principal or Administrator accounts can manage classrooms.');
+      return;
+    }
+    const resolvedClassName =
+      formData.name === OTHER_CLASS_VALUE ? customClassName.trim() : formData.name.trim();
+    const resolvedSection = formData.section.trim();
+    if (!resolvedClassName) {
+      toast.error('Please select or enter a valid class name.');
+      return;
+    }
+    if (!resolvedSection) {
+      toast.error('Please enter a valid section name.');
       return;
     }
     const parsedMax = parseInt(maxStudentsInput, 10);
@@ -133,16 +157,16 @@ export function PrincipalClasses() {
       updateMutation.mutate({
         id: editingClass.id,
         payload: {
-          name: formData.name.trim(),
-          section: formData.section.trim(),
+          name: resolvedClassName,
+          section: resolvedSection,
           maxStudents: parsedMax,
           ...(parsedFee !== undefined ? { defaultMonthlyFee: parsedFee } : {}),
         },
       });
     } else {
       createMutation.mutate({
-        name: formData.name.trim(),
-        section: formData.section.trim(),
+        name: resolvedClassName,
+        section: resolvedSection,
         maxStudents: parsedMax,
         ...(parsedFee !== undefined ? { defaultMonthlyFee: parsedFee } : {}),
         studentIds: [],
@@ -770,16 +794,40 @@ export function PrincipalClasses() {
         <form onSubmit={handleSaveClass} className="space-y-4">
           <div>
             <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Class Grade / Name (e.g. Nursery, 1, 5, 10) *
+              Class Name *
             </label>
-            <input
+            <select
               required
-              type="text"
-              placeholder="e.g. 5"
               value={formData.name || ''}
-              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+              onChange={(e) => {
+                const value = e.target.value;
+                setFormData({ ...formData, name: value });
+                if (value !== OTHER_CLASS_VALUE) {
+                  setCustomClassName('');
+                }
+              }}
               className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-            />
+            >
+              <option value="" disabled>
+                Select class name...
+              </option>
+              {CLASS_NAMES.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+              <option value={OTHER_CLASS_VALUE}>Other (Enter Custom Class Name...)</option>
+            </select>
+            {formData.name === OTHER_CLASS_VALUE && (
+              <input
+                required
+                type="text"
+                placeholder="Enter custom class name (e.g. 9th, 10th, O-Level, Hifz)"
+                value={customClassName}
+                onChange={(e) => setCustomClassName(e.target.value)}
+                className="mt-2 w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              />
+            )}
           </div>
 
           <div>

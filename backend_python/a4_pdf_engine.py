@@ -54,6 +54,7 @@ _ALLOWED_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 _DEFAULT_LOGO_PATH = (_PROJECT_ROOT / "public" / "assets" / "logo.png").resolve()
 
 MAX_PDF_ITEMS: int = 60
+MAX_ID_CARD_ITEMS: int = 250
 MAX_AVATAR_BYTES: int = 2 * 1024 * 1024  # 2 MB decoded
 MAX_AVATAR_DIM: int = 4096
 MAX_AVATAR_PIXELS: int = 4096 * 4096
@@ -394,6 +395,98 @@ def _paste_school_logo(
     text = "BLS"
     tw = _text_width(draw, text, crest_font)
     draw.text((x + (size - tw) / 2, y + size * 0.24), text, fill=WHITE, font=crest_font)
+
+
+@lru_cache(maxsize=32)
+def _get_cached_color_logo(logo_source_or_data_url: str, target_size: int) -> Optional[Image.Image]:
+    """Pre-render and cache full-color school logo alpha-flattened onto #FFFFFF.
+
+    Supports strict base64 image data URIs (`png`/`jpeg`/`jpg`/`webp`) or allowlisted
+    local asset paths (never `http(s)://`, `file://`, or SVG).
+    """
+    src = _safe_str(logo_source_or_data_url, "")
+    raw_img: Optional[Image.Image] = None
+    try:
+        if src.startswith("data:image/"):
+            header, sep, b64_data = src.partition(",")
+            if not sep or not b64_data or not _DATA_URI_IMAGE_RE.match(header.strip()):
+                return None
+            if len(b64_data) > (MAX_AVATAR_BYTES * 4 // 3) + 16:
+                return None
+            raw_bytes = base64.b64decode(b64_data, validate=True)
+            if len(raw_bytes) > MAX_AVATAR_BYTES:
+                return None
+            with Image.open(io.BytesIO(raw_bytes)) as opened:
+                if opened.format not in ("PNG", "JPEG", "WEBP"):
+                    return None
+                w_px, h_px = opened.size
+                if (
+                    w_px <= 0
+                    or h_px <= 0
+                    or w_px > MAX_AVATAR_DIM
+                    or h_px > MAX_AVATAR_DIM
+                    or (w_px * h_px) > MAX_AVATAR_PIXELS
+                ):
+                    return None
+                rgba = opened.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                raw_img = Image.alpha_composite(bg, rgba).convert("RGB")
+        else:
+            candidate = _resolve_safe_logo_path(src or None)
+            if candidate is None:
+                return None
+            with Image.open(str(candidate)) as opened:
+                w_px, h_px = opened.size
+                if (
+                    w_px <= 0
+                    or h_px <= 0
+                    or w_px > MAX_AVATAR_DIM
+                    or h_px > MAX_AVATAR_DIM
+                    or (w_px * h_px) > MAX_AVATAR_PIXELS
+                ):
+                    return None
+                rgba = opened.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                raw_img = Image.alpha_composite(bg, rgba).convert("RGB")
+
+        if raw_img is None:
+            return None
+        return ImageOps.contain(raw_img, (target_size, target_size), method=Image.Resampling.LANCZOS)
+    except Exception:
+        return None
+
+
+def _paste_color_school_logo(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    size: int,
+    accent: str,
+    logo_data_url: Optional[str] = None,
+    logo_path: Optional[str] = None,
+) -> None:
+    """Paste full-color school logo inside a crisp #FFFFFF rounded badge (zero white masking)."""
+    draw.rounded_rectangle([x, y, x + size, y + size], radius=8, fill=WHITE, outline=SLATE_200, width=1)
+    pad = max(3, size // 10)
+    target = max(12, size - pad * 2)
+
+    color_logo: Optional[Image.Image] = None
+    if logo_data_url:
+        color_logo = _get_cached_color_logo(logo_data_url, target)
+    if color_logo is None:
+        color_logo = _get_cached_color_logo(logo_path or "", target)
+
+    if color_logo is not None:
+        ox = x + (size - color_logo.width) // 2
+        oy = y + (size - color_logo.height) // 2
+        canvas.paste(color_logo, (ox, oy))
+        return
+
+    crest_font = _load_font(max(11, size // 3), bold=True)
+    text = "BLS"
+    tw = _text_width(draw, text, crest_font)
+    draw.text((x + (size - tw) / 2, y + size * 0.30), text, fill=accent, font=crest_font)
 
 
 def _pages_to_pdf_bytes(pages: Sequence[Image.Image]) -> bytes:
@@ -1910,9 +2003,15 @@ def _draw_qr_matrix(
     size: int,
     seed_text: str,
     fg_color: str = SLATE_900,
+    quiet: int = 4,
+    draw_border: bool = False,
 ) -> None:
-    """Draw a real scannable ISO-18004 QR Code with a crisp 2-module quiet zone."""
-    draw.rounded_rectangle([x, y, x + size, y + size], radius=6, fill=WHITE, outline=SLATE_300, width=1)
+    """Draw a real scannable ISO-18004 QR Code with an integer-pixel module grid and 4-module quiet zone."""
+    if draw_border:
+        draw.rounded_rectangle([x, y, x + size, y + size], radius=6, fill=WHITE, outline=SLATE_300, width=1)
+    else:
+        draw.rectangle([x, y, x + size, y + size], fill=WHITE)
+
     qr_value = _safe_str(seed_text, "BLS")
     qr = qrcode.QRCode(
         version=None,
@@ -1927,9 +2026,9 @@ def _draw_qr_matrix(
     if grid_n <= 0:
         return
 
-    quiet = 2
-    total_modules = grid_n + quiet * 2
-    pad = 4
+    safe_quiet = max(0, int(quiet))
+    total_modules = grid_n + safe_quiet * 2
+    pad = 4 if draw_border else 0
     inner_size = max(total_modules, size - pad * 2)
     cell = max(1, inner_size // total_modules)
     actual_px = cell * total_modules
@@ -1943,22 +2042,250 @@ def _draw_qr_matrix(
     for r, row in enumerate(matrix):
         for c, is_dark in enumerate(row):
             if is_dark:
-                cx0 = ox + (c + quiet) * cell
-                cy0 = oy + (r + quiet) * cell
+                cx0 = ox + (c + safe_quiet) * cell
+                cy0 = oy + (r + safe_quiet) * cell
                 draw.rectangle([cx0, cy0, cx0 + cell - 1, cy0 + cell - 1], fill=module_fill)
 
 
 _draw_verification_matrix = _draw_qr_matrix
 
 
+_DEFAULT_ID_SCHOOL_NAME = "BISMILLAH LOGICAL SCHOOL (BLS)"
+_DEFAULT_ID_SCHOOL_SUBTITLE = "Official Identity Card"
+_DEFAULT_ID_CLASS_FALLBACK = "Assigned Class"
+_DEFAULT_ID_VALIDITY_LABEL = "Valid from 2026 - 2028"
+
+
+def _draw_id_card_front(
+    page: Image.Image,
+    d: ImageDraw.ImageDraw,
+    card: Dict[str, Any],
+    cx0: int,
+    cy0: int,
+    card_w: int,
+    card_h: int,
+    card_radius: int,
+    school_name: str,
+    default_validity: str,
+    logo_data_url: Optional[str],
+    logo_path: Optional[str],
+    fonts: Dict[str, ImageFont.FreeTypeFont | ImageFont.ImageFont],
+    draw_outer_outline: bool = True,
+    round_corners: bool = True,
+) -> None:
+    cx1 = cx0 + card_w
+    cy1 = cy0 + card_h
+
+    role_key = _safe_str(card.get("role"), "student").lower()
+    accent_hex, soft_hex, role_label = _ID_CARD_ROLE_THEMES.get(
+        role_key, ("#0D47A1", "#EFF6FF", role_key.upper() or "MEMBER")
+    )
+    class_or_desig_val = _safe_str(
+        card.get("classLabel")
+        or card.get("className")
+        or card.get("designation")
+        or (_DEFAULT_ID_CLASS_FALLBACK if role_key == "student" else role_label.title()),
+        role_label.title(),
+    )
+
+    if round_corners:
+        d.rounded_rectangle([cx0, cy0, cx1, cy1], radius=card_radius, fill=WHITE)
+    else:
+        d.rectangle([cx0, cy0, cx1, cy1], fill=WHITE)
+
+    # Slim top header band (9.0mm = 53px @ 150 DPI)
+    hdr_h = 53
+    if round_corners:
+        d.rounded_rectangle([cx0, cy0, cx1, cy0 + hdr_h], radius=card_radius, fill=accent_hex)
+        d.rectangle([cx0, cy0 + 22, cx1, cy0 + hdr_h], fill=accent_hex)
+    else:
+        d.rectangle([cx0, cy0, cx1, cy0 + hdr_h], fill=accent_hex)
+
+    # White role pill on right
+    badge_w = int(_text_width(d, role_label, fonts["role"])) + 24
+    bx0 = cx1 - badge_w - 16
+    by0 = cy0 + 13
+    d.rounded_rectangle([bx0, by0, cx1 - 16, by0 + 27], radius=13, fill=WHITE)
+    d.text((bx0 + 12, by0 + 6), role_label, fill=accent_hex, font=fonts["role"])
+
+    d.text(
+        (cx0 + 18, cy0 + 16),
+        _truncate_text(d, class_or_desig_val, fonts["header_class"], bx0 - (cx0 + 28)),
+        fill=WHITE,
+        font=fonts["header_class"],
+    )
+
+    # Prominent Bottom Brand Footer (12.5mm = 74px @ 150 DPI)
+    ftr_h = 74
+    strip_y = cy1 - ftr_h
+    if round_corners:
+        d.rounded_rectangle([cx0, strip_y, cx1, cy1], radius=card_radius, fill=soft_hex)
+        d.rectangle([cx0, strip_y, cx1, strip_y + 20], fill=soft_hex)
+    else:
+        d.rectangle([cx0, strip_y, cx1, cy1], fill=soft_hex)
+    d.line([(cx0, strip_y), (cx1, strip_y)], fill=SLATE_300, width=1)
+
+    logo_size = 50  # 8.5mm @ 150 DPI
+    logo_x = cx0 + 16
+    logo_y = strip_y + (ftr_h - logo_size) // 2
+    _paste_color_school_logo(
+        page,
+        d,
+        logo_x,
+        logo_y,
+        logo_size,
+        accent_hex,
+        logo_data_url=logo_data_url,
+        logo_path=logo_path,
+    )
+
+    auth_txt = "Official ID"
+    aw = _text_width(d, auth_txt, fonts["role"])
+    school_x = logo_x + logo_size + 14
+    school_max_w = cx1 - aw - 28 - school_x
+    d.text(
+        (school_x, strip_y + 26),
+        _truncate_text(d, school_name.upper(), fonts["footer_school"], school_max_w),
+        fill=SLATE_900,
+        font=fonts["footer_school"],
+    )
+    d.text((cx1 - aw - 16, strip_y + 29), auth_txt, fill=accent_hex, font=fonts["role"])
+
+    # Center body (ZERO QR on Front!)
+    body_top = cy0 + hdr_h
+    body_h = strip_y - body_top
+    avatar_w, avatar_h = 100, 124  # 17mm x 21mm @ 150 DPI
+    avatar_x = cx0 + 18
+    avatar_y = body_top + (body_h - avatar_h) // 2
+    full_name = _safe_str(card.get("name"), "Campus Member")
+    avatar_img = _decode_avatar_image(
+        card.get("profilePic") or card.get("avatar") or card.get("photo"),
+        (avatar_w, avatar_h),
+    )
+    _paste_rounded_avatar(
+        page,
+        d,
+        avatar_x,
+        avatar_y,
+        avatar_w,
+        avatar_h,
+        avatar_img,
+        _initials_from_name(full_name),
+        accent_hex,
+        soft_hex,
+    )
+
+    info_x = avatar_x + avatar_w + 18
+    info_max_w = cx1 - 18 - info_x
+
+    school_id = _safe_str(card.get("schoolId"), "")
+    reg_no = _safe_str(card.get("regNo"), "")
+    primary_reg = reg_no or school_id or _safe_str(card.get("id"), "N/A")
+
+    father_raw = _safe_str(card.get("fatherName"), "")
+    show_father = role_key == "student" or bool(father_raw)
+    secondary_lbl = "FATHER NAME" if show_father else "DESIGNATION"
+    secondary_val = (father_raw or "—") if show_father else (class_or_desig_val or "—")
+
+    emergency_phone = _format_pk_phone_py(
+        card.get("emergencyPhone") or card.get("whatsappPhone") or card.get("phone")
+    )
+    validity_label = _safe_str(card.get("validityLabel"), default_validity)
+
+    dy = body_top + 14
+    d.text(
+        (info_x, dy),
+        _truncate_text(d, full_name, fonts["name"], info_max_w),
+        fill=SLATE_900,
+        font=fonts["name"],
+    )
+
+    dy += 27
+    reg_disp = _truncate_text(d, primary_reg, fonts["reg_chip"], info_max_w - 16)
+    reg_chip_w = min(info_max_w, int(_text_width(d, reg_disp, fonts["reg_chip"])) + 18)
+    d.rounded_rectangle([info_x, dy, info_x + reg_chip_w, dy + 22], radius=5, fill=soft_hex)
+    d.text((info_x + 9, dy + 4), reg_disp, fill=accent_hex, font=fonts["reg_chip"])
+
+    dy += 29
+    d.text((info_x, dy), secondary_lbl, fill=SLATE_500, font=fonts["label"])
+    d.text(
+        (info_x, dy + 12),
+        _truncate_text(d, secondary_val, fonts["val"], info_max_w),
+        fill=SLATE_800,
+        font=fonts["val"],
+    )
+
+    dy += 34
+    d.text((info_x, dy), "CONTACT", fill=SLATE_500, font=fonts["label"])
+    d.text(
+        (info_x, dy + 12),
+        _truncate_text(d, emergency_phone, fonts["mono"], info_max_w),
+        fill=SLATE_900,
+        font=fonts["mono"],
+    )
+
+    dy += 34
+    val_disp = _truncate_text(d, validity_label, fonts["validity"], info_max_w - 16)
+    val_pill_w = min(info_max_w, int(_text_width(d, val_disp, fonts["validity"])) + 20)
+    d.rounded_rectangle([info_x, dy, info_x + val_pill_w, dy + 22], radius=5, fill=soft_hex)
+    d.text((info_x + 10, dy + 4), val_disp, fill=accent_hex, font=fonts["validity"])
+
+    if draw_outer_outline:
+        d.rounded_rectangle([cx0, cy0, cx1, cy1], radius=card_radius, outline=SLATE_300, width=2)
+
+
+def _draw_id_card_back(
+    d: ImageDraw.ImageDraw,
+    card: Dict[str, Any],
+    cx0: int,
+    cy0: int,
+    card_w: int,
+    card_h: int,
+    card_radius: int,
+    draw_outer_outline: bool = True,
+    round_corners: bool = True,
+) -> None:
+    cx1 = cx0 + card_w
+    cy1 = cy0 + card_h
+    if round_corners:
+        d.rounded_rectangle(
+            [cx0, cy0, cx1, cy1],
+            radius=card_radius,
+            fill=WHITE,
+            outline=SLATE_200 if draw_outer_outline else None,
+            width=2 if draw_outer_outline else 0,
+        )
+    else:
+        d.rectangle([cx0, cy0, cx1, cy1], fill=WHITE)
+
+    qr_payload = _safe_str(
+        card.get("regNo") or card.get("schoolId") or card.get("id"),
+        "BLS",
+    )
+    qr_size = 236  # 40mm @ 150 DPI
+    qx = cx0 + (card_w - qr_size) // 2
+    qy = cy0 + (card_h - qr_size) // 2
+    _draw_qr_matrix(d, qx, qy, qr_size, qr_payload, SLATE_900, quiet=4, draw_border=False)
+
+
 def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
-    """Generate Portrait A4 sheet(s) with 8 CR80-proportioned ID cards per page (2 cols x 4 rows)."""
+    """Generate Portrait A4 both-sided CR80 (85.6mm x 53.98mm) Photo ID Cards PDF.
+
+    Supports `printLayoutMode`:
+    - `'fold_pair'` (default): 4 students/page with Front (left) + dashed FOLD guide + Pure White Big-QR Back (right)
+    - `'duplex_sheet'`: 8 students per 2-page cycle (Fronts page + horizontally mirrored Backs page)
+    """
     data = payload if isinstance(payload, dict) else {}
     w, h = A4_PORTRAIT_SIZE  # 1240 x 1754 @ 150 DPI
-    school_name = _safe_str(data.get("schoolName") or data.get("institutionName"), "BLS School System")
-    school_sub = _safe_str(data.get("schoolSubtitle"), "Esakhel Campus • Official Identity Card")
+    school_name = _safe_str(data.get("schoolName") or data.get("institutionName"), _DEFAULT_ID_SCHOOL_NAME)
+    _ = _safe_str(data.get("schoolSubtitle"), _DEFAULT_ID_SCHOOL_SUBTITLE)
     academic_year = _safe_str(data.get("academicYear"), "2026-2027")
-    default_validity = _safe_str(data.get("validityLabel"), "Valid from 2026 - 2028")
+    default_validity = _safe_str(data.get("validityLabel"), _DEFAULT_ID_VALIDITY_LABEL)
+    layout_mode = _safe_str(data.get("printLayoutMode"), "fold_pair").lower()
+    if layout_mode != "duplex_sheet":
+        layout_mode = "fold_pair"
+
+    logo_data_url = _safe_str(data.get("logoDataUrl"), "") or None
     logo_path = _safe_str(data.get("logoPath"), "") or None
     audit = _extract_audit_info(data)
     printed_by_stamp = _format_printed_by_stamp(data, audit)
@@ -1967,225 +2294,198 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
     if not raw_cards and isinstance(data.get("users"), list):
         raw_cards = data["users"]
     cards: List[Dict[str, Any]] = [c for c in raw_cards if isinstance(c, dict)]
-    if len(cards) > MAX_PDF_ITEMS:
-        raise ValueError(f"ID cards batch exceeds maximum limit of {MAX_PDF_ITEMS} cards.")
+    if len(cards) > MAX_ID_CARD_ITEMS:
+        raise ValueError(f"ID cards batch exceeds maximum limit of {MAX_ID_CARD_ITEMS} cards.")
 
     # Exact CR80 ISO/IEC 7810 ID-1 proportions (85.6mm x 53.98mm -> 506 x 319 px @ 150 DPI)
-    cols = 2
-    rows_per_page = 4
-    per_page = cols * rows_per_page
     card_w = 506
     card_h = 319
-    col_gap = 60
-    row_gap = 36
-    outer_x = (w - (cols * card_w + col_gap)) // 2
-    grid_top = 132
+    card_radius = 15  # 2.5mm @ 150 DPI
 
-    chunks: List[List[Dict[str, Any]]] = (
-        [cards[i : i + per_page] for i in range(0, len(cards), per_page)]
-        if cards
-        else [[]]
-    )
+    sheet_plans: List[Tuple[str, List[Dict[str, Any]]]] = []
+    if layout_mode == "duplex_sheet":
+        if not cards:
+            sheet_plans.append(("duplex_front", []))
+        else:
+            for i in range(0, len(cards), 8):
+                chunk = cards[i : i + 8]
+                sheet_plans.append(("duplex_front", chunk))
+                sheet_plans.append(("duplex_back", chunk))
+    else:
+        if not cards:
+            sheet_plans.append(("fold_pair", []))
+        else:
+            for i in range(0, len(cards), 4):
+                sheet_plans.append(("fold_pair", cards[i : i + 4]))
 
-    # Fonts
-    f_sheet_title = _load_font(20, bold=True)
-    f_sheet_sub = _load_font(12, bold=False)
-    f_card_school = _load_font(13, bold=True)
-    f_card_sub = _load_font(9, bold=False)
-    f_role_badge = _load_font(10, bold=True)
-    f_name = _load_font(17, bold=True)
-    f_label = _load_font(9, bold=True)
-    f_val = _load_font(12, bold=True)
-    f_mono = _load_font(12, bold=True, mono=True)
-    f_qr_lbl = _load_font(10, bold=True, mono=True)
-    f_footer = _load_font(11, bold=False)
-    f_footer_b = _load_font(12, bold=True)
+    fonts: Dict[str, ImageFont.FreeTypeFont | ImageFont.ImageFont] = {
+        "sheet_title": _load_font(20, bold=True),
+        "sheet_sub": _load_font(12, bold=False),
+        "header_class": _load_font(15, bold=True),
+        "role": _load_font(11, bold=True),
+        "name": _load_font(20, bold=True),
+        "reg_chip": _load_font(13, bold=True, mono=True),
+        "label": _load_font(10, bold=True),
+        "val": _load_font(14, bold=True),
+        "mono": _load_font(14, bold=True, mono=True),
+        "validity": _load_font(12, bold=True),
+        "footer_school": _load_font(16, bold=True),
+        "fold": _load_font(9, bold=True),
+        "footer": _load_font(11, bold=False),
+        "footer_b": _load_font(12, bold=True),
+    }
 
     pages: List[Image.Image] = []
-    total_pages = len(chunks)
+    total_pages = len(sheet_plans)
 
-    for page_idx, chunk in enumerate(chunks, start=1):
+    for page_idx, (plan_kind, chunk) in enumerate(sheet_plans, start=1):
         page = Image.new("RGB", A4_PORTRAIT_SIZE, WHITE)
         d = ImageDraw.Draw(page)
+        header_x = 64
+
+        if plan_kind == "duplex_front":
+            subtitle_line = f"CR80 Duplex Fronts (8 Cards/Page)  •  Session {academic_year}  •  Total Cards: {len(cards)}"
+        elif plan_kind == "duplex_back":
+            subtitle_line = f"CR80 Duplex Mirrored Backs (8 Cards/Page)  •  Session {academic_year}  •  Total Cards: {len(cards)}"
+        else:
+            subtitle_line = f"CR80 Both-Sided Fold Pairs (4 Cards/Page)  •  Session {academic_year}  •  Total Cards: {len(cards)}"
 
         # Sheet Header
-        _paste_school_logo(page, d, outer_x, 38, 56, SLATE_900, logo_path=logo_path)
+        _paste_color_school_logo(
+            page, d, header_x, 36, 56, SLATE_900, logo_data_url=logo_data_url, logo_path=logo_path
+        )
         d.text(
-            (outer_x + 72, 40),
-            _truncate_text(d, f"{school_name} — Official Photo ID Cards", f_sheet_title, w - outer_x * 2 - 220),
+            (header_x + 72, 38),
+            _truncate_text(d, f"{school_name} — Official Photo ID Cards", fonts["sheet_title"], w - header_x * 2 - 80),
             fill=SLATE_900,
-            font=f_sheet_title,
+            font=fonts["sheet_title"],
         )
-        d.text(
-            (outer_x + 72, 68),
-            f"CR80 ISO/IEC 7810 Layout (8 Cards/Page)  •  Session {academic_year}  •  Total Cards: {len(cards)}",
-            fill=SLATE_500,
-            font=f_sheet_sub,
-        )
-        d.line([(outer_x, 108), (w - outer_x, 108)], fill=SLATE_300, width=2)
-
-        # Cut Guides across grid
-        center_cut_x = outer_x + card_w + col_gap // 2
-        grid_bottom = grid_top + rows_per_page * card_h + (rows_per_page - 1) * row_gap
-        _draw_dashed_vline(d, center_cut_x, grid_top - 10, grid_bottom + 10, color=SLATE_300, dash=10, gap=8, width=1)
-        for r_sep in range(1, rows_per_page):
-            cut_y = grid_top + r_sep * card_h + (r_sep - 1) * row_gap + row_gap // 2
-            _draw_dashed_hline(d, outer_x - 16, w - outer_x + 16, cut_y, color=SLATE_300, dash=10, gap=8, width=1)
+        d.text((header_x + 72, 66), subtitle_line, fill=SLATE_500, font=fonts["sheet_sub"])
+        d.line([(header_x, 104), (w - header_x, 104)], fill=SLATE_300, width=2)
 
         if not chunk:
-            d.text((outer_x, grid_top + 40), "No user records provided for ID card generation.", fill=SLATE_500, font=f_sheet_title)
+            d.text((header_x, 150), "No user records provided for ID card generation.", fill=SLATE_500, font=fonts["sheet_title"])
+        elif plan_kind == "fold_pair":
+            pair_w = card_w * 2
+            pair_x = (w - pair_w) // 2
+            row_gap = 40
+            grid_top = 132
 
-        for idx, card in enumerate(chunk):
-            col = idx % cols
-            row = idx // cols
-            cx0 = outer_x + col * (card_w + col_gap)
-            cy0 = grid_top + row * (card_h + row_gap)
-            cx1 = cx0 + card_w
-            cy1 = cy0 + card_h
+            for row_idx, card in enumerate(chunk):
+                ry = grid_top + row_idx * (card_h + row_gap)
+                front_x = pair_x
+                back_x = pair_x + card_w
 
-            role_key = _safe_str(card.get("role"), "student").lower()
-            accent_hex, soft_hex, role_label = _ID_CARD_ROLE_THEMES.get(
-                role_key, ("#0D47A1", "#EFF6FF", role_key.upper() or "MEMBER")
-            )
+                _draw_id_card_front(
+                    page,
+                    d,
+                    card,
+                    front_x,
+                    ry,
+                    card_w,
+                    card_h,
+                    card_radius,
+                    school_name,
+                    default_validity,
+                    logo_data_url,
+                    logo_path,
+                    fonts,
+                    draw_outer_outline=False,
+                    round_corners=False,
+                )
+                _draw_id_card_back(
+                    d,
+                    card,
+                    back_x,
+                    ry,
+                    card_w,
+                    card_h,
+                    card_radius,
+                    draw_outer_outline=False,
+                    round_corners=False,
+                )
 
-            class_or_desig_val = _safe_str(
-                card.get("classLabel")
-                or card.get("className")
-                or card.get("designation")
-                or ("Campus Student" if role_key == "student" else role_label.title()),
-                role_label.title(),
-            )
+                # Center vertical dashed FOLD guide
+                _draw_dashed_vline(d, back_x, ry + 4, ry + card_h - 4, color=SLATE_500, dash=10, gap=7, width=2)
+                d.rectangle([back_x - 18, ry + card_h // 2 - 9, back_x + 18, ry + card_h // 2 + 9], fill=WHITE)
+                fold_txt = "FOLD"
+                fw = _text_width(d, fold_txt, fonts["fold"])
+                d.text((back_x - fw / 2, ry + card_h // 2 - 5), fold_txt, fill=SLATE_500, font=fonts["fold"])
 
-            # Outer CR80 card frame
-            d.rounded_rectangle([cx0, cy0, cx1, cy1], radius=14, fill=WHITE, outline=SLATE_300, width=2)
+                # Outer cut outline around joined pair
+                _draw_dashed_hline(d, pair_x, pair_x + pair_w, ry, color=SLATE_400, dash=10, gap=7, width=2)
+                _draw_dashed_hline(d, pair_x, pair_x + pair_w, ry + card_h, color=SLATE_400, dash=10, gap=7, width=2)
+                _draw_dashed_vline(d, pair_x, ry, ry + card_h, color=SLATE_400, dash=10, gap=7, width=2)
+                _draw_dashed_vline(d, pair_x + pair_w, ry, ry + card_h, color=SLATE_400, dash=10, gap=7, width=2)
+        else:
+            col_gap = 71   # 12mm @ 150 DPI
+            row_gap = 59   # 10mm @ 150 DPI
+            outer_x = (w - (2 * card_w + col_gap)) // 2
+            grid_top = 128
 
-            # Top accent header bar
-            hdr_h = 54
-            d.rounded_rectangle([cx0, cy0, cx1, cy0 + hdr_h], radius=14, fill=accent_hex)
-            d.rectangle([cx0, cy0 + 26, cx1, cy0 + hdr_h], fill=accent_hex)
+            center_cut_x = outer_x + card_w + col_gap // 2
+            grid_bottom = grid_top + 4 * card_h + 3 * row_gap
+            _draw_dashed_vline(d, center_cut_x, grid_top - 10, grid_bottom + 10, color=SLATE_300, dash=10, gap=8, width=1)
+            for r_sep in range(1, 4):
+                cut_y = grid_top + r_sep * card_h + (r_sep - 1) * row_gap + row_gap // 2
+                _draw_dashed_hline(d, outer_x - 16, w - outer_x + 16, cut_y, color=SLATE_300, dash=10, gap=8, width=1)
 
-            _paste_school_logo(page, d, cx0 + 14, cy0 + 8, 38, SLATE_900, logo_path=logo_path)
-            d.text(
-                (cx0 + 62, cy0 + 9),
-                _truncate_text(d, class_or_desig_val, f_card_school, card_w - 190),
-                fill=WHITE,
-                font=f_card_school,
-            )
-            d.text(
-                (cx0 + 62, cy0 + 29),
-                _truncate_text(d, school_sub, f_card_sub, card_w - 190),
-                fill="#E2E8F0",
-                font=f_card_sub,
-            )
+            for idx, card in enumerate(chunk):
+                raw_col = idx % 2
+                col = (1 - raw_col) if plan_kind == "duplex_back" else raw_col
+                row = idx // 2
+                cx0 = outer_x + col * (card_w + col_gap)
+                cy0 = grid_top + row * (card_h + row_gap)
 
-            # Role badge pill on header right
-            badge_w = int(_text_width(d, role_label, f_role_badge)) + 20
-            bx0 = cx1 - badge_w - 14
-            by0 = cy0 + 14
-            d.rounded_rectangle([bx0, by0, cx1 - 14, by0 + 26], radius=13, fill=soft_hex)
-            d.text((bx0 + 10, by0 + 6), role_label, fill=accent_hex, font=f_role_badge)
-
-            # Body Area
-            body_y = cy0 + hdr_h + 14
-            avatar_x = cx0 + 14
-            avatar_w, avatar_h = 88, 108
-            full_name = _safe_str(card.get("name"), "Campus Member")
-            avatar_img = _decode_avatar_image(
-                card.get("profilePic") or card.get("avatar") or card.get("photo"),
-                (avatar_w, avatar_h),
-            )
-            _paste_rounded_avatar(
-                page,
-                d,
-                avatar_x,
-                body_y + 4,
-                avatar_w,
-                avatar_h,
-                avatar_img,
-                _initials_from_name(full_name),
-                accent_hex,
-                soft_hex,
-            )
-
-            # Right QR & RegNo Column
-            info_x = avatar_x + avatar_w + 14
-            qr_size = 96
-            qr_x = cx1 - qr_size - 14
-            info_max_w = qr_x - info_x - 10
-
-            d.text(
-                (info_x, body_y),
-                _truncate_text(d, full_name, f_name, info_max_w),
-                fill=SLATE_900,
-                font=f_name,
-            )
-
-            school_id = _safe_str(card.get("schoolId"), "")
-            reg_no = _safe_str(card.get("regNo"), "")
-            primary_reg = reg_no or school_id or _safe_str(card.get("id"), "N/A")
-            qr_payload = reg_no or school_id or _safe_str(card.get("id"), "BLS")
-
-            father_val = _safe_str(card.get("fatherName"), "")
-            secondary_lbl = "FATHER NAME" if (role_key == "student" or father_val) else "DESIGNATION"
-            secondary_val = (father_val or "Guardian") if (role_key == "student" or father_val) else class_or_desig_val
-
-            emergency_phone = _format_pk_phone_py(
-                card.get("emergencyPhone") or card.get("whatsappPhone") or card.get("phone")
-            )
-            validity_label = _safe_str(card.get("validityLabel"), default_validity)
-
-            dy = body_y + 28
-            d.text((info_x, dy), secondary_lbl, fill=SLATE_500, font=f_label)
-            d.text((info_x, dy + 13), _truncate_text(d, secondary_val, f_val, info_max_w), fill=SLATE_800, font=f_val)
-
-            dy += 37
-            d.text((info_x, dy), "CONTACT", fill=SLATE_500, font=f_label)
-            d.text((info_x, dy + 13), _truncate_text(d, emergency_phone, f_mono, info_max_w), fill=SLATE_900, font=f_mono)
-
-            dy += 37
-            d.text((info_x, dy), "VALIDITY", fill=SLATE_500, font=f_label)
-            d.text((info_x, dy + 13), _truncate_text(d, validity_label, f_val, info_max_w), fill=accent_hex, font=f_val)
-
-            # Real ISO-18004 QR Code on right encoding ONLY regNo || schoolId
-            qr_y = body_y + 10
-            _draw_qr_matrix(d, qr_x, qr_y, qr_size, qr_payload, SLATE_900)
-            reg_lbl = _truncate_text(d, primary_reg, f_qr_lbl, qr_size + 12)
-            rw = _text_width(d, reg_lbl, f_qr_lbl)
-            d.text((qr_x + (qr_size - rw) / 2, qr_y + qr_size + 6), reg_lbl, fill=accent_hex, font=f_qr_lbl)
-
-            # Card Bottom Strip: School Name
-            strip_y = cy1 - 42
-            d.rounded_rectangle([cx0 + 2, strip_y, cx1 - 2, cy1 - 2], radius=12, fill=soft_hex)
-            d.rectangle([cx0 + 2, strip_y, cx1 - 2, strip_y + 16], fill=soft_hex)
-            d.line([(cx0 + 2, strip_y), (cx1 - 2, strip_y)], fill=SLATE_200, width=1)
-            d.text(
-                (cx0 + 16, strip_y + 12),
-                _truncate_text(d, school_name, f_val, card_w - 130),
-                fill=SLATE_900,
-                font=f_val,
-            )
-            auth_txt = "Official ID"
-            aw = _text_width(d, auth_txt, f_role_badge)
-            d.text((cx1 - aw - 16, strip_y + 13), auth_txt, fill=accent_hex, font=f_role_badge)
+                if plan_kind == "duplex_front":
+                    _draw_id_card_front(
+                        page,
+                        d,
+                        card,
+                        cx0,
+                        cy0,
+                        card_w,
+                        card_h,
+                        card_radius,
+                        school_name,
+                        default_validity,
+                        logo_data_url,
+                        logo_path,
+                        fonts,
+                        draw_outer_outline=True,
+                        round_corners=True,
+                    )
+                else:
+                    _draw_id_card_back(
+                        d,
+                        card,
+                        cx0,
+                        cy0,
+                        card_w,
+                        card_h,
+                        card_radius,
+                        draw_outer_outline=True,
+                        round_corners=True,
+                    )
 
         # Sheet Footer
         fy = h - 78
-        d.line([(outer_x, fy - 12), (w - outer_x, fy - 12)], fill=SLATE_300, width=1)
+        d.line([(header_x, fy - 12), (w - header_x, fy - 12)], fill=SLATE_300, width=1)
         d.text(
-            (outer_x, fy),
-            _truncate_text(d, f"Printed By: {printed_by_stamp}  •  Generated: {audit['printedAt']}", f_footer_b, w - outer_x * 2 - 140),
+            (header_x, fy),
+            _truncate_text(d, f"Printed By: {printed_by_stamp}  •  Generated: {audit['printedAt']}", fonts["footer_b"], w - header_x * 2 - 140),
             fill=SLATE_700,
-            font=f_footer_b,
+            font=fonts["footer_b"],
         )
         d.text(
-            (outer_x, fy + 20),
+            (header_x, fy + 20),
             f"{school_name} • Cut along dashed guides • CR80 Standard ID Cards",
             fill=SLATE_400,
-            font=f_footer,
+            font=fonts["footer"],
         )
         page_lbl = f"Page {page_idx} of {total_pages}"
-        pw = _text_width(d, page_lbl, f_footer_b)
-        d.text((w - outer_x - pw, fy + 8), page_lbl, fill=SLATE_800, font=f_footer_b)
+        pw = _text_width(d, page_lbl, fonts["footer_b"])
+        d.text((w - header_x - pw, fy + 8), page_lbl, fill=SLATE_800, font=fonts["footer_b"])
 
         pages.append(page)
 

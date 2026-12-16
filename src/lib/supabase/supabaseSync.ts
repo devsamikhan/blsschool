@@ -659,6 +659,13 @@ export function buildSupabaseRow(resource: string, rawItem: SyncRecord): SyncRec
   }
 }
 
+function normalizeCoalescedLifecycleStatus(val: unknown): unknown {
+  if (typeof val === 'string' && val.trim().toLowerCase() === 'active') {
+    return 'Active';
+  }
+  return val;
+}
+
 /**
  * Reconstruct full TypeScript entity from a Supabase Postgres row.
  */
@@ -670,12 +677,82 @@ export function entityFromSupabaseRow(row: SyncRecord): SyncRecord {
     rawTenant === SUPERADMIN_TENANT_ID
       ? SUPERADMIN_TENANT_ID
       : normalizeTenantId(typeof rawTenant === 'string' ? rawTenant : undefined);
+  const isAttendanceRow =
+    'is_locked' in row ||
+    ('class_id' in row && 'date' in row && 'records' in row);
+  const isUserRow =
+    'school_id' in row ||
+    'reg_no' in row ||
+    'whatsapp_phone' in row ||
+    'parent_access_password' in row ||
+    'student_lifecycle_status' in row;
+
+  const userCoalesced: SyncRecord = {};
+  if (isUserRow) {
+    const schoolId = payload.schoolId ?? (row.school_id || undefined);
+    const regNo = payload.regNo ?? (row.reg_no || undefined);
+    const name = payload.name ?? row.name;
+    const email = payload.email ?? row.email;
+    const role = payload.role ?? row.role;
+    const phone = payload.phone ?? row.phone;
+    const whatsappPhone = payload.whatsappPhone ?? row.whatsapp_phone;
+    const classId = payload.classId ?? row.class_id;
+    const studentIds = Array.isArray(payload.studentIds)
+      ? payload.studentIds
+      : Array.isArray(row.student_ids)
+        ? row.student_ids
+        : undefined;
+    const status = payload.status ?? row.status;
+    const studentLifecycleStatus = normalizeCoalescedLifecycleStatus(
+      payload.studentLifecycleStatus ?? row.student_lifecycle_status
+    );
+    const password = payload.password ?? row.password;
+    const pin = payload.pin ?? row.pin;
+    const parentAccessPassword = payload.parentAccessPassword ?? row.parent_access_password;
+
+    if (schoolId !== undefined) userCoalesced.schoolId = schoolId;
+    if (regNo !== undefined) userCoalesced.regNo = regNo;
+    if (name !== undefined) userCoalesced.name = name;
+    if (email !== undefined) userCoalesced.email = email;
+    if (role !== undefined) userCoalesced.role = role;
+    if (phone !== undefined) userCoalesced.phone = phone;
+    if (whatsappPhone !== undefined) userCoalesced.whatsappPhone = whatsappPhone;
+    if (classId !== undefined) userCoalesced.classId = classId;
+    if (studentIds !== undefined) userCoalesced.studentIds = studentIds;
+    if (status !== undefined) userCoalesced.status = status;
+    if (studentLifecycleStatus !== undefined) {
+      userCoalesced.studentLifecycleStatus = studentLifecycleStatus;
+    }
+    if (password !== undefined) userCoalesced.password = password;
+    if (pin !== undefined) userCoalesced.pin = pin;
+    if (parentAccessPassword !== undefined) {
+      userCoalesced.parentAccessPassword = parentAccessPassword;
+    }
+  }
+
   return {
     ...payload,
+    ...userCoalesced,
     id: row.id || payload.id,
     tenantId: resolvedTenant,
     createdAt: payload.createdAt || row.created_at,
     updatedAt: payload.updatedAt || row.updated_at,
+    ...(isAttendanceRow
+      ? {
+          classId: payload.classId ?? row.class_id,
+          className: payload.className ?? row.class_name,
+          date: payload.date ?? row.date,
+          markedBy: payload.markedBy ?? row.marked_by,
+          markedByName: payload.markedByName ?? row.marked_by_name,
+          isLocked: payload.isLocked ?? row.is_locked,
+          submittedAt: payload.submittedAt ?? row.submitted_at,
+          records: Array.isArray(payload.records)
+            ? payload.records
+            : Array.isArray(row.records)
+              ? row.records
+              : [],
+        }
+      : {}),
   };
 }
 
@@ -1174,6 +1251,117 @@ function writeSeenRemoteIds(
   }
 }
 
+function mergeSyncedAttendanceRecords(
+  localRec: SyncRecord,
+  remoteRec: SyncRecord,
+  localTs: number,
+  remoteTs: number
+): { merged: SyncRecord; shouldPushUp: boolean } {
+  const localLocked = localRec.isLocked !== false;
+  const remoteLocked = remoteRec.isLocked !== false;
+  const localNewer = localTs > remoteTs;
+
+  const isExplicitLocalUnlock = remoteLocked && localRec.isLocked === false && localNewer;
+  const isExplicitRemoteUnlock = localLocked && remoteRec.isLocked === false && remoteTs > localTs;
+
+  const localEntries = Array.isArray(localRec.records) ? (localRec.records as SyncRecord[]) : [];
+  const remoteEntries = Array.isArray(remoteRec.records) ? (remoteRec.records as SyncRecord[]) : [];
+
+  const byStudentId = new Map<string, SyncRecord>();
+  const preferLocal =
+    (localLocked && !remoteLocked && !isExplicitRemoteUnlock) ||
+    (localLocked === remoteLocked && localNewer);
+
+  const lower = preferLocal ? remoteEntries : localEntries;
+  const higher = preferLocal ? localEntries : remoteEntries;
+
+  for (const entry of lower) {
+    if (typeof entry?.studentId === 'string' && entry.studentId) {
+      byStudentId.set(entry.studentId, entry);
+    }
+  }
+  for (const entry of higher) {
+    if (typeof entry?.studentId === 'string' && entry.studentId) {
+      byStudentId.set(entry.studentId, entry);
+    }
+  }
+
+  const mergedRecords = Array.from(byStudentId.values());
+  const remoteStudentIds = new Set(
+    remoteEntries.map((e) => e?.studentId).filter((s): s is string => typeof s === 'string')
+  );
+  const localAddedStudents = mergedRecords.some(
+    (e) => typeof e?.studentId === 'string' && !remoteStudentIds.has(e.studentId)
+  );
+
+  const nextIsLocked = remoteLocked
+    ? isExplicitLocalUnlock
+      ? false
+      : remoteRec.isLocked ?? true
+    : localLocked && !isExplicitRemoteUnlock
+      ? localRec.isLocked ?? true
+      : false;
+
+  const base = localNewer ? { ...remoteRec, ...localRec } : { ...localRec, ...remoteRec };
+  const merged: SyncRecord = {
+    ...base,
+    isLocked: nextIsLocked,
+    records: mergedRecords,
+  };
+  return {
+    merged,
+    shouldPushUp: localNewer || localAddedStudents || (localLocked && !remoteLocked && !isExplicitRemoteUnlock),
+  };
+}
+
+function coalescePreservedUserCredentials(
+  localRec: SyncRecord | undefined,
+  remoteRec: SyncRecord,
+  preserveEmptyRemote: boolean
+): SyncRecord {
+  if (!localRec) return remoteRec;
+  let copy: SyncRecord | null = null;
+  for (const key of SENSITIVE_SYNC_FIELDS) {
+    const remoteVal = remoteRec[key];
+    const localVal = localRec[key];
+    const shouldPreserve =
+      localVal !== undefined &&
+      (remoteVal === undefined || (preserveEmptyRemote && !remoteVal && Boolean(localVal)));
+    if (shouldPreserve) {
+      if (!copy) copy = { ...remoteRec };
+      copy[key] = localVal;
+    }
+  }
+  for (const flagKey of ['hasPassword', 'hasPin', 'hasParentPin'] as const) {
+    if (remoteRec[flagKey] === undefined && localRec[flagKey] !== undefined) {
+      if (!copy) copy = { ...remoteRec };
+      copy[flagKey] = localRec[flagKey];
+    }
+  }
+  return copy ?? remoteRec;
+}
+
+function mergeParentAttendanceSubset(localRec: SyncRecord, remoteRec: SyncRecord): SyncRecord {
+  const localEntries = Array.isArray(localRec.records) ? (localRec.records as SyncRecord[]) : [];
+  const remoteEntries = Array.isArray(remoteRec.records) ? (remoteRec.records as SyncRecord[]) : [];
+  const byStudentId = new Map<string, SyncRecord>();
+  for (const entry of localEntries) {
+    if (typeof entry?.studentId === 'string' && entry.studentId) {
+      byStudentId.set(entry.studentId, entry);
+    }
+  }
+  for (const entry of remoteEntries) {
+    if (typeof entry?.studentId === 'string' && entry.studentId) {
+      byStudentId.set(entry.studentId, entry);
+    }
+  }
+  return {
+    ...localRec,
+    ...remoteRec,
+    records: Array.from(byStudentId.values()),
+  };
+}
+
 /**
  * Merge local cached records and remote Supabase records cleanly by ID & updatedAt,
  * using incremental cursors when available and respecting remote deletes on full syncs.
@@ -1190,24 +1378,33 @@ export async function syncSingleResource<T extends object = SyncRecord>(
     return getLocal();
   }
   const activeSyncUser = getActiveSyncUserFromStorage();
-  if (activeSyncUser?.role === 'parent' && PARENT_BLOCKED_SYNC_RESOURCES.has(resource)) {
-    setLocal([] as T[]);
-    return [];
+  const isParentUser = activeSyncUser?.role === 'parent';
+  if (isParentUser && PARENT_BLOCKED_SYNC_RESOURCES.has(resource)) {
+    return getLocal();
   }
   const cursorKey = `${targetTenantId}:${resource}`;
-  const sinceIso = options?.forceFullSync ? undefined : resourceSyncCursors.get(cursorKey);
+  const forceParentAttendanceFull = isParentUser && resource === 'attendance';
+  const sinceIso =
+    options?.forceFullSync || forceParentAttendanceFull
+      ? undefined
+      : resourceSyncCursors.get(cursorKey);
   const isIncremental = Boolean(sinceIso);
-  const syncStartedIso = new Date().toISOString();
+  const allowReconcile = !isIncremental && !isParentUser;
 
   const remote = await fetchResourceFromSupabase(resource, targetTenantId, {
     sinceIso,
-    forceFullSync: options?.forceFullSync,
+    forceFullSync: options?.forceFullSync || forceParentAttendanceFull,
   });
   const local = getLocal();
   if (!remote) return local;
 
   const previouslySeen = readSeenRemoteIds(resource, targetTenantId);
-  if (!isIncremental && remote.length === 0 && local.length > 0 && previouslySeen.size > 0) {
+  if (
+    allowReconcile &&
+    remote.length === 0 &&
+    local.length > 0 &&
+    previouslySeen.size > 0
+  ) {
     statusState.lastError = `Aborted ${resource} sync: suspicious empty remote response`;
     notifyStatusChange();
     return local;
@@ -1220,12 +1417,13 @@ export async function syncSingleResource<T extends object = SyncRecord>(
     }
   }
 
+  const canPushResourceFromDevice = !isParentUser || resource === 'submissions';
   const mergedMap = new Map<string, SyncRecord>();
   const toPushUp: Array<{ mutationType: 'INSERT' | 'UPDATE'; item: SyncRecord }> = [];
-  const nextSeenIds = isIncremental ? new Set<string>(previouslySeen) : new Set<string>();
+  const nextSeenIds = allowReconcile ? new Set<string>() : new Set<string>(previouslySeen);
 
-  if (isIncremental) {
-    // Seed with existing valid local items so partial incremental fetch preserves unchanged records
+  if (!allowReconcile) {
+    // Seed with existing valid local items so incremental or parent-scoped fetches never wipe local records
     for (const rawLocal of local) {
       const l = rawLocal as SyncRecord;
       const lId = typeof l?.id === 'string' || typeof l?.id === 'number' ? String(l.id) : '';
@@ -1247,8 +1445,13 @@ export async function syncSingleResource<T extends object = SyncRecord>(
       if (pendingOutboxById.get(rId)?.mutationType === 'DELETE') continue;
 
       const existingLocal = mergedMap.get(rId);
+      const safeRemote =
+        resource === 'users'
+          ? coalescePreservedUserCredentials(existingLocal, r, isParentUser)
+          : r;
+
       if (!existingLocal) {
-        mergedMap.set(rId, r);
+        mergedMap.set(rId, safeRemote);
       } else {
         const localTs = new Date(
           (existingLocal.updatedAt as string | number | undefined) ||
@@ -1256,12 +1459,27 @@ export async function syncSingleResource<T extends object = SyncRecord>(
             0
         ).getTime();
         const remoteTs = new Date(
-          (r.updatedAt as string | number | undefined) ||
-            (r.createdAt as string | number | undefined) ||
+          (safeRemote.updatedAt as string | number | undefined) ||
+            (safeRemote.createdAt as string | number | undefined) ||
             0
         ).getTime();
-        if (remoteTs >= localTs) {
-          mergedMap.set(rId, r);
+        if (resource === 'attendance') {
+          if (isParentUser) {
+            mergedMap.set(rId, mergeParentAttendanceSubset(existingLocal, safeRemote));
+          } else {
+            const { merged, shouldPushUp } = mergeSyncedAttendanceRecords(
+              existingLocal,
+              safeRemote,
+              localTs,
+              remoteTs
+            );
+            mergedMap.set(rId, merged);
+            if (shouldPushUp) {
+              toPushUp.push({ mutationType: 'UPDATE', item: merged });
+            }
+          }
+        } else if (remoteTs >= localTs || !canPushResourceFromDevice) {
+          mergedMap.set(rId, safeRemote);
         } else {
           toPushUp.push({ mutationType: 'UPDATE', item: existingLocal });
         }
@@ -1308,20 +1526,39 @@ export async function syncSingleResource<T extends object = SyncRecord>(
         }
         const stamped: SyncRecord = { ...l, tenantId: rawTenant ? itemTenant : targetTenantId };
         mergedMap.set(lId, stamped);
-        if (!pendingEntry) {
+        if (!pendingEntry && canPushResourceFromDevice) {
           toPushUp.push({ mutationType: 'INSERT', item: stamped });
         }
         nextSeenIds.add(lId);
       } else {
+        const safeRemote =
+          resource === 'users'
+            ? coalescePreservedUserCredentials(l, existing, false)
+            : existing;
+        if (safeRemote !== existing) {
+          mergedMap.set(lId, safeRemote);
+        }
         const localTs = new Date(
           (l.updatedAt as string | number | undefined) || (l.createdAt as string | number | undefined) || 0
         ).getTime();
         const remoteTs = new Date(
-          (existing.updatedAt as string | number | undefined) ||
-            (existing.createdAt as string | number | undefined) ||
+          (safeRemote.updatedAt as string | number | undefined) ||
+            (safeRemote.createdAt as string | number | undefined) ||
             0
         ).getTime();
-        if (localTs > remoteTs) {
+        if (resource === 'attendance') {
+          const stamped: SyncRecord = { ...l, tenantId: rawTenant ? itemTenant : targetTenantId };
+          const { merged, shouldPushUp } = mergeSyncedAttendanceRecords(
+            stamped,
+            safeRemote,
+            localTs,
+            remoteTs
+          );
+          mergedMap.set(lId, merged);
+          if (shouldPushUp) {
+            toPushUp.push({ mutationType: 'UPDATE', item: merged });
+          }
+        } else if (localTs > remoteTs && canPushResourceFromDevice) {
           const stamped: SyncRecord = { ...l, tenantId: rawTenant ? itemTenant : targetTenantId };
           mergedMap.set(lId, stamped);
           toPushUp.push({ mutationType: 'UPDATE', item: stamped });
@@ -1330,11 +1567,24 @@ export async function syncSingleResource<T extends object = SyncRecord>(
     }
   }
 
-  writeSeenRemoteIds(resource, nextSeenIds, targetTenantId);
-  resourceSyncCursors.set(cursorKey, syncStartedIso);
+  if (!isParentUser) {
+    writeSeenRemoteIds(resource, nextSeenIds, targetTenantId);
+    let maxRemoteMs = 0;
+    for (const r of remote) {
+      const rawTs = r.updatedAt ?? r.updated_at ?? r.createdAt ?? r.created_at;
+      const ms =
+        typeof rawTs === 'string' || typeof rawTs === 'number' ? new Date(rawTs).getTime() : 0;
+      if (Number.isFinite(ms) && ms > maxRemoteMs) {
+        maxRemoteMs = ms;
+      }
+    }
+    if (maxRemoteMs > 0) {
+      resourceSyncCursors.set(cursorKey, new Date(Math.max(0, maxRemoteMs - 60_000)).toISOString());
+    }
+  }
 
   const mergedList = Array.from(mergedMap.values()) as T[];
-  if (!isIncremental || remote.length > 0) {
+  if (allowReconcile || remote.length > 0) {
     setLocal(mergedList);
   }
 
@@ -1390,19 +1640,54 @@ export async function syncSingleResource<T extends object = SyncRecord>(
   return mergedList;
 }
 
+function collectTenantsWithPendingOutbox(): string[] {
+  const candidates = new Set<string>();
+  const currentTenant = normalizeTenantId(
+    realtimeHandlers?.tenantId || resolveActiveTenantIdFromStorage()
+  );
+  if (currentTenant && currentTenant !== SUPERADMIN_TENANT_ID) {
+    candidates.add(currentTenant);
+  }
+  for (const [tenantId, count] of pendingOutboxCountByTenant.entries()) {
+    if (count > 0 && tenantId !== SUPERADMIN_TENANT_ID) {
+      candidates.add(tenantId);
+    }
+  }
+  if (typeof localStorage !== 'undefined') {
+    const prefix = `${LEGACY_OUTBOX_KEY}_`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix)) {
+        const tenantId = normalizeTenantId(key.slice(prefix.length));
+        if (tenantId && tenantId !== SUPERADMIN_TENANT_ID) {
+          candidates.add(tenantId);
+        }
+      }
+    }
+  }
+
+  const pendingTenants: string[] = [];
+  for (const tenantId of candidates) {
+    const knownCount = pendingOutboxCountByTenant.get(tenantId);
+    if (knownCount === 0) continue;
+    if (knownCount !== undefined && knownCount > 0) {
+      pendingTenants.push(tenantId);
+      continue;
+    }
+    if (readOutbox(tenantId).length > 0) {
+      pendingTenants.push(tenantId);
+    }
+  }
+  return pendingTenants;
+}
+
 function ensureOutboxFlushLoop(): void {
   if (flushTimer) return;
   flushTimer = setInterval(() => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    const currentTenant = normalizeTenantId(
-      realtimeHandlers?.tenantId || resolveActiveTenantIdFromStorage()
-    );
-    const knownCount = pendingOutboxCountByTenant.get(currentTenant);
-    if (knownCount === 0) return;
-    if (knownCount === undefined && readOutbox(currentTenant).length === 0) {
-      return;
+    for (const tenantId of collectTenantsWithPendingOutbox()) {
+      flushSupabaseOutbox(tenantId).catch(() => {});
     }
-    flushSupabaseOutbox(currentTenant).catch(() => {});
   }, OUTBOX_FLUSH_INTERVAL_MS);
 }
 
@@ -1435,13 +1720,7 @@ async function syncResourcesInChunks(
   const activeSyncUser = getActiveSyncUserFromStorage();
   const isParent = activeSyncUser?.role === 'parent';
   const resourcesToSync = isParent
-    ? PRIORITIZED_SYNC_RESOURCES.filter((r) => {
-        if (PARENT_BLOCKED_SYNC_RESOURCES.has(r)) {
-          setCollection(r, []);
-          return false;
-        }
-        return true;
-      })
+    ? PRIORITIZED_SYNC_RESOURCES.filter((r) => !PARENT_BLOCKED_SYNC_RESOURCES.has(r))
     : PRIORITIZED_SYNC_RESOURCES;
 
   const partialErrors: string[] = [];
@@ -1516,6 +1795,12 @@ function handleConnectivityRestored(): void {
   const currentTenant = normalizeTenantId(
     currentHandlers?.tenantId || resolveActiveTenantIdFromStorage()
   );
+
+  for (const tenantId of collectTenantsWithPendingOutbox()) {
+    if (!currentHandlers || tenantId !== currentTenant) {
+      void flushSupabaseOutbox(tenantId).catch(() => 0);
+    }
+  }
 
   if (!currentHandlers) {
     void flushSupabaseOutbox(currentTenant).catch(() => 0);
@@ -1662,7 +1947,15 @@ function subscribeLmsRealtimeChannel(
             }
             if (activeSyncUser?.role === 'parent') {
               const filtered = filterSyncedRowsForParent(resource, [record], activeSyncUser);
-              if (filtered.length === 0) return;
+              if (filtered.length === 0) {
+                if (resource === 'attendance' && type === 'UPDATE') {
+                  currentHandlers.onRemoteDelta(resource, 'DELETE', {
+                    id: record.id,
+                    tenantId: record.tenantId,
+                  });
+                }
+                return;
+              }
               currentHandlers.onRemoteDelta(resource, type, filtered[0]);
               return;
             }

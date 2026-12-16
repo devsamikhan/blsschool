@@ -1,5 +1,12 @@
 import { Cookies } from '@/lib/CookieManager';
 import {
+  BUNDLED_DEFAULT_LOGO_PATH,
+  DEFAULT_SCHOOL_NAME,
+  STANDARD_RASTER_DATA_URI_RE,
+  rasterizeImageToDataUrlAsync,
+  resolveCardPrintLayoutMode,
+} from './idCardSpec';
+import {
   generateClientA4ChallanPdfBytes,
   generateClientA4IdCardsPdfBytes,
   generateClientA4ReceiptPdfBytes,
@@ -316,6 +323,68 @@ function buildEnrichedPayload(payload: Record<string, unknown>): Record<string, 
   };
 }
 
+async function resolveIdCardPayloadAssetsIfNeeded(
+  endpoint: PythonPdfEndpoint,
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  if (endpoint !== 'id-cards') return payload;
+
+  let logoDataUrl =
+    typeof payload.logoDataUrl === 'string' && payload.logoDataUrl.trim()
+      ? payload.logoDataUrl.trim()
+      : undefined;
+
+  if (!logoDataUrl) {
+    const logoCandidates = [
+      typeof payload.schoolLogoUrl === 'string' ? payload.schoolLogoUrl : undefined,
+      BUNDLED_DEFAULT_LOGO_PATH,
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+    for (const candidate of logoCandidates) {
+      const rasterized = await rasterizeImageToDataUrlAsync(candidate, {
+        size: 128,
+        mime: 'image/png',
+        cover: false,
+      });
+      if (rasterized) {
+        logoDataUrl = rasterized;
+        break;
+      }
+    }
+  }
+
+  let cards = payload.cards;
+  if (Array.isArray(cards) && cards.length > 0) {
+    cards = await Promise.all(
+      cards.map(async (raw) => {
+        if (!raw || typeof raw !== 'object') return raw;
+        const card = raw as Record<string, unknown>;
+        const pic = typeof card.profilePic === 'string' ? card.profilePic.trim() : '';
+        if (!pic || (STANDARD_RASTER_DATA_URI_RE.test(pic) && pic.length <= 350_000)) {
+          return card;
+        }
+        const rasterizedPic = await rasterizeImageToDataUrlAsync(pic, {
+          size: 128,
+          mime: 'image/jpeg',
+          cover: true,
+        });
+        return rasterizedPic ? { ...card, profilePic: rasterizedPic } : card;
+      })
+    );
+  }
+
+  return {
+    ...payload,
+    schoolName:
+      typeof payload.schoolName === 'string' && payload.schoolName.trim()
+        ? payload.schoolName
+        : DEFAULT_SCHOOL_NAME,
+    printLayoutMode: resolveCardPrintLayoutMode(payload.printLayoutMode),
+    ...(logoDataUrl ? { logoDataUrl } : {}),
+    ...(Array.isArray(cards) ? { cards } : {}),
+  };
+}
+
 /**
  * Generates pure client-side `%PDF-1.4` bytes for any supported A4 PDF endpoint.
  */
@@ -419,7 +488,8 @@ export async function shareA4PdfViaWhatsApp(
   shareMeta?: { title?: string; text?: string; phone?: string }
 ): Promise<SmartPdfResult & { nativeResult?: NativePdfSaveShareResult }> {
   const safeFilename = sanitizePdfFilename(filename);
-  const enrichedPayload = buildEnrichedPayload(payload);
+  const resolvedPayload = await resolveIdCardPayloadAssetsIfNeeded(endpoint, payload);
+  const enrichedPayload = buildEnrichedPayload(resolvedPayload);
 
   const pythonBlob = await fetchPythonA4PdfBlobOnly(endpoint, enrichedPayload);
   let mode: PdfGenerationMode = pythonBlob ? 'python_pdf' : 'client_pdf';
@@ -475,7 +545,8 @@ export async function downloadSmartA4Pdf(
   filename: string
 ): Promise<SmartPdfResult> {
   const safeFilename = sanitizePdfFilename(filename);
-  const enrichedPayload = buildEnrichedPayload(payload);
+  const resolvedPayload = await resolveIdCardPayloadAssetsIfNeeded(endpoint, payload);
+  const enrichedPayload = buildEnrichedPayload(resolvedPayload);
 
   const pythonOk = await tryPythonPdfEngineOnly(endpoint, enrichedPayload, safeFilename);
   if (pythonOk) {

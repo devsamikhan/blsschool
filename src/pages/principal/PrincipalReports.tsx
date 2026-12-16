@@ -20,6 +20,7 @@ import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
 } from '@/lib/pdf/pythonPrintClient';
+import { todayLocalYmd } from '@/lib/teacher/teacherScope';
 
 type ReportTab = 'enrollment' | 'attendance' | 'exams' | 'a4';
 const DEFAULT_SESSIONS = ['Mid Term 2026', 'Final Term 2026', 'Annual 2026'];
@@ -37,9 +38,10 @@ export function PrincipalReports() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
+  const [todayDate, setTodayDate] = useState(() => todayLocalYmd());
   const printActor = useMemo(() => resolveCurrentPrintActor(), []);
   const printedTimestamp = useMemo(() => new Date().toLocaleString('en-GB'), []);
-  const docRef = useMemo(() => `ACAD-REP-${new Date().toISOString().slice(0, 10)}`, []);
+  const docRef = useMemo(() => `ACAD-REP-${todayDate}`, [todayDate]);
 
   const loadReport = useCallback(async (preserveExisting = false) => {
     if (!preserveExisting) {
@@ -77,6 +79,24 @@ export function PrincipalReports() {
   useEventListener(EVENTS.HOMEWORK_CHANGE, () => loadReport(true));
   useEventListener(EVENTS.ATTENDANCE_CHANGE, () => loadReport(true));
   useEventListener(EVENTS.EXAM_RESULT_CHANGE, () => loadReport(true));
+
+  // Midnight date-rollover listener on visibility/focus
+  useEffect(() => {
+    const checkRollover = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const nextToday = todayLocalYmd();
+      if (nextToday !== todayDate) {
+        setTodayDate(nextToday);
+        loadReport(true);
+      }
+    };
+    window.addEventListener('focus', checkRollover);
+    document.addEventListener('visibilitychange', checkRollover);
+    return () => {
+      window.removeEventListener('focus', checkRollover);
+      document.removeEventListener('visibilitychange', checkRollover);
+    };
+  }, [todayDate, loadReport]);
 
   const activeStudents = useMemo(
     () =>
@@ -136,26 +156,32 @@ export function PrincipalReports() {
   }, [examResults, selectedTerm]);
 
   // Class-wise Attendance Compliance (today + overall)
-  const todayDate = useMemo(() => new Date().toLocaleDateString('en-CA'), []);
   const attendanceSummaryRows = useMemo(() => {
     return classes.map((cls) => {
       const clsRecords = attendanceRecords.filter((a) => a.classId === cls.id);
       const todayRec = clsRecords.find((a) => a.date === todayDate);
-      let present = 0;
+      let presentOrLate = 0;
       let total = 0;
       clsRecords.forEach((rec) => {
         (rec.records || []).forEach((st) => {
           total += 1;
-          if (st.status === 'present') present += 1;
+          if (st.status === 'present' || st.status === 'late') presentOrLate += 1;
         });
       });
-      const rate = total > 0 ? Math.round((present / total) * 100) : 0;
+      const rate = total > 0 ? Math.round((presentOrLate / total) * 100) : 0;
+      const todayStatus = todayRec
+        ? todayRec.isLocked === false
+          ? 'In Progress'
+          : 'Submitted'
+        : 'Pending';
       return {
         classId: cls.id,
         className: `${cls.name} (${cls.section || 'A'})`,
         registersLogged: clsRecords.length,
-        todayStatus: todayRec ? 'Submitted' : 'Pending',
-        todayPresent: todayRec ? (todayRec.records || []).filter((r) => r.status === 'present').length : 0,
+        todayStatus,
+        todayPresent: todayRec
+          ? (todayRec.records || []).filter((r) => r.status === 'present' || r.status === 'late').length
+          : 0,
         todayAbsent: todayRec ? (todayRec.records || []).filter((r) => r.status === 'absent').length : 0,
         rate,
       };
@@ -233,7 +259,7 @@ export function PrincipalReports() {
       subtitle: `Institutional Academic Performance, Attendance Compliance & Exam Standings (${termSubtitle})`,
       docRef,
       schoolName,
-      filename: `BLS_Executive_Academic_Report_${new Date().toISOString().slice(0, 10)}.pdf`,
+      filename: `BLS_Executive_Academic_Report_${todayDate}.pdf`,
       printedBy: printActor.label,
       printedByName: printActor.name,
       printedByRole: printActor.roleLabel,
@@ -263,7 +289,7 @@ export function PrincipalReports() {
           rows: attendanceSummaryRows.map((row) => [
             row.className,
             row.todayStatus,
-            row.todayStatus === 'Submitted' ? `${row.todayPresent} / ${row.todayAbsent}` : '—',
+            row.todayStatus !== 'Pending' ? `${row.todayPresent} / ${row.todayAbsent}` : '—',
             row.registersLogged,
             row.registersLogged > 0 ? `${row.rate}%` : 'No Data',
           ]),
@@ -280,7 +306,7 @@ export function PrincipalReports() {
         },
       ],
     };
-  }, [activeTenant?.schoolName, alignedStats, attendanceSummaryRows, examSummaryRows, selectedTerm, docRef, printActor, printedTimestamp]);
+  }, [activeTenant?.schoolName, alignedStats, attendanceSummaryRows, examSummaryRows, selectedTerm, docRef, printActor, printedTimestamp, todayDate]);
 
   const handleExportCSV = () => {
     if (!report) return;
@@ -639,6 +665,8 @@ export function PrincipalReports() {
                       'px-2 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0',
                       row.todayStatus === 'Submitted'
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : row.todayStatus === 'In Progress'
+                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300'
                         : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
                     )}>
                       {row.todayStatus}
@@ -647,7 +675,7 @@ export function PrincipalReports() {
                   <div className="grid grid-cols-3 gap-2 text-xs text-center">
                     <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700">
                       <p className="text-[10px] text-slate-500 uppercase">Today P/A</p>
-                      <p className="font-bold text-slate-900 dark:text-white">{row.todayStatus === 'Submitted' ? `${row.todayPresent}/${row.todayAbsent}` : '—'}</p>
+                      <p className="font-bold text-slate-900 dark:text-white">{row.todayStatus !== 'Pending' ? `${row.todayPresent}/${row.todayAbsent}` : '—'}</p>
                     </div>
                     <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700">
                       <p className="text-[10px] text-slate-500 uppercase">Registers</p>
@@ -683,13 +711,15 @@ export function PrincipalReports() {
                         'px-2 py-0.5 rounded text-[10px] font-bold uppercase border',
                         row.todayStatus === 'Submitted'
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : row.todayStatus === 'In Progress'
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300'
                           : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
                       )}>
                         {row.todayStatus}
                       </span>
                     </td>
                     <td className="p-3.5 font-mono text-slate-700 dark:text-slate-300">
-                      {row.todayStatus === 'Submitted' ? `${row.todayPresent} P / ${row.todayAbsent} A` : '—'}
+                      {row.todayStatus !== 'Pending' ? `${row.todayPresent} P / ${row.todayAbsent} A` : '—'}
                     </td>
                     <td className="p-3.5 text-slate-700 dark:text-slate-300">{row.registersLogged} days</td>
                     <td className="p-3.5 text-right font-bold text-emerald-600 dark:text-emerald-400">
@@ -849,7 +879,7 @@ export function PrincipalReports() {
                       <tr key={r.classId}>
                         <td className="py-2 px-3 font-bold">{r.className}</td>
                         <td className="py-2 px-3">{r.todayStatus}</td>
-                        <td className="py-2 px-3 font-mono">{r.todayStatus === 'Submitted' ? `${r.todayPresent}/${r.todayAbsent}` : '—'}</td>
+                        <td className="py-2 px-3 font-mono">{r.todayStatus !== 'Pending' ? `${r.todayPresent}/${r.todayAbsent}` : '—'}</td>
                         <td className="py-2 px-3 text-right font-bold">{r.registersLogged > 0 ? `${r.rate}%` : 'No Data'}</td>
                       </tr>
                     ))}

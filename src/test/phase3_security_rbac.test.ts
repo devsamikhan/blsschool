@@ -393,7 +393,7 @@ describe('Phase 3: Security & RBAC UI Components', () => {
       expect(screen.getByText('No pending approval requests')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /history \(1\)/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /history \(1\)/i }));
     expect(screen.getByText('Former Clerk')).toBeInTheDocument();
     expect(screen.getByText(/Clearance verified/)).toBeInTheDocument();
   });
@@ -417,7 +417,7 @@ describe('Phase 3: Security & RBAC UI Components', () => {
     );
 
     expect(screen.getByText('Permissions Matrix')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /devices & force logout/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /devices & force logout/i }));
 
     const revokeBtn = screen.getByRole('button', {
       name: /revoke all active sessions/i,

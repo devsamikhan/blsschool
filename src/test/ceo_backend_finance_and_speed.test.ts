@@ -775,12 +775,13 @@ describe('CEO Hardening: Backend Security, Double-Entry ERP, Finance Bridge & Sp
       expect(sib2Session.role).toBe('parent');
       expect(sib2Session.studentIds).toContain(sib2.id);
 
-      // Resetting pinHash clears existing parentAccessPassword
+      // Resetting PIN must hash the new PIN without silently wiping existing parentAccessPassword
       await updateUser(sib1.id, { parentAccessPassword: 'BLS-TEMP' });
       await updateUser(sib1.id, { pin: '3333' });
       const storedAfterReset = reactiveStore.getCollection<User>('users').find((u) => u.id === sib1.id)!;
       expect(storedAfterReset.pin).toBe('');
-      expect(storedAfterReset.parentAccessPassword).toBe('');
+      expect(storedAfterReset.pinHash).toBeTruthy();
+      expect(storedAfterReset.parentAccessPassword).toBe('BLS-TEMP');
 
       // Virtual parent lifecycle & archive checks
       expect(() =>

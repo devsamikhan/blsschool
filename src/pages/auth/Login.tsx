@@ -8,7 +8,8 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
-  HelpCircle,
+  IdCard,
+  KeyRound,
   Lock,
   MessageCircle,
   Phone,
@@ -45,10 +46,51 @@ function getSafeRedirectPath(target: string | null, role: string): string {
 
 const LAST_CAMPUS_STORAGE_KEY = 'bls_last_login_campus';
 
+/**
+ * Formats Pakistani mobile input smoothly into `0300-1234567` (11 local digits)
+ * while leaving alphanumeric RegNos/Staff IDs/emails untouched.
+ */
+export function formatPkMobileLoginInput(raw: string): { formatted: string; localDigits: string } {
+  if (!raw || /[a-zA-Z@]/.test(raw)) {
+    return { formatted: raw, localDigits: '' };
+  }
+  if (raw.trim() === '+') {
+    return { formatted: '+', localDigits: '' };
+  }
+
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) {
+    return { formatted: '', localDigits: '' };
+  }
+
+  if (digits.startsWith('009203')) {
+    digits = `03${digits.slice(6)}`;
+  } else if (digits.startsWith('00923')) {
+    digits = `03${digits.slice(5)}`;
+  } else if (digits.startsWith('9203')) {
+    digits = `03${digits.slice(4)}`;
+  } else if (digits.startsWith('923')) {
+    digits = `03${digits.slice(3)}`;
+  } else if (digits.startsWith('3') && digits.length === 10) {
+    digits = `0${digits}`;
+  }
+
+  // Only apply 03xx-xxxxxxx dash spacing for Pakistani 03... mobile numbers
+  if (digits.startsWith('03') || digits === '0') {
+    const capped = digits.slice(0, 11);
+    const formatted = capped.length > 4 ? `${capped.slice(0, 4)}-${capped.slice(4)}` : capped;
+    return { formatted, localDigits: capped };
+  }
+
+  return { formatted: raw, localDigits: '' };
+}
+
 type LoginPortalTab = 'parent' | 'staff';
+type ParentLoginMode = 'family' | 'pin';
 
 export function Login() {
   const [portalTab, setPortalTab] = useState<LoginPortalTab>('parent');
+  const [parentLoginMode, setParentLoginMode] = useState<ParentLoginMode>('family');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -175,6 +217,26 @@ export function Login() {
     }
   };
 
+  const handleIdentifierChange = (nextRaw: string) => {
+    if (portalTab !== 'parent') {
+      setIdentifier(nextRaw);
+      return;
+    }
+
+    const prevState = formatPkMobileLoginInput(identifier);
+    const nextState = formatPkMobileLoginInput(nextRaw);
+    setIdentifier(nextState.formatted);
+
+    if (
+      prevState.localDigits.length < 11 &&
+      /^03\d{9}$/.test(nextState.localDigits)
+    ) {
+      window.requestAnimationFrame(() => {
+        passwordInputRef.current?.focus();
+      });
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -191,7 +253,9 @@ export function Login() {
     if (!cleanIdentifier || !cleanPassword) {
       setError(
         portalTab === 'parent'
-          ? 'Please enter your Child RegNo (or Mobile Number) and 4-Digit PIN.'
+          ? parentLoginMode === 'family'
+            ? 'Please enter your Registered Mobile Number and Child Registration No.'
+            : 'Please enter your Child RegNo (or Mobile Number) and 4-Digit PIN.'
           : 'Please enter your Staff ID (or Email) and Password.'
       );
       return;
@@ -227,13 +291,15 @@ export function Login() {
   };
 
   const hasMultipleCampuses = tenants.length > 1;
+  const activeCampusCode =
+    activeCampus?.schoolCode || (tenantCode.trim() ? tenantCode.trim().toUpperCase() : DEFAULT_SCHOOL_CODE);
 
   return (
-    <div className="min-h-[100dvh] pt-safe pb-safe pl-safe pr-safe overflow-y-auto flex flex-col items-center justify-start sm:justify-center bg-slate-50 dark:bg-slate-950 px-4 py-6 sm:py-10 font-sans">
-      <div className="w-full max-w-[420px] space-y-5 sm:my-auto">
-        {/* Minimal Brand Header */}
-        <div className="text-center space-y-2">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-2 flex items-center justify-center overflow-hidden">
+    <div className="min-h-[100dvh] pt-safe pb-safe pl-safe pr-safe overflow-y-auto flex flex-col items-center justify-start sm:justify-center bg-slate-50 dark:bg-slate-950 px-4 py-8 sm:py-12 font-sans">
+      <div className="w-full max-w-[400px] space-y-6 sm:my-auto">
+        {/* Clean Minimal Brand Header */}
+        <div className="text-center space-y-2.5">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm p-2 flex items-center justify-center overflow-hidden">
             {!logoError ? (
               <img
                 src="/assets/logo.png"
@@ -243,32 +309,51 @@ export function Login() {
               />
             ) : (
               <div
-                className="h-full w-full rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center"
+                className="h-full w-full rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center"
                 aria-hidden="true"
               >
                 <Building2 className="h-6 w-6" />
               </div>
             )}
           </div>
-          <div className="px-2">
-            <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight truncate">
+
+          <div className="space-y-1 px-2">
+            <h1 className="text-xl sm:text-[22px] font-bold text-slate-900 dark:text-white tracking-tight truncate">
               {headerSchoolName}
             </h1>
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-              {isSuperAdminId
-                ? 'SaaS Platform Control Plane'
-                : 'Sign in with your School Credentials'}
-            </p>
+
+            {isSuperAdminId ? (
+              <p className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span>Platform SuperAdmin Access</span>
+              </p>
+            ) : (
+              <div className="flex items-center justify-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                <span>
+                  {portalTab === 'parent' ? 'Parent Portal' : 'Staff & Admin Portal'}
+                </span>
+                <span aria-hidden="true">&middot;</span>
+                <button
+                  type="button"
+                  data-compact="true"
+                  onClick={() => setShowCustomCampusInput((v) => !v)}
+                  className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors underline-offset-2 hover:underline py-1"
+                >
+                  <span className="font-mono text-[11px]">{activeCampusCode}</span>
+                  <span>{showCustomCampusInput ? 'Hide' : 'Switch'}</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Main Card */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-sm p-4 sm:p-6 space-y-4">
-          {/* Role-Guided Switcher (Clarifies labels & mobile keypad cleanly) */}
+        {/* Minimalist Auth Card */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-5 sm:p-6 space-y-5">
+          {/* Primary Portal Switcher (Single Clean Control) */}
           <div
             role="tablist"
             aria-label="Select portal login type"
-            className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800/70 rounded-xl"
+            className="grid grid-cols-2 gap-1 p-1 bg-slate-100/90 dark:bg-slate-800/80 rounded-xl"
           >
             <button
               type="button"
@@ -277,17 +362,18 @@ export function Login() {
               onClick={() => {
                 setPortalTab('parent');
                 setPinKeypadOnly(true);
+                setShowPassword(false);
                 setError('');
               }}
               className={cn(
-                'min-h-[44px] rounded-lg text-[11px] sm:text-xs whitespace-nowrap font-semibold transition-all flex items-center justify-center gap-1.5 px-2',
+                'min-h-[44px] rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 px-2.5',
                 portalTab === 'parent'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
               )}
             >
               <Users className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Parent Portal</span>
+              <span>Parents</span>
             </button>
             <button
               type="button"
@@ -296,13 +382,14 @@ export function Login() {
               onClick={() => {
                 setPortalTab('staff');
                 setPinKeypadOnly(false);
+                setShowPassword(false);
                 setError('');
               }}
               className={cn(
-                'min-h-[44px] rounded-lg text-[11px] sm:text-xs whitespace-nowrap font-semibold transition-all flex items-center justify-center gap-1.5 px-2',
+                'min-h-[44px] rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 px-2.5',
                 portalTab === 'staff'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
               )}
             >
               <Briefcase className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -311,125 +398,85 @@ export function Login() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Smart School / Campus Picker */}
-            {isSuperAdminId ? (
-              <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-                <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>Platform SuperAdmin detected — Global Access active</span>
-              </div>
-            ) : hasMultipleCampuses && !showCustomCampusInput ? (
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor="login-campus-select"
-                    className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5"
-                  >
-                    <Building2 className="h-3.5 w-3.5 text-indigo-500" />
-                    Select Your School
-                  </label>
-                  <button
-                    type="button"
-                    data-compact="true"
-                    onClick={() => setShowCustomCampusInput(true)}
-                    className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline px-2.5 py-1.5 -my-1 rounded-lg"
-                  >
-                    Enter Code
-                  </button>
-                </div>
-                <select
-                  id="login-campus-select"
-                  value={activeCampus?.schoolCode || DEFAULT_SCHOOL_CODE}
-                  onChange={(e) => handleSelectCampus(e.target.value)}
-                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 text-slate-900 dark:text-white text-xs sm:text-sm font-medium focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 outline-none"
-                >
-                  {tenants.map((t) => (
-                    <option key={t.id} value={t.schoolCode}>
-                      {t.schoolName} ({t.schoolCode})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 text-[11px]">
-                  <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-medium min-w-0 truncate">
-                    <Building2 className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                    <span className="truncate">
-                      School:{' '}
-                      <strong className="text-slate-900 dark:text-white font-semibold">
-                        {activeCampus
-                          ? `${activeCampus.schoolName} (${activeCampus.schoolCode})`
-                          : tenantCode.trim()
-                          ? tenantCode.trim().toUpperCase()
-                          : `BLS Esakhel (${DEFAULT_SCHOOL_CODE})`}
-                      </strong>
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    data-compact="true"
-                    onClick={() => setShowCustomCampusInput((v) => !v)}
-                    className="shrink-0 font-semibold text-indigo-600 dark:text-indigo-400 hover:underline px-2.5 py-1.5 -my-1 rounded-lg"
-                  >
-                    {showCustomCampusInput ? 'Done' : 'Change'}
-                  </button>
-                </div>
+            {/* Optional Campus Selector (Only shown when multiple campuses exist or explicitly opened) */}
+            {!isSuperAdminId && (hasMultipleCampuses || showCustomCampusInput) && (
+              <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 space-y-2 animate-in fade-in duration-150">
+                {hasMultipleCampuses && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="login-campus-select"
+                      className="text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2"
+                    >
+                      <span>Select School Campus</span>
+                      {tenantCode && (
+                        <button
+                          type="button"
+                          data-compact="true"
+                          onClick={() => handleSelectCampus('')}
+                          className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </label>
+                    <select
+                      id="login-campus-select"
+                      value={activeCampus?.schoolCode || DEFAULT_SCHOOL_CODE}
+                      onChange={(e) => handleSelectCampus(e.target.value)}
+                      className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-slate-900 dark:text-white text-base sm:text-sm font-medium focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 outline-none"
+                    >
+                      {tenants.map((t) => (
+                        <option key={t.id} value={t.schoolCode}>
+                          {t.schoolName} ({t.schoolCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 {showCustomCampusInput && (
-                  <div className="space-y-1.5 animate-in fade-in duration-150">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="login-tenant-code"
-                        className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        className="text-xs font-medium text-slate-600 dark:text-slate-300"
                       >
-                        School / Campus Code
+                        Campus Code
                       </label>
                       {tenantCode && (
                         <button
                           type="button"
                           data-compact="true"
                           onClick={() => handleSelectCampus('')}
-                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 px-2.5 py-1.5 -my-1 rounded-lg"
+                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                         >
                           Use Default
                         </button>
                       )}
                     </div>
-                    <div className="relative">
-                      <Building2 className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-                      <input
-                        id="login-tenant-code"
-                        type="text"
-                        spellCheck={false}
-                        autoCapitalize="characters"
-                        enterKeyHint="next"
-                        value={tenantCode}
-                        onChange={(e) => handleSelectCampus(e.target.value)}
-                        className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-9 pe-3 text-slate-900 dark:text-white text-sm font-mono font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
-                        placeholder={DEFAULT_SCHOOL_CODE}
-                      />
-                    </div>
+                    <input
+                      id="login-tenant-code"
+                      type="text"
+                      spellCheck={false}
+                      autoCapitalize="characters"
+                      enterKeyHint="next"
+                      value={tenantCode}
+                      onChange={(e) => handleSelectCampus(e.target.value)}
+                      className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-slate-900 dark:text-white text-base sm:text-sm font-mono font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                      placeholder={DEFAULT_SCHOOL_CODE}
+                    />
                     {tenantCode.trim() && (
                       <p
                         className={cn(
-                          'text-[11px] font-medium flex items-center gap-1.5',
+                          'text-[11px] font-medium truncate',
                           activeCampus
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-amber-700 dark:text-amber-400'
                         )}
                       >
-                        <span
-                          className={cn(
-                            'h-1.5 w-1.5 rounded-full shrink-0',
-                            activeCampus ? 'bg-emerald-500' : 'bg-amber-500'
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">
-                          {activeCampus
-                            ? `Campus matched: ${activeCampus.schoolName}`
-                            : 'Code not cached locally — will verify on sign in'}
-                        </span>
+                        {activeCampus
+                          ? `Matched: ${activeCampus.schoolName}`
+                          : 'Code not cached locally — will verify on sign in'}
                       </p>
                     )}
                   </div>
@@ -437,121 +484,153 @@ export function Login() {
               </div>
             )}
 
-            {/* Step 1: Role-tailored ID / Phone Field */}
+            {/* Field 1: Clean Identifier */}
             <div className="space-y-1.5">
               <label
                 htmlFor="login-school-id"
                 className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
               >
                 {portalTab === 'parent'
-                  ? 'Child RegNo or Registered Phone'
+                  ? parentLoginMode === 'family'
+                    ? 'Registered Mobile Number'
+                    : 'Child Reg No or Mobile'
                   : 'Staff ID or Email'}
               </label>
               <div className="relative">
                 {portalTab === 'parent' ? (
-                  <Phone className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                  <Phone className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                 ) : (
-                  <User className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                  <User className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                 )}
                 <input
                   id="login-school-id"
-                  type="text"
+                  type={portalTab === 'parent' && parentLoginMode === 'family' ? 'tel' : 'text'}
+                  inputMode={portalTab === 'parent' && parentLoginMode === 'family' ? 'tel' : 'text'}
                   required
-                  autoComplete="username"
+                  autoComplete={portalTab === 'parent' && parentLoginMode === 'family' ? 'tel' : 'username'}
                   enterKeyHint="next"
                   spellCheck={false}
-                  autoCapitalize={portalTab === 'parent' ? 'characters' : 'off'}
+                  autoCapitalize={
+                    portalTab === 'parent' && parentLoginMode === 'pin' ? 'characters' : 'off'
+                  }
                   value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-9 pe-3 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                  onChange={(e) => handleIdentifierChange(e.target.value)}
+                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-10 pe-3 text-slate-900 dark:text-white text-base sm:text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
                   placeholder={
                     portalTab === 'parent'
-                      ? 'e.g. BLS-26-1-0001 or 03001234567'
-                      : 'e.g. TCH001, ADM001 or email'
+                      ? parentLoginMode === 'family'
+                        ? '0300-1234567'
+                        : 'BLS-2026-0001 or 0300-1234567'
+                      : 'TCH001, ADM001 or email'
                   }
                 />
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {portalTab === 'parent'
-                  ? 'Enter your child RegNo or mobile number from your admission slip.'
-                  : 'For Teachers, Principals, Accountants, School Admins & SUP001.'}
-              </p>
             </div>
 
-            {/* Step 2: Role-tailored PIN / Password Field */}
+            {/* Field 2: Child RegNo (No-Password Default) OR PIN/Password with Quiet Inline Mode Switch */}
             <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 gap-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
                   htmlFor="login-password"
                   className="text-xs font-semibold text-slate-700 dark:text-slate-300"
                 >
-                  {portalTab === 'parent' ? '4-Digit PIN or Password' : 'Password or PIN'}
+                  {portalTab === 'parent'
+                    ? parentLoginMode === 'family'
+                      ? 'Child Registration No'
+                      : '4-Digit PIN'
+                    : 'Password or PIN'}
                 </label>
+
                 {portalTab === 'parent' && (
                   <button
                     type="button"
                     data-compact="true"
                     onClick={() => {
-                      setPinKeypadOnly((v) => !v);
+                      const nextMode: ParentLoginMode = parentLoginMode === 'family' ? 'pin' : 'family';
+                      setParentLoginMode(nextMode);
+                      setPassword('');
+                      setShowPassword(false);
+                      setPinKeypadOnly(true);
+                      setError('');
                       window.requestAnimationFrame(() => passwordInputRef.current?.focus());
                     }}
-                    className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline px-2 py-1 -my-1 rounded-lg"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline py-1"
                   >
-                    {pinKeypadOnly ? 'Use Text Keyboard' : 'Use Number Keypad'}
+                    <KeyRound className="h-3 w-3 shrink-0" />
+                    <span>
+                      {parentLoginMode === 'family' ? 'Use 4-Digit PIN' : 'Use Child Reg No'}
+                    </span>
                   </button>
                 )}
               </div>
-              <div className="relative">
-                <Lock className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-                <input
-                  ref={passwordInputRef}
-                  id="login-password"
-                  type={showPassword ? 'text' : 'password'}
-                  inputMode={portalTab === 'parent' && pinKeypadOnly ? 'numeric' : 'text'}
-                  enterKeyHint="go"
-                  required
-                  autoComplete="current-password"
-                  spellCheck={false}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-9 pe-12 text-slate-900 dark:text-white text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
-                  placeholder={
-                    portalTab === 'parent'
-                      ? 'Enter 4-digit PIN or password'
-                      : 'Enter your account password'
-                  }
-                />
-                <button
-                  type="button"
-                  data-compact="true"
-                  onClick={() => setShowPassword(!showPassword)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute end-0 top-1/2 -translate-y-1/2 h-11 w-11 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
-                >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-              {portalTab === 'parent' && pinKeypadOnly && (
-                <div className="flex items-center justify-between pt-1 px-0.5" aria-hidden="true">
-                  <div className="flex items-center gap-2">
-                    {[0, 1, 2, 3].map((dotIdx) => {
-                      const filled = password.length > dotIdx;
-                      return (
-                        <span
-                          key={dotIdx}
-                          className={cn(
-                            'h-2.5 w-2.5 rounded-full border transition-all duration-150',
-                            filled
-                              ? 'bg-emerald-500 border-emerald-500 scale-110'
-                              : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700'
-                          )}
-                        />
-                      );
-                    })}
+
+              {portalTab === 'parent' && parentLoginMode === 'family' ? (
+                <div className="relative">
+                  <IdCard className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                  <input
+                    ref={passwordInputRef}
+                    id="login-password"
+                    type="text"
+                    inputMode="text"
+                    enterKeyHint="go"
+                    required
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-10 pe-3 text-slate-900 dark:text-white text-base sm:text-sm font-mono font-semibold uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                    placeholder="BLS-2026-0001 (from Fee Challan / ID Card)"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <Lock className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                    <input
+                      ref={passwordInputRef}
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      inputMode={portalTab === 'parent' && pinKeypadOnly ? 'numeric' : 'text'}
+                      enterKeyHint="go"
+                      required
+                      autoComplete="current-password"
+                      spellCheck={false}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-10 pe-12 text-slate-900 dark:text-white text-base sm:text-sm font-medium placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
+                      placeholder={
+                        portalTab === 'parent'
+                          ? '4-digit PIN (e.g. 4829)'
+                          : 'Enter your password'
+                      }
+                    />
+                    <button
+                      type="button"
+                      data-compact="true"
+                      onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute end-0 top-1/2 -translate-y-1/2 h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
                   </div>
-                  <span className="text-[11px] font-mono font-medium text-slate-500 dark:text-slate-400">
-                    {Math.min(password.length, 4)}/4 digits
-                  </span>
+
+                  {portalTab === 'parent' && (
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        data-compact="true"
+                        onClick={() => {
+                          setPinKeypadOnly((v) => !v);
+                          window.requestAnimationFrame(() => passwordInputRef.current?.focus());
+                        }}
+                        className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      >
+                        {pinKeypadOnly ? 'Switch to text keyboard' : 'Switch to number keypad'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -564,7 +643,7 @@ export function Login() {
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>
                   {isCooldownActive
-                    ? `Security cooldown active. Please wait ${cooldownSeconds}s before trying again.`
+                    ? `Security cooldown active. Please wait ${cooldownSeconds}s.`
                     : error}
                 </span>
               </div>
@@ -575,85 +654,71 @@ export function Login() {
               disabled={isLoading || isCooldownActive}
               className="w-full min-h-[44px] h-11 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-semibold text-sm shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              {isCooldownActive
-                ? `Locked (${cooldownSeconds}s)`
-                : isLoading
-                ? 'Signing in...'
-                : portalTab === 'parent'
-                ? 'Sign In to Parent Portal'
-                : 'Sign In as Staff / Admin'}
+              <span>
+                {isCooldownActive
+                  ? `Locked (${cooldownSeconds}s)`
+                  : isLoading
+                  ? 'Signing in...'
+                  : 'Sign In'}
+              </span>
               <ArrowRight className="h-4 w-4" />
             </Button>
-
-            {/* Quick Non-Confusing Help Drawer */}
-            <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80">
-              <button
-                type="button"
-                onClick={() => setShowHelpBox((v) => !v)}
-                className="w-full min-h-[44px] flex items-center justify-between gap-2 text-start text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white py-1.5"
-              >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <HelpCircle className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                  <span>Forgot ID, PIN or Password?</span>
-                </span>
-                {showHelpBox ? (
-                  <ChevronUp className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                )}
-              </button>
-
-              {showHelpBox && (
-                <div className="mt-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
-                  <p>
-                    <strong className="text-slate-900 dark:text-white">Parents:</strong> Sign in with your child&apos;s{' '}
-                    <span className="font-mono">RegNo</span> or registered mobile number + <span className="font-mono">4-Digit PIN</span> from your admission slip.
-                  </p>
-                  <p>
-                    <strong className="text-slate-900 dark:text-white">Teachers &amp; Staff:</strong> Use your assigned{' '}
-                    <span className="font-mono">Staff ID</span> or email address + password.
-                  </p>
-                  <p className="text-slate-500 dark:text-slate-400">
-                    Need a reset? Contact your School Admin or Principal office to resend your login credentials slip.
-                  </p>
-                  {officePhone && (
-                    <div className="pt-2 mt-1.5 border-t border-slate-200/80 dark:border-slate-800 space-y-1.5">
-                      <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
-                        Contact School Office (Call / WhatsApp)
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={`tel:${officePhone}`}
-                          className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400 font-mono text-[11px] font-semibold transition-colors"
-                        >
-                          <Phone className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                          <span>Call {officePhone}</span>
-                        </a>
-                        {officeWaDigits && (
-                          <a
-                            href={`https://wa.me/${officeWaDigits}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[11px] font-semibold transition-colors"
-                          >
-                            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-                            <span>WhatsApp Office</span>
-                          </a>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
           </form>
+
+          {/* Compact Contextual Help Footer */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setShowHelpBox((v) => !v)}
+              aria-expanded={showHelpBox}
+              className="w-full min-h-[44px] flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <span>Need help signing in?</span>
+              {showHelpBox ? (
+                <ChevronUp className="h-4 w-4 shrink-0" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0" />
+              )}
+            </button>
+
+            {showHelpBox && (
+              <div className="mt-2 pt-2 space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed animate-in fade-in duration-150">
+                <p>
+                  {portalTab === 'parent'
+                    ? 'Parents can sign in directly with registered Mobile + Child Reg No (printed on your Fee Challan or Student Card), or use your 4-Digit PIN.'
+                    : 'Staff members sign in using your assigned Staff ID or email address and password.'}
+                </p>
+                {officePhone && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={`tel:${officePhone}`}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-slate-400 font-mono text-xs font-medium transition-colors"
+                    >
+                      <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <span>{officePhone}</span>
+                    </a>
+                    {officeWaDigits && (
+                      <a
+                        href={`https://wa.me/${officeWaDigits}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold transition-colors"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>WhatsApp Office</span>
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Quiet Institutional Footer */}
-        <div className="flex flex-wrap items-center justify-center gap-1.5 text-center text-xs font-medium text-slate-600 dark:text-slate-400 px-2">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>Blended Learning School &bull; Secure Cloud Portal</span>
-        </div>
+        {/* Quiet Footer */}
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400">
+          Blended Learning School
+        </p>
       </div>
     </div>
   );

@@ -70,17 +70,25 @@ export function formatPkPhoneInput(raw: string): string {
 
 /**
  * Returns `923...` digits without `+` for `https://wa.me/<digits>` URLs.
- * Returns `''` if the number has fewer than 10 digits.
+ * Requires valid 11-digit `03xxxxxxxxx` -> `923xxxxxxxxx`, 10-digit `3xxxxxxxxx` -> `923xxxxxxxxx`,
+ * or full 12-digit `923xxxxxxxxx` (returning `''` for malformed prefixes like 10-digit `0300123456`).
  */
 export function normalizeWaDigits(raw?: string | null): string {
   const formatted = formatPkPhone(raw);
   if (!formatted) return '';
   const digits = formatted.replace(/\D/g, '');
   if (digits.length < 10) return '';
-  if (digits.startsWith('92')) return digits;
-  if (digits.startsWith('0')) return `92${digits.slice(1)}`;
+  if (digits.startsWith('923')) {
+    return digits.length === 12 ? digits : '';
+  }
+  if (digits.startsWith('92')) {
+    return digits.length >= 12 ? digits : '';
+  }
+  if (digits.startsWith('0')) {
+    return digits.length === 11 && digits.startsWith('03') ? `92${digits.slice(1)}` : '';
+  }
   if (formatted.startsWith('+')) return digits;
-  return `92${digits}`;
+  return digits.length === 10 && digits.startsWith('3') ? `92${digits}` : '';
 }
 
 /**

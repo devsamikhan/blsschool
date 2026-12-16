@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Archive,
@@ -58,9 +58,14 @@ import {
   formatCnicDisplay,
   isProtectedRootAccount,
   linkFamilyHousehold,
-  maskCredentialSecret,
   restoreArchivedUser,
 } from '@/lib/users/userLifecycleEngine';
+
+type UserWithCredentialFlags = User & {
+  hasPassword?: boolean;
+  hasPin?: boolean;
+  hasParentPin?: boolean;
+};
 
 export interface UserProfileDrawerProps {
   isOpen: boolean;
@@ -113,13 +118,21 @@ export function UserProfileDrawer({
   onArchivedOrRestored,
 }: UserProfileDrawerProps) {
   const titleId = useId();
+  const archiveReasonId = useId();
+  const archiveLifecycleId = useId();
   const { user: authUser } = useAuth();
+
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const archiveBoxRef = useRef<HTMLElement | null>(null);
+  const archiveReasonInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeUser, setActiveUser] = useState<User | null>(user);
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [isLoadingDetails, setIsLoadingDetails] = useState(false);
+  const [showAllAudit, setShowAllAudit] = useState(false);
 
   const [isArchiveConfirmOpen, setIsArchiveConfirmOpen] = useState(false);
   const [archiveReason, setArchiveReason] = useState('');
@@ -133,8 +146,13 @@ export function UserProfileDrawer({
       setIsArchiveConfirmOpen(false);
       setArchiveReason('');
       setArchiveLifecycle('Left');
+      setShowAllAudit(false);
     }
   }, [isOpen, user]);
+
+  useEffect(() => {
+    setShowAllAudit(false);
+  }, [activeUser?.id]);
 
   // Keep activeUser fresh if allUsers updates after an edit/link/archive
   useEffect(() => {
@@ -145,23 +163,83 @@ export function UserProfileDrawer({
     }
   }, [allUsers, activeUser, isOpen]);
 
-  // Handle body scroll lock & Escape key
+  // Handle body scroll lock, focus trap (Tab/Shift+Tab), Escape key & focus restore
   useEffect(() => {
     if (!isOpen) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+
+    const getFocusableElements = (): HTMLElement[] => {
+      const container = drawerRef.current;
+      if (!container) return [];
+      const nodes = container.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      return Array.from(nodes).filter((el) => el.getClientRects().length > 0);
+    };
+
+    const raf = requestAnimationFrame(() => {
+      const focusables = getFocusableElements();
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        drawerRef.current?.focus();
+      }
+    });
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getFocusableElements();
+        if (focusables.length === 0) {
+          e.preventDefault();
+          drawerRef.current?.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !drawerRef.current?.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (active === last || !drawerRef.current?.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
+      cancelAnimationFrame(raf);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && typeof prev.focus === 'function') {
+        prev.focus();
+      }
     };
   }, [isOpen, onClose]);
+
+  // Smoothly scroll Archive Confirmation into view & focus reason input when opened
+  useEffect(() => {
+    if (!isArchiveConfirmOpen) return;
+    const raf = requestAnimationFrame(() => {
+      archiveBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      archiveReasonInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isArchiveConfirmOpen]);
 
   // Load financial, attendance & activity audit trail safely for activeUser
   useEffect(() => {
@@ -427,46 +505,51 @@ export function UserProfileDrawer({
       }}
     >
       <aside
+        ref={drawerRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full sm:max-w-xl md:max-w-2xl h-full bg-white dark:bg-slate-950 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
+        className="relative w-full sm:max-w-xl md:max-w-2xl h-full bg-white dark:bg-slate-950 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right duration-200 focus:outline-none"
       >
         {/* Top Bar & Switch-Back Breadcrumb */}
-        <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/90 flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0 flex items-center gap-2">
-            {user && activeUser.id !== user.id && (
-              <button
-                type="button"
-                onClick={() => setActiveUser(user)}
-                className="min-h-[44px] px-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold inline-flex items-center gap-1 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors shrink-0"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to {user.name.split(' ')[0]}
-              </button>
-            )}
-            <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                360° Identity &amp; Ledger Profile
-              </p>
-              <h2
-                id={titleId}
-                className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate"
-              >
-                {activeUser.name}
-              </h2>
+        <div className="pt-safe border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/90 shrink-0">
+          <div className="px-4 sm:px-6 py-3 flex items-start sm:items-center justify-between gap-2.5 min-w-0">
+            <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+              {user && activeUser.id !== user.id && (
+                <button
+                  type="button"
+                  onClick={() => setActiveUser(user)}
+                  className="min-h-[44px] px-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold inline-flex items-center gap-1 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors shrink-0 max-w-[140px] sm:max-w-[190px]"
+                  title={`Back to ${user.name}`}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Back to {user.name.split(' ')[0]}</span>
+                </button>
+              )}
+              <div className="min-w-0 flex-1 basis-[170px]">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                  360° Identity &amp; Ledger Profile
+                </p>
+                <h2
+                  id={titleId}
+                  className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate"
+                >
+                  {activeUser.name}
+                </h2>
+              </div>
             </div>
-          </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close profile drawer"
-            className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
-          >
-            <X className="h-5 w-5" />
-          </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close profile drawer"
+              className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Body */}
@@ -497,7 +580,7 @@ export function UserProfileDrawer({
                     className={cn(
                       'px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide border',
                       ROLE_BADGE_CLASSES[activeUser.role] ||
-                        'bg-slate-100 text-slate-700 border-slate-200'
+                        'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                     )}
                   >
                     {activeUser.role}
@@ -517,82 +600,127 @@ export function UserProfileDrawer({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 min-w-0">
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100 break-all">
                     ID: {activeUser.schoolId}
                   </span>
                   {activeUser.regNo && (
-                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 break-all">
                       Reg#: {activeUser.regNo}
                     </span>
                   )}
                   {assignedClass && (
-                    <span className="inline-flex items-center gap-1 font-semibold">
-                      <GraduationCap className="h-3.5 w-3.5 text-indigo-500" />
+                    <span className="inline-flex items-center gap-1 font-semibold break-words min-w-0">
+                      <GraduationCap className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
                       {assignedClass.name} ({assignedClass.section})
                     </span>
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
-                  <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
-                    <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    <span className="font-mono">{formattedCallPhone || 'No Call Phone'}</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs min-w-0">
+                  <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 min-w-0">
+                    <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                    <span className="font-mono break-all">{formattedCallPhone || 'No Call Phone'}</span>
                   </div>
-                  <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                  <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 min-w-0">
                     <MessageCircle className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                    <span className="font-mono">{formattedWaPhone || 'No WhatsApp'}</span>
+                    <span className="font-mono break-all">{formattedWaPhone || 'No WhatsApp'}</span>
                   </div>
                   {activeUser.email && (
-                    <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 truncate">
-                      <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                      <span className="truncate">{activeUser.email}</span>
+                    <div className="flex items-start gap-2 text-slate-600 dark:text-slate-400 min-w-0">
+                      <Mail className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0 mt-0.5" />
+                      <span className="break-all min-w-0">{activeUser.email}</span>
                     </div>
                   )}
                   {activeUser.address && (
-                    <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 truncate">
-                      <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                      <span className="truncate">{activeUser.address}</span>
+                    <div className="flex items-start gap-2 text-slate-600 dark:text-slate-400 min-w-0">
+                      <MapPin className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0 mt-0.5" />
+                      <span className="break-words min-w-0">{activeUser.address}</span>
                     </div>
                   )}
                 </div>
 
                 {/* Last Login & Credential Security Summary (Strictly Masked) */}
-                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3.5 w-3.5 text-slate-400" />
-                    Last Login:{' '}
-                    <strong className="text-slate-700 dark:text-slate-200">
-                      {activeUser.lastLoginAt
-                        ? formatDateTimeDisplay(activeUser.lastLoginAt)
-                        : 'Never logged in'}
-                    </strong>
-                    {activeUser.lastLoginDevice ? ` • ${activeUser.lastLoginDevice}` : ''}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <KeyRound className="h-3.5 w-3.5 text-slate-400" />
-                    Password:{' '}
-                    <span className="font-mono font-bold">
-                      {maskCredentialSecret(activeUser.password || activeUser.passwordHash)}
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Lock className="h-3.5 w-3.5 text-slate-400" />
-                    PIN:{' '}
-                    <span className="font-mono font-bold">
-                      {maskCredentialSecret(activeUser.pin || activeUser.pinHash)}
-                    </span>
-                  </span>
-                  {activeUser.parentAccessPassword !== undefined && (
-                    <span className="inline-flex items-center gap-1">
-                      <Shield className="h-3.5 w-3.5 text-slate-400" />
-                      Parent Key:{' '}
-                      <span className="font-mono font-bold">
-                        {maskCredentialSecret(activeUser.parentAccessPassword)}
-                      </span>
-                    </span>
-                  )}
-                </div>
+                {(() => {
+                  const flaggedUser = activeUser as UserWithCredentialFlags;
+                  const hasPassword = Boolean(
+                    flaggedUser.hasPassword || activeUser.passwordHash || activeUser.password
+                  );
+                  const hasPin = Boolean(
+                    flaggedUser.hasPin || activeUser.pinHash || activeUser.pin
+                  );
+                  const hasParentKey = Boolean(
+                    flaggedUser.hasParentPin || activeUser.parentAccessPassword
+                  );
+                  const showParentKey =
+                    hasParentKey &&
+                    (activeUser.role === 'student' ||
+                      activeUser.role === 'parent' ||
+                      Boolean(activeUser.parentAccessPassword) ||
+                      Boolean(flaggedUser.hasParentPin));
+
+                  return (
+                    <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                        <span>Last Login:</span>
+                        <strong className="text-slate-800 dark:text-slate-100">
+                          {activeUser.lastLoginAt
+                            ? formatDateTimeDisplay(activeUser.lastLoginAt)
+                            : 'Never logged in'}
+                        </strong>
+                        {activeUser.lastLoginDevice ? (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            &bull; {activeUser.lastLoginDevice}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold',
+                            hasPassword
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/80'
+                              : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/80'
+                          )}
+                        >
+                          <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {hasPassword ? 'Password: Configured (••••••••)' : 'Password: Not Set'}
+                          </span>
+                          {hasPassword && (
+                            <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300/90">
+                              &bull;{' '}
+                              {activeUser.passwordUpdatedAt
+                                ? formatDateTimeDisplay(activeUser.passwordUpdatedAt)
+                                : 'Encrypted & Active'}
+                            </span>
+                          )}
+                        </span>
+
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold',
+                            hasPin
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/80'
+                              : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/80'
+                          )}
+                        >
+                          <Lock className="h-3.5 w-3.5 shrink-0" />
+                          <span>{hasPin ? 'PIN: 4-Digit PIN Set (••••)' : 'PIN: Not Set'}</span>
+                        </span>
+
+                        {showParentKey && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/80">
+                            <Shield className="h-3.5 w-3.5 shrink-0" />
+                            <span>Parent Key: Configured</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {activeUser.isArchived && (
                   <div className="mt-2 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 px-3 py-2 text-xs text-rose-800 dark:text-rose-200">
@@ -617,43 +745,43 @@ export function UserProfileDrawer({
                   Guardian Info &amp; Documents Checklist
                 </h4>
                 {activeUser.householdId && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-mono font-bold">
-                    <Home className="h-3 w-3" />
-                    {activeUser.householdId}
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-mono font-bold max-w-full min-w-0">
+                    <Home className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{activeUser.householdId}</span>
                   </span>
                 )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Father / Guardian Name
                   </span>
-                  <span className="font-bold text-slate-900 dark:text-white">
+                  <span className="font-bold text-slate-900 dark:text-white break-words block">
                     {activeUser.fatherName || '—'}
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Father CNIC
                   </span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  <span className="font-mono font-bold text-slate-900 dark:text-white break-all block">
                     {formatCnicDisplay(activeUser.fatherCnic)}
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Student B-Form / NADRA
                   </span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  <span className="font-mono font-bold text-slate-900 dark:text-white break-all block">
                     {formatCnicDisplay(activeUser.bFormNumber)}
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Admission Date / Prev. School
                   </span>
-                  <span className="font-semibold text-slate-900 dark:text-white">
+                  <span className="font-semibold text-slate-900 dark:text-white break-words block">
                     {activeUser.admissionDate
                       ? activeUser.admissionDate.split('T')[0]
                       : '—'}
@@ -694,37 +822,37 @@ export function UserProfileDrawer({
                 Staff &amp; Payroll Profile
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Designation
                   </span>
-                  <span className="font-bold text-slate-900 dark:text-white">
+                  <span className="font-bold text-slate-900 dark:text-white break-words block">
                     {activeUser.designation || activeUser.role}
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Qualification
                   </span>
-                  <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
-                    <Award className="h-3.5 w-3.5 text-amber-500" />
-                    {activeUser.qualification || '—'}
+                  <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1 break-words max-w-full">
+                    <Award className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                    <span className="break-words">{activeUser.qualification || '—'}</span>
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     CNIC
                   </span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  <span className="font-mono font-bold text-slate-900 dark:text-white break-all block">
                     {formatCnicDisplay(activeUser.cnic)}
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Joining Date
                   </span>
                   <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
-                    <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                    <Calendar className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                     {activeUser.joiningDate ? activeUser.joiningDate.split('T')[0] : '—'}
                   </span>
                 </div>
@@ -752,23 +880,23 @@ export function UserProfileDrawer({
                   Guardian Account Details
                 </h4>
                 {activeUser.householdId && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-mono font-bold">
-                    <Home className="h-3 w-3" />
-                    {activeUser.householdId}
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-mono font-bold max-w-full min-w-0">
+                    <Home className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{activeUser.householdId}</span>
                   </span>
                 )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Guardian CNIC
                   </span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  <span className="font-mono font-bold text-slate-900 dark:text-white break-all block">
                     {formatCnicDisplay(activeUser.fatherCnic || activeUser.cnic)}
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400 block">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400 block">
                     Linked Children Count
                   </span>
                   <span className="font-bold text-slate-900 dark:text-white">
@@ -787,25 +915,25 @@ export function UserProfileDrawer({
                 {isStaffRole ? 'Payroll Snapshot' : 'Academic & Financial Snapshot'}
               </h4>
               {isLoadingDetails && (
-                <span className="text-[11px] text-slate-400 font-medium">Loading live ledgers…</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Loading live ledgers…</span>
               )}
             </div>
 
             {isStaffRole ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900 p-3">
+                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900 p-3 min-w-0">
                   <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 block">
                     Monthly Salary
                   </span>
-                  <span className="text-lg font-black text-emerald-800 dark:text-emerald-200">
+                  <span className="text-lg font-black text-emerald-800 dark:text-emerald-200 break-words block">
                     Rs. {(financialAndAttendance?.monthlySalary || 0).toLocaleString()}
                   </span>
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 min-w-0">
                   <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                     Payroll Status
                   </span>
-                  <span className="text-sm font-bold text-slate-900 dark:text-white">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white break-words block">
                     {activeUser.isArchived
                       ? 'Archived (Historical Payroll Retained)'
                       : activeUser.status === 'active'
@@ -820,38 +948,38 @@ export function UserProfileDrawer({
                   <span className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300 block">
                     Attendance
                   </span>
-                  <span className="text-lg font-black text-sky-900 dark:text-sky-100">
+                  <span className="text-lg font-black text-sky-900 dark:text-sky-100 break-words block">
                     {financialAndAttendance?.hasAttendanceData
                       ? `${financialAndAttendance.attendancePercentage}%`
                       : '—'}
                   </span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block break-words">
                     {financialAndAttendance?.hasAttendanceData
                       ? `${financialAndAttendance.presentDays + financialAndAttendance.lateDays}/${financialAndAttendance.totalMarkedDays} days`
                       : 'No logs yet'}
                   </span>
                 </div>
 
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
                     Total Billed
                   </span>
-                  <span className="text-base font-black text-slate-900 dark:text-white">
+                  <span className="text-base font-black text-slate-900 dark:text-white break-words block">
                     Rs. {(financialAndAttendance?.totalBilled || 0).toLocaleString()}
                   </span>
-                  <span className="text-[10px] text-slate-500 block">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
                     {financialAndAttendance?.feeRecordsCount || 0} vouchers
                   </span>
                 </div>
 
-                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900 p-3">
+                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900 p-3 min-w-0">
                   <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block">
                     Total Paid
                   </span>
-                  <span className="text-base font-black text-emerald-800 dark:text-emerald-200">
+                  <span className="text-base font-black text-emerald-800 dark:text-emerald-200 break-words block">
                     Rs. {(financialAndAttendance?.totalPaid || 0).toLocaleString()}
                   </span>
-                  <span className="text-[10px] text-emerald-700/80 dark:text-emerald-400 block">
+                  <span className="text-[10px] text-emerald-700/80 dark:text-emerald-400 block break-words">
                     {activeUser.discountType && activeUser.discountType !== 'None'
                       ? activeUser.discountType
                       : 'Standard Fee'}
@@ -860,7 +988,7 @@ export function UserProfileDrawer({
 
                 <div
                   className={cn(
-                    'rounded-xl border p-3',
+                    'rounded-xl border p-3 min-w-0',
                     (financialAndAttendance?.pendingBalance || 0) > 0
                       ? 'bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-900'
                       : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800'
@@ -869,10 +997,10 @@ export function UserProfileDrawer({
                   <span className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300 block">
                     Pending Arrears
                   </span>
-                  <span className="text-base font-black text-amber-900 dark:text-amber-200">
+                  <span className="text-base font-black text-amber-900 dark:text-amber-200 break-words block">
                     Rs. {(financialAndAttendance?.pendingBalance || 0).toLocaleString()}
                   </span>
-                  <span className="text-[10px] text-slate-500 block">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
                     {financialAndAttendance?.overdueCount
                       ? `${financialAndAttendance.overdueCount} overdue`
                       : 'Up to date'}
@@ -899,7 +1027,7 @@ export function UserProfileDrawer({
                     size="sm"
                     disabled={isMutating}
                     onClick={handleLinkHousehold}
-                    className="min-h-[44px] h-auto py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                    className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
                   >
                     <Link2 className="h-3.5 w-3.5 shrink-0" />
                     Link Siblings to Household
@@ -928,21 +1056,21 @@ export function UserProfileDrawer({
                           key={member.id}
                           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 p-2.5"
                         >
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white break-words">
                                 {member.name}
                               </span>
                               <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
                                 {activeUser.role === 'parent' ? 'Child' : 'Sibling'}
                               </span>
                               {member.householdId && (
-                                <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400">
+                                <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 break-all">
                                   {member.householdId}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
                               {member.regNo || member.schoolId}
                               {cls ? ` • ${cls.name} (${cls.section})` : ''}
                               {member.discountType && member.discountType !== 'None'
@@ -974,16 +1102,16 @@ export function UserProfileDrawer({
                         key={parent.id}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 dark:border-teal-900 bg-teal-50/50 dark:bg-teal-950/20 p-2.5"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white break-words">
                               {parent.name}
                             </span>
                             <span className="px-2 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 text-[10px] font-bold">
                               Parent Portal
                             </span>
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono break-all">
                             {parent.schoolId} • {formatPkPhone(parent.phone) || 'No Phone'}
                           </p>
                         </div>
@@ -1013,7 +1141,7 @@ export function UserProfileDrawer({
                 <History className="h-4 w-4 text-slate-600 dark:text-slate-300" />
                 Activity &amp; Audit Trail (Last 15)
               </h4>
-              <span className="text-[11px] font-semibold text-slate-400">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
                 {userAuditEntries.length} events
               </span>
             </div>
@@ -1023,35 +1151,54 @@ export function UserProfileDrawer({
                 No audit log events recorded for this user yet.
               </p>
             ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-64 overflow-y-auto pr-1">
-                {userAuditEntries.map((entry) => (
-                  <div key={entry.id} className="py-2 flex items-start justify-between gap-3 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-800 dark:text-slate-200 break-words">
-                        {entry.action}
-                      </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        By {entry.user} ({entry.role}) • {entry.type}
-                      </p>
+              <div className="space-y-2">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(showAllAudit ? userAuditEntries : userAuditEntries.slice(0, 5)).map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-1 sm:gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-800 dark:text-slate-200 break-words">
+                          {entry.action}
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 break-words">
+                          By {entry.user} ({entry.role}) • {entry.type}
+                        </p>
+                      </div>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono shrink-0">
+                        {formatDateTimeDisplay(entry.timestamp)}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-slate-400 font-mono shrink-0">
-                      {formatDateTimeDisplay(entry.timestamp)}
-                    </span>
-                  </div>
-                ))}
+                  ))}
+                </div>
+                {userAuditEntries.length > 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllAudit((prev) => !prev)}
+                    className="min-h-[44px] w-full sm:w-auto px-3 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
+                  >
+                    {showAllAudit
+                      ? 'Show fewer (last 5)'
+                      : `Show all (${userAuditEntries.length} events)`}
+                  </button>
+                )}
               </div>
             )}
           </section>
 
           {/* Inline Soft-Archive Confirmation Box */}
           {isArchiveConfirmOpen && !activeUser.isArchived && !isProtected && (
-            <section className="rounded-2xl border border-rose-300 dark:border-rose-900 bg-rose-50/80 dark:bg-rose-950/30 p-4 space-y-3">
+            <section
+              ref={archiveBoxRef}
+              className="rounded-2xl border border-rose-300 dark:border-rose-900 bg-rose-50/80 dark:bg-rose-950/30 p-4 space-y-3"
+            >
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <h4 className="text-xs font-extrabold text-rose-800 dark:text-rose-200">
                     Confirm Soft Archive (Ledgers Preserved)
                   </h4>
-                  <p className="text-[11px] text-rose-700/90 dark:text-rose-300/90">
+                  <p className="text-[11px] text-rose-700/90 dark:text-rose-300/90 break-words">
                     Deactivates login access while keeping all historical fee vouchers, attendance, and homework records intact.
                   </p>
                 </div>
@@ -1059,7 +1206,7 @@ export function UserProfileDrawer({
                   type="button"
                   onClick={() => setIsArchiveConfirmOpen(false)}
                   aria-label="Cancel archive confirmation"
-                  className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900/40"
+                  className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1067,28 +1214,37 @@ export function UserProfileDrawer({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-bold text-rose-900 dark:text-rose-200 mb-1">
+                  <label
+                    htmlFor={archiveReasonId}
+                    className="block text-[11px] font-bold text-rose-900 dark:text-rose-200 mb-1"
+                  >
                     Archive Reason
                   </label>
                   <input
+                    ref={archiveReasonInputRef}
+                    id={archiveReasonId}
                     type="text"
                     value={archiveReason}
                     onChange={(e) => setArchiveReason(e.target.value)}
                     placeholder="e.g. Transferred / Left school"
-                    className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 px-3 text-xs text-slate-900 dark:text-white"
+                    className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 px-3 text-base sm:text-xs text-slate-900 dark:text-white"
                   />
                 </div>
                 {activeUser.role === 'student' && (
                   <div>
-                    <label className="block text-[11px] font-bold text-rose-900 dark:text-rose-200 mb-1">
+                    <label
+                      htmlFor={archiveLifecycleId}
+                      className="block text-[11px] font-bold text-rose-900 dark:text-rose-200 mb-1"
+                    >
                       Student Lifecycle Status
                     </label>
                     <select
+                      id={archiveLifecycleId}
                       value={archiveLifecycle}
                       onChange={(e) =>
                         setArchiveLifecycle(e.target.value as StudentLifecycleStatus)
                       }
-                      className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                      className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 px-3 text-base sm:text-xs font-semibold text-slate-900 dark:text-white"
                     >
                       <option value="Left">Left</option>
                       <option value="Alumni">Alumni</option>
@@ -1111,9 +1267,9 @@ export function UserProfileDrawer({
                   type="button"
                   disabled={isMutating}
                   onClick={handleConfirmArchive}
-                  className="min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  className="min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-normal text-center leading-tight"
                 >
-                  <Archive className="h-3.5 w-3.5" />
+                  <Archive className="h-3.5 w-3.5 shrink-0" />
                   {isMutating ? 'Archiving…' : 'Confirm Soft Archive'}
                 </Button>
               </div>
@@ -1122,16 +1278,16 @@ export function UserProfileDrawer({
         </div>
 
         {/* 6. QUICK ACTION BAR */}
-        <div className="px-4 sm:px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-900/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="px-4 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-900/95 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             {onEditUser && (
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => onEditUser(activeUser)}
-                className="min-h-[44px] rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
               >
-                <Edit3 className="h-3.5 w-3.5" />
+                <Edit3 className="h-3.5 w-3.5 shrink-0" />
                 Edit
               </Button>
             )}
@@ -1140,9 +1296,9 @@ export function UserProfileDrawer({
                 type="button"
                 variant="outline"
                 onClick={() => onOpenPassQr(activeUser)}
-                className="min-h-[44px] rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
               >
-                <QrCode className="h-3.5 w-3.5" />
+                <QrCode className="h-3.5 w-3.5 shrink-0" />
                 Pass / QR
               </Button>
             )}
@@ -1151,21 +1307,24 @@ export function UserProfileDrawer({
                 type="button"
                 variant="outline"
                 onClick={() => onOpenSecurity(activeUser)}
-                className="min-h-[44px] rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                className={cn(
+                  'min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight',
+                  onEditUser && onOpenPassQr && 'col-span-2 sm:col-span-1'
+                )}
               >
-                <Shield className="h-3.5 w-3.5" />
+                <Shield className="h-3.5 w-3.5 shrink-0" />
                 Security &amp; Permissions
               </Button>
             )}
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center gap-2 sm:ml-auto">
             {isProtected ? (
               <span
-                className="min-h-[44px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-semibold inline-flex items-center gap-1.5 border border-slate-200 dark:border-slate-700"
+                className="w-full sm:w-auto min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-semibold inline-flex items-center justify-center gap-1.5 border border-slate-200 dark:border-slate-700 whitespace-normal text-center leading-tight"
                 title="Root Admin (ADM001) and SuperAdmin accounts are protected against archiving"
               >
-                <Lock className="h-3.5 w-3.5" />
+                <Lock className="h-3.5 w-3.5 shrink-0" />
                 Protected Account
               </span>
             ) : activeUser.isArchived ? (
@@ -1173,9 +1332,9 @@ export function UserProfileDrawer({
                 type="button"
                 disabled={isMutating}
                 onClick={handleRestoreUser}
-                className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
               >
-                <ArchiveRestore className="h-3.5 w-3.5" />
+                <ArchiveRestore className="h-3.5 w-3.5 shrink-0" />
                 {isMutating ? 'Restoring…' : 'Restore User'}
               </Button>
             ) : (
@@ -1184,9 +1343,9 @@ export function UserProfileDrawer({
                 variant="outline"
                 disabled={isMutating}
                 onClick={() => setIsArchiveConfirmOpen(true)}
-                className="min-h-[44px] rounded-xl border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold inline-flex items-center gap-1.5"
+                className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3 rounded-xl border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-normal text-center leading-tight"
               >
-                <Archive className="h-3.5 w-3.5" />
+                <Archive className="h-3.5 w-3.5 shrink-0" />
                 Soft Archive
               </Button>
             )}

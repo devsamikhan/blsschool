@@ -1,6 +1,18 @@
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { getQrBooleanMatrix } from '@/lib/pdf/qrMatrix';
+import {
+  CARD_DIMENSIONS_MM,
+  CardPrintLayoutMode,
+  DEFAULT_CARD_VALIDITY_LABEL,
+  DEFAULT_CLASS_FALLBACK,
+  DEFAULT_SCHOOL_NAME,
+  DEFAULT_SCHOOL_SUBTITLE,
+  MM_TO_PT,
+  getCardInitials,
+  resolveCardPrintLayoutMode,
+  resolveCardRoleTheme,
+} from '@/lib/pdf/idCardSpec';
 
 export type PdfFontId = 'F1' | 'F2' | 'F3' | 'F4';
 
@@ -725,13 +737,59 @@ class PdfPageCanvas {
     return this.height - yTop;
   }
 
+  private buildRoundedRectPathOps(
+    x: number,
+    yBottom: number,
+    w: number,
+    h: number,
+    radius: number
+  ): string {
+    const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+    if (r <= 0.01) {
+      return `${x.toFixed(2)} ${yBottom.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re`;
+    }
+    const k = 0.55228475;
+    const rk = r * k;
+    const x0 = x;
+    const x1 = x + w;
+    const y0 = yBottom;
+    const y1 = yBottom + h;
+    return [
+      `${(x0 + r).toFixed(2)} ${y0.toFixed(2)} m`,
+      `${(x1 - r).toFixed(2)} ${y0.toFixed(2)} l`,
+      `${(x1 - r + rk).toFixed(2)} ${y0.toFixed(2)} ${x1.toFixed(2)} ${(y0 + r - rk).toFixed(2)} ${x1.toFixed(2)} ${(y0 + r).toFixed(2)} c`,
+      `${x1.toFixed(2)} ${(y1 - r).toFixed(2)} l`,
+      `${x1.toFixed(2)} ${(y1 - r + rk).toFixed(2)} ${(x1 - r + rk).toFixed(2)} ${y1.toFixed(2)} ${(x1 - r).toFixed(2)} ${y1.toFixed(2)} c`,
+      `${(x0 + r).toFixed(2)} ${y1.toFixed(2)} l`,
+      `${(x0 + r - rk).toFixed(2)} ${y1.toFixed(2)} ${x0.toFixed(2)} ${(y1 - r + rk).toFixed(2)} ${x0.toFixed(2)} ${(y1 - r).toFixed(2)} c`,
+      `${x0.toFixed(2)} ${(y0 + r).toFixed(2)} l`,
+      `${x0.toFixed(2)} ${(y0 + r - rk).toFixed(2)} ${(x0 + r - rk).toFixed(2)} ${y0.toFixed(2)} ${(x0 + r).toFixed(2)} ${y0.toFixed(2)} c`,
+      'h',
+    ].join(' ');
+  }
+
+  withClippedRoundedRect(
+    x: number,
+    yTop: number,
+    w: number,
+    h: number,
+    radius: number,
+    drawFn: () => void
+  ): void {
+    const yBottom = this.height - yTop - h;
+    const path = this.buildRoundedRectPathOps(x, yBottom, w, h, radius);
+    this.ops.push(`q ${path} W n`);
+    drawFn();
+    this.ops.push('Q');
+  }
+
   drawImage(
     spec: PdfEmbeddedImage,
     x: number,
     yTop: number,
     w: number,
     h: number,
-    opts: { cover?: boolean } = {}
+    opts: { cover?: boolean; contain?: boolean; radius?: number } = {}
   ): void {
     let name = this.imageNameByKey.get(spec.key);
     if (!name) {
@@ -746,23 +804,78 @@ class PdfPageCanvas {
     let drawX = x;
     let drawBottom = boxBottom;
 
-    if (opts.cover && spec.width > 0 && spec.height > 0 && w > 0 && h > 0) {
+    if (spec.width > 0 && spec.height > 0 && w > 0 && h > 0) {
       const boxRatio = w / h;
       const imgRatio = spec.width / spec.height;
-      if (imgRatio > boxRatio) {
-        drawH = h;
-        drawW = h * imgRatio;
-        drawX = x - (drawW - w) / 2;
-      } else {
-        drawW = w;
-        drawH = w / imgRatio;
-        drawBottom = boxBottom - (drawH - h) / 2;
+      if (opts.cover) {
+        if (imgRatio > boxRatio) {
+          drawH = h;
+          drawW = h * imgRatio;
+          drawX = x - (drawW - w) / 2;
+        } else {
+          drawW = w;
+          drawH = w / imgRatio;
+          drawBottom = boxBottom - (drawH - h) / 2;
+        }
+      } else if (opts.contain) {
+        if (imgRatio > boxRatio) {
+          drawW = w;
+          drawH = w / imgRatio;
+          drawBottom = boxBottom + (h - drawH) / 2;
+        } else {
+          drawH = h;
+          drawW = h * imgRatio;
+          drawX = x + (w - drawW) / 2;
+        }
       }
     }
 
+    const clipPath =
+      opts.radius && opts.radius > 0
+        ? this.buildRoundedRectPathOps(x, boxBottom, w, h, opts.radius)
+        : `${x.toFixed(2)} ${boxBottom.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re`;
+
     this.ops.push(
-      `q ${x.toFixed(2)} ${boxBottom.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re W n ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawBottom.toFixed(2)} cm /${name} Do Q`
+      `q ${clipPath} W n ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawBottom.toFixed(2)} cm /${name} Do Q`
     );
+  }
+
+  drawRoundedRect(
+    x: number,
+    yTop: number,
+    w: number,
+    h: number,
+    opts: { radius?: number; fillHex?: string; strokeHex?: string; lineWidth?: number; dash?: string } = {}
+  ): void {
+    const r = opts.radius ?? 0;
+    if (r <= 0.01) {
+      this.drawRect(x, yTop, w, h, opts);
+      return;
+    }
+    const yBottom = this.height - yTop - h;
+    const parts: string[] = ['q'];
+    if (opts.lineWidth !== undefined) {
+      parts.push(`${opts.lineWidth.toFixed(2)} w`);
+    }
+    if (opts.dash) {
+      parts.push(`${opts.dash} d`);
+    }
+    if (opts.fillHex) {
+      parts.push(`${hexToRgb01(opts.fillHex)} rg`);
+    }
+    if (opts.strokeHex) {
+      parts.push(`${hexToRgb01(opts.strokeHex)} RG`);
+    }
+    parts.push(this.buildRoundedRectPathOps(x, yBottom, w, h, r));
+    if (opts.fillHex && opts.strokeHex) {
+      parts.push('B');
+    } else if (opts.fillHex) {
+      parts.push('f');
+    } else {
+      parts.push('S');
+    }
+    parts.push('Q');
+    this.ops.push(parts.join(' '));
   }
 
   drawRect(
@@ -2134,21 +2247,27 @@ function drawQrMatrixBlock(
   x: number,
   y: number,
   sizePt: number,
-  _accentHex: string
+  _accentHex: string,
+  opts: { quiet?: number; darkHex?: string; drawBorder?: boolean } = {}
 ): void {
-  page.drawRect(x, y, sizePt, sizePt, {
-    fillHex: WHITE,
-    strokeHex: SLATE_300,
-    lineWidth: 0.5,
-  });
+  if (opts.drawBorder) {
+    page.drawRect(x, y, sizePt, sizePt, {
+      fillHex: WHITE,
+      strokeHex: SLATE_300,
+      lineWidth: 0.5,
+    });
+  } else {
+    page.drawRect(x, y, sizePt, sizePt, { fillHex: WHITE });
+  }
 
   const matrix = getQrBooleanMatrix(seedText);
   const grid = matrix.length;
   if (grid === 0) return;
 
-  const quiet = 2;
+  const quiet = opts.quiet ?? 4;
   const totalModules = grid + quiet * 2;
   const cell = sizePt / totalModules;
+  const darkHex = opts.darkHex ?? SLATE_900;
 
   for (let r = 0; r < grid; r += 1) {
     const row = matrix[r];
@@ -2159,51 +2278,313 @@ function drawQrMatrixBlock(
           y + (r + quiet) * cell,
           cell,
           cell,
-          { fillHex: SLATE_900 }
+          { fillHex: darkHex }
         );
       }
     }
   }
 }
 
+function drawIdCardFront(
+  page: PdfPageCanvas,
+  card: Record<string, unknown>,
+  cx: number,
+  cy: number,
+  cardW: number,
+  cardH: number,
+  cardR: number,
+  opts: {
+    schoolName: string;
+    defaultValidity: string;
+    logoImage: PdfEmbeddedImage | null;
+    drawRoundedOuterBorder: boolean;
+    dashedBorder?: boolean;
+  }
+): void {
+  const roleKey = safeStr(card.role, 'student').toLowerCase();
+  const theme = resolveCardRoleTheme(roleKey);
+  const classOrDesigVal = safeStr(
+    card.classLabel || card.className || card.designation,
+    roleKey === 'student' ? DEFAULT_CLASS_FALLBACK : roleKey.toUpperCase()
+  );
+
+  page.withClippedRoundedRect(cx, cy, cardW, cardH, opts.drawRoundedOuterBorder ? cardR : 0, () => {
+    page.drawRect(cx, cy, cardW, cardH, { fillHex: WHITE });
+
+    // Slim top header band (9.0mm = 25.51pt)
+    const hdrH = 9.0 * MM_TO_PT;
+    page.drawRect(cx, cy, cardW, hdrH, { fillHex: theme.accent });
+    page.drawText(classOrDesigVal, cx + 9, cy + 16.2, {
+      font: 'F2',
+      size: 8.2,
+      colorHex: WHITE,
+      maxWidthPt: cardW - 76,
+    });
+    const pillW = 54;
+    const pillH = 14;
+    page.drawRoundedRect(cx + cardW - pillW - 8, cy + (hdrH - pillH) / 2, pillW, pillH, {
+      radius: 7,
+      fillHex: WHITE,
+    });
+    page.drawText(theme.label, cx + cardW - 8 - pillW / 2, cy + 15.2, {
+      font: 'F2',
+      size: 6.2,
+      colorHex: theme.accent,
+      align: 'center',
+      maxWidthPt: pillW - 6,
+    });
+
+    // Center body (ZERO QR on Front)
+    const ftrH = 12.5 * MM_TO_PT;
+    const ftrY = cy + cardH - ftrH;
+    const bodyTop = cy + hdrH;
+    const bodyH = ftrY - bodyTop;
+
+    const avW = 17.0 * MM_TO_PT; // 48.19pt
+    const avH = 21.0 * MM_TO_PT; // 59.53pt
+    const avX = cx + 9;
+    const avY = bodyTop + (bodyH - avH) / 2;
+
+    const fullName = safeStr(card.name, 'Campus Member');
+    const embeddedPhoto = decodeDataUrlToPdfImage(card.profilePic);
+    if (embeddedPhoto) {
+      page.drawImage(embeddedPhoto, avX, avY, avW, avH, { cover: true, radius: 4.5 });
+      page.drawRoundedRect(avX, avY, avW, avH, {
+        radius: 4.5,
+        strokeHex: theme.accent,
+        lineWidth: 1.1,
+      });
+    } else {
+      page.drawRoundedRect(avX, avY, avW, avH, {
+        radius: 4.5,
+        fillHex: theme.soft,
+        strokeHex: theme.accent,
+        lineWidth: 1.1,
+      });
+      page.drawText(getCardInitials(fullName), avX + avW / 2, avY + avH * 0.58, {
+        font: 'F2',
+        size: 13.5,
+        colorHex: theme.accent,
+        align: 'center',
+      });
+    }
+
+    // Spacious details on right
+    const detX = avX + avW + 9;
+    const detMaxW = cx + cardW - 9 - detX;
+    const primaryRegNo = safeStr(card.regNo || card.schoolId || card.id, 'N/A');
+    const fatherRaw = safeStr(card.fatherName, '');
+    const showFatherField = roleKey === 'student' || fatherRaw.length > 0;
+    const fatherOrDesigLabel = showFatherField ? 'FATHER NAME' : 'DESIGNATION';
+    const fatherOrDesigVal = showFatherField ? fatherRaw || '-' : classOrDesigVal || '-';
+    const emergencyPhone = normalizePhoneDisplay(
+      card.emergencyPhone ?? card.whatsappPhone ?? card.phone
+    );
+    const validityLabel = safeStr(card.validityLabel, opts.defaultValidity);
+
+    let ty = bodyTop + 14;
+    page.drawText(fullName, detX, ty, {
+      font: 'F2',
+      size: 9.5,
+      colorHex: SLATE_900,
+      maxWidthPt: detMaxW,
+    });
+
+    ty += 4;
+    const regChipW = Math.min(detMaxW, Math.max(54, estimateTextWidthPt(primaryRegNo, 7.0, 'F4') + 10));
+    page.drawRoundedRect(detX, ty, regChipW, 11.5, { radius: 2.5, fillHex: theme.soft });
+    page.drawText(primaryRegNo, detX + 5, ty + 8.2, {
+      font: 'F4',
+      size: 7.0,
+      colorHex: theme.accent,
+      maxWidthPt: regChipW - 8,
+    });
+
+    ty += 19;
+    page.drawText(fatherOrDesigLabel, detX, ty, {
+      font: 'F2',
+      size: 5.2,
+      colorHex: SLATE_500,
+    });
+    page.drawText(fatherOrDesigVal, detX, ty + 8.5, {
+      font: 'F2',
+      size: 7.6,
+      colorHex: SLATE_700,
+      maxWidthPt: detMaxW,
+    });
+
+    ty += 18;
+    page.drawText('CONTACT', detX, ty, {
+      font: 'F2',
+      size: 5.2,
+      colorHex: SLATE_500,
+    });
+    page.drawText(emergencyPhone, detX, ty + 8.5, {
+      font: 'F4',
+      size: 7.6,
+      colorHex: SLATE_900,
+      maxWidthPt: detMaxW,
+    });
+
+    ty += 13;
+    const valChipW = Math.min(detMaxW, Math.max(76, estimateTextWidthPt(validityLabel, 6.6, 'F2') + 12));
+    page.drawRoundedRect(detX, ty, valChipW, 12.2, { radius: 2.8, fillHex: theme.soft });
+    page.drawText(validityLabel, detX + 6, ty + 8.6, {
+      font: 'F2',
+      size: 6.6,
+      colorHex: theme.accent,
+      maxWidthPt: valChipW - 10,
+    });
+
+    // Prominent Bottom Brand Footer (12.5mm = 35.43pt)
+    page.drawRect(cx, ftrY, cardW, ftrH, { fillHex: theme.soft });
+    page.drawLine(cx, ftrY, cx + cardW, ftrY, { strokeHex: SLATE_300, lineWidth: 0.6 });
+
+    const logoBoxSize = 8.5 * MM_TO_PT; // 24.09pt
+    const logoX = cx + 8;
+    const logoY = ftrY + (ftrH - logoBoxSize) / 2;
+    page.drawRoundedRect(logoX, logoY, logoBoxSize, logoBoxSize, {
+      radius: 4,
+      fillHex: WHITE,
+      strokeHex: SLATE_200,
+      lineWidth: 0.6,
+    });
+    if (opts.logoImage) {
+      page.drawImage(opts.logoImage, logoX + 1.5, logoY + 1.5, logoBoxSize - 3, logoBoxSize - 3, {
+        contain: true,
+        radius: 3,
+      });
+    } else {
+      page.drawText('BLS', logoX + logoBoxSize / 2, logoY + logoBoxSize * 0.63, {
+        font: 'F2',
+        size: 6.5,
+        colorHex: theme.accent,
+        align: 'center',
+      });
+    }
+
+    const schoolX = logoX + logoBoxSize + 6;
+    const officialTagW = 36;
+    page.drawText(opts.schoolName.toUpperCase(), schoolX, ftrY + ftrH * 0.6, {
+      font: 'F2',
+      size: 8.0,
+      colorHex: SLATE_900,
+      maxWidthPt: cx + cardW - officialTagW - 10 - schoolX,
+    });
+    page.drawText('Official ID', cx + cardW - 8, ftrY + ftrH * 0.6, {
+      font: 'F2',
+      size: 6.4,
+      colorHex: theme.accent,
+      align: 'right',
+    });
+  });
+
+  if (opts.drawRoundedOuterBorder) {
+    page.drawRoundedRect(cx, cy, cardW, cardH, {
+      radius: cardR,
+      strokeHex: opts.dashedBorder ? SLATE_400 : SLATE_300,
+      lineWidth: 0.75,
+      dash: opts.dashedBorder ? '[3 2] 0' : undefined,
+    });
+  }
+}
+
+function drawIdCardBack(
+  page: PdfPageCanvas,
+  card: Record<string, unknown>,
+  cx: number,
+  cy: number,
+  cardW: number,
+  cardH: number,
+  cardR: number,
+  opts: { drawRoundedOuterBorder: boolean }
+): void {
+  if (opts.drawRoundedOuterBorder) {
+    page.drawRoundedRect(cx, cy, cardW, cardH, {
+      radius: cardR,
+      fillHex: WHITE,
+      strokeHex: SLATE_200,
+      lineWidth: 0.75,
+    });
+  } else {
+    page.drawRect(cx, cy, cardW, cardH, { fillHex: WHITE });
+  }
+
+  const qrSeed = safeStr(card.regNo || card.schoolId || card.id, 'BLS');
+  const qrSize = 40.0 * MM_TO_PT; // 113.39pt
+  const qx = cx + (cardW - qrSize) / 2;
+  const qy = cy + (cardH - qrSize) / 2;
+  drawQrMatrixBlock(page, qrSeed, qx, qy, qrSize, SLATE_900, {
+    quiet: 4,
+    darkHex: SLATE_900,
+    drawBorder: false,
+  });
+}
+
 /**
- * Generates a Portrait A4 8-up Photo ID Cards PDF (2 cols x 4 rows per sheet)
- * with role colors, real ISO-18004 QR codes encoding RegNo, Father Name,
- * Class/Designation, `+923...` contact, validity `Valid from 2026 - 2028`,
- * bottom School Name bar, and `Printed By` / `Page X of Y` footers.
+ * Generates a Portrait A4 both-sided CR80 (`85.60mm x 53.98mm`) Photo ID Cards PDF:
+ * - `'fold_pair'` (default): 4 students/page, Front (left) + dashed FOLD guide + Pure White Big-QR Back (right)
+ * - `'duplex_sheet'`: 8 students per 2-page cycle (Fronts page + horizontally mirrored Backs page)
  */
 export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>): Uint8Array {
   const cards = Array.isArray(payload.cards)
     ? (payload.cards as Array<Record<string, unknown>>)
     : [];
-  const schoolName = safeStr(payload.schoolName, 'BISMILLAH LOGICAL SCHOOL (BLS)');
-  const schoolSubtitle = safeStr(payload.schoolSubtitle, 'Official Identity Card');
+  const schoolName = safeStr(payload.schoolName, DEFAULT_SCHOOL_NAME);
+  const schoolSubtitle = safeStr(payload.schoolSubtitle, DEFAULT_SCHOOL_SUBTITLE);
   const academicYear = safeStr(payload.academicYear, '2026-2027');
-  const defaultValidity = safeStr(payload.validityLabel, 'Valid from 2026 - 2028');
+  const defaultValidity = safeStr(payload.validityLabel, DEFAULT_CARD_VALIDITY_LABEL);
+  const layoutMode: CardPrintLayoutMode = resolveCardPrintLayoutMode(payload.printLayoutMode);
   const printedBy = resolvePrintedByStamp(payload);
   const printedAt = safeStr(payload.printedAt, new Date().toLocaleString('en-GB'));
+  const logoImage = decodeDataUrlToPdfImage(payload.logoDataUrl);
 
-  const chunks: Array<Array<Record<string, unknown>>> = [];
-  for (let i = 0; i < cards.length; i += 8) {
-    chunks.push(cards.slice(i, i + 8));
+  const cardW = CARD_DIMENSIONS_MM.width * MM_TO_PT; // 242.65pt
+  const cardH = CARD_DIMENSIONS_MM.height * MM_TO_PT; // 153.01pt
+  const cardR = CARD_DIMENSIONS_MM.radius * MM_TO_PT; // 7.09pt
+
+  interface PdfSheetPlan {
+    kind: 'fold_pair' | 'duplex_front' | 'duplex_back';
+    cards: Array<Record<string, unknown>>;
   }
-  if (chunks.length === 0) {
-    chunks.push([]);
+
+  const sheetPlans: PdfSheetPlan[] = [];
+  if (layoutMode === 'duplex_sheet') {
+    if (cards.length === 0) {
+      sheetPlans.push({ kind: 'duplex_front', cards: [] });
+    } else {
+      for (let i = 0; i < cards.length; i += 8) {
+        const chunk = cards.slice(i, i + 8);
+        sheetPlans.push({ kind: 'duplex_front', cards: chunk });
+        sheetPlans.push({ kind: 'duplex_back', cards: chunk });
+      }
+    }
+  } else {
+    if (cards.length === 0) {
+      sheetPlans.push({ kind: 'fold_pair', cards: [] });
+    } else {
+      for (let i = 0; i < cards.length; i += 4) {
+        sheetPlans.push({ kind: 'fold_pair', cards: cards.slice(i, i + 4) });
+      }
+    }
   }
 
   const margin = 26;
   const contentW = A4_PORTRAIT.width - margin * 2;
-  const colGap = 16;
-  const rowGap = 14;
-  const cardW = (contentW - colGap) / 2;
-  const cardH = 164;
-  const totalPages = chunks.length;
+  const totalPages = sheetPlans.length;
 
-  const pages = chunks.map((sheetCards, pageIdx) => {
+  const pages = sheetPlans.map((plan, pageIdx) => {
     const page = new PdfPageCanvas(A4_PORTRAIT);
 
+    const headerLabel =
+      plan.kind === 'duplex_front'
+        ? `${schoolName} - CR80 Duplex Fronts (8/Page)`
+        : plan.kind === 'duplex_back'
+          ? `${schoolName} - CR80 Duplex Mirrored Backs (8/Page)`
+          : `${schoolName} - CR80 Both-Sided Fold Pairs (4/Page)`;
+
     // Sheet Header
-    page.drawText(`${schoolName} - Official Photo ID Cards (8 Cards / A4 Sheet)`, margin, 32, {
+    page.drawText(headerLabel, margin, 32, {
       font: 'F2',
       size: 10,
       colorHex: SLATE_900,
@@ -2220,187 +2601,84 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
       lineWidth: 0.8,
     });
 
-    if (sheetCards.length === 0) {
+    if (plan.cards.length === 0) {
       page.drawText('No ID cards selected for printing.', margin, 80, {
         font: 'F1',
         size: 11,
         colorHex: SLATE_500,
       });
-    }
+    } else if (plan.kind === 'fold_pair') {
+      const pairX = (A4_PORTRAIT.width - cardW * 2) / 2;
+      const rowGap = 13;
+      const gridTop = 58;
 
-    sheetCards.forEach((card, idx) => {
-      const col = idx % 2;
-      const row = Math.floor(idx / 2);
-      const cx = margin + col * (cardW + colGap);
-      const cy = 50 + row * (cardH + rowGap);
+      plan.cards.forEach((card, rowIdx) => {
+        const ry = gridTop + rowIdx * (cardH + rowGap);
+        const frontX = pairX;
+        const backX = pairX + cardW;
 
-      const roleKey = safeStr(card.role, 'student').toLowerCase();
-      const theme = ID_CARD_ROLE_THEMES[roleKey] ?? {
-        accent: BLUE_DARK,
-        soft: BLUE_SOFT,
-        label: roleKey.toUpperCase() || 'MEMBER',
-      };
-
-      const classOrDesigVal = safeStr(
-        card.classLabel || card.className || card.designation,
-        roleKey === 'student' ? 'Assigned Class' : roleKey.toUpperCase()
-      );
-
-      // Card outer cut border
-      page.drawRect(cx, cy, cardW, cardH, {
-        fillHex: WHITE,
-        strokeHex: SLATE_400,
-        lineWidth: 0.8,
-        dash: '[3 2] 0',
-      });
-
-      // Header bar: Class/Designation + Official Subtitle + Role Pill
-      const hdrH = 28;
-      page.drawRect(cx, cy, cardW, hdrH, { fillHex: theme.accent });
-      page.drawText(classOrDesigVal, cx + 8, cy + 12, {
-        font: 'F2',
-        size: 8,
-        colorHex: WHITE,
-        maxWidthPt: cardW - 72,
-      });
-      page.drawText(schoolSubtitle, cx + 8, cy + 22, {
-        font: 'F1',
-        size: 6.0,
-        colorHex: theme.soft,
-        maxWidthPt: cardW - 72,
-      });
-      page.drawRect(cx + cardW - 62, cy + 6.5, 54, 15, { fillHex: theme.soft });
-      page.drawText(theme.label, cx + cardW - 35, cy + 16.5, {
-        font: 'F2',
-        size: 6.4,
-        colorHex: theme.accent,
-        align: 'center',
-        maxWidthPt: 50,
-      });
-
-      // Student Photo (JPEG/PNG Data URL) with Monogram Avatar Fallback
-      const bodyY = cy + hdrH + 8;
-      const avW = 40;
-      const avH = 50;
-      page.drawRect(cx + 8, bodyY + 4, avW, avH, {
-        fillHex: theme.soft,
-        strokeHex: theme.accent,
-        lineWidth: 1,
-      });
-      const fullName = safeStr(card.name, 'Campus Member');
-      const embeddedPhoto = decodeDataUrlToPdfImage(card.profilePic);
-      if (embeddedPhoto) {
-        page.drawImage(embeddedPhoto, cx + 9, bodyY + 5, avW - 2, avH - 2, { cover: true });
-        page.drawRect(cx + 8, bodyY + 4, avW, avH, {
-          strokeHex: theme.accent,
-          lineWidth: 1,
+        page.withClippedRoundedRect(pairX, ry, cardW * 2, cardH, cardR, () => {
+          drawIdCardFront(page, card, frontX, ry, cardW, cardH, cardR, {
+            schoolName,
+            defaultValidity,
+            logoImage,
+            drawRoundedOuterBorder: false,
+          });
+          drawIdCardBack(page, card, backX, ry, cardW, cardH, cardR, {
+            drawRoundedOuterBorder: false,
+          });
         });
-      } else {
-        const parts = fullName.split(/\s+/).filter(Boolean);
-        const initials =
-          parts.length >= 2
-            ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
-            : fullName.slice(0, 2).toUpperCase() || 'BL';
-        page.drawText(initials, cx + 8 + avW / 2, bodyY + 33, {
+
+        // Center dashed FOLD guide
+        page.drawLine(backX, ry + 2, backX, ry + cardH - 2, {
+          strokeHex: SLATE_500,
+          lineWidth: 0.7,
+          dash: '[4 3] 0',
+        });
+        page.drawRect(backX - 11, ry + cardH / 2 - 5, 22, 10, { fillHex: WHITE });
+        page.drawText('FOLD', backX, ry + cardH / 2 + 2.2, {
           font: 'F2',
-          size: 13,
-          colorHex: theme.accent,
+          size: 5.2,
+          colorHex: SLATE_500,
           align: 'center',
         });
-      }
 
-      // Right: Real ISO-18004 QR encoding ONLY regNo || schoolId || id + RegNo text below
-      const qrSize = 48;
-      const qrX = cx + cardW - qrSize - 8;
-      const primaryRegNo = safeStr(card.regNo || card.schoolId || card.id, 'N/A');
-      const qrSeed = safeStr(card.regNo || card.schoolId || card.id, 'BLS');
-      drawQrMatrixBlock(page, qrSeed, qrX, bodyY + 2, qrSize, theme.accent);
-      page.drawText(primaryRegNo, qrX + qrSize / 2, bodyY + qrSize + 12, {
-        font: 'F4',
-        size: 6.2,
-        colorHex: theme.accent,
-        align: 'center',
-        maxWidthPt: qrSize + 8,
+        // Outer dashed cut border
+        page.drawRoundedRect(pairX, ry, cardW * 2, cardH, {
+          radius: cardR,
+          strokeHex: SLATE_400,
+          lineWidth: 0.8,
+          dash: '[3 2] 0',
+        });
       });
+    } else {
+      const colGap = 12 * MM_TO_PT;
+      const rowGap = 10 * MM_TO_PT;
+      const startX = (A4_PORTRAIT.width - (cardW * 2 + colGap)) / 2;
+      const startY = 60;
 
-      // Left / Center Student Details: Name, Father Name, Contact, Validity
-      const detX = cx + 8 + avW + 8;
-      const detMaxW = qrX - detX - 6;
-      const fatherOrDesigLabel =
-        roleKey === 'student' || safeStr(card.fatherName) ? 'FATHER NAME' : 'DESIGNATION';
-      const fatherOrDesigVal =
-        roleKey === 'student' || safeStr(card.fatherName)
-          ? safeStr(card.fatherName, 'Guardian')
-          : classOrDesigVal;
-      const emergencyPhone = normalizePhoneDisplay(
-        card.emergencyPhone ?? card.whatsappPhone ?? card.phone
-      );
-      const validityLabel = safeStr(card.validityLabel, defaultValidity);
+      plan.cards.forEach((card, idx) => {
+        const rawCol = idx % 2;
+        const col = plan.kind === 'duplex_back' ? 1 - rawCol : rawCol;
+        const row = Math.floor(idx / 2);
+        const cx = startX + col * (cardW + colGap);
+        const cy = startY + row * (cardH + rowGap);
 
-      page.drawText(fullName, detX, bodyY + 10, {
-        font: 'F2',
-        size: 9.2,
-        colorHex: SLATE_900,
-        maxWidthPt: detMaxW,
+        if (plan.kind === 'duplex_front') {
+          drawIdCardFront(page, card, cx, cy, cardW, cardH, cardR, {
+            schoolName,
+            defaultValidity,
+            logoImage,
+            drawRoundedOuterBorder: true,
+            dashedBorder: true,
+          });
+        } else {
+          drawIdCardBack(page, card, cx, cy, cardW, cardH, cardR, {
+            drawRoundedOuterBorder: true,
+          });
+        }
       });
-
-      page.drawText(fatherOrDesigLabel, detX, bodyY + 23, {
-        font: 'F2',
-        size: 5.4,
-        colorHex: SLATE_500,
-      });
-      page.drawText(fatherOrDesigVal, detX, bodyY + 32, {
-        font: 'F2',
-        size: 7.4,
-        colorHex: SLATE_700,
-        maxWidthPt: detMaxW,
-      });
-
-      page.drawText('CONTACT', detX, bodyY + 44, {
-        font: 'F2',
-        size: 5.4,
-        colorHex: SLATE_500,
-      });
-      page.drawText(emergencyPhone, detX, bodyY + 53, {
-        font: 'F4',
-        size: 7.4,
-        colorHex: SLATE_900,
-        maxWidthPt: detMaxW,
-      });
-
-      page.drawText('VALIDITY', detX, bodyY + 65, {
-        font: 'F2',
-        size: 5.4,
-        colorHex: SLATE_500,
-      });
-      page.drawText(validityLabel, detX, bodyY + 74, {
-        font: 'F2',
-        size: 7.2,
-        colorHex: theme.accent,
-        maxWidthPt: detMaxW,
-      });
-
-      // Bottom Bar: School Name
-      const ftrH = 20;
-      const ftrY = cy + cardH - ftrH;
-      page.drawRect(cx, ftrY, cardW, ftrH, {
-        fillHex: theme.soft,
-        strokeHex: SLATE_200,
-        lineWidth: 0.4,
-      });
-      page.drawText(schoolName, cx + 8, ftrY + 13, {
-        font: 'F2',
-        size: 6.8,
-        colorHex: SLATE_900,
-        maxWidthPt: cardW * 0.68,
-      });
-      page.drawText('Official ID', cx + cardW - 8, ftrY + 13, {
-        font: 'F2',
-        size: 6.6,
-        colorHex: theme.accent,
-        align: 'right',
-      });
-    });
+    }
 
     // Sheet Footer
     const sheetFtrY = A4_PORTRAIT.height - 24;
@@ -2423,6 +2701,9 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
 
     return page;
   });
+
+  // Keep schoolSubtitle referenced cleanly for any downstream metadata needs
+  void schoolSubtitle;
 
   return assemblePdfDocument(pages);
 }

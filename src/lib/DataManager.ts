@@ -15,6 +15,7 @@ import {
   createSubmission, getSubmissionByHomeworkAndStudent,
   updateSubmission, getSubmissionsByHomework,
   getAllFeeRecords, createFeeRecord, deleteFeeRecord, recordActivityLog,
+  generateDefaultParentFourDigitPin,
 } from '@/lib/api';
 import {
   User, Class, Homework, Submission, UserRole,
@@ -299,6 +300,12 @@ export const formatClassCode = (classLabel?: string): string => {
 };
 
 /**
+ * Generates a strong, non-sequential, non-repeating 4-digit numeric PIN for Parent Portal access.
+ */
+export const generateRandomStrongFourDigitPin = (phone?: string): string =>
+  generateDefaultParentFourDigitPin(phone);
+
+/**
  * Generates an unambiguous 8-char Parent Portal access password (e.g. "BLS-7K9M").
  * Excludes ambiguous characters O/0/I/1.
  */
@@ -409,6 +416,8 @@ export const createUserWithRelations = async (data: {
   qualification?: string;
   monthlySalary?: number;
   pin?: string;
+  pinHash?: string;
+  mustChangePassword?: boolean;
   tenantId?: string;
 }) => {
   const targetTenantId = normalizeTenantId(data.tenantId || getActiveTenantId());
@@ -504,7 +513,11 @@ export const createUserWithRelations = async (data: {
     cnic: data.cnic,
     qualification: data.qualification,
     monthlySalary: data.monthlySalary,
-    pin: data.pin,
+    pin: data.pinHash ? '' : data.pin,
+    ...(data.pinHash ? { pinHash: data.pinHash } : {}),
+    ...(data.mustChangePassword !== undefined
+      ? { mustChangePassword: data.mustChangePassword }
+      : {}),
   };
 
   // Save classId for students and teachers
@@ -578,10 +591,19 @@ export const updateUserWithRelations = async (
   if (data.whatsappPhone !== undefined) updatePayload.whatsappPhone = formatPkPhone(data.whatsappPhone);
   if (data.address !== undefined) updatePayload.address = data.address;
   if (data.status !== undefined) updatePayload.status = data.status as User['status'];
-  if (data.password) updatePayload.password = data.password;
+  if (data.password !== undefined && String(data.password).trim() !== '') {
+    updatePayload.password = String(data.password).trim();
+  }
   if (data.regNo !== undefined) updatePayload.regNo = data.regNo;
-  if (data.parentAccessPassword !== undefined) updatePayload.parentAccessPassword = data.parentAccessPassword;
-  if (data.pin !== undefined) updatePayload.pin = data.pin;
+  if (
+    data.parentAccessPassword !== undefined &&
+    String(data.parentAccessPassword).trim() !== ''
+  ) {
+    updatePayload.parentAccessPassword = String(data.parentAccessPassword).trim();
+  }
+  if (data.pin !== undefined && String(data.pin).trim() !== '') {
+    updatePayload.pin = String(data.pin).trim();
+  }
   if (data.fatherName !== undefined) updatePayload.fatherName = data.fatherName;
   if (data.bFormNumber !== undefined) updatePayload.bFormNumber = data.bFormNumber;
   if (data.fatherCnic !== undefined) updatePayload.fatherCnic = data.fatherCnic;
@@ -823,6 +845,7 @@ export interface AdmitStudentResult {
   feeRecord: FeeRecord | null;
   initialVoucherNo: string | null;
   parentAccessPassword: string;
+  credentialStatus?: 'newly_created' | 'existing_preserved';
 }
 
 /**
@@ -909,8 +932,84 @@ export const admitStudentWithInitialFees = async (
 
   const callPhone = formatPkPhone(input.phone);
   const resolvedWhatsappPhone = formatPkPhone(input.whatsappPhone) || callPhone;
-  const parentAccessPassword =
+  const shouldCreateParent = input.createParentAccount !== false;
+
+  const normalizeDigits = (val?: string) => formatPkPhone(val).replace(/\D/g, '');
+  const normalizeCnicDigits = (val?: string) => (val || '').replace(/\D/g, '');
+  const callPhoneDigits = normalizeDigits(callPhone);
+  const whatsappDigits = normalizeDigits(resolvedWhatsappPhone);
+  const cleanEmail = (input.email || '').trim().toLowerCase();
+  const cleanFatherCnic = normalizeCnicDigits(input.fatherCnic);
+
+  const canMatchParent =
+    shouldCreateParent &&
+    Boolean(input.fatherName.trim()) &&
+    Boolean(
+      callPhoneDigits.length >= 7 ||
+        whatsappDigits.length >= 7 ||
+        cleanEmail ||
+        cleanFatherCnic.length >= 10
+    );
+
+  const existingParent = canMatchParent
+    ? existingUsers.find((u) => {
+        if (
+          u.role !== 'parent' ||
+          u.isArchived ||
+          u.status !== 'inactive' ||
+          !assertTenantIsolation(u.tenantId, activeTenantId)
+        ) {
+          return false;
+        }
+        const uPhone = normalizeDigits(u.phone);
+        const uWhatsapp = normalizeDigits(u.whatsappPhone);
+        const matchesCallPhone =
+          callPhoneDigits.length >= 7 &&
+          (uPhone === callPhoneDigits || uWhatsapp === callPhoneDigits);
+        const matchesWhatsapp =
+          whatsappDigits.length >= 7 &&
+          (uPhone === whatsappDigits || uWhatsapp === whatsappDigits);
+        const matchesEmail =
+          Boolean(cleanEmail) && (u.email || '').trim().toLowerCase() === cleanEmail;
+        const uCnic = normalizeCnicDigits(u.fatherCnic || u.cnic);
+        const matchesCnic = cleanFatherCnic.length >= 10 && uCnic === cleanFatherCnic;
+        return matchesCallPhone || matchesWhatsapp || matchesEmail || matchesCnic;
+      })
+    : undefined;
+
+  const existingParentFlags = existingParent as
+    | (User & { hasPassword?: boolean; hasPin?: boolean; hasParentPin?: boolean })
+    | undefined;
+  const existingHasPass = Boolean(
+    existingParent &&
+      (existingParentFlags?.hasPassword ||
+        existingParentFlags?.hasParentPin ||
+        existingParent.password ||
+        existingParent.passwordHash ||
+        existingParent.parentAccessPassword)
+  );
+  const existingHasPin = Boolean(
+    existingParent &&
+      (existingParentFlags?.hasPin || existingParent.pin || existingParent.pinHash)
+  );
+
+  const generatedParentAccessPassword =
     input.parentAccessPassword?.trim() || generateParentAccessPassword();
+  const resolvedParentPin =
+    input.pin?.trim() || generateRandomStrongFourDigitPin(callPhone);
+  const credentialStatus: 'newly_created' | 'existing_preserved' =
+    existingParent && existingHasPass ? 'existing_preserved' : 'newly_created';
+  const returnedParentAccessPassword =
+    credentialStatus === 'existing_preserved'
+      ? existingParent?.parentAccessPassword || ''
+      : generatedParentAccessPassword;
+  const studentParentAccessPassword =
+    credentialStatus === 'existing_preserved'
+      ? existingParent?.parentAccessPassword || undefined
+      : generatedParentAccessPassword;
+  const studentPin =
+    input.pin?.trim() ||
+    (existingParent && existingHasPin ? undefined : resolvedParentPin);
 
   // Compensating transaction tracking for atomic rollback on partial failure
   let createdStudentId: string | null = null;
@@ -920,6 +1019,9 @@ export const admitStudentWithInitialFees = async (
     studentIds: string[];
     phone: string;
     whatsappPhone?: string;
+    passwordHash?: string;
+    pinHash?: string;
+    parentAccessPassword?: string;
   } | null = null;
   const createdFeeRecords: FeeRecord[] = [];
 
@@ -938,7 +1040,7 @@ export const admitStudentWithInitialFees = async (
       address: input.address?.trim() || '',
       profilePic: input.profilePic || '',
       regNo: assignedRegNo,
-      parentAccessPassword,
+      parentAccessPassword: studentParentAccessPassword,
       fatherName: input.fatherName.trim(),
       bFormNumber: input.bFormNumber?.trim() || '',
       fatherCnic: input.fatherCnic?.trim() || '',
@@ -956,38 +1058,28 @@ export const admitStudentWithInitialFees = async (
         fatherCnicAttached: false,
         picsAttached: false,
       },
-      pin: input.pin?.trim() || undefined,
+      pin: studentPin,
       tenantId: activeTenantId,
     });
     createdStudentId = savedStudent.id;
 
-    // 2. Create or Link Parent Account when requested & fatherName + phone/email present
+    // 2. Create or Link Parent Account when requested & fatherName + contact/CNIC present
     let savedParent: User | null = null;
-    const shouldCreateParent = input.createParentAccount !== false;
-    if (shouldCreateParent && input.fatherName.trim() && (callPhone || input.email?.trim())) {
-      const normalizeDigits = (val?: string) => formatPkPhone(val).replace(/\D/g, '');
-      const phoneDigits = normalizeDigits(callPhone);
-      const existingParent =
-        phoneDigits.length >= 7
-          ? existingUsers.find(
-              (u) =>
-                u.role === 'parent' &&
-                assertTenantIsolation(u.tenantId, activeTenantId) &&
-                normalizeDigits(u.phone) === phoneDigits
-            )
-          : undefined;
-
+    if (canMatchParent) {
       if (existingParent) {
         updatedParentSnapshot = {
           id: existingParent.id,
           studentIds: [...(existingParent.studentIds || [])],
           phone: existingParent.phone,
           whatsappPhone: existingParent.whatsappPhone,
+          passwordHash: existingParent.passwordHash,
+          pinHash: existingParent.pinHash,
+          parentAccessPassword: existingParent.parentAccessPassword,
         };
         const mergedIds = Array.from(
           new Set([...(existingParent.studentIds || []), savedStudent.id])
         );
-        const existingHasPass = Boolean((existingParent as any).password || existingParent.parentAccessPassword);
+        const requestedPin = input.pin?.trim();
         savedParent = await updateUser(existingParent.id, {
           studentIds: mergedIds,
           phone: formatPkPhone(existingParent.phone) || callPhone,
@@ -995,8 +1087,20 @@ export const admitStudentWithInitialFees = async (
             formatPkPhone(input.whatsappPhone) ||
             formatPkPhone(existingParent.whatsappPhone) ||
             resolvedWhatsappPhone,
-          ...(!existingHasPass ? { password: parentAccessPassword, parentAccessPassword } : {}),
-          ...(input.pin?.trim() ? { pin: input.pin.trim() } : {}),
+          ...(existingHasPass && existingParent.parentAccessPassword
+            ? { parentAccessPassword: existingParent.parentAccessPassword }
+            : {}),
+          ...(!existingHasPass
+            ? {
+                password: generatedParentAccessPassword,
+                parentAccessPassword: generatedParentAccessPassword,
+              }
+            : {}),
+          ...(requestedPin
+            ? { pin: requestedPin }
+            : !existingHasPin && !existingHasPass
+              ? { pin: resolvedParentPin }
+              : {}),
         });
       } else {
         const parentSchoolId = allocateNextSchoolIdFromIndex(userIndex, 'parent');
@@ -1010,9 +1114,9 @@ export const admitStudentWithInitialFees = async (
           whatsappPhone: resolvedWhatsappPhone,
           address: input.address?.trim() || '',
           fatherCnic: input.fatherCnic?.trim() || '',
-          password: parentAccessPassword,
-          parentAccessPassword,
-          pin: input.pin?.trim() || undefined,
+          password: generatedParentAccessPassword,
+          parentAccessPassword: generatedParentAccessPassword,
+          pin: resolvedParentPin,
           studentIds: [savedStudent.id],
           tenantId: activeTenantId,
         });
@@ -1184,7 +1288,8 @@ export const admitStudentWithInitialFees = async (
       feeRecords: createdFeeRecords,
       feeRecord: createdFeeRecords[0] ?? null,
       initialVoucherNo,
-      parentAccessPassword,
+      parentAccessPassword: returnedParentAccessPassword,
+      credentialStatus,
     };
   } catch (err) {
     // Compensating rollback in reverse order: feeRecords -> parent -> student
@@ -1200,6 +1305,15 @@ export const admitStudentWithInitialFees = async (
         studentIds: updatedParentSnapshot.studentIds,
         phone: updatedParentSnapshot.phone,
         whatsappPhone: updatedParentSnapshot.whatsappPhone,
+        ...(updatedParentSnapshot.passwordHash !== undefined
+          ? { passwordHash: updatedParentSnapshot.passwordHash }
+          : {}),
+        ...(updatedParentSnapshot.pinHash !== undefined
+          ? { pinHash: updatedParentSnapshot.pinHash }
+          : {}),
+        ...(updatedParentSnapshot.parentAccessPassword !== undefined
+          ? { parentAccessPassword: updatedParentSnapshot.parentAccessPassword }
+          : {}),
       }).catch(() => {});
     }
     if (createdStudentId) {
@@ -1219,6 +1333,7 @@ export const DataManager = {
   formatClassCode,
   generateNextRegNo,
   generateParentAccessPassword,
+  generateRandomStrongFourDigitPin,
   createUserWithRelations,
   updateUserWithRelations,
   deleteUserWithRelations,
