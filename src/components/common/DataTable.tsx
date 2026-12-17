@@ -1,6 +1,12 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Search, Download, ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { Download, ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { Button } from '../ui/button';
+import { SearchBar } from './SearchBar';
+import {
+  smartSearchFilter,
+  useDebouncedValue,
+  type SmartSearchField,
+} from '@/lib/search/smartSearch';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 
@@ -29,6 +35,7 @@ interface DataTableProps<T> {
   emptyState?: React.ReactNode;
   mobileCardRender?: (row: T) => React.ReactNode;
   hideToolbar?: boolean;
+  enableSearchShortcut?: boolean;
 }
 
 export function DataTable<T extends object>({
@@ -44,8 +51,10 @@ export function DataTable<T extends object>({
   emptyState,
   mobileCardRender,
   hideToolbar = false,
+  enableSearchShortcut = false,
 }: DataTableProps<T>) {
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 150);
   const [activeFilters, setActiveFilters] = useState<Record<string, string>>({});
   const [sortKey, setSortKey] = useState<keyof T | null>(null);
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
@@ -61,30 +70,50 @@ export function DataTable<T extends object>({
     [pageSize]
   );
 
-  // Filter & Search Logic
-  const filteredData = useMemo(() => {
+  // Filter & Smart Search Logic
+  const dropdownFilteredData = useMemo(() => {
+    const activeEntries = Object.entries(activeFilters).filter(
+      ([, filterVal]) => Boolean(filterVal && filterVal !== 'all')
+    );
+    if (activeEntries.length === 0) return data;
     return data.filter((item) => {
-      // 1. Search term match
-      if (searchTerm.trim() !== '') {
-        const term = searchTerm.toLowerCase();
-        const matchesSearch = searchKeys.length > 0
-          ? searchKeys.some((key) => String(item[key] || '').toLowerCase().includes(term))
-          : Object.values(item).some((val) => String(val || '').toLowerCase().includes(term));
-
-        if (!matchesSearch) return false;
-      }
-
-      // 2. Active filter dropdowns match
-      for (const [key, filterVal] of Object.entries(activeFilters)) {
+      for (const [key, filterVal] of activeEntries) {
         const rawVal = (item as Record<string, unknown>)[key];
-        if (filterVal && filterVal !== 'all' && String(rawVal) !== filterVal) {
+        if (String(rawVal) !== filterVal) {
           return false;
         }
       }
-
       return true;
     });
-  }, [data, searchTerm, searchKeys, activeFilters]);
+  }, [data, activeFilters]);
+
+  const extractRowSearchFields = useCallback(
+    (item: T): SmartSearchField[] => {
+      if (searchKeys.length > 0) {
+        return searchKeys.map((key) => {
+          const val = item[key];
+          if (val === null || val === undefined || typeof val === 'object') {
+            return null;
+          }
+          return String(val);
+        });
+      }
+      const fields: SmartSearchField[] = [];
+      for (const val of Object.values(item as Record<string, unknown>)) {
+        if (val === null || val === undefined || typeof val === 'object') {
+          continue;
+        }
+        fields.push(String(val));
+      }
+      return fields;
+    },
+    [searchKeys]
+  );
+
+  const filteredData = useMemo(
+    () => smartSearchFilter(dropdownFilteredData, debouncedSearchTerm, extractRowSearchFields),
+    [dropdownFilteredData, debouncedSearchTerm, extractRowSearchFields]
+  );
 
   // Sort Logic
   const sortedData = useMemo(() => {
@@ -187,17 +216,20 @@ export function DataTable<T extends object>({
         <div className="flex flex-col sm:flex-row sm:flex-wrap flex-1 items-stretch sm:items-center gap-2.5 sm:gap-3 min-w-0">
           {/* Search Input */}
           <div className="relative flex-1 min-w-0 sm:min-w-[220px]">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              placeholder={searchPlaceholder}
-              aria-label={searchPlaceholder}
+            <SearchBar
               value={searchTerm}
-              onChange={(e) => {
-                setSearchTerm(e.target.value);
+              onChange={(val) => {
+                setSearchTerm(val);
                 setCurrentPage(1);
               }}
-              className="w-full min-w-0 pl-10 pr-4 h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+              placeholder={searchPlaceholder}
+              ariaLabel={searchPlaceholder}
+              resultCount={filteredData.length}
+              totalCount={dropdownFilteredData.length}
+              showResultCount
+              clearOnEscape
+              enableShortcut={enableSearchShortcut}
+              inputClassName="bg-slate-50 dark:bg-slate-800/50 text-base sm:text-sm"
             />
           </div>
 

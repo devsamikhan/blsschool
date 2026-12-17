@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   MessageSquare, Send, Lock, Check, CheckCheck, Clock, 
-  Search, X, Megaphone, Mic, Square, Trash2, Paperclip, Volume2,
+  X, Megaphone, Mic, Square, Trash2, Paperclip, Volume2,
   ChevronLeft, Play, Pause
 } from 'lucide-react';
 import { wsService, SignalMessage } from '../../services/wsService';
@@ -11,6 +11,8 @@ import { voiceRecorder } from '../../services/voiceRecorder';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { useLocation } from 'react-router-dom';
 import { isValidAudioDataUri, isValidImageDataUri, sanitizeMessageText } from '../../lib/messengerEngine';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { toast } from 'sonner';
 
 interface SchoolMessengerProps {
@@ -250,10 +252,19 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
   };
 
   const activePeer = conversations.find(c => c.id === activePeerId);
-  const filteredConversations = conversations.filter(c => 
-    c.peer_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    c.peer_role.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredConversations = conversations.filter((c) => {
+    if (!searchQuery.trim()) return true;
+    const convWithPhone = c as LocalConversation & { peer_phone?: string; phone?: string };
+    return matchesSmartSearch(
+      [
+        { value: c.peer_name, weight: 1.4 },
+        c.peer_role,
+        c.last_message,
+        { value: convWithPhone.peer_phone || convWithPhone.phone, weight: 1.25, isPhone: true },
+      ],
+      searchQuery
+    );
+  });
 
   return (
     <>
@@ -320,16 +331,13 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                 } w-full md:w-72 md:border-r border-slate-200 dark:border-slate-800 flex-col bg-slate-50/50 dark:bg-slate-950/30 shrink-0 min-h-0`}
               >
                 <div className="p-2.5 border-b border-slate-200 dark:border-slate-800">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                      type="text"
-                      placeholder="Search contacts..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full min-w-0 min-h-[44px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-indigo-500"
-                    />
-                  </div>
+                  <SearchBar
+                    value={searchQuery}
+                    onChange={setSearchQuery}
+                    placeholder="Search contacts..."
+                    ariaLabel="Search contacts"
+                    showResultCount={false}
+                  />
                 </div>
 
                 <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60">

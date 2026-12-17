@@ -119,7 +119,7 @@ export function sanitizeTenantLogoUrl(value: unknown): string {
   const cleaned = value.replace(/[\x00-\x1F\x7F]/g, '').trim();
   if (!cleaned) return '';
 
-  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(cleaned)) {
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(cleaned)) {
     return cleaned.length <= MAX_LOGO_DATA_URL_LENGTH ? cleaned : '';
   }
 
@@ -467,9 +467,15 @@ export function getTenantRecordById(tenantId: string): SaaSTenant {
   const legacyRaw = readJsonCache<Partial<TenantConfig> | null>(TENANT_CONFIG_STORAGE_KEY, null);
   const base = getDefaultTenantRecord(normalized);
   if (legacyRaw && (!legacyRaw.tenantId || normalizeTenantId(legacyRaw.tenantId) === normalized)) {
+    const resolvedLogo =
+      legacyRaw.logoUrl !== undefined
+        ? sanitizeTenantLogoUrl(legacyRaw.logoUrl)
+        : sanitizeTenantLogoUrl(base.logoUrl ?? '');
     return {
       ...base,
+      schoolCode: (legacyRaw.schoolCode || '').trim() || base.schoolCode,
       schoolName: legacyRaw.schoolName || base.schoolName,
+      ...(legacyRaw.logoUrl !== undefined || resolvedLogo ? { logoUrl: resolvedLogo } : {}),
       planId: legacyRaw.tier || base.planId,
       status: legacyRaw.status || base.status,
       aiCallsThisMonth: legacyRaw.aiCallsThisMonth ?? base.aiCallsThisMonth,
@@ -542,6 +548,7 @@ export function saveTenantConfig(config: Partial<TenantConfig>): TenantConfig {
     const nextTenants = [...cachedTenants];
     nextTenants[idx] = {
       ...nextTenants[idx],
+      schoolCode: next.schoolCode || nextTenants[idx].schoolCode,
       schoolName: next.schoolName,
       ...(next.logoUrl !== undefined ? { logoUrl: sanitizeTenantLogoUrl(next.logoUrl) } : {}),
       planId: next.tier,

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertTriangle,
@@ -10,31 +10,33 @@ import {
   Copy,
   Download,
   FlipHorizontal2,
+  ImageDown,
   Loader2,
   Pencil,
   Phone,
   Printer,
-  Search,
   Share2,
   ShieldCheck,
   Sparkles,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Class, User } from '@/types';
 import { AppModal } from '@/components/common/AppModal';
+import { SearchBar } from '@/components/common/SearchBar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { formatPkPhone } from '@/lib/phoneUtils';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import {
   BUNDLED_DEFAULT_LOGO_PATH,
   CardPrintLayoutMode,
   DEFAULT_CARD_PRINT_LAYOUT_MODE,
+  DEFAULT_CLASS_FALLBACK,
   DEFAULT_SCHOOL_NAME,
   DEFAULT_SCHOOL_SUBTITLE,
-  ID_CARD_ROLE_THEMES,
   getCardInitials,
-  resolveCardRoleTheme,
+  resolveCanonicalCardContact,
+  resolveCanonicalCardRegNo,
+  resolveIdCardRoleTheme,
 } from '@/lib/pdf/idCardSpec';
 import {
   DEFAULT_CARD_VALIDITY_LABEL,
@@ -45,8 +47,10 @@ import {
   prepareIdCardPrintHtml,
   resolveIdCardAssetsAsync,
 } from '@/lib/pdf/idCardPrinter';
+import { detectNativePdfPlatform } from '@/lib/pdf/nativePdfShare';
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
 import { shareA4PdfViaWhatsApp } from '@/lib/pdf/pythonPrintClient';
+import { getQrBooleanMatrix } from '@/lib/pdf/qrMatrix';
 import { cn } from '@/lib/utils';
 
 export interface StudentCardModalProps {
@@ -59,6 +63,10 @@ export interface StudentCardModalProps {
   schoolLogoUrl?: string;
   academicYear?: string;
   initialValidityLabel?: string;
+  onValidityChange?: (nextValidity: string) => void;
+  onPrevStudent?: () => void;
+  onNextStudent?: () => void;
+  studentPositionLabel?: string;
   printedByName?: string;
   printedByRole?: string;
 }
@@ -67,6 +75,7 @@ export interface StudentAvatarProps {
   name: string;
   src?: string;
   className?: string;
+  style?: React.CSSProperties;
   fallbackClassName?: string;
   fallbackStyle?: React.CSSProperties;
   showMissingPhotoBadge?: boolean;
@@ -79,6 +88,7 @@ export function StudentAvatar({
   name,
   src,
   className,
+  style,
   fallbackClassName,
   fallbackStyle,
   showMissingPhotoBadge = false,
@@ -98,6 +108,7 @@ export function StudentAvatar({
       alt={name}
       onError={() => setImgError(true)}
       className={cn('object-cover shrink-0', className)}
+      style={style}
     />
   ) : (
     <div
@@ -106,7 +117,7 @@ export function StudentAvatar({
         className,
         fallbackClassName
       )}
-      style={fallbackStyle}
+      style={{ ...style, ...fallbackStyle }}
       aria-label={`${name} monogram`}
     >
       {getCardInitials(name)}
@@ -191,6 +202,7 @@ export interface StudentIdCardSideProps {
   compact?: boolean;
   onCopyRegNo?: (reg: string) => void;
   copiedRegNo?: string | null;
+  copyButtonTabIndex?: number;
 }
 
 /**
@@ -199,23 +211,35 @@ export interface StudentIdCardSideProps {
 export function StudentIdCardFront({
   card,
   schoolName,
+  schoolSubtitle,
   schoolLogoUrl,
   validityLabel,
   compact = false,
   onCopyRegNo,
   copiedRegNo,
+  copyButtonTabIndex,
 }: StudentIdCardSideProps) {
-  const roleKey = String(card.role || 'student').toLowerCase();
-  const theme = ID_CARD_ROLE_THEMES[roleKey] ?? resolveCardRoleTheme(roleKey);
-  const regNo = (card.regNo || card.schoolId || card.id || 'N/A').trim();
+  const roleKey = String(card.role || 'student').trim().toLowerCase();
+  const theme = resolveIdCardRoleTheme(roleKey);
+  const regNo = resolveCanonicalCardRegNo(card, 'BLS');
   const classOrDesig =
-    card.classLabel || card.designation || (roleKey === 'student' ? 'Assigned Class' : theme.label);
-  const contact = formatPkPhone(card.emergencyPhone) || card.emergencyPhone || 'N/A';
+    card.classLabel?.trim() ||
+    card.designation?.trim() ||
+    (roleKey === 'student' ? DEFAULT_CLASS_FALLBACK : theme.label);
+  const contact = resolveCanonicalCardContact(card.emergencyPhone).formatted;
   const fatherNameValue = card.fatherName?.trim() || '—';
   const secondaryLabel =
-    roleKey === 'student' || card.fatherName ? 'Father Name' : 'Designation';
+    roleKey === 'student' || card.fatherName?.trim() ? 'Father Name' : 'Designation';
   const secondaryValue =
-    roleKey === 'student' || card.fatherName ? fatherNameValue : classOrDesig;
+    roleKey === 'student' || card.fatherName?.trim() ? fatherNameValue : classOrDesig;
+  const resolvedValidity =
+    validityLabel?.trim() || card.validityLabel?.trim() || DEFAULT_CARD_VALIDITY_LABEL;
+  const cleanSubtitle = (schoolSubtitle || '').trim();
+  const showSubtitle =
+    !compact &&
+    Boolean(cleanSubtitle) &&
+    cleanSubtitle.length <= 42 &&
+    cleanSubtitle.toLowerCase() !== schoolName.trim().toLowerCase();
   const isCopied = copiedRegNo === regNo;
 
   return (
@@ -229,7 +253,7 @@ export function StudentIdCardFront({
       <header
         className={cn(
           'flex items-center justify-between gap-2 shrink-0 text-white',
-          compact ? 'px-2.5 py-1.5' : 'px-3 sm:px-3.5 py-2'
+          compact ? 'px-2.5 py-1.5' : 'px-3 sm:px-3.5 py-1.5 sm:py-2'
         )}
         style={{ backgroundColor: theme.accent }}
       >
@@ -253,28 +277,34 @@ export function StudentIdCardFront({
       <div
         className={cn(
           'flex-1 min-h-0 flex items-center bg-white',
-          compact ? 'px-2.5 py-2 gap-2.5' : 'px-3 sm:px-3.5 py-2 sm:py-2.5 gap-2.5 sm:gap-3.5'
+          compact ? 'px-2.5 py-1.5 gap-2.5' : 'px-3 sm:px-3.5 py-1.5 sm:py-2 gap-2.5 sm:gap-3.5'
         )}
       >
         <StudentAvatar
           name={card.name}
           src={card.profilePic}
           className={cn(
-            'rounded-xl border-2 border-slate-200 shadow-xs',
+            'rounded-xl border-2 shadow-xs',
             compact
-              ? 'w-12 h-[60px] text-xs'
-              : 'w-[54px] h-[68px] sm:w-[66px] sm:h-[82px] text-sm sm:text-base'
+              ? 'w-11 h-[56px] text-xs'
+              : 'w-[52px] h-[64px] sm:w-[66px] sm:h-[82px] text-sm sm:text-base'
           )}
-          fallbackStyle={{ backgroundColor: theme.soft, color: theme.accent }}
+          style={{ borderColor: theme.accent }}
+          fallbackStyle={{
+            backgroundColor: theme.soft,
+            color: theme.accent,
+            borderColor: theme.accent,
+          }}
         />
 
-        <div className="min-w-0 flex-1 flex flex-col justify-center gap-1">
+        <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 sm:gap-1">
           <div className="flex items-start justify-between gap-1.5 min-w-0">
             <h4
               className={cn(
-                'font-extrabold text-slate-900 leading-tight line-clamp-2 break-words min-w-0',
+                'font-extrabold text-slate-900 leading-tight truncate min-w-0',
                 compact ? 'text-xs' : 'text-[13px] sm:text-[15px]'
               )}
+              title={card.name}
             >
               {card.name}
             </h4>
@@ -284,19 +314,21 @@ export function StudentIdCardFront({
             {onCopyRegNo ? (
               <button
                 type="button"
+                tabIndex={copyButtonTabIndex}
                 onClick={(e) => {
                   e.stopPropagation();
                   onCopyRegNo(regNo);
                 }}
                 title={`Copy ${regNo}`}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-extrabold tracking-tight hover:opacity-85 transition-opacity max-w-full"
+                aria-label={`Copy registration number ${regNo}`}
+                className="relative z-20 pointer-events-auto inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-extrabold tracking-tight hover:opacity-85 transition-opacity max-w-full after:absolute after:-inset-y-2 after:-inset-x-1 after:content-['']"
                 style={{ backgroundColor: theme.soft, color: theme.accent }}
               >
                 <span className="truncate">{regNo}</span>
                 {isCopied ? (
-                  <Check className="h-2.5 w-2.5 shrink-0 text-emerald-600" />
+                  <Check className="h-2.5 w-2.5 shrink-0 text-emerald-700" />
                 ) : (
-                  <Copy className="h-2.5 w-2.5 shrink-0 opacity-65" />
+                  <Copy className="h-2.5 w-2.5 shrink-0 opacity-75" />
                 )}
               </button>
             ) : (
@@ -309,23 +341,23 @@ export function StudentIdCardFront({
             )}
           </div>
 
-          <div className="text-[11px] sm:text-xs text-slate-700 truncate leading-tight">
-            <span className="font-semibold text-slate-500">{secondaryLabel}: </span>
+          <div className="text-[10.5px] sm:text-xs text-slate-700 truncate leading-tight">
+            <span className="font-semibold text-slate-600">{secondaryLabel}: </span>
             <span className="font-bold text-slate-800">{secondaryValue}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-mono font-bold text-slate-800 truncate leading-tight">
-            <Phone className="h-3 w-3 shrink-0 text-emerald-600" />
+          <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-mono font-bold text-slate-800 truncate leading-tight">
+            <Phone className="h-3 w-3 shrink-0 text-emerald-700" />
             <span className="truncate">{contact}</span>
           </div>
 
-          <div className="pt-0.5">
+          <div>
             <span
-              className="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[9.5px] sm:text-[10px] font-bold"
+              className="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] sm:text-[10px] font-bold"
               style={{ backgroundColor: theme.soft, color: theme.accent }}
             >
               <CalendarCheck2 className="h-2.5 w-2.5 sm:h-3 sm:w-3 shrink-0" />
-              <span className="truncate">{validityLabel}</span>
+              <span className="truncate">{resolvedValidity}</span>
             </span>
           </div>
         </div>
@@ -335,7 +367,7 @@ export function StudentIdCardFront({
       <footer
         className={cn(
           'border-t border-slate-200 flex items-center justify-between gap-2 shrink-0',
-          compact ? 'px-2.5 py-1.5' : 'px-3 sm:px-3.5 py-1.5 sm:py-2'
+          compact ? 'px-2.5 py-1' : 'px-3 sm:px-3.5 py-1.5 sm:py-2'
         )}
         style={{ backgroundColor: theme.soft }}
       >
@@ -343,20 +375,27 @@ export function StudentIdCardFront({
           <SchoolBrandLogo
             src={schoolLogoUrl}
             schoolName={schoolName}
-            className={compact ? 'h-7 w-7' : 'h-8 w-8 sm:h-9 sm:w-9'}
+            className={compact ? 'h-6 w-6 sm:h-7 sm:w-7' : 'h-7 w-7 sm:h-9 sm:w-9'}
           />
-          <span
-            className={cn(
-              'font-black uppercase tracking-tight text-slate-900 truncate',
-              compact ? 'text-[11px]' : 'text-xs sm:text-[14px]'
+          <div className="min-w-0 flex-1">
+            <div
+              className={cn(
+                'font-black uppercase tracking-tight text-slate-900 truncate leading-tight',
+                compact ? 'text-[10.5px]' : 'text-[11.5px] sm:text-[13.5px]'
+              )}
+            >
+              {schoolName}
+            </div>
+            {showSubtitle && (
+              <div className="text-[8.5px] sm:text-[9px] font-semibold text-slate-600 truncate leading-tight">
+                {cleanSubtitle}
+              </div>
             )}
-          >
-            {schoolName}
-          </span>
+          </div>
         </div>
 
         <span
-          className="inline-flex items-center gap-1 text-[9.5px] sm:text-[10px] font-extrabold shrink-0"
+          className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-extrabold shrink-0"
           style={{ color: theme.accent }}
         >
           <ShieldCheck className="h-3 w-3 shrink-0" />
@@ -371,11 +410,11 @@ export function StudentIdCardFront({
  * Minimalist Physical CR80 Back Side (`aspect-[85.6/53.98]`, pure `#FFFFFF`, ONLY centered scannable QR).
  */
 export function StudentIdCardBack({ card }: { card: IdCardData }) {
-  const regNo = (card.regNo || card.schoolId || card.id || 'BLS').trim();
+  const regNo = resolveCanonicalCardRegNo(card, 'BLS');
 
   return (
     <article
-      className="w-full min-w-0 aspect-[85.6/53.98] rounded-xl border border-slate-200 bg-white shadow-md overflow-hidden flex items-center justify-center p-3 select-none"
+      className="w-full min-w-0 aspect-[85.6/53.98] rounded-xl border border-slate-200 bg-white shadow-md overflow-hidden flex items-center justify-center p-1.5 sm:p-2 select-none"
       aria-label={`ID Card Back QR for ${card.name}`}
     >
       <QRCodeSVG
@@ -386,7 +425,7 @@ export function StudentIdCardBack({ card }: { card: IdCardData }) {
         bgColor="#FFFFFF"
         fgColor="#0F172A"
         title={`Student Reg No ${regNo}`}
-        className="h-[72%] w-auto max-w-[72%] aspect-square block"
+        className="w-[46%] max-h-[74%] h-auto aspect-square block"
       />
     </article>
   );
@@ -409,6 +448,495 @@ const CARDS_PER_SHEET = 8;
 type MobileSideTab = 'flip' | 'front' | 'back';
 type DesktopSideTab = 'both' | 'front' | 'back';
 type BatchViewTab = 'pairs' | 'fronts' | 'backs';
+type BatchExportScope = 'filtered' | 'all';
+
+function sanitizePngFilename(regNo: string): string {
+  const cleaned = regNo
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return `${cleaned || 'student'}_id_card.png`;
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function truncateCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  const safe = String(text ?? '');
+  if (ctx.measureText(safe).width <= maxWidth) return safe;
+  const ellipsis = '…';
+  let end = safe.length;
+  while (end > 1 && ctx.measureText(safe.slice(0, end) + ellipsis).width > maxWidth) {
+    end -= 1;
+  }
+  return safe.slice(0, end) + ellipsis;
+}
+
+function loadCanvasImageAsync(src?: string, timeoutMs = 4000): Promise<HTMLImageElement | null> {
+  const clean = (src || '').trim();
+  if (!clean || typeof Image === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (img: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(img);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      const img = new Image();
+      if (/^https?:\/\//i.test(clean)) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        const nw = img.naturalWidth || img.width;
+        const nh = img.naturalHeight || img.height;
+        finish(nw > 0 && nh > 0 ? img : null);
+      };
+      img.onerror = () => finish(null);
+      img.src = clean;
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+/**
+ * Renders a 3x CR80 (300 DPI: 1011×638 per side) Side-by-Side Front + Back PNG Blob.
+ */
+async function renderIdCardPairPngAsync(
+  card: IdCardData,
+  opts: {
+    schoolName: string;
+    schoolSubtitle?: string;
+    schoolLogoUrl?: string;
+    validityLabel: string;
+  }
+): Promise<Blob> {
+  if (typeof document === 'undefined') {
+    throw new Error('Canvas PNG export requires a browser environment.');
+  }
+
+  const resolved = await resolveIdCardAssetsAsync([card], {
+    schoolName: opts.schoolName,
+    schoolSubtitle: opts.schoolSubtitle,
+    schoolLogoUrl: opts.schoolLogoUrl,
+    validityLabel: opts.validityLabel,
+  });
+  const activeCard = resolved.cards[0] || card;
+  const [avatarImg, logoImg] = await Promise.all([
+    loadCanvasImageAsync(activeCard.profilePic),
+    loadCanvasImageAsync(resolved.logoDataUrl || opts.schoolLogoUrl || BUNDLED_DEFAULT_LOGO_PATH),
+  ]);
+
+  const cardW = 1011;
+  const cardH = 638;
+  const pad = 48;
+  const gap = 40;
+  const labelH = 44;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = pad * 2 + cardW * 2 + gap;
+  canvas.height = pad * 2 + labelH + cardH;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not initialize 2D canvas context.');
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const sansFont = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const monoFont = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+
+  // Studio mat background
+  ctx.fillStyle = '#F1F5F9';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle side captions
+  ctx.fillStyle = '#475569';
+  ctx.font = `800 20px ${sansFont}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText('FRONT SIDE', pad + 8, pad + 18);
+  ctx.fillText('BACK SIDE (ISO-18004 QR)', pad + cardW + gap + 8, pad + 18);
+
+  const cardY = pad + labelH;
+  const frontX = pad;
+  const backX = pad + cardW + gap;
+  const cardRadius = 28;
+
+  const roleKey = String(activeCard.role || 'student').trim().toLowerCase();
+  const theme = resolveIdCardRoleTheme(roleKey);
+  const regNo = resolveCanonicalCardRegNo(activeCard, 'BLS');
+  const classOrDesig =
+    activeCard.classLabel?.trim() ||
+    activeCard.designation?.trim() ||
+    (roleKey === 'student' ? DEFAULT_CLASS_FALLBACK : theme.label);
+  const contact = resolveCanonicalCardContact(activeCard.emergencyPhone).formatted;
+  const fatherNameValue = activeCard.fatherName?.trim() || '—';
+  const showFatherField = roleKey === 'student' || Boolean(activeCard.fatherName?.trim());
+  const secondaryLabel = showFatherField ? 'Father Name:' : 'Designation:';
+  const secondaryValue = showFatherField ? fatherNameValue : classOrDesig;
+  const resolvedValidity =
+    opts.validityLabel.trim() || activeCard.validityLabel?.trim() || DEFAULT_CARD_VALIDITY_LABEL;
+  const cleanSubtitle = (opts.schoolSubtitle || '').trim();
+  const showSubtitle =
+    Boolean(cleanSubtitle) &&
+    cleanSubtitle.length <= 42 &&
+    cleanSubtitle.toLowerCase() !== opts.schoolName.trim().toLowerCase();
+
+  // ================= FRONT CARD =================
+  ctx.save();
+  drawRoundedRectPath(ctx, frontX, cardY, cardW, cardH, cardRadius);
+  ctx.clip();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(frontX, cardY, cardW, cardH);
+
+  // Header bar
+  const headerH = 106;
+  ctx.fillStyle = theme.accent;
+  ctx.fillRect(frontX, cardY, cardW, headerH);
+
+  // Role badge pill
+  ctx.font = `800 22px ${sansFont}`;
+  const badgeTextW = ctx.measureText(theme.label).width;
+  const badgePadX = 24;
+  const badgeW = badgeTextW + badgePadX * 2;
+  const badgeH = 44;
+  const badgeX = frontX + cardW - 34 - badgeW;
+  const badgeY = cardY + (headerH - badgeH) / 2;
+  drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.fillStyle = theme.accent;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(theme.label, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1);
+
+  // Header class/designation
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 28px ${sansFont}`;
+  const maxHeaderTextW = badgeX - (frontX + 34) - 20;
+  ctx.fillText(truncateCanvasText(ctx, classOrDesig, maxHeaderTextW), frontX + 34, cardY + headerH / 2 + 1);
+
+  // Footer bar
+  const footerH = 148;
+  const footerY = cardY + cardH - footerH;
+  ctx.fillStyle = theme.soft;
+  ctx.fillRect(frontX, footerY, cardW, footerH);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillRect(frontX, footerY, cardW, 2);
+
+  // Footer logo box
+  const logoSize = 98;
+  const logoX = frontX + 34;
+  const logoY = footerY + (footerH - logoSize) / 2;
+  drawRoundedRectPath(ctx, logoX, logoY, logoSize, logoSize, 18);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.stroke();
+
+  if (logoImg) {
+    const innerPad = 10;
+    const avail = logoSize - innerPad * 2;
+    const nw = logoImg.naturalWidth || logoImg.width;
+    const nh = logoImg.naturalHeight || logoImg.height;
+    const scale = Math.min(avail / nw, avail / nh);
+    const dw = nw * scale;
+    const dh = nh * scale;
+    ctx.drawImage(
+      logoImg,
+      logoX + (logoSize - dw) / 2,
+      logoY + (logoSize - dh) / 2,
+      dw,
+      dh
+    );
+  } else {
+    ctx.fillStyle = theme.accent;
+    ctx.font = `900 26px ${sansFont}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('BLS', logoX + logoSize / 2, logoY + logoSize / 2);
+  }
+
+  // Official ID tag
+  ctx.font = `800 22px ${sansFont}`;
+  const officialText = 'Official ID';
+  const officialW = ctx.measureText(officialText).width;
+  const officialX = frontX + cardW - 34;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = theme.accent;
+  ctx.fillText(officialText, officialX, footerY + footerH / 2);
+
+  // School name + optional subtitle
+  const schoolTextX = logoX + logoSize + 22;
+  const maxSchoolW = officialX - officialW - schoolTextX - 20;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `900 28px ${sansFont}`;
+  ctx.fillText(
+    truncateCanvasText(ctx, opts.schoolName.toUpperCase(), maxSchoolW),
+    schoolTextX,
+    showSubtitle ? footerY + footerH / 2 - 14 : footerY + footerH / 2
+  );
+  if (showSubtitle) {
+    ctx.fillStyle = '#475569';
+    ctx.font = `600 19px ${sansFont}`;
+    ctx.fillText(
+      truncateCanvasText(ctx, cleanSubtitle, maxSchoolW),
+      schoolTextX,
+      footerY + footerH / 2 + 18
+    );
+  }
+
+  // Body area
+  const bodyY = cardY + headerH;
+  const bodyH = footerY - bodyY;
+  const avatarW = 200;
+  const avatarH = 248;
+  const avatarX = frontX + 34;
+  const avatarY = bodyY + (bodyH - avatarH) / 2;
+
+  ctx.save();
+  drawRoundedRectPath(ctx, avatarX, avatarY, avatarW, avatarH, 22);
+  ctx.clip();
+  if (avatarImg) {
+    const nw = avatarImg.naturalWidth || avatarImg.width;
+    const nh = avatarImg.naturalHeight || avatarImg.height;
+    const scale = Math.max(avatarW / nw, avatarH / nh);
+    const dw = nw * scale;
+    const dh = nh * scale;
+    ctx.drawImage(
+      avatarImg,
+      avatarX + (avatarW - dw) / 2,
+      avatarY + (avatarH - dh) / 2,
+      dw,
+      dh
+    );
+  } else {
+    ctx.fillStyle = theme.soft;
+    ctx.fillRect(avatarX, avatarY, avatarW, avatarH);
+    ctx.fillStyle = theme.accent;
+    ctx.font = `800 54px ${sansFont}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(getCardInitials(activeCard.name), avatarX + avatarW / 2, avatarY + avatarH / 2);
+  }
+  ctx.restore();
+
+  drawRoundedRectPath(ctx, avatarX, avatarY, avatarW, avatarH, 22);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = theme.accent;
+  ctx.stroke();
+
+  // Details column
+  const detailsX = avatarX + avatarW + 34;
+  const maxDetailsW = frontX + cardW - 34 - detailsX;
+  let curY = bodyY + 58;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `800 36px ${sansFont}`;
+  ctx.fillText(truncateCanvasText(ctx, activeCard.name, maxDetailsW), detailsX, curY);
+
+  // Reg chip
+  curY += 54;
+  ctx.font = `800 24px ${monoFont}`;
+  const regText = truncateCanvasText(ctx, regNo, maxDetailsW - 28);
+  const regChipW = ctx.measureText(regText).width + 28;
+  const regChipH = 42;
+  drawRoundedRectPath(ctx, detailsX, curY - regChipH / 2, regChipW, regChipH, 10);
+  ctx.fillStyle = theme.soft;
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.stroke();
+  ctx.fillStyle = theme.accent;
+  ctx.fillText(regText, detailsX + 14, curY + 1);
+
+  // Secondary row (Father Name / Designation)
+  curY += 54;
+  ctx.font = `600 22px ${sansFont}`;
+  const secLbl = `${secondaryLabel} `;
+  const secLblW = ctx.measureText(secLbl).width;
+  ctx.fillStyle = '#475569';
+  ctx.fillText(secLbl, detailsX, curY);
+  ctx.font = `700 23px ${sansFont}`;
+  ctx.fillStyle = '#1E293B';
+  ctx.fillText(
+    truncateCanvasText(ctx, secondaryValue, Math.max(60, maxDetailsW - secLblW)),
+    detailsX + secLblW,
+    curY
+  );
+
+  // Contact row
+  curY += 46;
+  ctx.font = `700 23px ${monoFont}`;
+  ctx.fillStyle = '#047857';
+  ctx.fillText('TEL', detailsX, curY);
+  const telW = ctx.measureText('TEL ').width;
+  ctx.fillStyle = '#1E293B';
+  ctx.fillText(
+    truncateCanvasText(ctx, contact, Math.max(60, maxDetailsW - telW)),
+    detailsX + telW,
+    curY
+  );
+
+  // Validity pill
+  curY += 52;
+  ctx.font = `800 21px ${sansFont}`;
+  const valText = truncateCanvasText(ctx, resolvedValidity, maxDetailsW - 28);
+  const valW = ctx.measureText(valText).width + 28;
+  const valH = 38;
+  drawRoundedRectPath(ctx, detailsX, curY - valH / 2, valW, valH, 10);
+  ctx.fillStyle = theme.soft;
+  ctx.fill();
+  ctx.fillStyle = theme.accent;
+  ctx.fillText(valText, detailsX + 14, curY + 1);
+
+  ctx.restore();
+
+  drawRoundedRectPath(ctx, frontX, cardY, cardW, cardH, cardRadius);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.stroke();
+
+  // ================= BACK CARD (PURE #FFFFFF + CRISP QR) =================
+  ctx.save();
+  drawRoundedRectPath(ctx, backX, cardY, cardW, cardH, cardRadius);
+  ctx.clip();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(backX, cardY, cardW, cardH);
+
+  const matrix = getQrBooleanMatrix(regNo);
+  const n = matrix.length;
+  const quiet = 4;
+  const totalModules = n + quiet * 2;
+  const maxQrPx = Math.floor(cardH * 0.74);
+  const modulePx = Math.max(2, Math.floor(maxQrPx / totalModules));
+  const qrSize = modulePx * totalModules;
+  const qrX = Math.round(backX + (cardW - qrSize) / 2);
+  const qrY = Math.round(cardY + (cardH - qrSize) / 2);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(qrX, qrY, qrSize, qrSize);
+  ctx.fillStyle = '#0F172A';
+  for (let r = 0; r < n; r += 1) {
+    const row = matrix[r];
+    for (let c = 0; c < n; c += 1) {
+      if (row[c]) {
+        ctx.fillRect(
+          qrX + (c + quiet) * modulePx,
+          qrY + (r + quiet) * modulePx,
+          modulePx,
+          modulePx
+        );
+      }
+    }
+  }
+  ctx.restore();
+
+  drawRoundedRectPath(ctx, backX, cardY, cardW, cardH, cardRadius);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.stroke();
+
+  return await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) {
+        resolve(blob);
+        return;
+      }
+      try {
+        const dataUrl = canvas.toDataURL('image/png');
+        const base64 = dataUrl.split(',')[1] || '';
+        const bin = atob(base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        resolve(new Blob([bytes], { type: 'image/png' }));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('Failed to encode ID card PNG.'));
+      }
+    }, 'image/png');
+  });
+}
+
+async function triggerPngDownloadAsync(
+  blob: Blob,
+  filename: string,
+  shareTitle: string
+): Promise<'shared' | 'downloaded'> {
+  if (
+    detectNativePdfPlatform() === 'android' &&
+    typeof File !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function'
+  ) {
+    const file = new File([blob], filename, { type: 'image/png' });
+    if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: shareTitle });
+        return 'shared';
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return 'shared';
+        }
+      }
+    }
+  }
+
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    throw new Error('File download is unavailable in this environment.');
+  }
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  if (typeof URL.revokeObjectURL === 'function') {
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+  return 'downloaded';
+}
 
 export function StudentCardModal({
   isOpen,
@@ -420,6 +948,10 @@ export function StudentCardModal({
   schoolLogoUrl = BUNDLED_DEFAULT_LOGO_PATH,
   academicYear = '2026-2027',
   initialValidityLabel = DEFAULT_CARD_VALIDITY_LABEL,
+  onValidityChange,
+  onPrevStudent,
+  onNextStudent,
+  studentPositionLabel,
   printedByName,
   printedByRole,
 }: StudentCardModalProps) {
@@ -435,30 +967,30 @@ export function StudentCardModal({
   const [isCardFlipped, setIsCardFlipped] = useState(false);
   const [batchViewTab, setBatchViewTab] = useState<BatchViewTab>('pairs');
   const [batchSearch, setBatchSearch] = useState('');
+  const [batchExportScope, setBatchExportScope] = useState<BatchExportScope>('filtered');
   const [activeSheet, setActiveSheet] = useState(1);
   const [copiedRegNo, setCopiedRegNo] = useState<string | null>(null);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [isDownloadingPng, setIsDownloadingPng] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [isSharingWa, setIsSharingWa] = useState(false);
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const frontFaceRef = useRef<HTMLDivElement>(null);
+  const backFaceRef = useRef<HTMLDivElement>(null);
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearCopyTimer(), [clearCopyTimer]);
 
   const resolvedSchoolName = (schoolName || '').trim() || DEFAULT_SCHOOL_NAME;
   const resolvedSchoolSubtitle = (schoolSubtitle || '').trim() || DEFAULT_SCHOOL_SUBTITLE;
   const resolvedLogoUrl = (schoolLogoUrl || '').trim() || BUNDLED_DEFAULT_LOGO_PATH;
-
-  useEffect(() => {
-    if (isOpen) {
-      setValidityLabel(initialValidityLabel || DEFAULT_CARD_VALIDITY_LABEL);
-      setIsEditingValidity(false);
-      setPrintLayoutMode(DEFAULT_CARD_PRINT_LAYOUT_MODE);
-      setMobileSideTab('flip');
-      setDesktopSideTab('both');
-      setIsCardFlipped(false);
-      setBatchViewTab('pairs');
-      setBatchSearch('');
-      setActiveSheet(1);
-      setCopiedRegNo(null);
-    }
-  }, [isOpen, initialValidityLabel, students.length]);
 
   const effectiveValidity = validityLabel.trim() || DEFAULT_CARD_VALIDITY_LABEL;
 
@@ -471,23 +1003,66 @@ export function StudentCardModal({
   const primaryStudent = students[0];
   const primaryCard = cards[0];
 
+  useEffect(() => {
+    if (isOpen) {
+      setValidityLabel(initialValidityLabel || DEFAULT_CARD_VALIDITY_LABEL);
+      setIsEditingValidity(false);
+      setPrintLayoutMode(DEFAULT_CARD_PRINT_LAYOUT_MODE);
+      setMobileSideTab('flip');
+      setDesktopSideTab('both');
+      setIsCardFlipped(false);
+      setBatchViewTab('pairs');
+      setBatchSearch('');
+      setBatchExportScope('filtered');
+      setActiveSheet(1);
+      setCopiedRegNo(null);
+    } else {
+      clearCopyTimer();
+      setCopiedRegNo(null);
+    }
+  }, [isOpen, initialValidityLabel, students.length, clearCopyTimer]);
+
+  useEffect(() => {
+    clearCopyTimer();
+    setIsCardFlipped(false);
+    setCopiedRegNo(null);
+    setActiveSheet(1);
+  }, [primaryCard?.id, clearCopyTimer]);
+
+  useEffect(() => {
+    if (frontFaceRef.current) {
+      frontFaceRef.current.toggleAttribute('inert', isCardFlipped);
+    }
+    if (backFaceRef.current) {
+      backFaceRef.current.toggleAttribute('inert', !isCardFlipped);
+    }
+  }, [isCardFlipped, isOpen, mobileSideTab, isSingle, primaryCard?.id]);
+
   const missingRegNoCount = useMemo(
     () => cards.filter((c) => !c.regNo?.trim()).length,
     [cards]
   );
 
   const filteredBatchCards = useMemo(() => {
-    if (isSingle) return cards;
-    const q = batchSearch.trim().toLowerCase();
-    if (!q) return cards;
-    return cards.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        (c.regNo || '').toLowerCase().includes(q) ||
-        (c.schoolId || '').toLowerCase().includes(q) ||
-        (c.classLabel || '').toLowerCase().includes(q)
-    );
+    if (isSingle || !batchSearch.trim()) return cards;
+    return smartSearchFilter(cards, batchSearch, (c) => [
+      { value: c.name, weight: 1.35 },
+      { value: resolveCanonicalCardRegNo(c, 'BLS'), weight: 1.5, isId: true },
+      { value: c.schoolId, weight: 1.4, isId: true },
+      c.classLabel,
+      { value: c.fatherName, weight: 1.1 },
+      { value: c.emergencyPhone, weight: 1.25, isPhone: true },
+    ]);
   }, [cards, isSingle, batchSearch]);
+
+  const isBatchFiltered = !isSingle && batchSearch.trim().length > 0;
+  const useFilteredExport = isBatchFiltered && batchExportScope === 'filtered';
+  const exportCards = useFilteredExport ? filteredBatchCards : cards;
+  const exportStudents = useMemo(() => {
+    if (!useFilteredExport) return students;
+    const filteredIds = new Set(filteredBatchCards.map((c) => c.id));
+    return students.filter((s) => filteredIds.has(s.id));
+  }, [useFilteredExport, students, filteredBatchCards]);
 
   const totalSheets = Math.max(1, Math.ceil(filteredBatchCards.length / CARDS_PER_SHEET));
   const clampedSheet = Math.min(Math.max(1, activeSheet), totalSheets);
@@ -500,31 +1075,55 @@ export function StudentCardModal({
 
   useEffect(() => {
     setActiveSheet(1);
+    if (!batchSearch.trim()) {
+      setBatchExportScope('filtered');
+    }
   }, [batchSearch]);
 
   const validityPresets = useMemo(() => {
     const cleanYear = academicYear.trim();
-    const sessionPreset = cleanYear ? `Session ${cleanYear}` : null;
+    const yearMatches = cleanYear.match(/\d{4}/g);
+    const startYear = yearMatches?.[0] ? Number(yearMatches[0]) : new Date().getFullYear();
+    const endYear = yearMatches?.[1] ? Number(yearMatches[1]) : startYear + 1;
+    const rangePreset = `Valid from ${startYear} - ${endYear}`;
+    const twoYearPreset = `Valid from ${startYear} - ${startYear + 2}`;
+    const sessionPreset = cleanYear ? `Session ${cleanYear}` : `Session ${startYear}-${endYear}`;
+
     return Array.from(
       new Set(
         [
           DEFAULT_CARD_VALIDITY_LABEL,
-          'Valid from 2026 - 2027',
+          rangePreset,
+          twoYearPreset,
           sessionPreset,
-        ].filter((v): v is string => Boolean(v))
+        ].filter((v): v is string => Boolean(v && v.trim()))
       )
     );
   }, [academicYear]);
 
+  const applyValidity = useCallback(
+    (rawValue: string, closeEditor = true) => {
+      const next = rawValue.trim() || DEFAULT_CARD_VALIDITY_LABEL;
+      setValidityLabel(next);
+      if (closeEditor) {
+        setIsEditingValidity(false);
+      }
+      onValidityChange?.(next);
+    },
+    [onValidityChange]
+  );
+
+  const primaryRegNo = primaryCard ? resolveCanonicalCardRegNo(primaryCard, 'BLS') : 'BLS';
+
   const safeSlug = useMemo(() => {
     if (isSingle && primaryCard) {
-      return (primaryCard.regNo || primaryCard.name || 'student')
+      return (primaryCard.regNo?.trim() || primaryCard.name || 'student')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '');
     }
-    return `class_cards_${cards.length}`;
-  }, [isSingle, primaryCard, cards.length]);
+    return `class_cards_${exportCards.length}`;
+  }, [isSingle, primaryCard, exportCards.length]);
 
   const pdfFilename = `bls_id_card_${safeSlug || 'batch'}.pdf`;
 
@@ -556,28 +1155,34 @@ export function StudentCardModal({
   );
 
   const handleCopyRegNo = async (regNo: string) => {
+    clearCopyTimer();
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(regNo);
       }
       setCopiedRegNo(regNo);
       toast.success(`Copied Reg No: ${regNo}`);
-      setTimeout(() => setCopiedRegNo((prev) => (prev === regNo ? null : prev)), 2000);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedRegNo((prev) => (prev === regNo ? null : prev));
+        copyTimerRef.current = null;
+      }, 2000);
     } catch {
       toast.info(`Reg No: ${regNo}`);
     }
   };
 
   const handlePrint = async () => {
-    if (cards.length === 0 || isPrinting) {
-      if (cards.length === 0) toast.info('No student cards selected to print.');
+    if (exportCards.length === 0 || isPrinting) {
+      if (exportCards.length === 0) toast.info('No student cards selected to print.');
       return;
     }
     setIsPrinting(true);
     try {
-      const html = await prepareIdCardPrintHtml(cards, printOptions);
+      const html = await prepareIdCardPrintHtml(exportCards, printOptions);
       const result = printHtmlContentSafely(html, {
-        title: isSingle ? `${primaryCard?.name || 'Student'} ID Card` : 'BLS Student ID Cards',
+        title: isSingle
+          ? `${primaryCard?.name || 'Student'} ID Card`
+          : `${resolvedSchoolName} Student ID Cards`,
         preferPopup: true,
         downloadFallbackFilename: pdfFilename.replace(/\.pdf$/i, '.html'),
       });
@@ -586,7 +1191,7 @@ export function StudentCardModal({
         toast.success(
           isSingle
             ? `Print preview opened for ${primaryCard?.name || 'student'}.`
-            : `Print preview opened (${cards.length} cards).`
+            : `Print preview opened (${exportCards.length} cards).`
         );
       } else {
         toast.error('Print popup was blocked. Try A4 PDF instead.');
@@ -598,16 +1203,44 @@ export function StudentCardModal({
     }
   };
 
+  const handleDownloadPng = async () => {
+    if (!isSingle || !primaryCard || isDownloadingPng) return;
+    setIsDownloadingPng(true);
+    try {
+      const pngBlob = await renderIdCardPairPngAsync(primaryCard, {
+        schoolName: resolvedSchoolName,
+        schoolSubtitle: resolvedSchoolSubtitle,
+        schoolLogoUrl: resolvedLogoUrl,
+        validityLabel: effectiveValidity,
+      });
+      const filename = sanitizePngFilename(primaryRegNo);
+      const action = await triggerPngDownloadAsync(
+        pngBlob,
+        filename,
+        `${primaryCard.name} ID Card`
+      );
+      toast.success(
+        action === 'shared'
+          ? `ID Card PNG ready (${filename}).`
+          : `Downloaded high-DPI ID Card PNG (${filename}).`
+      );
+    } catch {
+      toast.error('Failed to export ID Card PNG.');
+    } finally {
+      setIsDownloadingPng(false);
+    }
+  };
+
   const handleDownloadPdf = async () => {
-    if (students.length === 0 || isDownloadingPdf) return;
+    if (exportStudents.length === 0 || isDownloadingPdf) return;
     setIsDownloadingPdf(true);
     try {
-      const res = await downloadSmartIdCardsPdf(students, classes, printOptions);
+      const res = await downloadSmartIdCardsPdf(exportStudents, classes, printOptions);
       if (res.ok) {
         toast.success(
           res.mode === 'python_pdf'
-            ? `Downloaded crisp Python A4 PDF (${cards.length} card${cards.length > 1 ? 's' : ''}).`
-            : `Downloaded A4 ID Card PDF (${cards.length} card${cards.length > 1 ? 's' : ''}).`
+            ? `Downloaded crisp Python A4 PDF (${exportCards.length} card${exportCards.length > 1 ? 's' : ''}).`
+            : `Downloaded A4 ID Card PDF (${exportCards.length} card${exportCards.length > 1 ? 's' : ''}).`
         );
       } else {
         toast.error('Failed to generate ID Card PDF.');
@@ -620,34 +1253,38 @@ export function StudentCardModal({
   };
 
   const handleWhatsAppShare = async () => {
-    if (cards.length === 0 || isSharingWa) return;
+    if (exportCards.length === 0 || isSharingWa) return;
     setIsSharingWa(true);
     try {
-      const resolved = await resolveIdCardAssetsAsync(cards, printOptions);
+      const resolved = await resolveIdCardAssetsAsync(exportCards, printOptions);
       const payload = buildIdCardsPayload(resolved.cards, {
         ...printOptions,
         logoDataUrl: resolved.logoDataUrl,
       });
-      const targetPhone =
+      const canonicalPhone =
         isSingle && primaryStudent
-          ? formatPkPhone(primaryStudent.whatsappPhone || primaryStudent.phone)
-          : undefined;
+          ? resolveCanonicalCardContact(primaryStudent.whatsappPhone, primaryStudent.phone)
+          : { formatted: 'N/A', isValid: false };
+      const targetPhone =
+        canonicalPhone.formatted !== 'N/A' ? canonicalPhone.formatted : undefined;
       const shareText =
         isSingle && primaryCard
-          ? `${resolvedSchoolName} - Student ID Card for ${primaryCard.name} (Reg: ${primaryCard.regNo || primaryCard.schoolId}, ${effectiveValidity})`
-          : `${resolvedSchoolName} - Student ID Cards Sheet (${cards.length} students, ${effectiveValidity})`;
+          ? `${resolvedSchoolName} - Student ID Card for ${primaryCard.name} (Reg: ${primaryRegNo}, ${effectiveValidity})`
+          : `${resolvedSchoolName} - Student ID Cards Sheet (${exportCards.length} students, ${effectiveValidity})`;
 
       const res = await shareA4PdfViaWhatsApp('id-cards', payload, pdfFilename, {
-        title: isSingle ? `ID Card - ${primaryCard?.name || 'Student'}` : 'Student ID Cards A4 PDF',
+        title: isSingle
+          ? `ID Card - ${primaryCard?.name || 'Student'}`
+          : `${resolvedSchoolName} Student ID Cards A4 PDF`,
         text: shareText,
-        phone: targetPhone || undefined,
+        phone: targetPhone,
       });
 
       if (res.ok) {
         toast.success(
           targetPhone
             ? `ID Card PDF ready for WhatsApp (${targetPhone}).`
-            : `ID Cards A4 PDF ready to share (${cards.length} cards).`
+            : `ID Cards A4 PDF ready to share (${exportCards.length} cards).`
         );
       } else {
         toast.error('Could not prepare ID Card PDF for sharing.');
@@ -666,34 +1303,59 @@ export function StudentCardModal({
 
   const modalSubtitle =
     isSingle && primaryCard
-      ? `Reg No: ${primaryCard.regNo || primaryCard.schoolId} • Both-Sided CR80 + ISO-18004 QR`
-      : `Both-Sided CR80 Studio • ${printLayoutMode === 'fold_pair' ? 'Fold & Cut Pairs (4/page)' : 'Duplex 2-Sided (8/page)'}`;
+      ? `Reg No: ${primaryRegNo} • Both-Sided CR80 + ISO-18004 QR`
+      : `Both-Sided CR80 Studio • ${printLayoutMode === 'fold_pair' ? 'Fold Pairs (4/page)' : 'Duplex 2-Sided (8/page)'}`;
 
   const modalFooter = (
-    <div className="grid grid-cols-3 gap-2">
+    <div
+      className={cn(
+        'grid gap-2',
+        isSingle ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+      )}
+    >
       <Button
         type="button"
         variant="outline"
         onClick={handlePrint}
-        disabled={cards.length === 0 || isPrinting}
-        className="min-h-[44px] w-full font-semibold gap-1.5 px-2 sm:px-3 text-xs sm:text-sm"
+        disabled={exportCards.length === 0 || isPrinting}
+        className="h-auto min-h-[44px] w-full min-w-0 whitespace-normal text-center leading-tight font-semibold gap-1.5 py-2 px-2 sm:px-3 text-xs sm:text-sm"
       >
         {isPrinting ? (
           <Loader2 className="h-4 w-4 animate-spin shrink-0" />
         ) : (
           <Printer className="h-4 w-4 shrink-0" />
         )}
-        <span className="sm:hidden">Print</span>
-        <span className="hidden sm:inline truncate">
-          {isSingle ? 'Print Card' : `Print (${cards.length})`}
+        <span className="sm:hidden">
+          {isSingle ? 'Print' : `Print (${exportCards.length})`}
+        </span>
+        <span className="hidden sm:inline">
+          {isSingle ? 'Print Card' : `Print (${exportCards.length})`}
         </span>
       </Button>
+
+      {isSingle && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={handleDownloadPng}
+          disabled={!primaryCard || isDownloadingPng}
+          className="h-auto min-h-[44px] w-full min-w-0 whitespace-normal text-center leading-tight font-semibold gap-1.5 py-2 px-2 sm:px-3 text-xs sm:text-sm border-slate-300 dark:border-slate-700"
+        >
+          {isDownloadingPng ? (
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+          ) : (
+            <ImageDown className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+          )}
+          <span className="sm:hidden">PNG</span>
+          <span className="hidden sm:inline">Download PNG</span>
+        </Button>
+      )}
 
       <Button
         type="button"
         onClick={handleDownloadPdf}
-        disabled={cards.length === 0 || isDownloadingPdf}
-        className="min-h-[44px] w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-1.5 px-2 sm:px-3 text-xs sm:text-sm"
+        disabled={exportStudents.length === 0 || isDownloadingPdf}
+        className="h-auto min-h-[44px] w-full min-w-0 whitespace-normal text-center leading-tight bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-1.5 py-2 px-2 sm:px-3 text-xs sm:text-sm"
       >
         {isDownloadingPdf ? (
           <Loader2 className="h-4 w-4 animate-spin shrink-0" />
@@ -701,14 +1363,14 @@ export function StudentCardModal({
           <Download className="h-4 w-4 shrink-0" />
         )}
         <span className="sm:hidden">A4 PDF</span>
-        <span className="hidden sm:inline truncate">Download A4 PDF</span>
+        <span className="hidden sm:inline">Download A4 PDF</span>
       </Button>
 
       <Button
         type="button"
         onClick={handleWhatsAppShare}
-        disabled={cards.length === 0 || isSharingWa}
-        className="min-h-[44px] w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold gap-1.5 px-2 sm:px-3 text-xs sm:text-sm"
+        disabled={exportCards.length === 0 || isSharingWa}
+        className="h-auto min-h-[44px] w-full min-w-0 whitespace-normal text-center leading-tight bg-emerald-700 hover:bg-emerald-800 text-white font-semibold gap-1.5 py-2 px-2 sm:px-3 text-xs sm:text-sm"
       >
         {isSharingWa ? (
           <Loader2 className="h-4 w-4 animate-spin shrink-0" />
@@ -716,7 +1378,7 @@ export function StudentCardModal({
           <Share2 className="h-4 w-4 shrink-0" />
         )}
         <span className="sm:hidden">Share</span>
-        <span className="hidden sm:inline truncate">WhatsApp / Share</span>
+        <span className="hidden sm:inline">WhatsApp / Share</span>
       </Button>
     </div>
   );
@@ -749,8 +1411,8 @@ export function StudentCardModal({
             {/* 1-Line Validity Summary + Edit */}
             <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
               <div className="flex items-center gap-1.5 min-w-0 text-xs">
-                <Sparkles className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                <span className="text-slate-500 dark:text-slate-400 font-semibold shrink-0">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="text-slate-600 dark:text-slate-300 font-semibold shrink-0">
                   Validity:
                 </span>
                 <span className="font-bold text-slate-900 dark:text-white truncate">
@@ -759,10 +1421,16 @@ export function StudentCardModal({
               </div>
               <button
                 type="button"
-                onClick={() => setIsEditingValidity((v) => !v)}
-                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:border-indigo-300 transition-colors shrink-0"
+                onClick={() => {
+                  if (isEditingValidity) {
+                    applyValidity(validityLabel, true);
+                  } else {
+                    setIsEditingValidity(true);
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:border-indigo-300 transition-colors shrink-0"
               >
-                <Pencil className="h-3 w-3 shrink-0" />
+                <Pencil className="h-3.5 w-3.5 shrink-0" />
                 <span>{isEditingValidity ? 'Done' : 'Edit'}</span>
               </button>
             </div>
@@ -775,41 +1443,69 @@ export function StudentCardModal({
             >
               <button
                 type="button"
+                title="Fold & Cut Pairs (4 cards/page)"
+                aria-pressed={printLayoutMode === 'fold_pair'}
                 onClick={() => setPrintLayoutMode('fold_pair')}
                 className={cn(
-                  'min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold transition-colors text-center truncate',
+                  'min-h-[44px] px-3 rounded-lg text-xs font-bold transition-colors text-center truncate',
                   printLayoutMode === 'fold_pair'
                     ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                 )}
               >
-                Fold &amp; Cut Pairs (4/page)
+                Fold Pairs
               </button>
               <button
                 type="button"
+                title="Duplex 2-Sided Sheet (8 cards/page)"
+                aria-pressed={printLayoutMode === 'duplex_sheet'}
                 onClick={() => setPrintLayoutMode('duplex_sheet')}
                 className={cn(
-                  'min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold transition-colors text-center truncate',
+                  'min-h-[44px] px-3 rounded-lg text-xs font-bold transition-colors text-center truncate',
                   printLayoutMode === 'duplex_sheet'
                     ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                 )}
               >
-                Duplex 2-Sided (8/page)
+                Duplex 2-Sided
               </button>
             </div>
           </div>
 
+          {printLayoutMode === 'duplex_sheet' && (
+            <div className="flex items-center gap-2 rounded-lg border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/90 dark:bg-indigo-950/50 px-3 py-2 text-xs text-indigo-900 dark:text-indigo-200">
+              <Printer className="h-3.5 w-3.5 shrink-0 text-indigo-700 dark:text-indigo-300" />
+              <span>
+                <strong>Flip on Long Edge (2-Sided A4)</strong> — Back sheets are auto-mirrored for exact front-to-back alignment.
+              </span>
+            </div>
+          )}
+
           {/* Expanded Validity Editor */}
           {isEditingValidity && (
             <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70 space-y-2">
-              <Input
-                id="card-validity-input"
-                value={validityLabel}
-                onChange={(e) => setValidityLabel(e.target.value)}
-                placeholder={DEFAULT_CARD_VALIDITY_LABEL}
-                className="h-10 min-h-[40px] bg-white dark:bg-slate-900 text-sm font-medium"
-              />
+              <div className="space-y-1">
+                <label
+                  htmlFor="card-validity-input"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  Card validity label
+                </label>
+                <Input
+                  id="card-validity-input"
+                  aria-label="Card validity label"
+                  value={validityLabel}
+                  onChange={(e) => setValidityLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyValidity(validityLabel, true);
+                    }
+                  }}
+                  placeholder={DEFAULT_CARD_VALIDITY_LABEL}
+                  className="h-11 min-h-[44px] bg-white dark:bg-slate-900 text-sm font-medium"
+                />
+              </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {validityPresets.map((preset) => {
                   const isSelected = validityLabel.trim() === preset;
@@ -817,12 +1513,12 @@ export function StudentCardModal({
                     <button
                       key={preset}
                       type="button"
-                      onClick={() => setValidityLabel(preset)}
+                      onClick={() => applyValidity(preset, false)}
                       className={cn(
-                        'min-h-[32px] rounded-lg px-2.5 py-1 text-[11px] font-semibold border transition-colors',
+                        'min-h-[44px] rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors',
                         isSelected
                           ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-300'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-300'
                       )}
                     >
                       {preset}
@@ -841,6 +1537,46 @@ export function StudentCardModal({
           </div>
         ) : isSingle ? (
           <div className="space-y-3">
+            {/* Optional Single-Student Prev/Next Stepper Header */}
+            {(onPrevStudent || onNextStudent) && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onPrevStudent}
+                  disabled={!onPrevStudent}
+                  aria-label="Previous student"
+                  className="min-h-[44px] min-w-[44px] px-2.5 gap-1 text-xs font-bold"
+                >
+                  <ChevronLeft className="h-4 w-4 shrink-0" />
+                  <span className="hidden sm:inline">Prev</span>
+                </Button>
+
+                <div className="min-w-0 text-center px-2">
+                  <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                    {studentPositionLabel || primaryCard.name}
+                  </div>
+                  {studentPositionLabel && (
+                    <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
+                      {primaryCard.name}
+                    </div>
+                  )}
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onNextStudent}
+                  disabled={!onNextStudent}
+                  aria-label="Next student"
+                  className="min-h-[44px] min-w-[44px] px-2.5 gap-1 text-xs font-bold"
+                >
+                  <span className="hidden sm:inline">Next</span>
+                  <ChevronRight className="h-4 w-4 shrink-0" />
+                </Button>
+              </div>
+            )}
+
             {/* Mobile (<md) Side Segmented Tabs */}
             <div className="flex md:hidden justify-center">
               <div
@@ -866,10 +1602,10 @@ export function StudentCardModal({
                       if (tab.id === 'front') setIsCardFlipped(false);
                     }}
                     className={cn(
-                      'min-h-[38px] rounded-lg text-xs font-bold transition-colors',
+                      'min-h-[44px] rounded-lg text-xs font-bold transition-colors',
                       mobileSideTab === tab.id
-                        ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        : 'text-slate-700 dark:text-slate-200'
                     )}
                   >
                     {tab.label}
@@ -899,10 +1635,10 @@ export function StudentCardModal({
                     aria-selected={desktopSideTab === tab.id}
                     onClick={() => setDesktopSideTab(tab.id)}
                     className={cn(
-                      'min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors',
+                      'min-h-[44px] px-3.5 rounded-lg text-xs font-bold transition-colors',
                       desktopSideTab === tab.id
-                        ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
                     {tab.label}
@@ -910,7 +1646,7 @@ export function StudentCardModal({
                 ))}
               </div>
 
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                 CR80 ISO-7810 (85.6 × 53.98 mm)
               </span>
             </div>
@@ -919,29 +1655,31 @@ export function StudentCardModal({
             <div className="md:hidden bg-slate-100/90 dark:bg-slate-950/60 p-2 sm:p-3 rounded-2xl space-y-2.5">
               {mobileSideTab === 'flip' ? (
                 <>
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setIsCardFlipped((f) => !f)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setIsCardFlipped((f) => !f);
-                      }
-                    }}
-                    aria-label="Interactive 3D ID card. Tap to flip between Front and Back."
-                    className="w-full max-w-[400px] mx-auto cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-xl [perspective:1200px]"
-                  >
+                  <div className="relative w-full max-w-[400px] mx-auto rounded-xl [perspective:1200px]">
+                    {/* Dedicated sibling flip button prevents nested interactive button inside role="button" */}
+                    <button
+                      type="button"
+                      onClick={() => setIsCardFlipped((f) => !f)}
+                      aria-pressed={isCardFlipped}
+                      aria-label={`Flip 3D ID card for ${primaryCard.name} to ${
+                        isCardFlipped ? 'Front' : 'Back QR'
+                      }`}
+                      className="absolute inset-0 z-10 rounded-xl cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                    />
                     <div
                       className={cn(
-                        'relative w-full aspect-[85.6/53.98] transition-transform duration-500 motion-reduce:transition-none [transform-style:preserve-3d]',
+                        'relative w-full aspect-[85.6/53.98] pointer-events-none transition-transform duration-500 motion-reduce:transition-none [transform-style:preserve-3d]',
                         isCardFlipped && '[transform:rotateY(180deg)]'
                       )}
                     >
                       <div
+                        ref={frontFaceRef}
+                        aria-hidden={isCardFlipped}
                         className={cn(
-                          'absolute inset-0 [backface-visibility:hidden] motion-reduce:transition-opacity motion-reduce:duration-150',
-                          isCardFlipped ? 'motion-reduce:opacity-0 pointer-events-none' : 'motion-reduce:opacity-100'
+                          'absolute inset-0 [backface-visibility:hidden] [-webkit-backface-visibility:hidden] motion-reduce:transition-opacity motion-reduce:duration-150',
+                          isCardFlipped
+                            ? 'motion-reduce:opacity-0 pointer-events-none'
+                            : 'motion-reduce:opacity-100'
                         )}
                       >
                         <StudentIdCardFront
@@ -952,13 +1690,18 @@ export function StudentCardModal({
                           validityLabel={effectiveValidity}
                           onCopyRegNo={handleCopyRegNo}
                           copiedRegNo={copiedRegNo}
+                          copyButtonTabIndex={isCardFlipped ? -1 : undefined}
                         />
                       </div>
 
                       <div
+                        ref={backFaceRef}
+                        aria-hidden={!isCardFlipped}
                         className={cn(
-                          'absolute inset-0 [backface-visibility:hidden] [transform:rotateY(180deg)] motion-reduce:transition-opacity motion-reduce:duration-150',
-                          isCardFlipped ? 'motion-reduce:opacity-100' : 'motion-reduce:opacity-0 pointer-events-none'
+                          'absolute inset-0 [backface-visibility:hidden] [-webkit-backface-visibility:hidden] [transform:rotateY(180deg)] motion-reduce:transition-opacity motion-reduce:duration-150',
+                          isCardFlipped
+                            ? 'motion-reduce:opacity-100'
+                            : 'motion-reduce:opacity-0 pointer-events-none'
                         )}
                       >
                         <StudentIdCardBack card={primaryCard} />
@@ -1003,7 +1746,7 @@ export function StudentCardModal({
               {desktopSideTab === 'both' ? (
                 <div className="grid grid-cols-2 gap-4 items-start">
                   <div className="space-y-1.5 min-w-0">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-1">
                       Front Side
                     </div>
                     <StudentIdCardFront
@@ -1017,7 +1760,7 @@ export function StudentCardModal({
                     />
                   </div>
                   <div className="space-y-1.5 min-w-0">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-1">
                       Back Side (ISO-18004 QR)
                     </div>
                     <StudentIdCardBack card={primaryCard} />
@@ -1066,10 +1809,10 @@ export function StudentCardModal({
                     aria-selected={batchViewTab === tab.id}
                     onClick={() => setBatchViewTab(tab.id)}
                     className={cn(
-                      'min-h-[36px] sm:min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors',
+                      'min-h-[44px] px-3 rounded-lg text-xs font-bold transition-colors',
                       batchViewTab === tab.id
-                        ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
                     {tab.label}
@@ -1078,34 +1821,69 @@ export function StudentCardModal({
               </div>
 
               {cards.length > 8 && (
-                <div className="relative flex-1 sm:max-w-xs min-w-0">
-                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <Input
-                    value={batchSearch}
-                    onChange={(e) => setBatchSearch(e.target.value)}
-                    placeholder="Filter batch by name / Reg No..."
-                    className="pl-8 pr-8 h-9 min-h-[38px] text-xs bg-white dark:bg-slate-900"
-                  />
-                  {batchSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setBatchSearch('')}
-                      aria-label="Clear batch filter"
-                      className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+                <SearchBar
+                  value={batchSearch}
+                  onChange={setBatchSearch}
+                  placeholder="Filter batch by name, Reg No, father, phone..."
+                  ariaLabel="Filter batch cards by name, Reg No, or phone"
+                  clearOnEscape
+                  showResultCount
+                  resultCount={filteredBatchCards.length}
+                  totalCount={cards.length}
+                  className="flex-1 sm:max-w-xs min-w-0"
+                />
               )}
             </div>
+
+            {/* Filtered Count & Print/Download Scope Selector */}
+            {isBatchFiltered && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/70 dark:bg-indigo-950/35 px-3 py-2 text-xs">
+                <span className="font-semibold text-indigo-950 dark:text-indigo-100">
+                  Showing <strong>{filteredBatchCards.length}</strong> of{' '}
+                  <strong>{cards.length}</strong> selected cards
+                </span>
+                <div
+                  role="group"
+                  aria-label="Batch export scope"
+                  className="grid grid-cols-2 sm:inline-flex items-center gap-1 rounded-lg bg-white/80 dark:bg-slate-900/80 p-1 border border-indigo-200/80 dark:border-indigo-800"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setBatchExportScope('filtered')}
+                    disabled={filteredBatchCards.length === 0}
+                    aria-pressed={batchExportScope === 'filtered'}
+                    className={cn(
+                      'min-h-[44px] px-2.5 rounded-md text-xs font-bold transition-colors disabled:opacity-50',
+                      batchExportScope === 'filtered'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+                    )}
+                  >
+                    Filtered ({filteredBatchCards.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchExportScope('all')}
+                    aria-pressed={batchExportScope === 'all'}
+                    className={cn(
+                      'min-h-[44px] px-2.5 rounded-md text-xs font-bold transition-colors',
+                      batchExportScope === 'all'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+                    )}
+                  >
+                    All ({cards.length})
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Batch Sheet Paginator when filtered cards > 8 */}
             {totalSheets > 1 && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs">
                 <span className="font-bold text-slate-700 dark:text-slate-200">
                   Sheet {clampedSheet} of {totalSheets}{' '}
-                  <span className="text-slate-500 dark:text-slate-400 font-normal">
+                  <span className="text-slate-600 dark:text-slate-300 font-normal">
                     (Cards {(clampedSheet - 1) * CARDS_PER_SHEET + 1}–
                     {Math.min(clampedSheet * CARDS_PER_SHEET, filteredBatchCards.length)} of{' '}
                     {filteredBatchCards.length})
@@ -1119,7 +1897,7 @@ export function StudentCardModal({
                     onClick={() => setActiveSheet((s) => Math.max(1, s - 1))}
                     disabled={clampedSheet <= 1}
                     aria-label="Previous sheet"
-                    className="min-h-[36px] min-w-[36px] px-2"
+                    className="min-h-[44px] min-w-[44px] px-2"
                   >
                     <ChevronLeft className="h-4 w-4" />
                   </Button>
@@ -1130,7 +1908,7 @@ export function StudentCardModal({
                     onClick={() => setActiveSheet((s) => Math.min(totalSheets, s + 1))}
                     disabled={clampedSheet >= totalSheets}
                     aria-label="Next sheet"
-                    className="min-h-[36px] min-w-[36px] px-2"
+                    className="min-h-[44px] min-w-[44px] px-2"
                   >
                     <ChevronRight className="h-4 w-4" />
                   </Button>
@@ -1140,7 +1918,7 @@ export function StudentCardModal({
 
             {/* Studio Mat Grid */}
             {sheetCards.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
+              <div className="py-8 text-center text-xs text-slate-600 dark:text-slate-300 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                 No cards in this batch matched "{batchSearch}".
               </div>
             ) : (
@@ -1188,10 +1966,10 @@ export function StudentCardModal({
                     {sheetCards.map((card) => (
                       <div key={card.id} className="space-y-1 min-w-0">
                         <StudentIdCardBack card={card} />
-                        <div className="px-1 text-center truncate text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                        <div className="px-1 text-center truncate text-[10px] font-bold text-slate-700 dark:text-slate-200">
                           {card.name} •{' '}
                           <span className="font-mono">
-                            {card.regNo || card.schoolId || card.id}
+                            {resolveCanonicalCardRegNo(card, 'BLS')}
                           </span>
                         </div>
                       </div>

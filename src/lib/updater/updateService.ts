@@ -14,8 +14,8 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { assertSuperAdminSessionOrHeadless } from '@/lib/saas/tenantManager';
 
-export const CURRENT_APP_VERSION = '2.2.1';
-export const CURRENT_BUILD_NUMBER = 20201;
+export const CURRENT_APP_VERSION = '2.2.2';
+export const CURRENT_BUILD_NUMBER = 20202;
 
 export type AppPlatform = 'windows' | 'android' | 'pwa';
 export type ReleasePlatform = AppPlatform | 'all';

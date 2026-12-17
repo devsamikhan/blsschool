@@ -10,6 +10,8 @@ import {
   DEFAULT_SCHOOL_SUBTITLE,
   MM_TO_PT,
   getCardInitials,
+  getTenantInitials,
+  resolveCanonicalCardRegNo,
   resolveCardPrintLayoutMode,
   resolveCardRoleTheme,
 } from '@/lib/pdf/idCardSpec';
@@ -559,16 +561,6 @@ const THREE_PART_COPIES: ChallanCopyTheme[] = [
   { label: 'ACCOUNTS COPY', accent: BLUE_DARK, soft: BLUE_SOFT },
   { label: 'STUDENT / PARENT COPY', accent: RED_DARK, soft: RED_SOFT },
 ];
-
-const ID_CARD_ROLE_THEMES: Record<string, { accent: string; soft: string; label: string }> = {
-  student: { accent: '#0D47A1', soft: '#EFF6FF', label: 'STUDENT' },
-  teacher: { accent: '#047857', soft: '#ECFDF5', label: 'TEACHER' },
-  principal: { accent: '#6D28D9', soft: '#F5F3FF', label: 'PRINCIPAL' },
-  accountant: { accent: '#B45309', soft: '#FFFBEB', label: 'ACCOUNTANT' },
-  admin: { accent: '#0F172A', soft: '#F1F5F9', label: 'ADMIN' },
-  superadmin: { accent: '#0F172A', soft: '#F1F5F9', label: 'SUPER ADMIN' },
-  parent: { accent: '#0E7490', soft: '#ECFEFF', label: 'PARENT' },
-};
 
 function safeStr(value: unknown, fallback = ''): string {
   if (value === null || value === undefined) return fallback;
@@ -2268,19 +2260,28 @@ function drawQrMatrixBlock(
   const totalModules = grid + quiet * 2;
   const cell = sizePt / totalModules;
   const darkHex = opts.darkHex ?? SLATE_900;
+  const bleed = 0.03;
 
   for (let r = 0; r < grid; r += 1) {
     const row = matrix[r];
-    for (let c = 0; c < grid; c += 1) {
-      if (row[c]) {
-        page.drawRect(
-          x + (c + quiet) * cell,
-          y + (r + quiet) * cell,
-          cell,
-          cell,
-          { fillHex: darkHex }
-        );
+    let c = 0;
+    while (c < grid) {
+      if (!row[c]) {
+        c += 1;
+        continue;
       }
+      const runStart = c;
+      while (c < grid && row[c]) {
+        c += 1;
+      }
+      const runLen = c - runStart;
+      page.drawRect(
+        x + (runStart + quiet) * cell,
+        y + (r + quiet) * cell,
+        runLen * cell + bleed,
+        cell + bleed,
+        { fillHex: darkHex }
+      );
     }
   }
 }
@@ -2303,9 +2304,10 @@ function drawIdCardFront(
 ): void {
   const roleKey = safeStr(card.role, 'student').toLowerCase();
   const theme = resolveCardRoleTheme(roleKey);
+  const tenantInitials = getTenantInitials(opts.schoolName);
   const classOrDesigVal = safeStr(
     card.classLabel || card.className || card.designation,
-    roleKey === 'student' ? DEFAULT_CLASS_FALLBACK : roleKey.toUpperCase()
+    roleKey === 'student' ? DEFAULT_CLASS_FALLBACK : theme.label
   );
 
   page.withClippedRoundedRect(cx, cy, cardW, cardH, opts.drawRoundedOuterBorder ? cardR : 0, () => {
@@ -2372,7 +2374,14 @@ function drawIdCardFront(
     // Spacious details on right
     const detX = avX + avW + 9;
     const detMaxW = cx + cardW - 9 - detX;
-    const primaryRegNo = safeStr(card.regNo || card.schoolId || card.id, 'N/A');
+    const primaryRegNo = resolveCanonicalCardRegNo(
+      {
+        regNo: safeStr(card.regNo),
+        schoolId: safeStr(card.schoolId),
+        id: safeStr(card.id),
+      },
+      'N/A'
+    );
     const fatherRaw = safeStr(card.fatherName, '');
     const showFatherField = roleKey === 'student' || fatherRaw.length > 0;
     const fatherOrDesigLabel = showFatherField ? 'FATHER NAME' : 'DESIGNATION';
@@ -2455,7 +2464,7 @@ function drawIdCardFront(
         radius: 3,
       });
     } else {
-      page.drawText('BLS', logoX + logoBoxSize / 2, logoY + logoBoxSize * 0.63, {
+      page.drawText(tenantInitials, logoX + logoBoxSize / 2, logoY + logoBoxSize * 0.63, {
         font: 'F2',
         size: 6.5,
         colorHex: theme.accent,
@@ -2497,7 +2506,7 @@ function drawIdCardBack(
   cardW: number,
   cardH: number,
   cardR: number,
-  opts: { drawRoundedOuterBorder: boolean }
+  opts: { drawRoundedOuterBorder: boolean; fallbackInitials?: string }
 ): void {
   if (opts.drawRoundedOuterBorder) {
     page.drawRoundedRect(cx, cy, cardW, cardH, {
@@ -2510,7 +2519,14 @@ function drawIdCardBack(
     page.drawRect(cx, cy, cardW, cardH, { fillHex: WHITE });
   }
 
-  const qrSeed = safeStr(card.regNo || card.schoolId || card.id, 'BLS');
+  const qrSeed = resolveCanonicalCardRegNo(
+    {
+      regNo: safeStr(card.regNo),
+      schoolId: safeStr(card.schoolId),
+      id: safeStr(card.id),
+    },
+    opts.fallbackInitials || 'ID'
+  );
   const qrSize = 40.0 * MM_TO_PT; // 113.39pt
   const qx = cx + (cardW - qrSize) / 2;
   const qy = cy + (cardH - qrSize) / 2;
@@ -2572,15 +2588,17 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
   const margin = 26;
   const contentW = A4_PORTRAIT.width - margin * 2;
   const totalPages = sheetPlans.length;
+  const tenantInitials = getTenantInitials(schoolName);
+  const sheetFtrY = A4_PORTRAIT.height - 24;
 
   const pages = sheetPlans.map((plan, pageIdx) => {
     const page = new PdfPageCanvas(A4_PORTRAIT);
 
     const headerLabel =
       plan.kind === 'duplex_front'
-        ? `${schoolName} - CR80 Duplex Fronts (8/Page)`
+        ? `${schoolName} - CR80 Duplex Fronts (8/Page) | Flip on Long Edge`
         : plan.kind === 'duplex_back'
-          ? `${schoolName} - CR80 Duplex Mirrored Backs (8/Page)`
+          ? `${schoolName} - CR80 Duplex Mirrored Backs (8/Page) | Flip on Long Edge`
           : `${schoolName} - CR80 Both-Sided Fold Pairs (4/Page)`;
 
     // Sheet Header
@@ -2588,7 +2606,7 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
       font: 'F2',
       size: 10,
       colorHex: SLATE_900,
-      maxWidthPt: contentW * 0.72,
+      maxWidthPt: contentW * 0.76,
     });
     page.drawText(`Session ${academicYear} | Total: ${cards.length}`, A4_PORTRAIT.width - margin, 32, {
       font: 'F1',
@@ -2626,6 +2644,7 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
           });
           drawIdCardBack(page, card, backX, ry, cardW, cardH, cardR, {
             drawRoundedOuterBorder: false,
+            fallbackInitials: tenantInitials,
           });
         });
 
@@ -2655,7 +2674,26 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
       const colGap = 12 * MM_TO_PT;
       const rowGap = 10 * MM_TO_PT;
       const startX = (A4_PORTRAIT.width - (cardW * 2 + colGap)) / 2;
-      const startY = 60;
+      const gridHeight = 4 * cardH + 3 * rowGap;
+      const startY = 38 + (sheetFtrY - 10 - 38 - gridHeight) / 2;
+
+      if (plan.kind === 'duplex_front') {
+        const centerCutX = startX + cardW + colGap / 2;
+        const gridBottom = startY + gridHeight;
+        page.drawLine(centerCutX, startY - 8, centerCutX, gridBottom + 8, {
+          strokeHex: SLATE_300,
+          lineWidth: 0.6,
+          dash: '[4 3] 0',
+        });
+        for (let rSep = 1; rSep <= 3; rSep += 1) {
+          const cutY = startY + rSep * cardH + (rSep - 1) * rowGap + rowGap / 2;
+          page.drawLine(startX - 10, cutY, A4_PORTRAIT.width - startX + 10, cutY, {
+            strokeHex: SLATE_300,
+            lineWidth: 0.6,
+            dash: '[4 3] 0',
+          });
+        }
+      }
 
       plan.cards.forEach((card, idx) => {
         const rawCol = idx % 2;
@@ -2675,13 +2713,13 @@ export function generateClientA4IdCardsPdfBytes(payload: Record<string, unknown>
         } else {
           drawIdCardBack(page, card, cx, cy, cardW, cardH, cardR, {
             drawRoundedOuterBorder: true,
+            fallbackInitials: tenantInitials,
           });
         }
       });
     }
 
     // Sheet Footer
-    const sheetFtrY = A4_PORTRAIT.height - 24;
     page.drawLine(margin, sheetFtrY - 10, A4_PORTRAIT.width - margin, sheetFtrY - 10, {
       strokeHex: SLATE_300,
       lineWidth: 0.7,

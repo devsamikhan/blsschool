@@ -8,7 +8,7 @@ import {
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { 
-  Search, Plus, Trash2, Calendar, BookOpen, 
+  Plus, Trash2, Calendar, BookOpen, 
   Users, FileText, LayoutGrid, Table as TableIcon, 
   ArrowRight, CheckCircle2, Clock, AlertCircle 
 } from 'lucide-react';
@@ -16,6 +16,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
@@ -36,6 +38,7 @@ export function TeacherHomeworkList() {
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const fetchData = useCallback(async () => {
     if (!user) return;
@@ -115,6 +118,16 @@ export function TeacherHomeworkList() {
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }, [homeworks, classes, submissions, users]);
+
+  const filteredTableData: HomeworkTableRow[] = useMemo(() => {
+    if (!searchQuery.trim()) return tableData;
+    return smartSearchFilter(tableData, searchQuery, (hw) => [
+      { value: hw.title, weight: 1.4 },
+      { value: hw.subject, weight: 1.3 },
+      { value: hw.className, weight: 1.15 },
+      { value: hw.description, weight: 0.9 },
+    ]);
+  }, [tableData, searchQuery]);
 
   const renderApprovalBadge = (hw: Homework) => {
     if (hw.approvalStatus === 'rejected') {
@@ -343,6 +356,20 @@ export function TeacherHomeworkList() {
         </div>
       </div>
 
+      {/* Shared Search Bar above Grid & Table views */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm">
+        <SearchBar
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search homework by title, subject, classroom, or description..."
+          ariaLabel="Search homework tasks"
+          enableShortcut
+          showResultCount
+          resultCount={filteredTableData.length}
+          totalCount={tableData.length}
+        />
+      </div>
+
       {/* Grid View */}
       {viewMode === 'grid' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
@@ -364,8 +391,26 @@ export function TeacherHomeworkList() {
                 </Button>
               }
             />
+          ) : filteredTableData.length === 0 ? (
+            <EmptyState
+              topic="homework"
+              icon={FileText}
+              title="No Matching Homework Tasks"
+              description={`No homework assignments match "${searchQuery.trim()}".`}
+              className="col-span-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setSearchQuery('')}
+                  className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+                >
+                  Clear Search
+                </Button>
+              }
+            />
           ) : (
-            tableData.map((hw) => {
+            filteredTableData.map((hw) => {
               const pct =
                 hw.totalStudents > 0
                   ? Math.min(100, Math.round((hw.submissionCount / hw.totalStudents) * 100))
@@ -441,7 +486,7 @@ export function TeacherHomeworkList() {
       {/* Table View */}
       {viewMode === 'table' && (
         <DataTable
-          data={tableData}
+          data={filteredTableData}
           columns={columns}
           searchPlaceholder="Search homework by title, subject, or description..."
           searchKeys={['title', 'subject', 'description', 'className']}

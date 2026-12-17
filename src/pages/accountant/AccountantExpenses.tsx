@@ -36,8 +36,6 @@ import {
   Receipt,
   Bot,
   RotateCcw,
-  Search,
-  X,
   Edit2,
   Printer,
   Download,
@@ -51,9 +49,11 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { agentPolicyEngine } from '@/lib/agents/agentPolicyEngine';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 
 const CATEGORY_MAP: Record<string, { label: string; color: string }> = {
   salary: { label: 'Staff Salaries', color: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' },
@@ -518,16 +518,21 @@ export function AccountantExpenses() {
   }, [showTrash, pendingOnly, deletedExpenses, expenses, dateFrom, dateTo]);
 
   const mobileFilteredExpenses = useMemo(() => {
-    const q = mobileSearch.trim().toLowerCase();
     const filtered = activeList.filter((exp) => {
       if (mobileCategoryFilter !== 'all' && exp.category !== mobileCategoryFilter) return false;
       if (mobileWalletFilter !== 'all' && exp.paymentMethod !== mobileWalletFilter) return false;
-      if (!q) return true;
-      return (
-        exp.description.toLowerCase().includes(q) ||
-        (exp.paidTo || '').toLowerCase().includes(q) ||
-        exp.category.toLowerCase().includes(q) ||
-        (exp.receiptNo || '').toLowerCase().includes(q)
+      if (!mobileSearch.trim()) return true;
+      return matchesSmartSearch(
+        [
+          { value: exp.description, weight: 1.25 },
+          { value: exp.paidTo, weight: 1.3 },
+          CATEGORY_MAP[exp.category]?.label,
+          exp.category,
+          { value: exp.receiptNo, weight: 1.4, isId: true },
+          { value: exp.invoiceNo, weight: 1.35, isId: true },
+          exp.paymentMethod,
+        ],
+        mobileSearch
       );
     });
 
@@ -963,33 +968,23 @@ export function AccountantExpenses() {
       {/* Mobile Expense Cards (md:hidden) */}
       <div className="md:hidden space-y-3">
         <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              value={mobileSearch}
-              onChange={(e) => {
-                setMobileSearch(e.target.value);
-                setMobilePage(1);
-              }}
-              placeholder={showTrash ? 'Search trash expenses...' : 'Search description, payee, voucher #...'}
-              className="w-full min-h-[44px] pl-9 pr-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-            {mobileSearch && (
-              <button
-                type="button"
-                data-compact="true"
-                onClick={() => {
-                  setMobileSearch('');
-                  setMobilePage(1);
-                }}
-                aria-label="Clear expense search"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
+          <SearchBar
+            value={mobileSearch}
+            onChange={(val) => {
+              setMobileSearch(val);
+              setMobilePage(1);
+            }}
+            placeholder={
+              showTrash
+                ? 'Search trash expenses...'
+                : 'Search description, payee, voucher, invoice #...'
+            }
+            ariaLabel="Search expense records"
+            accentColor="emerald"
+            showResultCount
+            resultCount={mobileFilteredExpenses.length}
+            totalCount={activeList.length}
+          />
           <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2">
             <select
               aria-label="Filter expense category"
@@ -1218,8 +1213,8 @@ export function AccountantExpenses() {
         <DataTable
           data={activeList}
           columns={columns}
-          searchPlaceholder={showTrash ? 'Search soft-deleted expenses...' : 'Search expenses by description, payee, or receipt #...'}
-          searchKeys={['description', 'paidTo', 'category', 'receiptNo']}
+          searchPlaceholder={showTrash ? 'Search soft-deleted expenses...' : 'Search expenses by description, payee, receipt, or invoice #...'}
+          searchKeys={['description', 'paidTo', 'category', 'receiptNo', 'invoiceNo', 'paymentMethod']}
           exportFilename={showTrash ? 'accountant_expenses_trash' : 'accountant_expense_ledger'}
           pageSize={10}
           filters={[

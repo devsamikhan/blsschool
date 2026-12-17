@@ -42,7 +42,12 @@ import {
   restoreArchivedUser,
 } from '@/lib/users/userLifecycleEngine';
 import { downloadOrPrintA4IdCards } from '@/lib/pdf/idCardPrinter';
-import { listApprovalRequests } from '@/lib/security/rbacEngine';
+import {
+  BUNDLED_DEFAULT_LOGO_PATH,
+  DEFAULT_SCHOOL_NAME,
+  DEFAULT_SCHOOL_SUBTITLE,
+} from '@/lib/pdf/idCardSpec';
+import { hasUserPermission, listApprovalRequests } from '@/lib/security/rbacEngine';
 import { SchoolLeavingCertificateModal } from '@/components/reports/SchoolLeavingCertificateModal';
 import { Button } from '@/components/ui/button';
 import {
@@ -59,15 +64,22 @@ import {
   ChevronDown, ChevronRight, QrCode, Award, KeyRound,
   Phone, MessageCircle, RefreshCw, AlertTriangle, Shield,
   Upload, IdCard, Archive, ArchiveRestore, ClipboardCheck, Eye,
-  MoreHorizontal, ChevronsUpDown, Copy, Check, Share2, Lock, Search
+  MoreHorizontal, ChevronsUpDown, Copy, Check, Share2, Lock
 } from 'lucide-react';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch, buildUserSearchFields } from '@/lib/search/smartSearch';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
-import { checkTenantQuota, getTenantUsageMetrics } from '@/lib/saas/tenantManager';
+import {
+  DEFAULT_TENANT_ID,
+  checkTenantQuota,
+  getTenantUsageMetrics,
+  hasModuleEnabled,
+} from '@/lib/saas/tenantManager';
 
 const ROLES: UserRole[] = ['admin', 'principal', 'teacher', 'accountant', 'student', 'parent'];
 const SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
@@ -264,16 +276,13 @@ export function UserManagement() {
   );
 
   const filteredStudentsForLinking = useMemo(() => {
-    const q = parentChildSearch.trim().toLowerCase();
-    if (!q) return activeStudentsForLinking;
-    return activeStudentsForLinking.filter(
-      (s) =>
-        (s.name || '').toLowerCase().includes(q) ||
-        (s.regNo || '').toLowerCase().includes(q) ||
-        (s.schoolId || '').toLowerCase().includes(q) ||
-        (s.fatherName || '').toLowerCase().includes(q)
-    );
-  }, [activeStudentsForLinking, parentChildSearch]);
+    if (!parentChildSearch.trim()) return activeStudentsForLinking;
+    return activeStudentsForLinking.filter((s) => {
+      const cls = classes.find((c) => c.id === s.classId);
+      const classLabel = cls ? `${cls.name} (${cls.section})` : undefined;
+      return matchesSmartSearch(buildUserSearchFields(s, classLabel), parentChildSearch);
+    });
+  }, [activeStudentsForLinking, parentChildSearch, classes]);
 
   const editingCredentialStatus = useMemo(() => {
     if (!editingUser) {
@@ -558,27 +567,82 @@ export function UserManagement() {
   };
 
   const handlePrintIdCardsBatch = async (targetIds?: string[]) => {
+    if (!hasModuleEnabled('pro_print', activeTenant)) {
+      toast.error('Pro Print & ID Card Studio module is not enabled on your current campus plan.');
+      return;
+    }
+    if (!hasUserPermission(authUser, 'reports.export')) {
+      toast.error('You do not have permission to export or print official ID cards.');
+      return;
+    }
+
     const chosenIds = targetIds && targetIds.length > 0 ? targetIds : selectedUserIds;
     const isSingleOrSelected = chosenIds.length > 0;
     const targetUsers = (
       isSingleOrSelected
         ? users.filter((u) => chosenIds.includes(u.id))
         : tabFilteredUsers
-    ).filter((u) => !u.isArchived);
+    ).filter(
+      (u) =>
+        !u.isArchived &&
+        u.status === 'active' &&
+        (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
+    );
     if (targetUsers.length === 0) {
-      toast.info('Select active users or ensure active users are visible to generate A4 ID Cards.');
+      toast.info('Select active enrolled users or ensure active users are visible to generate A4 ID Cards.');
       return;
     }
     if (!isSingleOrSelected) {
       toast.info(`Generating A4 ID Cards for ${targetUsers.length} active filtered user(s)...`);
     }
+
+    const tenantId = activeTenant?.id || authUser?.tenantId || DEFAULT_TENANT_ID;
+    const isDefaultTenant = tenantId === DEFAULT_TENANT_ID;
+    const storedLogo =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(`bls_school_logo_${tenantId}`) ||
+          (isDefaultTenant ? localStorage.getItem('bls_school_logo') : null)
+        : null;
+    const storedName =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(`bls_school_name_${tenantId}`) ||
+          (isDefaultTenant ? localStorage.getItem('bls_school_name') : null)
+        : null;
+    const storedYear =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(`bls_academic_year_${tenantId}`) ||
+          (isDefaultTenant ? localStorage.getItem('bls_academic_year') : null)
+        : null;
+
+    const schoolName =
+      (activeTenant?.schoolName || '').trim() ||
+      (storedName || '').trim() ||
+      (isDefaultTenant ? DEFAULT_SCHOOL_NAME : 'Official Campus');
+    const schoolSubtitle = activeTenant?.address?.trim()
+      ? `${activeTenant.address.trim()} • ${DEFAULT_SCHOOL_SUBTITLE}`
+      : DEFAULT_SCHOOL_SUBTITLE;
+    const schoolLogoUrl =
+      (activeTenant?.logoUrl || '').trim() ||
+      (storedLogo || '').trim() ||
+      (isDefaultTenant ? BUNDLED_DEFAULT_LOGO_PATH : undefined);
+    const academicYear =
+      (activeTenant?.academicYear || '').trim() ||
+      (storedYear || '').trim() ||
+      '2026-2027';
+
     const res = await downloadOrPrintA4IdCards(targetUsers, classes, {
       classes,
+      schoolName,
+      schoolSubtitle,
+      schoolLogoUrl,
+      academicYear,
       printedByName: authUser?.name,
       printedByRole: authUser?.role,
     });
     if (res.mode === 'python_pdf') {
       toast.success(`Downloaded Python A4 ID Cards PDF (${res.count} cards).`);
+    } else if (res.mode === 'client_pdf') {
+      toast.success(`Downloaded A4 ID Cards PDF (${res.count} cards).`);
     } else if (res.mode === 'print_preview') {
       toast.success(`Opened A4 ID Cards Print Preview (${res.count} cards).`);
     } else if (res.mode === 'popup_blocked') {
@@ -1558,8 +1622,8 @@ export function UserManagement() {
   const parents = useMemo(() => users.filter((u) => u.role === 'parent' && !u.isArchived), [users]);
   const archivedUsers = useMemo(() => users.filter((u) => Boolean(u.isArchived)), [users]);
   const filteredDirectoryUsers = useMemo(
-    () => filterDirectoryUsers(users, directoryFilters),
-    [users, directoryFilters]
+    () => filterDirectoryUsers(users, directoryFilters, classes),
+    [users, directoryFilters, classes]
   );
   const filteredActiveStudents = useMemo(
     () => filteredDirectoryUsers.filter((u) => u.role === 'student' && !u.isArchived),
@@ -2139,6 +2203,8 @@ export function UserManagement() {
               filters={directoryFilters}
               onFiltersChange={setDirectoryFilters}
               selectedUserIds={selectedUserIds}
+              resultCount={tabFilteredUsers.length}
+              totalCount={tabScopedUsers.length}
               hideRoleFilter={
                 activeTab === 'by_class' ||
                 activeTab === 'teachers' ||
@@ -3086,15 +3152,16 @@ export function UserManagement() {
                       <Users className="h-3.5 w-3.5 text-indigo-500" />
                       Linked Children ({(formData.studentIds || []).length} selected)
                     </span>
-                    <div className="relative w-full sm:w-56">
-                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
+                    <div className="w-full sm:w-72">
+                      <SearchBar
                         value={parentChildSearch}
-                        onChange={(e) => setParentChildSearch(e.target.value)}
-                        placeholder="Search student or RegNo..."
-                        aria-label="Search students to link to parent"
-                        className="w-full min-h-[36px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                        onChange={setParentChildSearch}
+                        placeholder="Search student, RegNo, phone, or father..."
+                        ariaLabel="Search students to link to parent"
+                        clearOnEscape
+                        showResultCount
+                        resultCount={filteredStudentsForLinking.length}
+                        totalCount={activeStudentsForLinking.length}
                       />
                     </div>
                   </div>

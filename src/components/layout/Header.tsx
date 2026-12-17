@@ -101,6 +101,9 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const schoolTitle = activeTenant?.schoolName || 'BLS Esakhel';
   const runtimePlatform = detectRuntimePlatform();
   const currentTheme = resolvedTheme || theme || 'light';
+  const isApplePlatform =
+    typeof navigator !== 'undefined' &&
+    /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
   const homePath = effectiveRole ? `/${effectiveRole}/dashboard` : '/';
   const settingsPath = effectiveRole === 'admin' ? '/admin/settings' : '/settings';
 
@@ -163,18 +166,21 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
         </div>
 
         {/* Center Section: Responsive Command Palette Search Bar */}
-        <div className="hidden lg:flex items-center justify-center flex-1 min-w-0 max-w-[210px] xl:max-w-xs 2xl:max-w-sm mx-1 xl:mx-2 overflow-hidden">
+        <div className="hidden md:flex items-center justify-center flex-1 min-w-0 md:max-w-[230px] lg:max-w-[300px] xl:max-w-sm 2xl:max-w-md mx-1 xl:mx-2 overflow-hidden">
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            className="w-full h-10 min-h-[44px] flex items-center justify-between gap-2 bg-slate-50 hover:bg-slate-100/80 dark:bg-slate-900/90 dark:hover:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-xl px-3 text-xs transition-all shadow-sm group min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Control+K Meta+K"
+            aria-label="Search students, pages, or commands"
+            className="w-full h-11 min-h-[44px] flex items-center justify-between gap-2 bg-slate-50 hover:bg-slate-100/80 dark:bg-slate-900/90 dark:hover:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-xl px-3 text-xs transition-all shadow-sm group min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <div className="flex items-center gap-2 min-w-0">
-              <Search className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition-colors shrink-0" />
-              <span className="font-medium text-xs truncate">Jump to page, student, or action...</span>
+              <Search className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition-colors shrink-0" aria-hidden="true" />
+              <span className="font-medium text-xs truncate">Search students, pages...</span>
             </div>
             <kbd className="inline-flex items-center font-mono text-[10px] font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 shadow-sm shrink-0">
-              Ctrl K
+              {isApplePlatform ? '⌘K' : 'Ctrl K'}
             </kbd>
           </button>
         </div>
@@ -182,16 +188,19 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
         {/* Right Section: Search, Cloud Sync Status, Updates, System Actions & User Profile */}
         <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 shrink-0">
 
-          {/* Mobile & Tablet Command Palette Search Trigger */}
+          {/* Mobile Command Palette Search Trigger */}
           <button
             type="button"
             data-compact="true"
             onClick={onOpenCommandPalette}
-            className="lg:hidden h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-xl flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Control+K Meta+K"
+            className="md:hidden min-h-[44px] min-w-[44px] h-11 px-2.5 min-[380px]:px-3 rounded-xl inline-flex items-center justify-center gap-1.5 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             title="Search records & pages"
             aria-label="Search records and pages"
           >
-            <Search className="h-4 w-4" />
+            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="hidden min-[380px]:inline text-xs font-semibold">Search</span>
           </button>
 
           {/* Live Supabase Cloud Status Pill (compact icon+dot on <xl, full pill on xl+) */}

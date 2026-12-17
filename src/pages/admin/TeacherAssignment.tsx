@@ -10,6 +10,8 @@ import { Plus, Trash2, AlertCircle, BookOpen, Tag, AlertTriangle } from 'lucide-
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { buildUserSearchFields, smartSearchFilter } from '@/lib/search/smartSearch';
 
 interface AssignmentRow {
   id: string;
@@ -35,8 +37,10 @@ export function TeacherAssignment() {
 
   // Form State
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
+  const [teacherSearch, setTeacherSearch] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('');
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [classSearch, setClassSearch] = useState('');
 
   const fetchData = async () => {
     setIsLoading(true);
@@ -62,6 +66,21 @@ export function TeacherAssignment() {
   useEventListener(EVENTS.CLASS_CHANGE, fetchData);
 
   const selectedTeacher = teachers.find((t) => t.id === selectedTeacherId);
+  const filteredTeachers = useMemo(
+    () =>
+      smartSearchFilter(teachers, teacherSearch, (t) => buildUserSearchFields(t)),
+    [teachers, teacherSearch]
+  );
+  const filteredTargetClasses = useMemo(
+    () =>
+      smartSearchFilter(classes, classSearch, (cls) => [
+        cls.name,
+        cls.section,
+        `${cls.name} ${cls.section}`,
+        `${cls.name}-${cls.section}`,
+      ]),
+    [classes, classSearch]
+  );
   const teacherSubjects: string[] = selectedTeacher?.subjects || [];
   const selectableSubjects = useMemo(
     () => Array.from(new Set([...teacherSubjects, ...BLS_OFFICIAL_SUBJECTS])),
@@ -90,11 +109,13 @@ export function TeacherAssignment() {
     setSelectedTeacherId(id);
     setSelectedSubject('');
     setSelectedClassIds([]);
+    setClassSearch('');
   };
 
   const handleSubjectChange = (subject: string) => {
     setSelectedSubject(subject);
     setSelectedClassIds([]);
+    setClassSearch('');
   };
 
   const toggleClass = (classId: string) => {
@@ -125,6 +146,7 @@ export function TeacherAssignment() {
         `Assigned ${selectedTeacher?.name} to ${selectedClassIds.length} class(es) for ${selectedSubject}`
       );
       setSelectedClassIds([]);
+      setClassSearch('');
       const [u, a] = await Promise.all([getAllUsers(), getAllTeacherClasses()]);
       const activeUsers = u.filter((user) => !user.isArchived);
       setAllUsers(activeUsers);
@@ -293,19 +315,39 @@ export function TeacherAssignment() {
 
             <form onSubmit={handleAssign} className="p-4 sm:p-5 space-y-4">
               {/* Step 1: Select Teacher */}
-              <div>
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              <div className="space-y-2">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
                   <span className="w-4 h-4 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-[10px] flex items-center justify-center font-bold shrink-0">1</span>
                   Select Faculty Teacher *
                 </label>
+                <SearchBar
+                  value={teacherSearch}
+                  onChange={setTeacherSearch}
+                  placeholder="Filter faculty by name, ID, subject..."
+                  ariaLabel="Filter faculty teachers"
+                  clearOnEscape
+                  showResultCount
+                  resultCount={filteredTeachers.length}
+                  totalCount={teachers.length}
+                />
                 <select
                   required
                   value={selectedTeacherId}
                   onChange={(e) => handleTeacherChange(e.target.value)}
-                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 >
-                  <option value="">— Choose Teacher —</option>
-                  {teachers.map((t) => (
+                  <option value="">
+                    {filteredTeachers.length === 0
+                      ? '— No matching faculty —'
+                      : `— Choose Teacher (${filteredTeachers.length}) —`}
+                  </option>
+                  {selectedTeacher &&
+                    !filteredTeachers.some((t) => t.id === selectedTeacher.id) && (
+                      <option value={selectedTeacher.id}>
+                        {selectedTeacher.name} ({selectedTeacher.schoolId})
+                      </option>
+                    )}
+                  {filteredTeachers.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.name} ({t.schoolId})
                     </option>
@@ -382,57 +424,75 @@ export function TeacherAssignment() {
                     </div>
                   </div>
 
+                  <SearchBar
+                    value={classSearch}
+                    onChange={setClassSearch}
+                    placeholder="Filter classrooms by name or section..."
+                    ariaLabel="Filter target classrooms"
+                    clearOnEscape
+                    showResultCount
+                    resultCount={filteredTargetClasses.length}
+                    totalCount={classes.length}
+                    className="mb-2"
+                  />
+
                   <div className="max-h-52 overflow-y-auto custom-scrollbar rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 bg-slate-50/30 dark:bg-slate-800/20">
-                    {classes.map((cls) => {
-                      const alreadyAssigned = assignments.some((a: any) => {
-                        const rawTeacherId = typeof a.teacherId === 'object' ? a.teacherId?.teacherId : a.teacherId;
-                        const rawClassId = typeof a.classId === 'object' ? a.classId?.classId : a.classId;
+                    {filteredTargetClasses.length === 0 ? (
+                      <div className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No classrooms match &ldquo;{classSearch}&rdquo;.
+                      </div>
+                    ) : (
+                      filteredTargetClasses.map((cls) => {
+                        const alreadyAssigned = assignments.some((a: any) => {
+                          const rawTeacherId = typeof a.teacherId === 'object' ? a.teacherId?.teacherId : a.teacherId;
+                          const rawClassId = typeof a.classId === 'object' ? a.classId?.classId : a.classId;
+                          return (
+                            rawTeacherId === selectedTeacherId &&
+                            rawClassId === cls.id &&
+                            a.subject === selectedSubject
+                          );
+                        });
+                        const isChecked = selectedClassIds.includes(cls.id);
+                        const studentCount = allUsers.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
+
                         return (
-                          rawTeacherId === selectedTeacherId &&
-                          rawClassId === cls.id &&
-                          a.subject === selectedSubject
-                        );
-                      });
-                      const isChecked = selectedClassIds.includes(cls.id);
-                      const studentCount = allUsers.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
-
-                      return (
-                        <label
-                          key={cls.id}
-                          className={cn(
-                            'flex items-center justify-between gap-2 px-3 py-2.5 min-h-[44px] cursor-pointer transition-colors text-xs',
-                            alreadyAssigned
-                              ? 'bg-slate-100/70 dark:bg-slate-800/50 cursor-not-allowed opacity-50'
-                              : isChecked
-                              ? 'bg-indigo-50 dark:bg-indigo-950/40 font-semibold text-indigo-700 dark:text-indigo-300'
-                              : 'hover:bg-slate-100/50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
-                          )}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <input
-                              type="checkbox"
-                              disabled={alreadyAssigned}
-                              checked={isChecked}
-                              onChange={() => toggleClass(cls.id)}
-                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 shrink-0"
-                            />
-                            <span className="truncate">{cls.name} ({cls.section})</span>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            {alreadyAssigned ? (
-                              <span className="text-[10px] bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded font-medium">
-                                Assigned
-                              </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                                {studentCount} students
-                              </span>
+                          <label
+                            key={cls.id}
+                            className={cn(
+                              'flex items-center justify-between gap-2 px-3 py-2.5 min-h-[44px] cursor-pointer transition-colors text-xs',
+                              alreadyAssigned
+                                ? 'bg-slate-100/70 dark:bg-slate-800/50 cursor-not-allowed opacity-50'
+                                : isChecked
+                                ? 'bg-indigo-50 dark:bg-indigo-950/40 font-semibold text-indigo-700 dark:text-indigo-300'
+                                : 'hover:bg-slate-100/50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
                             )}
-                          </div>
-                        </label>
-                      );
-                    })}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <input
+                                type="checkbox"
+                                disabled={alreadyAssigned}
+                                checked={isChecked}
+                                onChange={() => toggleClass(cls.id)}
+                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 shrink-0"
+                              />
+                              <span className="truncate">{cls.name} ({cls.section})</span>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {alreadyAssigned ? (
+                                <span className="text-[10px] bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded font-medium">
+                                  Assigned
+                                </span>
+                              ) : (
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  {studentCount} students
+                                </span>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               )}

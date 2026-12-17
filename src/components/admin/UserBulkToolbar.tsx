@@ -1,6 +1,8 @@
 import React, { useMemo } from 'react';
 import { Class, User, UserRole } from '@/types';
 import { Button } from '@/components/ui/button';
+import { SearchBar } from '@/components/common/SearchBar';
+import { buildUserSearchFields, matchesSmartSearch } from '@/lib/search/smartSearch';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,7 +24,6 @@ import {
   MessageSquareOff,
   PowerOff,
   RotateCcw,
-  Search,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -119,13 +120,32 @@ export function matchesStatusFilter(user: User, statusFilter: DirectoryStatusFil
   return true;
 }
 
+const EMPTY_LINKED_IDS = new Set<string>();
+
 /**
- * Pure filter helper for the Admin User Directory supporting text search, role,
+ * Pure filter helper for the Admin User Directory supporting smart text search, role,
  * lifecycle status (including archived), class assignment, and smart audit flags.
  */
-export function filterDirectoryUsers(users: User[], filters: DirectoryFilters): User[] {
-  const query = (filters.searchQuery || '').trim().toLowerCase();
-  const linkedStudentIds = buildLinkedStudentIdSet(users);
+export function filterDirectoryUsers(
+  users: User[],
+  filters: DirectoryFilters,
+  classes: Class[] = []
+): User[] {
+  const query = (filters.searchQuery || '').trim();
+  const linkedStudentIds =
+    filters.quickFlag === 'unlinked_parent'
+      ? buildLinkedStudentIdSet(users)
+      : EMPTY_LINKED_IDS;
+
+  const classLabelById = new Map<string, string>();
+  if (query && classes.length > 0) {
+    for (const cls of classes) {
+      classLabelById.set(
+        cls.id,
+        cls.section ? `${cls.name} (${cls.section})` : cls.name
+      );
+    }
+  }
 
   return users.filter((user) => {
     if (filters.roleFilter !== 'all' && user.role !== filters.roleFilter) {
@@ -149,20 +169,10 @@ export function filterDirectoryUsers(users: User[], filters: DirectoryFilters): 
     }
 
     if (query) {
-      const searchableValues = [
-        user.name,
-        user.regNo,
-        user.schoolId,
-        user.phone,
-        user.whatsappPhone,
-        user.email,
-        user.fatherName,
-        user.fatherCnic,
-      ];
-      const matchesQuery = searchableValues.some(
-        (val) => typeof val === 'string' && val.toLowerCase().includes(query)
-      );
-      if (!matchesQuery) return false;
+      const classLabel = user.classId ? classLabelById.get(user.classId) : undefined;
+      if (!matchesSmartSearch(buildUserSearchFields(user, classLabel), query)) {
+        return false;
+      }
     }
 
     return true;
@@ -225,6 +235,8 @@ export interface UserBulkToolbarProps {
   onExportCsv?: (userIds: string[]) => void;
   onExportFilteredCsv?: () => void;
   onClearSelection?: () => void;
+  resultCount?: number;
+  totalCount?: number;
 }
 
 const ROLE_OPTIONS: Array<{ value: 'all' | UserRole; label: string }> = [
@@ -260,6 +272,8 @@ export function UserBulkToolbar({
   onExportCsv,
   onExportFilteredCsv,
   onClearSelection,
+  resultCount,
+  totalCount,
 }: UserBulkToolbarProps) {
   const counts = useMemo(
     () => computeDirectoryCounts(scopedUsers ?? users, users),
@@ -327,26 +341,19 @@ export function UserBulkToolbar({
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
           {/* Search Box */}
-          <div className={cn(searchColClass, 'relative')}>
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
+          <div className={cn(searchColClass, 'relative min-w-0')}>
+            <SearchBar
               value={filters.searchQuery}
-              onChange={(e) => updateFilter('searchQuery', e.target.value)}
+              onChange={(val) => updateFilter('searchQuery', val)}
               placeholder="Search name, Reg No, School ID, +923..., CNIC..."
-              aria-label="Search directory users"
-              className="w-full min-h-[44px] pl-9 pr-12 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              ariaLabel="Search directory users"
+              enableShortcut
+              clearOnEscape
+              showResultCount={typeof resultCount === 'number'}
+              resultCount={resultCount}
+              totalCount={totalCount}
+              inputClassName="bg-slate-50/70 dark:bg-slate-950"
             />
-            {filters.searchQuery && (
-              <button
-                type="button"
-                onClick={() => updateFilter('searchQuery', '')}
-                aria-label="Clear search query"
-                className="absolute right-0.5 top-1/2 -translate-y-1/2 h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
           </div>
 
           {/* Role Filter (hidden on role-scoped tabs) */}

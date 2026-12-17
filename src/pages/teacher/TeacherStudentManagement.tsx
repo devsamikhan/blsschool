@@ -8,7 +8,7 @@ import {
 } from '../../lib/api';
 import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
 import { 
-  Search, Plus, Trash2, Edit2, Users, 
+  Plus, Trash2, Edit2, Users, 
   BarChart2, BookOpen, CheckCircle2, Clock, 
   TrendingUp, Phone, Mail, LayoutGrid, Table as TableIcon, 
   GraduationCap, Award 
@@ -18,6 +18,8 @@ import { toast } from 'sonner';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter, buildUserSearchFields } from '@/lib/search/smartSearch';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
@@ -35,6 +37,8 @@ export function TeacherStudentManagement() {
   const [allUsers, setAllUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [classFilter, setClassFilter] = useState('ALL');
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -339,11 +343,24 @@ export function TeacherStudentManagement() {
         className: cls
           ? `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`
           : 'Class Section',
-        guardianName: parent?.name || 'Not Registered',
-        guardianPhone: formatPkPhone(parent?.phone || s.phone) || 'N/A',
+        guardianName: parent?.name || s.fatherName || 'Not Registered',
+        guardianPhone: formatPkPhone(parent?.whatsappPhone || parent?.phone || s.whatsappPhone || s.phone) || 'N/A',
       };
     });
   }, [students, assignedClasses, allUsers]);
+
+  const filteredGridStudents: StudentTableRow[] = useMemo(() => {
+    const byClass =
+      classFilter === 'ALL'
+        ? tableData
+        : tableData.filter((s) => s.classId === classFilter);
+    if (!searchQuery.trim()) return byClass;
+    return smartSearchFilter(byClass, searchQuery, (row) => [
+      ...buildUserSearchFields(row, row.className),
+      { value: row.guardianName, weight: 1.15 },
+      { value: row.guardianPhone, weight: 1.25, isPhone: true },
+    ]);
+  }, [tableData, classFilter, searchQuery]);
 
   const classOptions = useMemo(() => {
     return assignedClasses.map((c) => ({
@@ -538,6 +555,39 @@ export function TeacherStudentManagement() {
         </div>
       </div>
 
+      {/* Grid View Search & Class Filter Bar */}
+      {viewMode === 'grid' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col sm:flex-row gap-2.5">
+          <div className="flex-1 min-w-0">
+            <SearchBar
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search students by name, RegNo, school ID, phone, guardian, or class..."
+              ariaLabel="Search enrolled students"
+              enableShortcut
+              showResultCount
+              resultCount={filteredGridStudents.length}
+              totalCount={tableData.length}
+            />
+          </div>
+          {assignedClasses.length > 0 && (
+            <select
+              aria-label="Filter by Classroom"
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-200 w-full sm:w-56 shrink-0"
+            >
+              <option value="ALL">All Assigned Classes ({tableData.length})</option>
+              {assignedClasses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Grade {c.name}{c.section ? ` (${c.section})` : ''}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+
       {/* Grid View */}
       {viewMode === 'grid' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
@@ -549,8 +599,29 @@ export function TeacherStudentManagement() {
                 Click "Enroll Student" to register student profiles in your classes.
               </p>
             </div>
+          ) : filteredGridStudents.length === 0 ? (
+            <div className="col-span-full py-12 px-4 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+              <Users className="h-10 w-10 text-slate-300 mx-auto" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">No Matching Students</h3>
+                <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1">
+                  No enrolled students match your current search or classroom filter.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setSearchQuery('');
+                  setClassFilter('ALL');
+                }}
+                className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+              >
+                Clear Filters
+              </Button>
+            </div>
           ) : (
-            tableData.map((student) => {
+            filteredGridStudents.map((student) => {
               return (
                 <div
                   key={student.id}
@@ -644,8 +715,8 @@ export function TeacherStudentManagement() {
         <DataTable
           data={tableData}
           columns={columns}
-          searchPlaceholder="Search students by name, UID, or guardian..."
-          searchKeys={['name', 'schoolId', 'className', 'guardianName', 'guardianPhone']}
+          searchPlaceholder="Search students by name, RegNo, school ID, phone, or guardian..."
+          searchKeys={['name', 'regNo', 'schoolId', 'phone', 'whatsappPhone', 'className', 'guardianName', 'guardianPhone']}
           exportFilename="teacher_students_roster"
           pageSize={10}
           filters={[

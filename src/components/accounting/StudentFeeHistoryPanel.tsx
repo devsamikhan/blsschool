@@ -12,11 +12,9 @@ import {
   Printer,
   RefreshCw,
   RotateCcw,
-  Search,
   Trash2,
   User as UserIcon,
   Wallet,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -68,6 +66,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { SearchBar } from '@/components/common/SearchBar';
+import { buildUserSearchFields, smartSearchFilter } from '@/lib/search/smartSearch';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -432,18 +432,13 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const filteredStudents = useMemo(() => {
-    const q = studentSearch.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter(
-      (s) =>
-        (s.name ?? '').toLowerCase().includes(q) ||
-        (s.regNo ?? '').toLowerCase().includes(q) ||
-        (s.schoolId ?? '').toLowerCase().includes(q) ||
-        (s.fatherName ?? '').toLowerCase().includes(q) ||
-        (s.classId ?? '').toLowerCase().includes(q)
-    );
-  }, [students, studentSearch]);
+  const filteredStudents = useMemo(
+    () =>
+      smartSearchFilter(students, studentSearch, (s) =>
+        buildUserSearchFields(s, s.classId ? `Class ${s.classId}` : '')
+      ),
+    [students, studentSearch]
+  );
 
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === selectedStudentId) ?? null,
@@ -1151,32 +1146,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 </span>
               )}
             </div>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                id="student-combobox-input"
-                role="combobox"
-                aria-expanded={isStudentDropdownOpen}
-                aria-autocomplete="list"
-                aria-controls="student-combobox-listbox"
-                placeholder={
-                  loadingStudents
-                    ? 'Loading students...'
-                    : 'Type Name, Reg No, Father Name, or Class...'
-                }
-                value={
-                  isStudentDropdownOpen
-                    ? studentSearch
-                    : selectedStudent
-                      ? `${selectedStudent.name} (${selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) — Class ${selectedStudent.classId || 'N/A'}${selectedStudent.fatherName ? ` • S/D of ${selectedStudent.fatherName}` : ''}`
-                      : studentSearch
-                }
+            <div className="flex items-center gap-2">
+              <div
+                className="flex-1 min-w-0"
                 onFocus={() => {
-                  setIsStudentDropdownOpen(true);
-                  setHighlightedIndex(0);
-                }}
-                onChange={(e) => {
-                  setStudentSearch(e.target.value);
                   setIsStudentDropdownOpen(true);
                   setHighlightedIndex(0);
                 }}
@@ -1193,51 +1166,59 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   } else if (e.key === 'ArrowUp') {
                     e.preventDefault();
                     setHighlightedIndex((prev) => Math.max(0, prev - 1));
-                  } else if (e.key === 'Enter' && isStudentDropdownOpen) {
-                    e.preventDefault();
+                  } else if (e.key === 'Escape') {
+                    setIsStudentDropdownOpen(false);
+                  }
+                }}
+              >
+                <SearchBar
+                  id="student-combobox-input"
+                  value={studentSearch}
+                  onChange={(val) => {
+                    setStudentSearch(val);
+                    setIsStudentDropdownOpen(true);
+                    setHighlightedIndex(0);
+                  }}
+                  onEnter={() => {
+                    if (!isStudentDropdownOpen) return;
+                    const visibleList = filteredStudents.slice(0, 60);
                     const picked = visibleList[highlightedIndex];
                     if (picked) {
                       setSelectedStudentId(picked.id);
                       setStudentSearch('');
                       setIsStudentDropdownOpen(false);
                     }
-                  } else if (e.key === 'Escape') {
-                    setIsStudentDropdownOpen(false);
+                  }}
+                  clearOnEscape
+                  showResultCount
+                  resultCount={filteredStudents.length}
+                  totalCount={students.length}
+                  accentColor="emerald"
+                  placeholder={
+                    loadingStudents
+                      ? 'Loading students...'
+                      : selectedStudent
+                        ? `${selectedStudent.name} (${selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) — type to switch...`
+                        : 'Search Name, RegNo, Father Name, Phone, or Class...'
                   }
-                }}
-                className="min-h-[44px] pl-9 pr-16 text-xs sm:text-sm"
-              />
-              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
-                {(studentSearch || selectedStudent) && (
-                  <button
-                    type="button"
-                    aria-label="Clear search and switch student"
-                    onClick={() => {
-                      setStudentSearch('');
-                      setIsStudentDropdownOpen(true);
-                      setHighlightedIndex(0);
-                      const el = document.getElementById('student-combobox-input');
-                      el?.focus();
-                    }}
-                    className="h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label="Toggle student dropdown"
-                  onClick={() => setIsStudentDropdownOpen((prev) => !prev)}
-                  className="h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60"
-                >
-                  <ChevronDown
-                    className={cn(
-                      'h-4 w-4 transition-transform',
-                      isStudentDropdownOpen && 'rotate-180'
-                    )}
-                  />
-                </button>
+                  ariaLabel="Find and select student"
+                />
               </div>
+              <Button
+                type="button"
+                variant="outline"
+                aria-label="Toggle student dropdown"
+                aria-expanded={isStudentDropdownOpen}
+                onClick={() => setIsStudentDropdownOpen((prev) => !prev)}
+                className="h-11 w-11 min-h-[44px] min-w-[44px] p-0 rounded-xl shrink-0"
+              >
+                <ChevronDown
+                  className={cn(
+                    'h-4 w-4 transition-transform',
+                    isStudentDropdownOpen && 'rotate-180'
+                  )}
+                />
+              </Button>
             </div>
 
             {isStudentDropdownOpen && (

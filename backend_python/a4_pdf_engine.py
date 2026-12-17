@@ -2080,12 +2080,11 @@ def _draw_id_card_front(
     accent_hex, soft_hex, role_label = _ID_CARD_ROLE_THEMES.get(
         role_key, ("#0D47A1", "#EFF6FF", role_key.upper() or "MEMBER")
     )
-    class_or_desig_val = _safe_str(
-        card.get("classLabel")
-        or card.get("className")
-        or card.get("designation")
-        or (_DEFAULT_ID_CLASS_FALLBACK if role_key == "student" else role_label.title()),
-        role_label.title(),
+    class_or_desig_val = (
+        _safe_str(card.get("classLabel"), "")
+        or _safe_str(card.get("className"), "")
+        or _safe_str(card.get("designation"), "")
+        or (_DEFAULT_ID_CLASS_FALLBACK if role_key == "student" else role_label)
     )
 
     if round_corners:
@@ -2258,9 +2257,11 @@ def _draw_id_card_back(
     else:
         d.rectangle([cx0, cy0, cx1, cy1], fill=WHITE)
 
-    qr_payload = _safe_str(
-        card.get("regNo") or card.get("schoolId") or card.get("id"),
-        "BLS",
+    qr_payload = (
+        _safe_str(card.get("regNo"), "")
+        or _safe_str(card.get("schoolId"), "")
+        or _safe_str(card.get("id"), "")
+        or "BLS"
     )
     qr_size = 236  # 40mm @ 150 DPI
     qx = cx0 + (card_w - qr_size) // 2
@@ -2287,6 +2288,11 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
 
     logo_data_url = _safe_str(data.get("logoDataUrl"), "") or None
     logo_path = _safe_str(data.get("logoPath"), "") or None
+    school_logo_url = _safe_str(data.get("schoolLogoUrl"), "") or None
+    if not logo_data_url and school_logo_url and school_logo_url.startswith("data:image/"):
+        logo_data_url = school_logo_url
+    elif not logo_path and school_logo_url and not school_logo_url.startswith("data:"):
+        logo_path = school_logo_url
     audit = _extract_audit_info(data)
     printed_by_stamp = _format_printed_by_stamp(data, audit)
 
@@ -2344,11 +2350,11 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
         header_x = 64
 
         if plan_kind == "duplex_front":
-            subtitle_line = f"CR80 Duplex Fronts (8 Cards/Page)  •  Session {academic_year}  •  Total Cards: {len(cards)}"
+            subtitle_line = f"CR80 Duplex Fronts (8 Cards/Page)  •  Flip on Long Edge (2-Sided A4)  •  Session {academic_year}  •  Total: {len(cards)}"
         elif plan_kind == "duplex_back":
-            subtitle_line = f"CR80 Duplex Mirrored Backs (8 Cards/Page)  •  Session {academic_year}  •  Total Cards: {len(cards)}"
+            subtitle_line = f"CR80 Duplex Mirrored Backs (8 Cards/Page)  •  Flip on Long Edge (2-Sided A4)  •  Session {academic_year}  •  Total: {len(cards)}"
         else:
-            subtitle_line = f"CR80 Both-Sided Fold Pairs (4 Cards/Page)  •  Session {academic_year}  •  Total Cards: {len(cards)}"
+            subtitle_line = f"CR80 Both-Sided Fold Pairs (4 Cards/Page)  •  Session {academic_year}  •  Total: {len(cards)}"
 
         # Sheet Header
         _paste_color_school_logo(
@@ -2421,14 +2427,17 @@ def generate_a4_id_cards_pdf(payload: Dict[str, Any]) -> bytes:
             col_gap = 71   # 12mm @ 150 DPI
             row_gap = 59   # 10mm @ 150 DPI
             outer_x = (w - (2 * card_w + col_gap)) // 2
-            grid_top = 128
+            grid_height = 4 * card_h + 3 * row_gap
+            footer_sep_y = h - 90
+            grid_top = 104 + ((footer_sep_y - 104) - grid_height) // 2
 
-            center_cut_x = outer_x + card_w + col_gap // 2
-            grid_bottom = grid_top + 4 * card_h + 3 * row_gap
-            _draw_dashed_vline(d, center_cut_x, grid_top - 10, grid_bottom + 10, color=SLATE_300, dash=10, gap=8, width=1)
-            for r_sep in range(1, 4):
-                cut_y = grid_top + r_sep * card_h + (r_sep - 1) * row_gap + row_gap // 2
-                _draw_dashed_hline(d, outer_x - 16, w - outer_x + 16, cut_y, color=SLATE_300, dash=10, gap=8, width=1)
+            if plan_kind == "duplex_front":
+                center_cut_x = outer_x + card_w + col_gap // 2
+                grid_bottom = grid_top + grid_height
+                _draw_dashed_vline(d, center_cut_x, grid_top - 10, grid_bottom + 10, color=SLATE_300, dash=10, gap=8, width=1)
+                for r_sep in range(1, 4):
+                    cut_y = grid_top + r_sep * card_h + (r_sep - 1) * row_gap + row_gap // 2
+                    _draw_dashed_hline(d, outer_x - 16, w - outer_x + 16, cut_y, color=SLATE_300, dash=10, gap=8, width=1)
 
             for idx, card in enumerate(chunk):
                 raw_col = idx % 2

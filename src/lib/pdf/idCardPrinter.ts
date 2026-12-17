@@ -2,6 +2,7 @@ import { Class, User, UserRole } from '@/types';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
 import { buildRealQrSvg } from '@/lib/pdf/qrMatrix';
+import { generateClientA4IdCardsPdfBytes } from '@/lib/pdf/clientA4PdfEngine';
 import {
   BUNDLED_DEFAULT_LOGO_PATH,
   CARD_DIMENSIONS_MM,
@@ -11,20 +12,22 @@ import {
   DEFAULT_CLASS_FALLBACK,
   DEFAULT_SCHOOL_NAME,
   DEFAULT_SCHOOL_SUBTITLE,
-  STANDARD_RASTER_DATA_URI_RE,
   getCardInitials,
+  getTenantInitials,
   rasterizeImageToDataUrlAsync,
+  resolveCanonicalCardContact,
+  resolveCanonicalCardRegNo,
   resolveCardPrintLayoutMode,
   resolveCardRoleTheme,
+  sanitizeCardAssetUri,
 } from '@/lib/pdf/idCardSpec';
 import {
-  PYTHON_PDF_ENGINE_URL,
-  PYTHON_PDF_GENERATION_TIMEOUT_MS,
   SmartPdfResult,
-  downloadSmartA4Pdf,
+  fetchPythonA4PdfBlobOnly,
   formatActorLabel,
   formatRoleLabel,
   resolveCurrentPrintActor,
+  sanitizePdfFilename,
   triggerPdfBlobDownload,
 } from '@/lib/pdf/pythonPrintClient';
 
@@ -56,12 +59,32 @@ export interface IdCardPrintOptions {
   printedByRole?: string;
   filename?: string;
   classes?: Class[];
+  assetsResolved?: boolean;
 }
 
 export interface IdCardPrintResult {
   ok: boolean;
-  mode: 'python_pdf' | 'print_preview' | 'empty' | 'popup_blocked';
+  mode: 'python_pdf' | 'client_pdf' | 'print_preview' | 'empty' | 'popup_blocked';
   count: number;
+}
+
+export const MAX_PYTHON_ID_CARDS_BATCH = 250;
+
+/**
+ * Splits a large ID card batch into Python-safe chunks (aligned to 8 cards/chunk
+ * so both 4-per-page fold_pair and 8-per-page duplex_sheet layouts stay balanced).
+ */
+export function chunkCardsForPdf<T>(
+  cards: T[],
+  maxPerBatch: number = MAX_PYTHON_ID_CARDS_BATCH
+): T[][] {
+  if (!cards || cards.length === 0) return [];
+  const safeLimit = Math.max(8, Math.floor(maxPerBatch / 8) * 8);
+  const chunks: T[][] = [];
+  for (let i = 0; i < cards.length; i += safeLimit) {
+    chunks.push(cards.slice(i, i + safeLimit));
+  }
+  return chunks;
 }
 
 function escapeHtml(value: string): string {
@@ -82,62 +105,82 @@ function normalizeIdCardsInput(
 ): IdCardData[] {
   const classes = options.classes || [];
   const defaultValidity = (options.validityLabel || '').trim() || DEFAULT_CARD_VALIDITY_LABEL;
-  return cardsInput.map((item) => {
+  const normalized: IdCardData[] = [];
+  for (const item of cardsInput) {
     if (isUserRecord(item)) {
-      return mapUsersToIdCards([item], classes, defaultValidity)[0];
+      const mapped = mapUsersToIdCards([item], classes, defaultValidity);
+      if (mapped.length > 0) normalized.push(mapped[0]);
+    } else {
+      normalized.push({
+        ...item,
+        emergencyPhone: formatPkPhone(item.emergencyPhone) || item.emergencyPhone || 'N/A',
+        profilePic: sanitizeCardAssetUri(item.profilePic),
+        validityLabel: (item.validityLabel || '').trim() || defaultValidity,
+      });
     }
-    return {
-      ...item,
-      emergencyPhone: formatPkPhone(item.emergencyPhone) || item.emergencyPhone || 'N/A',
-      validityLabel: (item.validityLabel || '').trim() || defaultValidity,
-    };
-  });
+  }
+  return normalized;
 }
 
 /**
  * Converts `User[]` and `Class[]` into normalized ID Card payloads with `+923...` emergency phones.
+ * By default filters out archived, inactive, and non-Active lifecycle students (`Left`, `Struck Off`, `Alumni`).
  */
 export function mapUsersToIdCards(
   users: User[],
   classes: Class[] = [],
-  validityLabel?: string
+  validityLabel?: string,
+  options: { includeInactive?: boolean } = {}
 ): IdCardData[] {
   const classMap = new Map<string, Class>();
   for (const cls of classes) {
     classMap.set(cls.id, cls);
   }
   const resolvedValidity = (validityLabel || '').trim() || DEFAULT_CARD_VALIDITY_LABEL;
+  const includeInactive = Boolean(options.includeInactive);
 
-  return users.map((u) => {
+  const eligibleUsers = includeInactive
+    ? users
+    : users.filter(
+        (u) =>
+          !u.isArchived &&
+          u.status === 'active' &&
+          (!u.studentLifecycleStatus || u.studentLifecycleStatus === 'Active')
+      );
+
+  return eligibleUsers.map((u) => {
     const cls = u.classId ? classMap.get(u.classId) : undefined;
     const classLabel = cls
       ? cls.section
         ? `${cls.name} (${cls.section})`
         : cls.name
       : undefined;
-    const normalizedEmergency =
-      formatPkPhone(u.whatsappPhone || u.phone) || 'N/A';
+    const { formatted: normalizedEmergency } = resolveCanonicalCardContact(
+      u.whatsappPhone,
+      u.phone
+    );
 
     return {
       id: u.id,
       name: u.name,
       role: u.role,
-      schoolId: u.schoolId || u.id,
-      regNo: u.regNo,
+      schoolId: u.schoolId?.trim() || u.id,
+      regNo: u.regNo?.trim() || undefined,
       classLabel,
       designation: u.designation,
       fatherName: u.fatherName,
       emergencyPhone: normalizedEmergency,
-      profilePic: u.profilePic,
+      profilePic: sanitizeCardAssetUri(u.profilePic),
       validityLabel: resolvedValidity,
     };
   });
 }
 
 /**
- * Preloads and converts the school logo and any non-JPEG/PNG/Data-URI `card.profilePic`
- * into crisp lightweight 128x128 Data URLs so HTML Print, Client PDF, and Python PDF
- * achieve 100% WYSIWYG parity. Fails gracefully in Node/Vitest environments.
+ * Preloads and converts the school logo and any non-compact `card.profilePic`
+ * into crisp lightweight Data URLs (`136x168` JPEG for CR80 `17:21` portrait avatars,
+ * `128x128` PNG/JPEG for logos) using a bounded concurrency pool of 12.
+ * Clears unresolvable/unsafe external avatar URIs to `''` for clean monogram fallback.
  */
 export async function resolveIdCardAssetsAsync(
   cards: IdCardData[],
@@ -147,7 +190,9 @@ export async function resolveIdCardAssetsAsync(
     options.logoDataUrl,
     options.schoolLogoUrl,
     BUNDLED_DEFAULT_LOGO_PATH,
-  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  ]
+    .map((v) => sanitizeCardAssetUri(v))
+    .filter((v): v is string => v.length > 0);
 
   let resolvedLogoDataUrl: string | undefined;
   for (const candidate of logoCandidates) {
@@ -162,25 +207,44 @@ export async function resolveIdCardAssetsAsync(
     }
   }
 
-  const resolvedCards = await Promise.all(
-    cards.map(async (card) => {
-      const pic = (card.profilePic || '').trim();
-      if (!pic) return card;
-      if (STANDARD_RASTER_DATA_URI_RE.test(pic) && pic.length <= 350_000) {
-        return card;
-      }
-      const rasterizedPic = await rasterizeImageToDataUrlAsync(pic, {
-        size: 128,
-        mime: 'image/jpeg',
-        cover: true,
-      });
-      if (!rasterizedPic) return card;
-      return {
-        ...card,
-        profilePic: rasterizedPic,
-      };
-    })
-  );
+  const CONCURRENCY = 12;
+  const resolvedCards: IdCardData[] = new Array(cards.length);
+
+  for (let i = 0; i < cards.length; i += CONCURRENCY) {
+    const batch = cards.slice(i, i + CONCURRENCY);
+    const settled = await Promise.all(
+      batch.map(async (card) => {
+        const sanitizedPic = sanitizeCardAssetUri(card.profilePic);
+        if (!sanitizedPic) {
+          return card.profilePic ? { ...card, profilePic: '' } : card;
+        }
+        const isCompactJpeg =
+          /^data:image\/(jpeg|jpg);base64,/i.test(sanitizedPic) &&
+          sanitizedPic.length <= 25_000;
+        if (isCompactJpeg) {
+          return sanitizedPic === card.profilePic
+            ? card
+            : { ...card, profilePic: sanitizedPic };
+        }
+        const rasterizedPic = await rasterizeImageToDataUrlAsync(sanitizedPic, {
+          width: 136,
+          height: 168,
+          mime: 'image/jpeg',
+          cover: true,
+        });
+        if (!rasterizedPic) {
+          return { ...card, profilePic: '' };
+        }
+        return {
+          ...card,
+          profilePic: rasterizedPic,
+        };
+      })
+    );
+    for (let j = 0; j < settled.length; j += 1) {
+      resolvedCards[i + j] = settled[j];
+    }
+  }
 
   return {
     cards: resolvedCards,
@@ -197,27 +261,29 @@ function renderCardFrontHtml(
 ): string {
   const roleKey = String(card.role || 'student').toLowerCase();
   const theme = resolveCardRoleTheme(roleKey);
-  const primaryRegNo = (card.regNo || card.schoolId || card.id || 'N/A').trim();
+  const tenantInitials = getTenantInitials(schoolName);
+  const primaryRegNo = resolveCanonicalCardRegNo(card, 'N/A');
   const classOrDesigVal =
     (card.classLabel || '').trim() ||
     (card.designation || '').trim() ||
-    (roleKey === 'student' ? DEFAULT_CLASS_FALLBACK : formatRoleLabel(roleKey));
+    (roleKey === 'student' ? DEFAULT_CLASS_FALLBACK : theme.label);
   const emergency = formatPkPhone(card.emergencyPhone) || card.emergencyPhone || 'N/A';
   const validityText = (card.validityLabel || '').trim() || defaultValidity;
   const fatherTrimmed = (card.fatherName || '').trim();
   const showFatherField = roleKey === 'student' || fatherTrimmed.length > 0;
   const secondaryLineLabel = showFatherField ? 'FATHER NAME' : 'DESIGNATION';
   const secondaryLineVal = showFatherField ? fatherTrimmed || '—' : classOrDesigVal || '—';
+  const initials = escapeHtml(getCardInitials(card.name));
+  const safeProfilePic = sanitizeCardAssetUri(card.profilePic);
 
-  const avatarHtml = card.profilePic
-    ? `<img src="${escapeHtml(card.profilePic)}" alt="${escapeHtml(card.name)}" class="avatar-img" style="border-color:${theme.accent};" />`
-    : `<div class="avatar-monogram" style="background:${theme.soft};color:${theme.accent};border-color:${theme.accent};">${escapeHtml(
-        getCardInitials(card.name)
-      )}</div>`;
+  const avatarHtml = safeProfilePic
+    ? `<img src="${escapeHtml(safeProfilePic)}" alt="${escapeHtml(card.name)}" class="avatar-img" style="border-color:${theme.accent};" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><div class="avatar-monogram" style="display:none;background:${theme.soft};color:${theme.accent};border-color:${theme.accent};">${initials}</div>`
+    : `<div class="avatar-monogram" style="background:${theme.soft};color:${theme.accent};border-color:${theme.accent};">${initials}</div>`;
 
-  const logoHtml = logoSrc
-    ? `<img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(schoolName)} logo" class="footer-logo-img" />`
-    : `<span class="footer-logo-fallback" style="color:${theme.accent};">BLS</span>`;
+  const safeLogoSrc = sanitizeCardAssetUri(logoSrc);
+  const logoHtml = safeLogoSrc
+    ? `<img src="${escapeHtml(safeLogoSrc)}" alt="${escapeHtml(schoolName)} logo" class="footer-logo-img" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex';" /><span class="footer-logo-fallback" style="display:none;color:${theme.accent};">${escapeHtml(tenantInitials)}</span>`
+    : `<span class="footer-logo-fallback" style="color:${theme.accent};">${escapeHtml(tenantInitials)}</span>`;
 
   return `
     <article class="id-card id-card-front ${extraClass}">
@@ -254,8 +320,8 @@ function renderCardFrontHtml(
   `;
 }
 
-function renderCardBackHtml(card: IdCardData, extraClass = ''): string {
-  const qrValue = (card.regNo || card.schoolId || card.id || '').trim() || 'BLS';
+function renderCardBackHtml(card: IdCardData, fallbackTenantInitials: string, extraClass = ''): string {
+  const qrValue = resolveCanonicalCardRegNo(card, fallbackTenantInitials);
   const qrSvg = buildRealQrSvg(qrValue, '#0F172A', 160, 4, '#FFFFFF');
   return `
     <article class="id-card id-card-back ${extraClass}">
@@ -284,10 +350,11 @@ export function buildIdCardPrintHtml(
   const printedBy = formatActorLabel(printedByName, printedByRole, actor);
   const printedAt = new Date().toLocaleString('en-GB');
   const schoolName = (options.schoolName || '').trim() || DEFAULT_SCHOOL_NAME;
+  const tenantInitials = getTenantInitials(schoolName);
   const academicYear = (options.academicYear || '').trim() || '2026-2027';
   const logoSrc =
-    (options.logoDataUrl || '').trim() ||
-    (options.schoolLogoUrl || '').trim() ||
+    sanitizeCardAssetUri(options.logoDataUrl) ||
+    sanitizeCardAssetUri(options.schoolLogoUrl) ||
     BUNDLED_DEFAULT_LOGO_PATH;
 
   interface SheetPageModel {
@@ -336,6 +403,7 @@ export function buildIdCardPrintHtml(
             );
             const back = renderCardBackHtml(
               card,
+              tenantInitials,
               'id-card-pair-half id-card-pair-right'
             );
             return `
@@ -355,7 +423,13 @@ export function buildIdCardPrintHtml(
             renderCardFrontHtml(card, schoolName, logoSrc, defaultValidity, 'id-card-duplex')
           )
           .join('');
-        bodyHtml = `<div class="cards-grid">${cardsHtml}</div>`;
+        const cutLinesHtml = `
+          <div class="duplex-cut-v" aria-hidden="true"></div>
+          <div class="duplex-cut-h" style="top:calc(1 * ${CARD_DIMENSIONS_MM.height}mm + 5mm);" aria-hidden="true"></div>
+          <div class="duplex-cut-h" style="top:calc(2 * ${CARD_DIMENSIONS_MM.height}mm + 15mm);" aria-hidden="true"></div>
+          <div class="duplex-cut-h" style="top:calc(3 * ${CARD_DIMENSIONS_MM.height}mm + 25mm);" aria-hidden="true"></div>
+        `;
+        bodyHtml = `<div class="cards-grid-wrap">${cutLinesHtml}<div class="cards-grid">${cardsHtml}</div></div>`;
       } else {
         layoutLabel = 'CR80 Duplex Sheet — Mirrored Backs (8/Page)';
         const mirroredCells: string[] = [];
@@ -366,23 +440,29 @@ export function buildIdCardPrintHtml(
           // Left column receives card[rowStart + 1], Right column receives card[rowStart]
           mirroredCells.push(
             rightOrig
-              ? renderCardBackHtml(rightOrig, 'id-card-duplex')
+              ? renderCardBackHtml(rightOrig, tenantInitials, 'id-card-duplex')
               : '<div class="id-card-spacer" aria-hidden="true"></div>'
           );
           mirroredCells.push(
             leftOrig
-              ? renderCardBackHtml(leftOrig, 'id-card-duplex')
+              ? renderCardBackHtml(leftOrig, tenantInitials, 'id-card-duplex')
               : '<div class="id-card-spacer" aria-hidden="true"></div>'
           );
         }
-        bodyHtml = `<div class="cards-grid">${mirroredCells.join('')}</div>`;
+        bodyHtml = `<div class="cards-grid-wrap"><div class="cards-grid">${mirroredCells.join('')}</div></div>`;
       }
+
+      const duplexBadgeHtml =
+        sheet.kind === 'duplex_front' || sheet.kind === 'duplex_back'
+          ? '<span class="duplex-badge">Flip on Long Edge (2-Sided A4)</span>'
+          : '';
 
       return `
         <section class="sheet">
           <div class="sheet-header">
-            <div>
-              <strong>${escapeHtml(schoolName)}</strong> — ${layoutLabel}
+            <div class="sheet-header-main">
+              <span class="sheet-header-title"><strong>${escapeHtml(schoolName)}</strong> — ${layoutLabel}</span>
+              ${duplexBadgeHtml}
             </div>
             <div class="sheet-meta">Session ${escapeHtml(academicYear)} • Total: ${cards.length}</div>
           </div>
@@ -400,7 +480,7 @@ export function buildIdCardPrintHtml(
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>BLS A4 Photo ID Cards</title>
+  <title>${escapeHtml(schoolName)} — A4 Photo ID Cards</title>
   <style>
     @page { size: A4 portrait; margin: 8mm; }
     * { box-sizing: border-box; }
@@ -422,15 +502,52 @@ export function buildIdCardPrintHtml(
     }
     .sheet:last-child { page-break-after: auto; }
     .sheet-header {
+      height: 6.5mm;
+      min-height: 6.5mm;
+      max-height: 6.5mm;
+      overflow: hidden;
+      flex-shrink: 0;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 3mm;
       border-bottom: 1.5px solid #cbd5e1;
-      padding-bottom: 2.2mm;
+      padding-bottom: 1.5mm;
       font-size: 9.5px;
+      line-height: 1.2;
       color: #334155;
     }
-    .sheet-meta { color: #64748b; }
+    .sheet-header-main {
+      display: flex;
+      align-items: center;
+      gap: 2mm;
+      min-width: 0;
+      flex: 1;
+    }
+    .sheet-header-title {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .duplex-badge {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      padding: 0.3mm 1.8mm;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      font-size: 7.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .sheet-meta {
+      color: #64748b;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
     .fold-pairs-stack {
       display: flex;
       flex-direction: column;
@@ -466,6 +583,26 @@ export function buildIdCardPrintHtml(
       padding: 0.6mm 0.4mm;
       writing-mode: vertical-rl;
       text-orientation: mixed;
+    }
+    .cards-grid-wrap {
+      position: relative;
+      width: calc(${CARD_DIMENSIONS_MM.width * 2 + 12}mm);
+      margin: 0 auto;
+    }
+    .duplex-cut-v {
+      position: absolute;
+      left: 50%;
+      top: -3mm;
+      bottom: -3mm;
+      border-left: 1px dashed #cbd5e1;
+      pointer-events: none;
+    }
+    .duplex-cut-h {
+      position: absolute;
+      left: -4mm;
+      right: -4mm;
+      border-top: 1px dashed #cbd5e1;
+      pointer-events: none;
     }
     .cards-grid {
       display: grid;
@@ -693,8 +830,12 @@ export function buildIdCardPrintHtml(
       image-rendering: pixelated;
     }
     .sheet-footer {
+      height: 6mm;
+      min-height: 6mm;
+      overflow: hidden;
+      flex-shrink: 0;
       border-top: 1px solid #cbd5e1;
-      padding-top: 2mm;
+      padding-top: 1.8mm;
       display: flex;
       justify-content: space-between;
       font-size: 8.5px;
@@ -706,7 +847,30 @@ export function buildIdCardPrintHtml(
 <body>
   ${sheetsHtml}
   <script>
-    setTimeout(function () { window.print(); }, 350);
+    (function () {
+      var printed = false;
+      function triggerPrint() {
+        if (printed) return;
+        printed = true;
+        window.print();
+      }
+      var fontsReady = (document.fonts && document.fonts.ready)
+        ? document.fonts.ready.catch(function () {})
+        : Promise.resolve();
+      var imgs = Array.prototype.slice.call(document.images || []);
+      var imgsReady = Promise.all(imgs.map(function (img) {
+        if (img.complete) return Promise.resolve();
+        return new Promise(function (resolve) {
+          img.addEventListener('load', resolve, { once: true });
+          img.addEventListener('error', resolve, { once: true });
+        });
+      }));
+      var safetyTimer = setTimeout(triggerPrint, 2500);
+      Promise.all([fontsReady, imgsReady]).then(function () {
+        clearTimeout(safetyTimer);
+        setTimeout(triggerPrint, 120);
+      });
+    })();
   </script>
 </body>
 </html>`;
@@ -763,76 +927,103 @@ export function buildIdCardsPayload(
   };
 }
 
-async function tryDownloadIdCardsPythonPdf(
+async function tryDownloadIdCardsViaPythonChunks(
   cards: IdCardData[],
-  options: IdCardPrintOptions
+  options: IdCardPrintOptions,
+  filename: string
 ): Promise<boolean> {
-  if (typeof fetch !== 'function' || cards.length === 0) return false;
+  if (cards.length === 0) return false;
+  const safeName = sanitizePdfFilename(filename);
+  const chunks = chunkCardsForPdf(cards, MAX_PYTHON_ID_CARDS_BATCH);
+  if (chunks.length === 0) return false;
 
-  const payload = buildIdCardsPayload(cards, options);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), PYTHON_PDF_GENERATION_TIMEOUT_MS);
-
-  try {
-    for (const path of ['/api/pdf/id-cards', '/pdf/id-cards']) {
-      const response = await fetch(`${PYTHON_PDF_ENGINE_URL}${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (response.status === 404 || response.status === 405) {
-        continue;
-      }
-      if (!response.ok) {
-        return false;
-      }
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('application/json') || contentType.includes('text/html')) {
-        return false;
-      }
-      const blob = await response.blob();
-      if (!blob || blob.size === 0) {
-        return false;
-      }
-      triggerPdfBlobDownload(blob, options.filename || 'bls-id-cards-a4.pdf');
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timeoutId);
+  if (chunks.length === 1) {
+    const payload = buildIdCardsPayload(chunks[0], options);
+    const blob = await fetchPythonA4PdfBlobOnly('id-cards', payload);
+    if (!blob) return false;
+    return triggerPdfBlobDownload(blob, safeName);
   }
+
+  const baseName = safeName.replace(/\.pdf$/i, '');
+  const firstPayload = buildIdCardsPayload(chunks[0], {
+    ...options,
+    filename: `${baseName}_part1.pdf`,
+  });
+  const firstBlob = await fetchPythonA4PdfBlobOnly('id-cards', firstPayload);
+  if (!firstBlob) return false;
+
+  if (!triggerPdfBlobDownload(firstBlob, `${baseName}_part1.pdf`)) {
+    return false;
+  }
+
+  for (let i = 1; i < chunks.length; i += 1) {
+    const partName = `${baseName}_part${i + 1}.pdf`;
+    const partPayload = buildIdCardsPayload(chunks[i], {
+      ...options,
+      filename: partName,
+    });
+    const partBlob = await fetchPythonA4PdfBlobOnly('id-cards', partPayload);
+    if (partBlob) {
+      triggerPdfBlobDownload(partBlob, partName);
+    }
+  }
+  return true;
 }
 
 /**
  * Generates and downloads Portrait A4 Photo ID Cards (both-sided CR80)
  * via Python when online, or via the built-in client-side A4 PDF engine when offline.
+ * Resolves image assets once and cleanly chunks Python requests exceeding 250 cards.
  */
 export async function downloadSmartIdCardsPdf(
   users: User[],
   classes: Class[],
   options: IdCardPrintOptions = {}
 ): Promise<SmartPdfResult> {
-  const filename = options.filename || 'bls-id-cards-a4.pdf';
+  const filename = sanitizePdfFilename(options.filename || 'bls-id-cards-a4.pdf');
   if (!users || users.length === 0) {
     return { ok: false, mode: 'failed', filename };
   }
   const initialCards = mapUsersToIdCards(users, classes, options.validityLabel);
-  const resolved = await resolveIdCardAssetsAsync(initialCards, options);
-  const payload = buildIdCardsPayload(resolved.cards, {
+  if (initialCards.length === 0) {
+    return { ok: false, mode: 'failed', filename };
+  }
+
+  const resolved = options.assetsResolved
+    ? { cards: initialCards, logoDataUrl: options.logoDataUrl }
+    : await resolveIdCardAssetsAsync(initialCards, options);
+  const resolvedOptions: IdCardPrintOptions = {
     ...options,
+    assetsResolved: true,
     logoDataUrl: resolved.logoDataUrl ?? options.logoDataUrl,
-  });
-  return downloadSmartA4Pdf('id-cards', payload, filename);
+  };
+
+  const pythonOk = await tryDownloadIdCardsViaPythonChunks(
+    resolved.cards,
+    resolvedOptions,
+    filename
+  );
+  if (pythonOk) {
+    return { ok: true, mode: 'python_pdf', filename };
+  }
+
+  try {
+    const payload = buildIdCardsPayload(resolved.cards, resolvedOptions);
+    const pdfBytes = generateClientA4IdCardsPdfBytes(payload);
+    if (pdfBytes && pdfBytes.byteLength > 0 && triggerPdfBlobDownload(pdfBytes, filename)) {
+      return { ok: true, mode: 'client_pdf', filename };
+    }
+  } catch {
+    // fall through to failed
+  }
+
+  return { ok: false, mode: 'failed', filename };
 }
 
 /**
- * Generates Portrait A4 Photo ID Cards via the local Python
- * PDF engine (`http://127.0.0.1:8787/api/pdf/id-cards`) and falls back seamlessly
- * to safe cross-platform Print Preview (popup, hidden iframe, or `.html` download).
+ * Generates Portrait A4 Photo ID Cards via the local Python PDF engine
+ * (`fetchPythonA4PdfBlobOnly`, with 800ms `/health` probe), falling back to the
+ * built-in client-side A4 PDF engine and then safe HTML Print Preview.
  */
 export async function downloadOrPrintA4IdCards(
   users: User[],
@@ -844,15 +1035,37 @@ export async function downloadOrPrintA4IdCards(
   }
 
   const initialCards = mapUsersToIdCards(users, classes, options.validityLabel);
-  const resolved = await resolveIdCardAssetsAsync(initialCards, options);
+  if (initialCards.length === 0) {
+    return { ok: false, mode: 'empty', count: 0 };
+  }
+
+  const resolved = options.assetsResolved
+    ? { cards: initialCards, logoDataUrl: options.logoDataUrl }
+    : await resolveIdCardAssetsAsync(initialCards, options);
   const resolvedOptions: IdCardPrintOptions = {
     ...options,
+    assetsResolved: true,
     logoDataUrl: resolved.logoDataUrl ?? options.logoDataUrl,
   };
+  const filename = sanitizePdfFilename(options.filename || 'bls-id-cards-a4.pdf');
 
-  const downloaded = await tryDownloadIdCardsPythonPdf(resolved.cards, resolvedOptions);
+  const downloaded = await tryDownloadIdCardsViaPythonChunks(
+    resolved.cards,
+    resolvedOptions,
+    filename
+  );
   if (downloaded) {
     return { ok: true, mode: 'python_pdf', count: resolved.cards.length };
+  }
+
+  try {
+    const payload = buildIdCardsPayload(resolved.cards, resolvedOptions);
+    const pdfBytes = generateClientA4IdCardsPdfBytes(payload);
+    if (pdfBytes && pdfBytes.byteLength > 0 && triggerPdfBlobDownload(pdfBytes, filename)) {
+      return { ok: true, mode: 'client_pdf', count: resolved.cards.length };
+    }
+  } catch {
+    // Fall back to HTML Print Preview below
   }
 
   if (typeof window === 'undefined') {
@@ -860,9 +1073,9 @@ export async function downloadOrPrintA4IdCards(
   }
 
   const html = buildIdCardPrintHtml(resolved.cards, resolvedOptions);
-  const fallbackHtmlName = (options.filename || 'bls-id-cards-a4.pdf').replace(/\.pdf$/i, '.html');
+  const fallbackHtmlName = filename.replace(/\.pdf$/i, '.html');
   const printResult = printHtmlContentSafely(html, {
-    title: 'BLS A4 Photo ID Cards',
+    title: `${(options.schoolName || '').trim() || DEFAULT_SCHOOL_NAME} — A4 Photo ID Cards`,
     preferPopup: true,
     downloadFallbackFilename: fallbackHtmlName,
   });

@@ -2,15 +2,24 @@ import React from 'react';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import jsQR from 'jsqr';
 import { StudentCardModal } from '@/components/cards/StudentCardModal';
+import { StudentCardsPage } from '@/pages/shared/StudentCardsPage';
 import { getQrBooleanMatrix, buildRealQrSvg } from '@/lib/pdf/qrMatrix';
 import {
   DEFAULT_CARD_VALIDITY_LABEL,
   buildIdCardPrintHtml,
   mapUsersToIdCards,
 } from '@/lib/pdf/idCardPrinter';
+import {
+  resolveCanonicalCardContact,
+  resolveCanonicalCardRegNo,
+  resolveCardRoleTheme,
+} from '@/lib/pdf/idCardSpec';
 import { generateClientA4IdCardsPdfBytes } from '@/lib/pdf/clientA4PdfEngine';
+import { AuthContext, AuthContextType } from '@/contexts/AuthContext/AuthContext';
+import type { SaaSTenant } from '@/types';
 import {
   applyQrAttendanceScan,
   approveClassAttendanceAndNotifyParents,
@@ -643,5 +652,274 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(regNoInput);
     });
+  });
+
+  it('mapUsersToIdCards excludes Alumni, Left, Struck Off, inactive, and isArchived users by default', () => {
+    const base = SAMPLE_STUDENTS[0];
+    const mixedUsers: User[] = [
+      { ...base, id: 'stu-active', name: 'Active Student', regNo: 'BLS-101' },
+      { ...base, id: 'stu-alumni', name: 'Alumni Student', regNo: 'BLS-102', studentLifecycleStatus: 'Alumni' },
+      { ...base, id: 'stu-left', name: 'Left Student', regNo: 'BLS-103', studentLifecycleStatus: 'Left' },
+      { ...base, id: 'stu-struck', name: 'Struck Student', regNo: 'BLS-104', studentLifecycleStatus: 'Struck Off' },
+      { ...base, id: 'stu-inactive', name: 'Inactive Student', regNo: 'BLS-105', status: 'inactive' },
+      { ...base, id: 'stu-archived', name: 'Archived Student', regNo: 'BLS-106', isArchived: true },
+    ];
+
+    const activeCards = mapUsersToIdCards(mixedUsers, SAMPLE_CLASSES);
+    expect(activeCards.map((c) => c.id)).toEqual(['stu-active']);
+
+    const allCards = mapUsersToIdCards(mixedUsers, SAMPLE_CLASSES, undefined, {
+      includeInactive: true,
+    });
+    expect(allCards).toHaveLength(6);
+  });
+
+  it('resolveCanonicalCardRegNo & resolveCanonicalCardContact handle whitespace regNo and prefer valid phone over malformed whatsappPhone', () => {
+    expect(
+      resolveCanonicalCardRegNo({ regNo: '   ', schoolId: 'STU-777', id: 'u-777' })
+    ).toBe('STU-777');
+    expect(
+      resolveCanonicalCardRegNo({ regNo: '   ', schoolId: '  ', id: '  ' }, 'BLS')
+    ).toBe('BLS');
+    expect(
+      resolveCanonicalCardRegNo({ regNo: ' BLS-2026-0042 ', schoolId: 'STU-777', id: 'u-777' })
+    ).toBe('BLS-2026-0042');
+
+    const preferredValidPhone = resolveCanonicalCardContact('not-a-number', '03001234567');
+    expect(preferredValidPhone).toEqual({ formatted: '+923001234567', isValid: true });
+
+    const invalidBoth = resolveCanonicalCardContact('bad', '123');
+    expect(invalidBoth.isValid).toBe(false);
+  });
+
+  it('buildIdCardPrintHtml duplex sheets enforce fixed .sheet-header height & nowrap, Flip on Long Edge badge, and image onerror fallbacks', () => {
+    const studentWithAvatar: User = {
+      ...SAMPLE_STUDENTS[0],
+      profilePic: 'https://cdn.example.edu.pk/avatar.jpg',
+    };
+    const cards = mapUsersToIdCards([studentWithAvatar], SAMPLE_CLASSES);
+    const html = buildIdCardPrintHtml(cards, {
+      schoolName: 'Campus Alpha',
+      schoolLogoUrl: 'https://cdn.example.edu.pk/logo.png',
+      printLayoutMode: 'duplex_sheet',
+      classes: SAMPLE_CLASSES,
+    });
+
+    expect(html).toContain('height: 6.5mm');
+    expect(html).toContain('white-space: nowrap');
+    expect(html).toContain('Flip on Long Edge (2-Sided A4)');
+    expect(html).toContain('onerror="this.style.display=\'none\'');
+  });
+
+  it('clientA4PdfEngine merges horizontal QR runs cleanly and prevents prototype pollution on theme lookup', () => {
+    // Prototype keys must not resolve to Object.prototype methods/constructors
+    const protoTheme = resolveCardRoleTheme('constructor');
+    expect(protoTheme.accent).toBe('#0D47A1');
+    expect(protoTheme.label).toBe('CONSTRUCTOR');
+    expect(resolveCardRoleTheme('__proto__').label).toBe('__PROTO__');
+    expect(resolveCardRoleTheme('toString').label).toBe('TOSTRING');
+
+    const regNo = 'BLS-202609A-0001';
+    const matrix = getQrBooleanMatrix(regNo);
+    let totalDarkCells = 0;
+    for (const row of matrix) {
+      for (const cell of row) {
+        if (cell) totalDarkCells += 1;
+      }
+    }
+
+    const cards = mapUsersToIdCards([SAMPLE_STUDENTS[0]], SAMPLE_CLASSES);
+    const pdfBytes = generateClientA4IdCardsPdfBytes({
+      schoolName: 'Campus Alpha',
+      cards,
+    });
+    const pdfText = new TextDecoder('latin1').decode(pdfBytes);
+    expect(pdfText.startsWith('%PDF-1.')).toBe(true);
+    // Horizontal run merging significantly reduces emitted rectangle draw commands vs 1-rect-per-module
+    const rectOps = pdfText.match(/\bre\b/g)?.length ?? 0;
+    expect(rectOps).toBeGreaterThan(10);
+    expect(rectOps).toBeLessThan(totalDarkCells);
+  });
+
+  it('StudentCardsPage renders readiness telemetry, excludes Alumni, preserves tenant-isolated branding, and blocks disabled pro_print module', async () => {
+    const adminUser: User = {
+      id: 'adm-cards-1',
+      name: 'Campus Admin',
+      schoolId: 'ADM001',
+      role: 'admin',
+      password: '',
+      email: 'admin@campus2.edu.pk',
+      phone: '+923001112233',
+      address: '',
+      classId: '',
+      subjects: [],
+      profilePic: '',
+      status: 'active',
+      tenantId: 'campus-beta',
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+
+    const campusTenant: SaaSTenant = {
+      id: 'campus-beta',
+      schoolCode: 'BETA',
+      schoolName: 'Beta Science Academy',
+      address: 'Lahore',
+      phone: '+923001112233',
+      email: 'info@beta.edu.pk',
+      academicYear: '2026-2027',
+      planId: 'finance_pro',
+      status: 'active',
+      quotaOverrides: {},
+      enabledModules: {
+        fees: true,
+        diaries: true,
+        attendance: true,
+        inventory: true,
+        p2p_mesh: true,
+        cloud_sync: true,
+        ai_agents: true,
+        pro_print: true,
+      },
+      aiCallsThisMonth: 0,
+      aiQuotaResetMonth: '2026-12',
+      cloudSyncMode: 'lan_only',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+
+    // Seed unscoped legacy keys from default campus to ensure non-default tenant never leaks them
+    localStorage.setItem('bls_school_name', 'Leaked Default School');
+    localStorage.setItem('bls_academic_year', '1999-2000');
+    setActiveTenantId('campus-beta');
+    localStorage.setItem('bls_user', JSON.stringify(adminUser));
+    localStorage.setItem('bls_session', createSealedSessionToken(adminUser, Date.now() + 60_000));
+
+    const campusClasses: Class[] = [
+      {
+        id: 'beta-9a',
+        name: 'Grade 9',
+        section: 'Blue',
+        maxStudents: 40,
+        tenantId: 'campus-beta',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ];
+    const campusUsers: User[] = [
+      {
+        ...SAMPLE_STUDENTS[0],
+        id: 'beta-stu-ready',
+        name: 'Ayesha Noor',
+        regNo: 'BETA-001',
+        profilePic: 'https://cdn.example.edu.pk/ayesha.jpg',
+        classId: 'beta-9a',
+        tenantId: 'campus-beta',
+      },
+      {
+        ...SAMPLE_STUDENTS[1],
+        id: 'beta-stu-missing',
+        name: 'Bilal Tariq',
+        regNo: '   ',
+        profilePic: '',
+        phone: 'invalid',
+        whatsappPhone: '',
+        classId: 'beta-9a',
+        tenantId: 'campus-beta',
+      },
+      {
+        ...SAMPLE_STUDENTS[2],
+        id: 'beta-stu-alumni',
+        name: 'Former Alumni Student',
+        regNo: 'BETA-OLD-99',
+        studentLifecycleStatus: 'Alumni',
+        classId: 'beta-9a',
+        tenantId: 'campus-beta',
+      },
+    ];
+    reactiveStore.setCollection('classes', campusClasses, 'campus-beta', false);
+    reactiveStore.setCollection('users', campusUsers, 'campus-beta', false);
+
+    const makeAuthContext = (tenant: SaaSTenant): AuthContextType => ({
+      user: adminUser,
+      isAuthenticated: true,
+      login: async () => {},
+      logout: () => {},
+      isLoading: false,
+      isResumedSession: false,
+      activeTenantId: tenant.id,
+      activeTenant: tenant,
+      impersonatedTenantId: null,
+      impersonateTenant: async () => {},
+      exitImpersonation: async () => {},
+      refreshTenantConfig: async () => tenant,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { rerender } = render(
+      React.createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        React.createElement(
+          MemoryRouter,
+          null,
+          React.createElement(
+            AuthContext.Provider,
+            { value: makeAuthContext(campusTenant) },
+            React.createElement(StudentCardsPage)
+          )
+        )
+      )
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Grade 9 (Blue)')).toBeTruthy();
+    });
+
+    // Tenant-isolated branding & no leakage from unscoped bls_school_name
+    expect(screen.getByText(/Beta Science Academy/)).toBeTruthy();
+    expect(screen.queryByText(/Leaked Default School/)).toBeNull();
+
+    // Readiness telemetry: 2 active students (Alumni excluded), 1 of 2 Print-Ready (50%)
+    expect(screen.getByText('Print Ready')).toBeTruthy();
+    expect(screen.getByText('1 of 2 Print-Ready')).toBeTruthy();
+    expect(screen.getByText('50%')).toBeTruthy();
+    expect(screen.getByText('2 Students')).toBeTruthy();
+
+    // Enter Step 2 and verify Alumni student is excluded while active students & readiness tags render
+    fireEvent.click(screen.getByRole('button', { name: /Student List/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText('Ayesha Noor').length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getAllByText('Bilal Tariq').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Former Alumni Student')).toBeNull();
+    expect(screen.getByText(/Print Ready \(1\)/)).toBeTruthy();
+    expect(screen.getByText(/Missing Reg No \(1\)/)).toBeTruthy();
+
+    // Disabled pro_print module blocks gracefully
+    const lockedTenant: SaaSTenant = {
+      ...campusTenant,
+      enabledModules: {
+        ...campusTenant.enabledModules,
+        pro_print: false,
+      },
+    };
+    rerender(
+      React.createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        React.createElement(
+          MemoryRouter,
+          null,
+          React.createElement(
+            AuthContext.Provider,
+            { value: makeAuthContext(lockedTenant) },
+            React.createElement(StudentCardsPage)
+          )
+        )
+      )
+    );
+    expect(screen.getByText('ID Card Studio Locked')).toBeTruthy();
   });
 });

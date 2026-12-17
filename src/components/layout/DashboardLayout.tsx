@@ -31,6 +31,7 @@ export function DashboardLayout() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         toggleCommandPalette();
@@ -46,6 +47,9 @@ export function DashboardLayout() {
             tag === 'SELECT' ||
             target.isContentEditable)
         ) {
+          return;
+        }
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
           return;
         }
         e.preventDefault();

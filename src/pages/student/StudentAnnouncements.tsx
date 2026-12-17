@@ -4,7 +4,7 @@ import { Announcement } from '../../types';
 import { getAllAnnouncements } from '../../lib/api';
 import { 
   Megaphone, AlertTriangle, Calendar, FileText, 
-  Search, Users, Bell, Sparkles, BookOpen 
+  Users, Bell, Sparkles, BookOpen 
 } from 'lucide-react';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { cn } from '../../lib/utils';
@@ -12,6 +12,8 @@ import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 
 const TYPE_CONFIG = {
   general: { label: 'General Notice', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800' },
@@ -75,12 +77,18 @@ export function StudentAnnouncements() {
 
   const filteredAnnouncements = useMemo(() => {
     return announcements.filter((a) => {
-      const matchesSearch =
-        (a.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (a.message || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (a.createdByName || '').toLowerCase().includes(searchQuery.toLowerCase());
       const matchesType = selectedType === 'ALL' || a.type === selectedType;
-      return matchesSearch && matchesType;
+      if (!matchesType) return false;
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(
+        [
+          { value: a.title, weight: 1.4 },
+          { value: a.message, weight: 1.0 },
+          { value: a.createdByName, weight: 1.1 },
+          { value: a.type, weight: 0.8 },
+        ],
+        searchQuery
+      );
     });
   }, [announcements, searchQuery, selectedType]);
 
@@ -149,21 +157,23 @@ export function StudentAnnouncements() {
 
       {/* Filter & Search Toolbar */}
       <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search circulars by headline, keywords, or author..."
+        <div className="flex-1 min-w-0">
+          <SearchBar
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full h-10 pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white"
+            onChange={setSearchQuery}
+            placeholder="Search circulars by headline, keywords, or author..."
+            ariaLabel="Search school circulars"
+            showResultCount
+            resultCount={filteredAnnouncements.length}
+            totalCount={announcements.length}
           />
         </div>
 
         <select
           value={selectedType}
           onChange={(e) => setSelectedType(e.target.value)}
-          className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white sm:w-48"
+          aria-label="Filter circulars by category"
+          className="min-h-[44px] h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-xs font-semibold text-slate-900 dark:text-white sm:w-48"
         >
           <option value="ALL">All Categories</option>
           <option value="general">General Notice</option>

@@ -6,12 +6,14 @@ import { EVENTS, useEventListener } from '@/lib/events';
 import { 
   Receipt, Printer, Calendar, CheckCircle2, 
   Clock, AlertTriangle, LayoutGrid, Table as TableIcon, 
-  Search, ShieldCheck, ArrowRight, DollarSign 
+  ShieldCheck, ArrowRight, DollarSign 
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { FeeVoucherModal } from '@/components/FeeVoucherModal';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
@@ -25,6 +27,7 @@ export function StudentFees() {
   const [feeRecords, setFeeRecords] = useState<FeeRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Voucher Modal State
   const [voucherModalOpen, setVoucherModalOpen] = useState(false);
@@ -73,6 +76,18 @@ export function StudentFees() {
       };
     });
   }, [feeRecords]);
+
+  const filteredTableData: FeeTableRow[] = useMemo(() => {
+    if (!searchQuery.trim()) return tableData;
+    return smartSearchFilter(tableData, searchQuery, (f) => [
+      { value: f.voucherNo, weight: 1.5, isId: true },
+      { value: f.month, weight: 1.3 },
+      { value: f.year, weight: 1.1 },
+      { value: `${f.month} ${f.year}`, weight: 1.4 },
+      { value: f.feeType, weight: 1.1 },
+      { value: f.isOverdue && f.status !== 'paid' ? 'overdue' : f.status, weight: 1.2 },
+    ]);
+  }, [tableData, searchQuery]);
 
   const columns: Column<FeeTableRow>[] = [
     {
@@ -256,19 +271,48 @@ export function StudentFees() {
         </div>
       </div>
 
+      {/* Search Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm">
+        <SearchBar
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search challans by voucher no, month, year, fee type, or status..."
+          ariaLabel="Search fee vouchers"
+          showResultCount
+          resultCount={filteredTableData.length}
+          totalCount={tableData.length}
+        />
+      </div>
+
       {/* Grid View */}
       {viewMode === 'grid' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {tableData.length === 0 ? (
+          {filteredTableData.length === 0 ? (
             <EmptyState
               topic="fees"
               icon={Receipt}
-              title="No Fee Records Found"
-              description="There are no fee vouchers generated for your account."
+              title={searchQuery.trim() ? 'No Matching Fee Challans' : 'No Fee Records Found'}
+              description={
+                searchQuery.trim()
+                  ? `No fee vouchers match "${searchQuery.trim()}".`
+                  : 'There are no fee vouchers generated for your account.'
+              }
               className="col-span-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800"
+              action={
+                searchQuery.trim() ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setSearchQuery('')}
+                    className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+                  >
+                    Clear Search
+                  </Button>
+                ) : undefined
+              }
             />
           ) : (
-            tableData.map((fee) => {
+            filteredTableData.map((fee) => {
               return (
                 <div
                   key={fee.id}
@@ -338,10 +382,10 @@ export function StudentFees() {
       {/* Table View */}
       {viewMode === 'table' && (
         <DataTable
-          data={tableData}
+          data={filteredTableData}
           columns={columns}
-          searchPlaceholder="Search fee vouchers by month, year, or fee type..."
-          searchKeys={['feeType', 'month', 'year']}
+          searchPlaceholder="Search fee vouchers by voucher no, month, year, status, or fee type..."
+          searchKeys={['voucherNo', 'feeType', 'month', 'year', 'status']}
           exportFilename="student_fee_vouchers"
           pageSize={10}
         />

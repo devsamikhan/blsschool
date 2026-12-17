@@ -355,8 +355,8 @@ export function InventoryDashboard() {
       <DataTable
         data={items}
         columns={columns}
-        searchPlaceholder="Search by asset name, location, or tag..."
-        searchKeys={['name', 'location', 'category', 'assignedTo']}
+        searchPlaceholder="Search by asset name, location, ID tag..."
+        searchKeys={['id', 'name', 'location', 'category', 'assignedTo']}
         exportFilename="school_inventory_registry"
         pageSize={10}
         filters={[

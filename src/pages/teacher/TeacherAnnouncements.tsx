@@ -9,11 +9,13 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { 
   Megaphone, Plus, Trash2, Calendar, AlertTriangle, 
-  Users, Search, Filter, Sparkles, Send, BellRing, CheckCircle2 
+  Users, Filter, Sparkles, Send, BellRing, CheckCircle2 
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { AppModal } from '@/components/common/AppModal';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
@@ -143,12 +145,18 @@ export function TeacherAnnouncements() {
   // Filtered List
   const filteredAnnouncements = useMemo(() => {
     return announcements.filter((a) => {
-      const matchesSearch =
-        a.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        a.message.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        a.createdByName.toLowerCase().includes(searchQuery.toLowerCase());
       const matchesType = selectedType === 'ALL' || a.type === selectedType;
-      return matchesSearch && matchesType;
+      if (!matchesType) return false;
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(
+        [
+          { value: a.title, weight: 1.4 },
+          { value: a.message, weight: 1.0 },
+          { value: a.createdByName, weight: 1.1 },
+          { value: a.type, weight: 0.8 },
+        ],
+        searchQuery
+      );
     });
   }, [announcements, searchQuery, selectedType]);
 
@@ -218,14 +226,15 @@ export function TeacherAnnouncements() {
 
       {/* Filter & Search Toolbar */}
       <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row flex-wrap gap-3">
-        <div className="relative flex-1 min-w-0">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search circulars by headline, keywords, or author..."
+        <div className="flex-1 min-w-0">
+          <SearchBar
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm sm:text-xs font-medium text-slate-900 dark:text-white"
+            onChange={setSearchQuery}
+            placeholder="Search circulars by headline, keywords, or author..."
+            ariaLabel="Search faculty circulars"
+            showResultCount
+            resultCount={filteredAnnouncements.length}
+            totalCount={announcements.length}
           />
         </div>
 

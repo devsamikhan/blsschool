@@ -8,12 +8,14 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import {
   Megaphone, Plus, Trash2, Calendar, AlertTriangle,
-  Users, Search, X, Edit2, Power, Newspaper,
+  Users, Edit2, Power, Newspaper,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { AppModal } from '@/components/common/AppModal';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 
@@ -204,12 +206,18 @@ export function PrincipalAnnouncements() {
 
   const filteredAnnouncements = useMemo(() => {
     return announcements.filter((ann) => {
-      const matchesSearch =
-        ann.title.toLowerCase().includes(search.toLowerCase()) ||
-        ann.message.toLowerCase().includes(search.toLowerCase()) ||
-        (ann.createdByName || '').toLowerCase().includes(search.toLowerCase());
       const matchesType = filterType === 'all' || ann.type === filterType;
-      return matchesSearch && matchesType;
+      if (!matchesType) return false;
+      if (!search.trim()) return true;
+      return matchesSmartSearch(
+        [
+          { value: ann.title, weight: 1.4 },
+          { value: ann.message, weight: 1.0 },
+          { value: ann.createdByName, weight: 1.1 },
+          { value: ann.type, weight: 0.8 },
+        ],
+        search
+      );
     });
   }, [announcements, search, filterType]);
 
@@ -301,26 +309,17 @@ export function PrincipalAnnouncements() {
 
       {/* Search & Category Filter Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="relative flex-1 min-w-0">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-          <input
-            type="text"
-            aria-label="Search announcements"
-            placeholder="Search announcements by keyword, title, or publisher..."
+        <div className="flex-1 min-w-0">
+          <SearchBar
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-10 pr-11 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+            onChange={setSearch}
+            placeholder="Search announcements by keyword, title, or publisher..."
+            ariaLabel="Search announcements"
+            showResultCount
+            resultCount={filteredAnnouncements.length}
+            totalCount={announcements.length}
+            accentColor="emerald"
           />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch('')}
-              aria-label="Clear search"
-              className="absolute right-0 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible scroll-touch pb-1 sm:pb-0">

@@ -11,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -64,6 +63,8 @@ import {
   validateJournalLines,
 } from '@/lib/accounting/ledgerEngine';
 import { useAccountingErp, type UseAccountingErpResult } from './useAccountingErp';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch, smartSearchFilter } from '@/lib/search/smartSearch';
 
 const ACCOUNT_TYPE_ORDER: readonly AccountType[] = [
   'asset',
@@ -227,21 +228,28 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
     return map;
   }, [statements, bundle, fromDate, toDate]);
 
-  const groupedAccounts = useMemo(() => {
-    const q = coaSearch.trim().toLowerCase();
-    const filtered = q
-      ? accounts.filter(
-          (a) =>
-            (a.code ?? '').toLowerCase().includes(q) ||
-            (a.name ?? '').toLowerCase().includes(q) ||
-            (a.description ?? '').toLowerCase().includes(q)
+  const { groupedAccounts, coaFilteredCount } = useMemo(() => {
+    const filtered = coaSearch.trim()
+      ? accounts.filter((a) =>
+          matchesSmartSearch(
+            [
+              { value: a.code, weight: 1.5, isId: true },
+              { value: a.name, weight: 1.35 },
+              a.account_type,
+              a.description,
+            ],
+            coaSearch
+          )
         )
       : accounts;
 
-    return ACCOUNT_TYPE_ORDER.map((type) => ({
-      type,
-      items: filtered.filter((a) => a.account_type === type),
-    }));
+    return {
+      coaFilteredCount: filtered.length,
+      groupedAccounts: ACCOUNT_TYPE_ORDER.map((type) => ({
+        type,
+        items: filtered.filter((a) => a.account_type === type),
+      })),
+    };
   }, [accounts, coaSearch]);
 
   const openCreateCoaModal = () => {
@@ -303,8 +311,20 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
   // Per-Head General Ledger State
   // --------------------------------------------------------------------------
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [ledgerAccountSearch, setLedgerAccountSearch] = useState('');
   const [ledgerFromDate, setLedgerFromDate] = useState<string>(fromDate);
   const [ledgerToDate, setLedgerToDate] = useState<string>(toDate);
+
+  const filteredLedgerAccounts = useMemo(
+    () =>
+      smartSearchFilter(accounts, ledgerAccountSearch, (acc) => [
+        { value: acc.code, weight: 1.5, isId: true },
+        { value: acc.name, weight: 1.35 },
+        acc.account_type,
+        acc.description,
+      ]),
+    [accounts, ledgerAccountSearch]
+  );
 
   const effectiveAccountId = useMemo(() => {
     if (selectedAccountId && accountMap.has(selectedAccountId)) return selectedAccountId;
@@ -357,20 +377,33 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
   }, [bundle?.journalLines]);
 
   const sortedJournalEntries = useMemo(() => {
-    const q = journalSearch.trim().toLowerCase();
     const list = (bundle?.journalEntries ?? []).slice().sort((a, b) => {
       if (a.entry_date !== b.entry_date) return (a.entry_date ?? '') > (b.entry_date ?? '') ? -1 : 1;
       return (b.created_at ?? '').localeCompare(a.created_at ?? '');
     });
-    if (!q) return list;
-    return list.filter(
-      (je) =>
-        (je.entry_no ?? '').toLowerCase().includes(q) ||
-        (je.description ?? '').toLowerCase().includes(q) ||
-        (je.reference ?? '').toLowerCase().includes(q) ||
-        (je.source_type ?? '').toLowerCase().includes(q)
-    );
-  }, [bundle?.journalEntries, journalSearch]);
+    if (!journalSearch.trim()) return list;
+    return list.filter((je) => {
+      const entryLines = linesByEntryId.get(je.id) ?? [];
+      const lineFields = entryLines.flatMap((line) => {
+        const acc = accountMap.get(line.account_id);
+        return [
+          line.description,
+          { value: acc?.code, weight: 1.3, isId: true },
+          acc?.name,
+        ];
+      });
+      return matchesSmartSearch(
+        [
+          { value: je.entry_no, weight: 1.5, isId: true },
+          { value: je.description, weight: 1.35 },
+          { value: je.reference, weight: 1.3, isId: true },
+          je.source_type,
+          ...lineFields,
+        ],
+        journalSearch
+      );
+    });
+  }, [bundle?.journalEntries, journalSearch, linesByEntryId, accountMap]);
 
   const normalizedDraftLines: JournalLineInput[] = useMemo(
     () =>
@@ -515,15 +548,17 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
         {/* ================================================================ */}
         <TabsContent value="coa" className="space-y-4 mt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative w-full sm:w-80">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                value={coaSearch}
-                onChange={(e) => setCoaSearch(e.target.value)}
-                placeholder="Search code, account name..."
-                className="pl-8"
-              />
-            </div>
+            <SearchBar
+              value={coaSearch}
+              onChange={setCoaSearch}
+              placeholder="Search code, account name, type..."
+              ariaLabel="Search chart of accounts"
+              accentColor="slate"
+              showResultCount
+              resultCount={coaFilteredCount}
+              totalCount={accounts.length}
+              className="w-full sm:w-80"
+            />
             <Button onClick={openCreateCoaModal} size="sm" className="min-h-[44px] md:min-h-[32px]">
               <Plus className="h-4 w-4 mr-1.5" />
               Add Account Head
@@ -679,24 +714,57 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
               </CardDescription>
             </CardHeader>
             <CardContent className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <div className="md:col-span-2 space-y-1.5">
+              <div className="md:col-span-2 space-y-2">
                 <Label htmlFor="ledger-account-select">Account Head</Label>
-                <Select
-                  value={effectiveAccountId || undefined}
-                  onValueChange={setSelectedAccountId}
-                  disabled={accounts.length === 0}
-                >
-                  <SelectTrigger id="ledger-account-select">
-                    <SelectValue placeholder="Select an account head..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {accounts.map((acc) => (
-                      <SelectItem key={acc.id} value={acc.id}>
-                        {acc.code} — {acc.name} ({acc.account_type})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchBar
+                  value={ledgerAccountSearch}
+                  onChange={setLedgerAccountSearch}
+                  placeholder="Filter account head by code or name..."
+                  ariaLabel="Filter account head"
+                  accentColor="slate"
+                  clearOnEscape
+                  showResultCount
+                  resultCount={filteredLedgerAccounts.length}
+                  totalCount={accounts.length}
+                />
+                {(() => {
+                  const activeInFiltered = filteredLedgerAccounts.some(
+                    (a) => a.id === effectiveAccountId
+                  );
+                  const currentAcc = effectiveAccountId
+                    ? accountMap.get(effectiveAccountId)
+                    : undefined;
+                  return (
+                    <Select
+                      value={activeInFiltered ? effectiveAccountId || undefined : undefined}
+                      onValueChange={setSelectedAccountId}
+                      disabled={accounts.length === 0}
+                    >
+                      <SelectTrigger id="ledger-account-select" className="min-h-[44px]">
+                        <SelectValue
+                          placeholder={
+                            currentAcc
+                              ? `${currentAcc.code} — ${currentAcc.name} (${currentAcc.account_type})`
+                              : 'Select an account head...'
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {filteredLedgerAccounts.length === 0 ? (
+                          <div className="px-3 py-2 text-xs text-muted-foreground">
+                            No account heads match &ldquo;{ledgerAccountSearch}&rdquo;.
+                          </div>
+                        ) : (
+                          filteredLedgerAccounts.map((acc) => (
+                            <SelectItem key={acc.id} value={acc.id}>
+                              {acc.code} — {acc.name} ({acc.account_type})
+                            </SelectItem>
+                          ))
+                        )}
+                      </SelectContent>
+                    </Select>
+                  );
+                })()}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="ledger-from">From Date</Label>
@@ -906,15 +974,17 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
         {/* ================================================================ */}
         <TabsContent value="journals" className="space-y-4 mt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative w-full sm:w-80">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                value={journalSearch}
-                onChange={(e) => setJournalSearch(e.target.value)}
-                placeholder="Search entry #, description, ref..."
-                className="pl-8"
-              />
-            </div>
+            <SearchBar
+              value={journalSearch}
+              onChange={setJournalSearch}
+              placeholder="Search entry #, memo, ref, account..."
+              ariaLabel="Search journal entries"
+              accentColor="slate"
+              showResultCount
+              resultCount={sortedJournalEntries.length}
+              totalCount={(bundle?.journalEntries ?? []).length}
+              className="w-full sm:w-80"
+            />
             <Button onClick={() => setNewJournalOpen(true)} size="sm" className="min-h-[44px] md:min-h-[32px]">
               <Plus className="h-4 w-4 mr-1.5" />
               New Manual Journal

@@ -18,7 +18,6 @@ import {
   RefreshCw,
   LayoutGrid,
   Table as TableIcon,
-  Search,
   Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -34,7 +33,9 @@ import {
   getEffectiveTenantStatus,
 } from '@/lib/saas/tenantManager';
 import { DataTable, type Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
 import { AppModal } from '@/components/common/AppModal';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -169,6 +170,7 @@ export function SuperAdminPlans() {
   // Create Invoice Modal
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [invTenantId, setInvTenantId] = useState('');
+  const [invTenantSearch, setInvTenantSearch] = useState('');
   const [invPlanId, setInvPlanId] = useState('finance_pro');
   const [invBillingPeriod, setInvBillingPeriod] = useState(() => new Date().toISOString().slice(0, 7));
   const [invAmountPkr, setInvAmountPkr] = useState('4500');
@@ -253,27 +255,40 @@ export function SuperAdminPlans() {
   }, [invoices]);
 
   const filteredInvoices = useMemo(() => {
-    const q = invoiceSearchQuery.trim().toLowerCase();
-    return invoices.filter((inv) => {
+    const statusFiltered = invoices.filter((inv) => {
       if (invoiceStatusFilter !== 'all' && inv.status !== invoiceStatusFilter) {
         return false;
       }
-      if (q) {
-        const tInfo = tenantMap.get(inv.tenantId);
-        const pName = planNameMap.get(inv.planId) || inv.planId;
-        const match =
-          (tInfo?.schoolName || '').toLowerCase().includes(q) ||
-          (tInfo?.schoolCode || '').toLowerCase().includes(q) ||
-          inv.tenantId.toLowerCase().includes(q) ||
-          pName.toLowerCase().includes(q) ||
-          (inv.billingPeriod || '').toLowerCase().includes(q) ||
-          (inv.referenceNo || '').toLowerCase().includes(q) ||
-          inv.status.toLowerCase().includes(q);
-        if (!match) return false;
-      }
       return true;
     });
+    if (!invoiceSearchQuery.trim()) return statusFiltered;
+    return smartSearchFilter(statusFiltered, invoiceSearchQuery, (inv) => {
+      const tInfo = tenantMap.get(inv.tenantId);
+      const pName = planNameMap.get(inv.planId) || inv.planId;
+      return [
+        { value: tInfo?.schoolName, weight: 1.4 },
+        { value: tInfo?.schoolCode, weight: 1.5, isId: true },
+        { value: inv.tenantId, weight: 1.2, isId: true },
+        { value: tInfo?.phone, weight: 1.2, isPhone: true },
+        { value: pName, weight: 1.1 },
+        { value: inv.billingPeriod, weight: 1.25, isId: true },
+        { value: inv.referenceNo, weight: 1.4, isId: true },
+        inv.status,
+      ];
+    });
   }, [invoices, invoiceStatusFilter, invoiceSearchQuery, tenantMap, planNameMap]);
+
+  const filteredInvoiceTenants = useMemo(
+    () =>
+      smartSearchFilter(tenants, invTenantSearch, (t) => [
+        { value: t.schoolName, weight: 1.4 },
+        { value: t.schoolCode, weight: 1.5, isId: true },
+        { value: t.id, weight: 1.2, isId: true },
+        { value: t.email, weight: 1.0 },
+        { value: t.phone, weight: 1.2, isPhone: true },
+      ]),
+    [tenants, invTenantSearch]
+  );
 
   // Pre-open Create Invoice modal if navigated with ?createFor=<tenantId>
   useEffect(() => {
@@ -511,6 +526,7 @@ export function SuperAdminPlans() {
       await queryClient.invalidateQueries({ queryKey: ['saas-invoices'] });
       toast.success('SaaS subscription invoice created.');
       setIsInvoiceModalOpen(false);
+      setInvTenantSearch('');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create invoice.');
     } finally {
@@ -1030,17 +1046,17 @@ export function SuperAdminPlans() {
           {/* Search + Status Filter + Batch Actions & View Bar */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
             <div className="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between">
-              <div className="relative flex-1 min-w-0">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-                <input
-                  type="text"
-                  value={invoiceSearchQuery}
-                  onChange={(e) => setInvoiceSearchQuery(e.target.value)}
-                  placeholder="Search by school name, code, period (YYYY-MM), or ref..."
-                  aria-label="Search invoices by school"
-                  className="w-full min-h-[44px] h-11 pl-10 pr-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+              <SearchBar
+                value={invoiceSearchQuery}
+                onChange={setInvoiceSearchQuery}
+                placeholder="Search by school name, code, period (YYYY-MM), or ref..."
+                ariaLabel="Search invoices by school"
+                enableShortcut={activeTab === 'invoices'}
+                showResultCount
+                resultCount={filteredInvoices.length}
+                totalCount={invoices.length}
+                className="flex-1 min-w-0"
+              />
 
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
@@ -1378,26 +1394,53 @@ export function SuperAdminPlans() {
       {/* Create Invoice Modal */}
       <AppModal
         isOpen={isInvoiceModalOpen}
-        onClose={() => setIsInvoiceModalOpen(false)}
+        onClose={() => {
+          setIsInvoiceModalOpen(false);
+          setInvTenantSearch('');
+        }}
         title="Create SaaS Subscription Invoice"
         subtitle="Issue a billing invoice to an onboarded school campus."
         maxWidth="lg"
       >
         <form onSubmit={handleCreateInvoice} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 space-y-2">
               <label className="form-label" htmlFor="inv-tenant">
                 School Campus *
               </label>
+              <SearchBar
+                value={invTenantSearch}
+                onChange={setInvTenantSearch}
+                placeholder="Filter school campus by name, code, or phone..."
+                ariaLabel="Filter school campus"
+                clearOnEscape
+                showResultCount
+                resultCount={filteredInvoiceTenants.length}
+                totalCount={tenants.length}
+              />
               <select
                 id="inv-tenant"
                 required
                 value={invTenantId}
                 onChange={(e) => handleInvoiceTenantChange(e.target.value)}
-                className="form-select"
+                className="form-select min-h-[44px]"
               >
-                <option value="">Select campus...</option>
-                {tenants.map((t) => (
+                <option value="">
+                  {filteredInvoiceTenants.length === 0
+                    ? '— No matching campuses —'
+                    : `Select campus (${filteredInvoiceTenants.length})...`}
+                </option>
+                {invTenantId &&
+                  !filteredInvoiceTenants.some((t) => t.id === invTenantId) &&
+                  (() => {
+                    const selected = tenantMap.get(invTenantId);
+                    return selected ? (
+                      <option value={selected.id}>
+                        {selected.schoolName || selected.schoolCode} ({selected.schoolCode})
+                      </option>
+                    ) : null;
+                  })()}
+                {filteredInvoiceTenants.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.schoolName || t.schoolCode} ({t.schoolCode})
                   </option>

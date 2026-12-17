@@ -15,13 +15,15 @@ import { updateActiveTenantMetadata } from '@/lib/saas/tenantManager';
 import { EVENTS, dispatchCustomEvent, useEventListener } from '../../lib/events';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import {
-  Award, FileText, ChevronLeft, Printer, Search,
+  Award, FileText, ChevronLeft, Printer,
   GraduationCap, BookOpen, CheckCircle2, AlertCircle, ArrowRight,
   Plus, Edit2, Lock, Unlock, FileDown, Trash2, Trophy, Share2, Table2, Save,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter, buildUserSearchFields } from '@/lib/search/smartSearch';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { toast } from 'sonner';
@@ -37,7 +39,9 @@ import {
 interface StudentResultRow {
   id: string;
   name: string;
+  regNo: string;
   schoolId: string;
+  fatherName: string;
   className: string;
   classId: string;
   status: string;
@@ -142,9 +146,11 @@ export function PrincipalExamResults() {
   const [matrixScores, setMatrixScores] = useState<Record<string, Record<string, string>>>({});
   const [matrixStandings, setMatrixStandings] = useState<Record<string, ExamResult['standing']>>({});
   const [newMatrixSubject, setNewMatrixSubject] = useState('');
+  const [matrixSearch, setMatrixSearch] = useState('');
   const [isSavingMatrix, setIsSavingMatrix] = useState(false);
 
   const [isMarksModalOpen, setIsMarksModalOpen] = useState(false);
+  const [candidateSearch, setCandidateSearch] = useState('');
   const [marksStudentId, setMarksStudentId] = useState('');
   const [marksSession, setMarksSession] = useState('Final Term 2026');
   const [subjectDrafts, setSubjectDrafts] = useState<SubjectMarkDraft[]>([
@@ -476,6 +482,7 @@ export function PrincipalExamResults() {
       return;
     }
     const defaultSession = selectedTerm !== 'ALL' ? selectedTerm : 'Final Term 2026';
+    setCandidateSearch('');
     setMarksStudentId(target.id);
     setMarksSession(defaultSession);
 
@@ -560,6 +567,24 @@ export function PrincipalExamResults() {
     () => students.filter((s) => s.classId === matrixClassId),
     [students, matrixClassId]
   );
+
+  const filteredMatrixStudents = useMemo(() => {
+    if (!matrixSearch.trim()) return matrixClassStudents;
+    return smartSearchFilter(matrixClassStudents, matrixSearch, (s) => buildUserSearchFields(s));
+  }, [matrixClassStudents, matrixSearch]);
+
+  const filteredModalCandidates = useMemo(() => {
+    if (!candidateSearch.trim()) return students;
+    const matched = smartSearchFilter(students, candidateSearch, (s) => {
+      const cls = classes.find((c) => c.id === s.classId);
+      return buildUserSearchFields(s, cls ? `${cls.name} ${cls.section}` : undefined);
+    });
+    if (marksStudentId && !matched.some((s) => s.id === marksStudentId)) {
+      const selected = students.find((s) => s.id === marksStudentId);
+      if (selected) return [selected, ...matched];
+    }
+    return matched;
+  }, [students, candidateSearch, classes, marksStudentId]);
 
   // Sync Class Marks Matrix subjects & existing scores whenever class/term/results change
   useEffect(() => {
@@ -1109,7 +1134,9 @@ export function PrincipalExamResults() {
       return {
         id: s.id,
         name: s.name,
-        schoolId: s.schoolId || 'ID',
+        regNo: s.regNo || '',
+        schoolId: s.schoolId || '',
+        fatherName: s.fatherName || '',
         className: cls ? `Class ${cls.name} (${cls.section})` : 'Unassigned',
         classId: s.classId || '',
         status: s.status || 'active',
@@ -1488,18 +1515,44 @@ export function PrincipalExamResults() {
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                <span>
-                  Tip: Use <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">Tab</kbd> to move across subjects and <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">Enter</kbd> / <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">↓</kbd> to move down students.
-                </span>
-                <span className="font-semibold tabular-nums">
-                  {matrixClassStudents.length} active student(s) &bull; {matrixSubjects.length} subject(s)
-                </span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="flex flex-col gap-1">
+                  <span>
+                    Tip: Use <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">Tab</kbd> to move across subjects and <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">Enter</kbd> / <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">↓</kbd> to move down students.
+                  </span>
+                  <span className="font-semibold tabular-nums">
+                    {filteredMatrixStudents.length} of {matrixClassStudents.length} active student(s) &bull; {matrixSubjects.length} subject(s)
+                  </span>
+                </div>
+                <SearchBar
+                  value={matrixSearch}
+                  onChange={setMatrixSearch}
+                  placeholder="Filter matrix students by name, RegNo, or ID..."
+                  ariaLabel="Filter matrix students"
+                  showResultCount
+                  resultCount={filteredMatrixStudents.length}
+                  totalCount={matrixClassStudents.length}
+                  accentColor="emerald"
+                  className="w-full sm:w-80"
+                />
               </div>
 
               {matrixClassStudents.length === 0 ? (
                 <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
                   No active students enrolled in the selected classroom.
+                </div>
+              ) : filteredMatrixStudents.length === 0 ? (
+                <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                  <p>No matrix students match &ldquo;{matrixSearch}&rdquo;. Any unsaved marks in other rows are preserved.</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setMatrixSearch('')}
+                    className="min-h-[44px] rounded-xl text-xs font-semibold"
+                  >
+                    Clear Student Filter
+                  </Button>
                 </div>
               ) : (
                 <div className="overflow-x-auto scroll-touch border border-slate-200 dark:border-slate-800 rounded-2xl">
@@ -1564,7 +1617,7 @@ export function PrincipalExamResults() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                      {matrixClassStudents.map((stu, rIdx) => {
+                      {filteredMatrixStudents.map((stu, rIdx) => {
                         const rowScores = matrixScores[stu.id] || {};
                         let obtSum = 0;
                         let totSum = 0;
@@ -1738,8 +1791,8 @@ export function PrincipalExamResults() {
             <DataTable
               data={tableData}
               columns={columns}
-              searchPlaceholder="Search candidates by student name or UID..."
-              searchKeys={['name', 'schoolId', 'className']}
+              searchPlaceholder="Search candidates by student name, RegNo, father name, or UID..."
+              searchKeys={['name', 'regNo', 'schoolId', 'fatherName', 'className']}
               exportFilename="principal_exam_candidates"
               pageSize={10}
               filters={[
@@ -2130,17 +2183,29 @@ export function PrincipalExamResults() {
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Candidate Student *
               </label>
+              <SearchBar
+                value={candidateSearch}
+                onChange={setCandidateSearch}
+                placeholder="Filter candidate by name, RegNo, or father name..."
+                ariaLabel="Filter candidate student"
+                clearOnEscape
+                showResultCount
+                resultCount={filteredModalCandidates.length}
+                totalCount={students.length}
+                accentColor="emerald"
+                className="mb-2"
+              />
               <select
                 required
                 value={marksStudentId}
                 onChange={(e) => handleModalStudentOrSessionChange(e.target.value, marksSession)}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
               >
-                {students.map((s) => {
+                {filteredModalCandidates.map((s) => {
                   const cls = classes.find((c) => c.id === s.classId);
                   return (
                     <option key={s.id} value={s.id}>
-                      {s.name} ({s.schoolId}) {cls ? `— ${cls.name} ${cls.section}` : ''}
+                      {s.name} ({s.regNo || s.schoolId}) {cls ? `— ${cls.name} ${cls.section}` : ''}
                     </option>
                   );
                 })}

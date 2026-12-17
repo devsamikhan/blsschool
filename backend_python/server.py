@@ -340,7 +340,7 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             list_val = payload.get(list_key)
             item_limit = (
                 MAX_ID_CARD_ITEMS
-                if path in ("/api/pdf/id-cards", "/pdf/id-cards") and list_key in ("cards", "users")
+                if path in ("/api/pdf/id-cards", "/pdf/id-cards", "/id-cards") and list_key in ("cards", "users")
                 else MAX_PDF_ITEMS
             )
             if isinstance(list_val, list) and len(list_val) > item_limit:

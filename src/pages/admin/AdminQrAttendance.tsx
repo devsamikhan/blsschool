@@ -12,8 +12,10 @@ import {
 } from '@/lib/attendance/qrAttendanceEngine';
 import { QrAttendanceScannerModal } from '@/components/attendance/QrAttendanceScannerModal';
 import { Button } from '@/components/ui/button';
+import { SearchBar } from '@/components/common/SearchBar';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import {
@@ -25,7 +27,6 @@ import {
   QrCode,
   RefreshCw,
   RotateCcw,
-  Search,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -121,6 +122,12 @@ export function AdminQrAttendance() {
     () => users.filter(isActiveEnrolledStudent),
     [users]
   );
+
+  const studentById = useMemo(() => {
+    const map = new Map<string, User>();
+    users.forEach((u) => map.set(u.id, u));
+    return map;
+  }, [users]);
 
   const classMap = useMemo(() => {
     const map = new Map<string, Class>();
@@ -250,19 +257,26 @@ export function AdminQrAttendance() {
   }, [dateRecords, classMap]);
 
   const filteredLogs = useMemo(() => {
-    const q = logSearch.trim().toLowerCase();
     return checkInLogs.filter((row) => {
       if (selectedClassFilter !== 'all' && row.classId !== selectedClassFilter) {
         return false;
       }
-      if (!q) return true;
-      return (
-        row.studentName.toLowerCase().includes(q) ||
-        (row.regNo || '').toLowerCase().includes(q) ||
-        row.classLabel.toLowerCase().includes(q)
+      if (!logSearch.trim()) return true;
+      const stu = studentById.get(row.studentId);
+      return matchesSmartSearch(
+        [
+          { value: row.studentName, weight: 1.35 },
+          { value: row.regNo || stu?.regNo, weight: 1.5, isId: true },
+          { value: stu?.schoolId, weight: 1.4, isId: true },
+          row.classLabel,
+          { value: stu?.phone, weight: 1.25, isPhone: true },
+          { value: stu?.whatsappPhone, weight: 1.25, isPhone: true },
+          stu?.fatherName,
+        ],
+        logSearch
       );
     });
-  }, [checkInLogs, selectedClassFilter, logSearch]);
+  }, [checkInLogs, selectedClassFilter, logSearch, studentById]);
 
   const handleUndoRow = async (row: GateLogRow) => {
     if (!user || row.isLocked) return;
@@ -584,16 +598,18 @@ export function AdminQrAttendance() {
               ))}
             </select>
 
-            <div className="relative w-full sm:w-64">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search student or RegNo..."
-                value={logSearch}
-                onChange={(e) => setLogSearch(e.target.value)}
-                className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
+            <SearchBar
+              value={logSearch}
+              onChange={setLogSearch}
+              placeholder="Search name, RegNo, ID, class, phone..."
+              ariaLabel="Search today's check-in log"
+              accentColor="emerald"
+              enableShortcut
+              showResultCount
+              resultCount={filteredLogs.length}
+              totalCount={checkInLogs.length}
+              className="w-full sm:w-72"
+            />
           </div>
         </div>
 

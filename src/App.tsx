@@ -238,7 +238,7 @@ function AppContent() {
           <Route path="settings" element={<AdminSettings />} />
           <Route path="logs" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="bulk" element={<AdminBulkOps />} />
-          <Route path="student-cards" element={<StudentCardsPage />} />
+          <Route path="student-cards" element={<RequireModule module="pro_print"><StudentCardsPage /></RequireModule>} />
           <Route path="qr-attendance" element={<RequireModule module="attendance"><AdminQrAttendance /></RequireModule>} />
           <Route
             path="inventory"

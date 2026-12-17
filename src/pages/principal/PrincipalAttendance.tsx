@@ -36,6 +36,8 @@ import { Button } from '../../components/ui/button';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { AppModal } from '../../components/common/AppModal';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { QrAttendanceScannerModal } from '../../components/attendance/QrAttendanceScannerModal';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
@@ -58,7 +60,6 @@ import {
   ChevronRight,
   UserCheck,
   AlertTriangle,
-  Search,
   QrCode,
   Printer,
   FileDown,
@@ -164,6 +165,8 @@ export function PrincipalAttendance() {
   const [rosterStatusFilter, setRosterStatusFilter] = useState<
     'all' | 'present' | 'late' | 'leave' | 'absent'
   >('all');
+  const [classSearch, setClassSearch] = useState('');
+  const [rosterSearch, setRosterSearch] = useState('');
   const [absentSearch, setAbsentSearch] = useState('');
   const [messageTemplate, setMessageTemplate] = useState(DEFAULT_ABSENTEE_TEMPLATE);
   const [sendingKey, setSendingKey] = useState<string | null>(null);
@@ -298,6 +301,7 @@ export function PrincipalAttendance() {
     (classId: string | null) => {
       setSelectedClassId(classId);
       setRosterStatusFilter('all');
+      setRosterSearch('');
       const next = new URLSearchParams(searchParams);
       next.delete('tab');
       if (classId) {
@@ -736,9 +740,27 @@ export function PrincipalAttendance() {
   );
 
   const filteredRosterRecords = useMemo(() => {
-    if (rosterStatusFilter === 'all') return selectedEffectiveRecords;
-    return selectedEffectiveRecords.filter((r) => r.status === rosterStatusFilter);
-  }, [selectedEffectiveRecords, rosterStatusFilter]);
+    const byStatus =
+      rosterStatusFilter === 'all'
+        ? selectedEffectiveRecords
+        : selectedEffectiveRecords.filter((r) => r.status === rosterStatusFilter);
+    if (!rosterSearch.trim()) return byStatus;
+    return byStatus.filter((r) => {
+      const u = users.find((usr) => usr.id === r.studentId);
+      const reg = r.regNo || u?.regNo || u?.schoolId || '';
+      return matchesSmartSearch(
+        [
+          { value: r.studentName, weight: 1.3 },
+          { value: reg, weight: 1.4, isId: true },
+          { value: u?.schoolId, weight: 1.3, isId: true },
+          { value: u?.fatherName, weight: 1.1 },
+          { value: r.phone || u?.phone, weight: 1.2, isPhone: true },
+          { value: r.whatsappPhone || u?.whatsappPhone, weight: 1.2, isPhone: true },
+        ],
+        rosterSearch
+      );
+    });
+  }, [selectedEffectiveRecords, rosterStatusFilter, rosterSearch, users]);
 
   const enrichAbsentStudent = useCallback(
     (r: StudentAttendance, cls: Class): EnrichedAbsentStudent => {
@@ -789,14 +811,19 @@ export function PrincipalAttendance() {
   }, [classes, dateAttendanceByClass, enrichAbsentStudent]);
 
   const filteredAllAbsent = useMemo(() => {
-    const q = absentSearch.trim().toLowerCase();
-    if (!q) return allAbsentForDate;
-    return allAbsentForDate.filter(
-      (s) =>
-        s.studentName.toLowerCase().includes(q) ||
-        s.regDisplay.toLowerCase().includes(q) ||
-        s.classLabel.toLowerCase().includes(q) ||
-        (s.fatherName || '').toLowerCase().includes(q)
+    if (!absentSearch.trim()) return allAbsentForDate;
+    return allAbsentForDate.filter((s) =>
+      matchesSmartSearch(
+        [
+          { value: s.studentName, weight: 1.3 },
+          { value: s.regDisplay, weight: 1.4, isId: true },
+          { value: s.classLabel, weight: 1.0 },
+          { value: s.fatherName, weight: 1.1 },
+          { value: s.callPhone, weight: 1.25, isPhone: true },
+          { value: s.waPhone, weight: 1.25, isPhone: true },
+        ],
+        absentSearch
+      )
     );
   }, [allAbsentForDate, absentSearch]);
 
@@ -929,27 +956,66 @@ export function PrincipalAttendance() {
 
   const allAbsentNotifiedCount = allAbsentForDate.length - unnotifiedAllAbsent.length;
 
+  const teacherNamesByClassId = useMemo(() => {
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const map = new Map<string, string[]>();
+    const add = (cid: string | undefined, name: string | undefined) => {
+      if (!cid || !name) return;
+      const arr = map.get(cid) || [];
+      if (!arr.includes(name)) arr.push(name);
+      map.set(cid, arr);
+    };
+    users.forEach((u) => {
+      if (u.role === 'teacher' && !u.isArchived && u.classId) add(u.classId, u.name);
+    });
+    teacherClasses.forEach((tc) => {
+      const tid = typeof tc.teacherId === 'object' && tc.teacherId !== null
+        ? String((tc.teacherId as Record<string, unknown>).id ?? '')
+        : String(tc.teacherId || '');
+      const cid = typeof tc.classId === 'object' && tc.classId !== null
+        ? String((tc.classId as Record<string, unknown>).id ?? '')
+        : String(tc.classId || '');
+      const t = userById.get(tid);
+      if (t && !t.isArchived) add(cid, t.name);
+    });
+    return map;
+  }, [users, teacherClasses]);
+
   const filteredClassesList = useMemo(() => {
+    let base = classes;
     if (classStatusFilter === 'unsubmitted') {
-      return classes.filter((cls) => {
+      base = classes.filter((cls) => {
         const rec = dateAttendanceByClass.get(cls.id);
         return getClassApprovalStage(rec) !== 'approved';
       });
-    }
-    if (classStatusFilter === 'in_progress') {
-      return classes.filter((cls) => {
+    } else if (classStatusFilter === 'in_progress') {
+      base = classes.filter((cls) => {
         const rec = dateAttendanceByClass.get(cls.id);
         return getClassApprovalStage(rec) === 'open_window';
       });
-    }
-    if (classStatusFilter === 'submitted') {
-      return classes.filter((cls) => {
+    } else if (classStatusFilter === 'submitted') {
+      base = classes.filter((cls) => {
         const rec = dateAttendanceByClass.get(cls.id);
         return getClassApprovalStage(rec) === 'approved';
       });
     }
-    return classes;
-  }, [classes, classStatusFilter, dateAttendanceByClass]);
+    if (!classSearch.trim()) return base;
+    return base.filter((cls) => {
+      const tNames = (teacherNamesByClassId.get(cls.id) || []).join(' ');
+      return matchesSmartSearch(
+        [
+          { value: cls.name, weight: 1.4 },
+          { value: cls.section, weight: 1.2 },
+          { value: `${cls.name} ${cls.section}`, weight: 1.5 },
+          { value: `Class ${cls.name} ${cls.section}`, weight: 1.3 },
+          { value: `Grade ${cls.name} ${cls.section}`, weight: 1.3 },
+          { value: `Grade ${cls.name} (${cls.section})`, weight: 1.3 },
+          { value: tNames, weight: 1.1 },
+        ],
+        classSearch
+      );
+    });
+  }, [classes, classStatusFilter, dateAttendanceByClass, classSearch, teacherNamesByClassId]);
 
   const approvalCounts = useMemo(() => {
     let approved = 0;
@@ -1866,14 +1932,16 @@ export function PrincipalAttendance() {
               </p>
             </div>
 
-            <div className="relative w-full sm:w-72 shrink-0">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search student, reg no, or class..."
+            <div className="w-full sm:w-80 shrink-0">
+              <SearchBar
                 value={absentSearch}
-                onChange={(e) => setAbsentSearch(e.target.value)}
-                className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                onChange={setAbsentSearch}
+                placeholder="Search student, RegNo, class, or phone..."
+                ariaLabel="Search absent students"
+                showResultCount
+                resultCount={filteredAllAbsent.length}
+                totalCount={allAbsentForDate.length}
+                accentColor="emerald"
               />
             </div>
           </div>
@@ -2074,10 +2142,25 @@ export function PrincipalAttendance() {
       {/* All Classes Clickable Cards */}
       {activeTab === 'classes' && (
       <div className="space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-            Classrooms ({filteredClassesList.length} of {classes.length}) — Click a class for details
-          </h2>
+        <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+              Classrooms ({filteredClassesList.length} of {classes.length}) — Click a class for details
+            </h2>
+
+            <div className="w-full sm:w-72 shrink-0">
+              <SearchBar
+                value={classSearch}
+                onChange={setClassSearch}
+                placeholder="Filter classes (e.g. 5 A, teacher)..."
+                ariaLabel="Filter classrooms"
+                showResultCount
+                resultCount={filteredClassesList.length}
+                totalCount={classes.length}
+                accentColor="emerald"
+              />
+            </div>
+          </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto scroll-touch pb-1 sm:pb-0">
             {[
@@ -2132,7 +2215,10 @@ export function PrincipalAttendance() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => handleFilterChange('all')}
+                  onClick={() => {
+                    setClassSearch('');
+                    handleFilterChange('all');
+                  }}
                   className="min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold"
                 >
                   Show All Classes
@@ -2655,6 +2741,20 @@ export function PrincipalAttendance() {
                         Tap P / L / LV / A to adjust before approving
                       </span>
                     )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <SearchBar
+                      value={rosterSearch}
+                      onChange={setRosterSearch}
+                      placeholder="Filter pupils by name, RegNo, or phone..."
+                      ariaLabel="Filter class roster pupils"
+                      showResultCount
+                      resultCount={filteredRosterRecords.length}
+                      totalCount={selectedEffectiveRecords.length}
+                      accentColor="emerald"
+                      className="w-full sm:w-72"
+                    />
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">

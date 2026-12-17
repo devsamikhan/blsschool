@@ -1,12 +1,12 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Class, User } from '../../types';
-import { getAllClasses, getAllUsers, createClass, updateClass, deleteClass } from '../../lib/api';
+import { getAllClasses, getAllUsers, getAllTeacherClasses, createClass, updateClass, deleteClass } from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   Users, BookOpen, Plus, LayoutGrid, Table as TableIcon,
   GraduationCap, ArrowRight, Trash2, AlertTriangle, Edit2,
-  Search, X, Calendar, BookCheck,
+  Calendar, BookCheck,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Link } from 'react-router-dom';
@@ -14,6 +14,8 @@ import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { useEventListener, EVENTS } from '../../lib/events';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -25,6 +27,7 @@ interface ClassRow {
   id: string;
   name: string;
   section: string;
+  teacherNames: string;
   studentCount: number;
   maxStudents: number;
   defaultMonthlyFee?: number;
@@ -61,6 +64,11 @@ export function PrincipalClasses() {
   const { data: users = [], isLoading: usersLoading } = useQuery({
     queryKey: ['users'],
     queryFn: getAllUsers,
+  });
+
+  const { data: teacherClasses = [] } = useQuery({
+    queryKey: ['teacherClasses'],
+    queryFn: getAllTeacherClasses,
   });
 
   const isLoading = classesLoading || usersLoading;
@@ -222,10 +230,43 @@ export function PrincipalClasses() {
     return Array.from(set).sort();
   }, [classes]);
 
+  const teacherNamesByClassId = useMemo(() => {
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const namesMap = new Map<string, Set<string>>();
+    const addName = (classId: string | undefined, name: string | undefined) => {
+      if (!classId || !name) return;
+      let set = namesMap.get(classId);
+      if (!set) {
+        set = new Set<string>();
+        namesMap.set(classId, set);
+      }
+      set.add(name);
+    };
+    users.forEach((u) => {
+      if (u.role === 'teacher' && !u.isArchived && u.classId) {
+        addName(u.classId, u.name);
+      }
+    });
+    teacherClasses.forEach((tc) => {
+      const tId = typeof tc.teacherId === 'object' && tc.teacherId !== null
+        ? String((tc.teacherId as Record<string, unknown>).id ?? '')
+        : String(tc.teacherId || '');
+      const cId = typeof tc.classId === 'object' && tc.classId !== null
+        ? String((tc.classId as Record<string, unknown>).id ?? '')
+        : String(tc.classId || '');
+      const teacher = userById.get(tId);
+      if (teacher && !teacher.isArchived) {
+        addName(cId, teacher.name);
+      }
+    });
+    const out = new Map<string, string>();
+    namesMap.forEach((set, cId) => out.set(cId, Array.from(set).join(', ')));
+    return out;
+  }, [users, teacherClasses]);
+
   // Flattened Data with live occupancy, filtered by Search, Section & Occupancy for both Grid and Table
   const tableData: ClassRow[] = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return classes
+    const mapped = classes
       .map((cls) => {
         const studentCount = students.filter((s) => s.classId === cls.id).length;
         const max = cls.maxStudents || 40;
@@ -234,6 +275,7 @@ export function PrincipalClasses() {
           id: cls.id,
           name: cls.name,
           section: cls.section,
+          teacherNames: teacherNamesByClassId.get(cls.id) || '',
           studentCount,
           maxStudents: max,
           defaultMonthlyFee: cls.defaultMonthlyFee,
@@ -242,14 +284,6 @@ export function PrincipalClasses() {
         };
       })
       .filter((row) => {
-        if (q) {
-          const match =
-            row.name.toLowerCase().includes(q) ||
-            row.section.toLowerCase().includes(q) ||
-            `class ${row.name} (${row.section})`.toLowerCase().includes(q) ||
-            `grade ${row.name}`.toLowerCase().includes(q);
-          if (!match) return false;
-        }
         if (sectionFilter !== 'ALL' && (row.section || '').trim() !== sectionFilter) {
           return false;
         }
@@ -259,7 +293,21 @@ export function PrincipalClasses() {
         if (occupancyFilter === 'empty' && row.studentCount > 0) return false;
         return true;
       });
-  }, [classes, students, searchQuery, sectionFilter, occupancyFilter]);
+
+    if (!searchQuery.trim()) return mapped;
+
+    return smartSearchFilter(mapped, searchQuery, (row) => [
+      { value: row.name, weight: 1.4 },
+      { value: row.section, weight: 1.2 },
+      { value: `${row.name} ${row.section}`, weight: 1.5 },
+      { value: `Class ${row.name} ${row.section}`, weight: 1.3 },
+      { value: `Grade ${row.name} ${row.section}`, weight: 1.3 },
+      { value: `Class ${row.name} (${row.section})`, weight: 1.3 },
+      { value: `Grade ${row.name} (${row.section})`, weight: 1.3 },
+      { value: `Section ${row.section}`, weight: 1.1 },
+      { value: row.teacherNames, weight: 1.15 },
+    ]);
+  }, [classes, students, teacherNamesByClassId, searchQuery, sectionFilter, occupancyFilter]);
 
   const totalSeats = useMemo(() => classes.reduce((sum, c) => sum + (c.maxStudents || 40), 0), [classes]);
   const totalEnrolled = students.length;
@@ -431,26 +479,18 @@ export function PrincipalClasses() {
       {/* Search & Filter Controls ABOVE the Grid | Table Switcher */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <div className="relative sm:col-span-2 min-w-0">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              aria-label="Search classrooms"
-              placeholder="Search classrooms by grade or section..."
+          <div className="sm:col-span-2 min-w-0">
+            <SearchBar
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-10 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              onChange={setSearchQuery}
+              placeholder="Search classrooms by grade, section, or teacher (e.g. 1st A, Class 5)..."
+              ariaLabel="Search classrooms"
+              enableShortcut
+              showResultCount
+              resultCount={tableData.length}
+              totalCount={classes.length}
+              accentColor="emerald"
             />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-0 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
           </div>
 
           <select
@@ -705,8 +745,8 @@ export function PrincipalClasses() {
         <DataTable
           data={tableData}
           columns={columns}
-          searchPlaceholder="Search classrooms by grade or section..."
-          searchKeys={['name', 'section']}
+          searchPlaceholder="Search classrooms by grade, section, or teacher..."
+          searchKeys={['name', 'section', 'teacherNames']}
           exportFilename="principal_classes_roster"
           pageSize={10}
           mobileCardRender={(row) => (

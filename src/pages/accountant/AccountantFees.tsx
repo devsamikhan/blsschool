@@ -66,8 +66,6 @@ import {
   CheckCircle2,
   UserMinus,
   AlertTriangle,
-  Search,
-  X,
   Download,
   ArrowRight,
 } from 'lucide-react';
@@ -77,8 +75,10 @@ import { cn } from '../../lib/utils';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { FeeVoucherModal } from '../../components/FeeVoucherModal';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
+import { buildUserSearchFields, matchesSmartSearch, smartSearchFilter } from '@/lib/search/smartSearch';
 
 const MONTH_OPTIONS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -87,6 +87,11 @@ const MONTH_OPTIONS = [
 
 interface FeeTableRow extends FeeRecord {
   isOverdue: boolean;
+  regNo?: string;
+  schoolId?: string;
+  fatherName?: string;
+  fatherCnic?: string;
+  phone?: string;
 }
 
 interface ReceiptSuccessInfo {
@@ -153,6 +158,7 @@ export function AccountantFees() {
   // Student Exit Settlement Modal
   const [isExitOpen, setIsExitOpen] = useState(false);
   const [exitStudentId, setExitStudentId] = useState('');
+  const [exitStudentSearch, setExitStudentSearch] = useState('');
   const [exitSlcFee, setExitSlcFee] = useState('500');
   const [exitPayMode, setExitPayMode] = useState<'cash' | 'bank'>('cash');
 
@@ -211,9 +217,58 @@ export function AccountantFees() {
   useEventListener(EVENTS.USER_CHANGE, fetchData);
   useEventListener(EVENTS.CLASS_CHANGE, fetchData);
 
+  const studentById = useMemo(
+    () => new Map(students.map((s) => [s.id, s])),
+    [students]
+  );
+
   const families = useMemo(
     () => groupStudentsByFamily(students.filter(isActiveEnrolledStudent)),
     [students]
+  );
+
+  const familyRows = useMemo(() => {
+    return families
+      .map((fam) => {
+        const pendingSum = fees
+          .filter((f) => fam.members.some((m) => m.id === f.studentId) && f.balance > 0)
+          .reduce((s, f) => s + f.balance, 0);
+        return { fam, pendingSum };
+      })
+      .filter(({ fam, pendingSum }) => {
+        if (familyPendingOnly && pendingSum <= 0) return false;
+        if (!familySearch.trim()) return true;
+        return matchesSmartSearch(
+          [
+            { value: fam.guardianName, weight: 1.3 },
+            { value: fam.phone, weight: 1.25, isPhone: true },
+            { value: fam.fatherCnic, weight: 1.2, isId: true },
+            ...fam.members.flatMap((m) => [
+              { value: m.name, weight: 1.25 },
+              { value: m.regNo, weight: 1.4, isId: true },
+              { value: m.schoolId, weight: 1.35, isId: true },
+              { value: m.fatherName, weight: 1.1 },
+              { value: m.fatherCnic, weight: 1.15, isId: true },
+              { value: m.phone, weight: 1.2, isPhone: true },
+              { value: m.whatsappPhone, weight: 1.2, isPhone: true },
+            ]),
+          ],
+          familySearch
+        );
+      });
+  }, [families, fees, familyPendingOnly, familySearch]);
+
+  const activeEnrolledStudents = useMemo(
+    () => students.filter(isActiveEnrolledStudent),
+    [students]
+  );
+
+  const filteredExitStudents = useMemo(
+    () =>
+      smartSearchFilter(activeEnrolledStudents, exitStudentSearch, (s) =>
+        buildUserSearchFields(s)
+      ),
+    [activeEnrolledStudents, exitStudentSearch]
   );
 
   const missingCurrentMonthCount = useMemo(() => {
@@ -1165,6 +1220,7 @@ export function AccountantFees() {
       toast.success(`Exit clearance completed (${exitVoucher}). Student marked Left.`);
       setIsExitOpen(false);
       setExitStudentId('');
+      setExitStudentSearch('');
       fetchData();
     } catch {
       toast.error('Exit settlement failed.');
@@ -1346,13 +1402,19 @@ export function AccountantFees() {
     const todayYmd = todayLocalYmd();
     return displayedList.map((f) => {
       const overdue = isFeeOverdue(f, todayYmd);
+      const stu = studentById.get(f.studentId);
       return {
         ...f,
         isOverdue: overdue,
         status: overdue ? 'overdue' : f.status,
+        regNo: stu?.regNo,
+        schoolId: stu?.schoolId,
+        fatherName: stu?.fatherName,
+        fatherCnic: stu?.fatherCnic,
+        phone: stu?.phone || stu?.whatsappPhone,
       };
     });
-  }, [displayedList]);
+  }, [displayedList, studentById]);
 
   useEffect(() => {
     if (isLoading || fees.length === 0) return;
@@ -1382,18 +1444,27 @@ export function AccountantFees() {
   }, [isLoading, fees, students, searchParams]);
 
   const mobileFilteredFees = useMemo(() => {
-    const q = mobileSearch.trim().toLowerCase();
     const filtered = tableData.filter((row) => {
       if (mobileStatusFilter !== 'all' && row.status !== mobileStatusFilter) return false;
       if (mobileClassFilter !== 'all' && row.classId !== mobileClassFilter) return false;
-      if (!q) return true;
-      return (
-        row.studentName.toLowerCase().includes(q) ||
-        row.className.toLowerCase().includes(q) ||
-        row.month.toLowerCase().includes(q) ||
-        String(row.year).toLowerCase().includes(q) ||
-        row.feeType.toLowerCase().includes(q) ||
-        (row.voucherNo || '').toLowerCase().includes(q)
+      if (!mobileSearch.trim()) return true;
+      const stu = studentById.get(row.studentId);
+      return matchesSmartSearch(
+        [
+          { value: row.studentName, weight: 1.35 },
+          { value: row.regNo || stu?.regNo, weight: 1.5, isId: true },
+          { value: row.schoolId || stu?.schoolId, weight: 1.4, isId: true },
+          { value: row.fatherName || stu?.fatherName, weight: 1.15 },
+          { value: row.fatherCnic || stu?.fatherCnic, weight: 1.2, isId: true },
+          { value: stu?.phone, weight: 1.25, isPhone: true },
+          { value: stu?.whatsappPhone, weight: 1.25, isPhone: true },
+          row.className,
+          row.month,
+          String(row.year),
+          row.feeType,
+          { value: row.voucherNo, weight: 1.4, isId: true },
+        ],
+        mobileSearch
       );
     });
 
@@ -1409,7 +1480,7 @@ export function AccountantFees() {
       }
       return new Date(b.createdAt || b.dueDate || 0).getTime() - new Date(a.createdAt || a.dueDate || 0).getTime();
     });
-  }, [tableData, mobileSearch, mobileStatusFilter, mobileClassFilter, mobileSortBy]);
+  }, [tableData, mobileSearch, mobileStatusFilter, mobileClassFilter, mobileSortBy, studentById]);
 
   const handleMobileExportCsv = () => {
     if (mobileFilteredFees.length === 0) {
@@ -1754,33 +1825,23 @@ export function AccountantFees() {
       {/* Mobile Fee Cards (md:hidden) */}
       <div className="md:hidden space-y-3">
         <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              value={mobileSearch}
-              onChange={(e) => {
-                setMobileSearch(e.target.value);
-                setMobilePage(1);
-              }}
-              placeholder={showTrash ? 'Search trash records...' : 'Search student, class, month, voucher...'}
-              className="w-full min-h-[44px] pl-9 pr-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-            {mobileSearch && (
-              <button
-                type="button"
-                data-compact="true"
-                onClick={() => {
-                  setMobileSearch('');
-                  setMobilePage(1);
-                }}
-                aria-label="Clear fee search"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
+          <SearchBar
+            value={mobileSearch}
+            onChange={(val) => {
+              setMobileSearch(val);
+              setMobilePage(1);
+            }}
+            placeholder={
+              showTrash
+                ? 'Search trash records...'
+                : 'Search student, RegNo, phone, CNIC, voucher...'
+            }
+            ariaLabel="Search fee records"
+            accentColor="emerald"
+            showResultCount
+            resultCount={mobileFilteredFees.length}
+            totalCount={tableData.length}
+          />
           <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-2">
             <select
               aria-label="Filter fee status"
@@ -2029,7 +2090,19 @@ export function AccountantFees() {
           data={tableData}
           columns={columns}
           searchPlaceholder={showTrash ? 'Search soft-deleted trash records...' : 'Search fee records by student, class, or month...'}
-          searchKeys={['studentName', 'className', 'month', 'year', 'feeType', 'voucherNo']}
+          searchKeys={[
+            'studentName',
+            'regNo',
+            'schoolId',
+            'fatherName',
+            'fatherCnic',
+            'phone',
+            'className',
+            'month',
+            'year',
+            'feeType',
+            'voucherNo',
+          ]}
           exportFilename={showTrash ? 'accountant_fees_trash' : 'accountant_fees_ledger'}
           pageSize={10}
           filters={[
@@ -2770,28 +2843,17 @@ export function AccountantFees() {
 
             {/* Step 1 Search & Pending Only Filter */}
             <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1 min-w-0">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-                <input
-                  type="text"
-                  value={familySearch}
-                  onChange={(e) => setFamilySearch(e.target.value)}
-                  placeholder="Search guardian, student name, phone, or CNIC..."
-                  className="w-full min-h-[44px] pl-9 pr-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
-                />
-                {familySearch && (
-                  <button
-                    type="button"
-                    data-compact="true"
-                    onClick={() => setFamilySearch('')}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                    title="Clear search"
-                    aria-label="Clear family search"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
+              <SearchBar
+                value={familySearch}
+                onChange={setFamilySearch}
+                placeholder="Search guardian, student, RegNo, phone, or CNIC..."
+                ariaLabel="Search families"
+                accentColor="emerald"
+                showResultCount
+                resultCount={familyRows.length}
+                totalCount={families.length}
+                className="flex-1 min-w-0"
+              />
               <Button
                 type="button"
                 variant={familyPendingOnly ? 'default' : 'outline'}
@@ -2805,93 +2867,66 @@ export function AccountantFees() {
               </Button>
             </div>
 
-            {(() => {
-              const q = familySearch.trim().toLowerCase();
-              const familyRows = families
-                .map((fam) => {
-                  const pendingSum = fees
-                    .filter((f) => fam.members.some((m) => m.id === f.studentId) && f.balance > 0)
-                    .reduce((s, f) => s + f.balance, 0);
-                  return { fam, pendingSum };
-                })
-                .filter(({ fam, pendingSum }) => {
-                  if (familyPendingOnly && pendingSum <= 0) return false;
-                  if (!q) return true;
-                  return (
-                    fam.guardianName.toLowerCase().includes(q) ||
-                    fam.phone.toLowerCase().includes(q) ||
-                    fam.fatherCnic.toLowerCase().includes(q) ||
-                    fam.members.some(
-                      (m) =>
-                        m.name.toLowerCase().includes(q) ||
-                        (m.regNo || '').toLowerCase().includes(q)
-                    )
-                  );
-                });
-
-              return (
-                <div className="max-h-[45dvh] sm:max-h-96 overflow-y-auto space-y-2.5 pr-1">
-                  {familyRows.length === 0 ? (
-                    <div className="py-10 flex flex-col items-center justify-center text-center gap-2 text-slate-500 dark:text-slate-400">
-                      <Users className="h-8 w-8 text-slate-300 dark:text-slate-600" />
-                      <p className="text-xs font-medium">
-                        {families.length === 0
-                          ? 'No active student families found.'
-                          : 'No families match your current filter.'}
+            <div className="max-h-[45dvh] sm:max-h-96 overflow-y-auto space-y-2.5 pe-1">
+              {familyRows.length === 0 ? (
+                <div className="py-10 flex flex-col items-center justify-center text-center gap-2 text-slate-500 dark:text-slate-400">
+                  <Users className="h-8 w-8 text-slate-300 dark:text-slate-600" />
+                  <p className="text-xs font-medium">
+                    {families.length === 0
+                      ? 'No active student families found.'
+                      : 'No families match your current filter.'}
+                  </p>
+                  {(familySearch || familyPendingOnly) && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setFamilySearch('');
+                        setFamilyPendingOnly(false);
+                      }}
+                      className="min-h-[44px] px-4 rounded-xl text-xs font-semibold mt-1"
+                    >
+                      Reset Filters
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                familyRows.map(({ fam, pendingSum }) => (
+                  <div
+                    key={fam.familyKey}
+                    className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {fam.guardianName} ({fam.members.length} {fam.members.length === 1 ? 'Child' : 'Children'})
                       </p>
-                      {(familySearch || familyPendingOnly) && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {fam.members.map((m) => m.name).join(', ')} {fam.phone ? `• ${formatPkPhone(fam.phone)}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                      <span
+                        className={cn(
+                          'text-xs font-bold tabular-nums whitespace-nowrap',
+                          pendingSum > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                        )}
+                      >
+                        {pendingSum > 0 ? `Rs ${pendingSum.toLocaleString()} Due` : 'Cleared'}
+                      </span>
+                      {pendingSum > 0 && (
                         <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => {
-                            setFamilySearch('');
-                            setFamilyPendingOnly(false);
-                          }}
-                          className="min-h-[44px] px-4 rounded-xl text-xs font-semibold mt-1"
+                          size="sm"
+                          onClick={() => openFamilyBundleDialog(fam.members, fam.guardianName)}
+                          className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                         >
-                          Reset Filters
+                          Review &amp; Collect
                         </Button>
                       )}
                     </div>
-                  ) : (
-                    familyRows.map(({ fam, pendingSum }) => (
-                      <div
-                        key={fam.familyKey}
-                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                            {fam.guardianName} ({fam.members.length} {fam.members.length === 1 ? 'Child' : 'Children'})
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                            {fam.members.map((m) => m.name).join(', ')} {fam.phone ? `• ${formatPkPhone(fam.phone)}` : ''}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                          <span
-                            className={cn(
-                              'text-xs font-bold tabular-nums whitespace-nowrap',
-                              pendingSum > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
-                            )}
-                          >
-                            {pendingSum > 0 ? `Rs ${pendingSum.toLocaleString()} Due` : 'Cleared'}
-                          </span>
-                          {pendingSum > 0 && (
-                            <Button
-                              size="sm"
-                              onClick={() => openFamilyBundleDialog(fam.members, fam.guardianName)}
-                              className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
-                            >
-                              Review &amp; Collect
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              );
-            })()}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
       </AppModal>
@@ -2899,30 +2934,46 @@ export function AccountantFees() {
       {/* Student Exit Clearance Settlement Modal */}
       <AppModal
         isOpen={isExitOpen}
-        onClose={() => setIsExitOpen(false)}
+        onClose={() => {
+          setIsExitOpen(false);
+          setExitStudentSearch('');
+        }}
         title="Student Exit Clearance & SLC Settlement"
         subtitle="Settle pending dues + optional SLC certificate fee before marking student Left"
         maxWidth="md"
       >
         <form onSubmit={handleExitSettlement} className="space-y-4">
-          <div>
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block">
               Select Active Student *
             </label>
+            <SearchBar
+              value={exitStudentSearch}
+              onChange={setExitStudentSearch}
+              placeholder="Filter student by name, RegNo, phone, CNIC..."
+              ariaLabel="Filter active students for exit clearance"
+              accentColor="emerald"
+              clearOnEscape
+              showResultCount
+              resultCount={filteredExitStudents.length}
+              totalCount={activeEnrolledStudents.length}
+            />
             <select
               required
               value={exitStudentId}
               onChange={(e) => setExitStudentId(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white"
             >
-              <option value="">— Choose Student —</option>
-              {students
-                .filter(isActiveEnrolledStudent)
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.regNo || s.schoolId})
-                  </option>
-                ))}
+              <option value="">
+                {filteredExitStudents.length === 0
+                  ? '— No matching active students —'
+                  : `— Choose Student (${filteredExitStudents.length}) —`}
+              </option>
+              {filteredExitStudents.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.regNo || s.schoolId})
+                </option>
+              ))}
             </select>
           </div>
 

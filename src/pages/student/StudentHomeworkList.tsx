@@ -6,12 +6,14 @@ import { EVENTS, useEventListener } from '@/lib/events';
 import {
   BookOpen, Calendar, CheckCircle2, Clock, 
   AlertTriangle, LayoutGrid, Table as TableIcon, 
-  ArrowRight, FileText, Check, Search 
+  ArrowRight, FileText, Check 
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
@@ -30,6 +32,7 @@ export function StudentHomeworkList() {
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'submitted' | 'checked'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const fetchData = useCallback(async () => {
     if (!user) return;
@@ -97,11 +100,32 @@ export function StudentHomeworkList() {
   );
 
   const displayedList = useMemo(() => {
-    if (activeTab === 'pending') return pending;
-    if (activeTab === 'submitted') return submitted;
-    if (activeTab === 'checked') return checked;
-    return enrichedHomeworks;
-  }, [activeTab, pending, submitted, checked, enrichedHomeworks]);
+    const base =
+      activeTab === 'pending'
+        ? pending
+        : activeTab === 'submitted'
+        ? submitted
+        : activeTab === 'checked'
+        ? checked
+        : enrichedHomeworks;
+    if (!searchQuery.trim()) return base;
+    return smartSearchFilter(base, searchQuery, (hw) => [
+      { value: hw.title, weight: 1.4 },
+      { value: hw.subject, weight: 1.3 },
+      { value: hw.teacherName, weight: 1.0 },
+      { value: hw.description, weight: 0.9 },
+    ]);
+  }, [activeTab, pending, submitted, checked, enrichedHomeworks, searchQuery]);
+
+  const filteredTableHomeworks = useMemo(() => {
+    if (!searchQuery.trim()) return enrichedHomeworks;
+    return smartSearchFilter(enrichedHomeworks, searchQuery, (hw) => [
+      { value: hw.title, weight: 1.4 },
+      { value: hw.subject, weight: 1.3 },
+      { value: hw.teacherName, weight: 1.0 },
+      { value: hw.description, weight: 0.9 },
+    ]);
+  }, [enrichedHomeworks, searchQuery]);
 
   const columns: Column<HomeworkWithStatus>[] = [
     {
@@ -292,6 +316,19 @@ export function StudentHomeworkList() {
         </div>
       </div>
 
+      {/* Search Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm">
+        <SearchBar
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search homework by title, subject, or teacher..."
+          ariaLabel="Search student homework tasks"
+          showResultCount
+          resultCount={viewMode === 'grid' ? displayedList.length : filteredTableHomeworks.length}
+          totalCount={enrichedHomeworks.length}
+        />
+      </div>
+
       {/* Status Filter Tabs (For Grid View) */}
       {viewMode === 'grid' && (
         <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
@@ -353,12 +390,15 @@ export function StudentHomeworkList() {
               description="There are currently no homework tasks matching this status."
               className="col-span-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800"
               action={
-                activeTab !== 'all' && enrichedHomeworks.length > 0 ? (
+                (activeTab !== 'all' || searchQuery.trim() !== '') && enrichedHomeworks.length > 0 ? (
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => setActiveTab('all')}
-                    className="rounded-xl text-xs font-semibold"
+                    onClick={() => {
+                      setActiveTab('all');
+                      setSearchQuery('');
+                    }}
+                    className="min-h-[44px] rounded-xl text-xs font-semibold"
                   >
                     Show All Tasks
                   </Button>
@@ -446,7 +486,7 @@ export function StudentHomeworkList() {
       {/* Table View */}
       {viewMode === 'table' && (
         <DataTable
-          data={enrichedHomeworks}
+          data={filteredTableHomeworks}
           columns={columns}
           searchPlaceholder="Search homework by title, subject, or teacher..."
           searchKeys={['title', 'subject', 'teacherName', 'description']}

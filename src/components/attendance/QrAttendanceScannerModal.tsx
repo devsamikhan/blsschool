@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import jsQR from 'jsqr';
 import { AttendanceRecord, Class, StudentAttendance, User } from '@/types';
 import { AppModal } from '@/components/common/AppModal';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { isActiveEnrolledStudent, todayLocalYmd } from '@/lib/teacher/teacherScope';
@@ -193,6 +195,7 @@ export function QrAttendanceScannerModal({
   const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(detectCoarsePointer);
   const [mobilePanel, setMobilePanel] = useState<'scanner' | 'roster'>('scanner');
   const [manualInput, setManualInput] = useState('');
+  const [rosterSearch, setRosterSearch] = useState('');
   const [isProcessingScan, setIsProcessingScan] = useState(false);
   const [lastFeedback, setLastFeedback] = useState<{
     tone: 'success' | 'info' | 'warning' | 'error';
@@ -397,6 +400,16 @@ export function QrAttendanceScannerModal({
     () => scannedRoster.filter((s) => s.scanMethod === 'qr' || s.scanMethod === 'usb').length,
     [scannedRoster]
   );
+
+  const filteredScannedRoster = useMemo(() => {
+    if (!rosterSearch.trim()) return scannedRoster;
+    return smartSearchFilter(scannedRoster, rosterSearch, (item) => [
+      { value: item.studentName, weight: 1.35 },
+      { value: item.regNo, weight: 1.45, isId: true },
+      { value: item.classLabel, weight: 1.1 },
+      { value: item.scanMethod, weight: 0.8 },
+    ]);
+  }, [scannedRoster, rosterSearch]);
 
   const activeStudentsByClassCount = useMemo(() => {
     const map = new Map<string, number>();
@@ -1420,7 +1433,7 @@ export function QrAttendanceScannerModal({
                 placeholder="Scan USB gun or enter RegNo (e.g. BLS-202609A-0001)"
                 autoComplete="off"
                 autoFocus={isActivePanel && !isCoarsePointer}
-                className="flex-1 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 text-sm sm:text-xs font-mono text-slate-900 dark:text-white placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 text-base sm:text-sm font-mono text-slate-900 dark:text-white placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
               />
               <Button
                 type="submit"
@@ -1497,6 +1510,20 @@ export function QrAttendanceScannerModal({
             </div>
           </div>
 
+          <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80">
+            <SearchBar
+              value={rosterSearch}
+              onChange={setRosterSearch}
+              placeholder="Search scanned roster by name, RegNo, or class..."
+              ariaLabel="Search scanned campus roster"
+              clearOnEscape
+              showResultCount
+              resultCount={filteredScannedRoster.length}
+              totalCount={scannedRoster.length}
+              accentColor="emerald"
+            />
+          </div>
+
           <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800">
             {scannedRoster.length === 0 ? (
               <div className="p-8 text-center space-y-1.5">
@@ -1508,8 +1535,23 @@ export function QrAttendanceScannerModal({
                   Point the camera at a student ID card QR or use a USB 2D scanner.
                 </p>
               </div>
+            ) : filteredScannedRoster.length === 0 ? (
+              <div className="p-6 text-center space-y-2">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  No scanned students match &ldquo;{rosterSearch.trim()}&rdquo;.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRosterSearch('')}
+                  className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+                >
+                  Clear Filter
+                </Button>
+              </div>
             ) : (
-              scannedRoster.map((item) => (
+              filteredScannedRoster.map((item) => (
                 <div
                   key={`${item.classId}-${item.studentId}`}
                   className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white/70 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-800/60 transition-colors"

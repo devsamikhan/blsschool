@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { User, TeacherClass, Class } from '../../types';
 import { getAllUsers, getAllTeacherClasses, getAllClasses } from '../../lib/api';
 import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
@@ -6,12 +7,13 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import {
   Users, Mail, Phone, BookOpen, Plus, LayoutGrid,
   Table as TableIcon, Edit2, Trash2, CheckCircle2, AlertTriangle, KeyRound, Copy, Check,
-  Search, X,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter, buildUserSearchFields } from '@/lib/search/smartSearch';
 import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -27,6 +29,8 @@ interface TeacherTableRow {
   schoolId: string;
   email: string;
   phone: string;
+  whatsappPhone: string;
+  qualification: string;
   subjects: string[];
   assignedCount: number;
   status: string;
@@ -34,14 +38,33 @@ interface TeacherTableRow {
 }
 
 export function PrincipalTeachers() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlSearch = searchParams.get('search') || '';
   const [teachers, setTeachers] = useState<User[]>([]);
   const [assignments, setAssignments] = useState<TeacherClass[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(urlSearch);
   const [subjectFilter, setSubjectFilter] = useState('ALL');
   const [assignmentFilter, setAssignmentFilter] = useState<'ALL' | 'assigned' | 'unassigned'>('ALL');
+
+  useEffect(() => {
+    setSearchQuery(urlSearch);
+  }, [urlSearch]);
+
+  const handleSearchQueryChange = useCallback(
+    (val: string) => {
+      setSearchQuery(val);
+      if (searchParams.has('search')) {
+        const next = new URLSearchParams(searchParams);
+        if (val.trim()) next.set('search', val);
+        else next.delete('search');
+        setSearchParams(next, { replace: true });
+      }
+    },
+    [searchParams, setSearchParams]
+  );
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -261,8 +284,7 @@ export function PrincipalTeachers() {
 
   // Filtered Teachers & Table Data (shared across Grid and Table modes)
   const tableData: TeacherTableRow[] = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return teachers
+    const mapped = teachers
       .map((t) => {
         const tAssignments = assignments.filter(
           (a) => unwrapTeacherClassId(a.teacherId, 'teacherId') === t.id
@@ -275,6 +297,8 @@ export function PrincipalTeachers() {
           schoolId: t.schoolId || 'ID',
           email: t.email || '—',
           phone: formatPkPhone(t.whatsappPhone || t.phone) || '—',
+          whatsappPhone: formatPkPhone(t.whatsappPhone) || '',
+          qualification: t.qualification || '',
           subjects: t.subjects || [],
           assignedCount: tAssignments.length > 0 ? tAssignments.length : assignedCount,
           status: t.status || 'active',
@@ -282,15 +306,6 @@ export function PrincipalTeachers() {
         };
       })
       .filter((row) => {
-        if (q) {
-          const matchesText =
-            row.name.toLowerCase().includes(q) ||
-            row.email.toLowerCase().includes(q) ||
-            row.schoolId.toLowerCase().includes(q) ||
-            row.phone.toLowerCase().includes(q) ||
-            row.subjects.some((s) => s.toLowerCase().includes(q));
-          if (!matchesText) return false;
-        }
         if (
           subjectFilter !== 'ALL' &&
           !row.subjects.some((s) => s.trim().toLowerCase() === subjectFilter.toLowerCase())
@@ -301,6 +316,16 @@ export function PrincipalTeachers() {
         if (assignmentFilter === 'unassigned' && row.assignedCount > 0) return false;
         return true;
       });
+
+    if (!searchQuery.trim()) return mapped;
+
+    return smartSearchFilter(mapped, searchQuery, (row) => [
+      ...buildUserSearchFields(row.rawTeacher),
+      { value: row.qualification, weight: 0.95 },
+      { value: row.phone, weight: 1.25, isPhone: true },
+      { value: row.whatsappPhone, weight: 1.25, isPhone: true },
+      { value: row.subjects.join(' '), weight: 1.1 },
+    ]);
   }, [teachers, assignments, searchQuery, subjectFilter, assignmentFilter]);
 
   const columns: Column<TeacherTableRow>[] = [
@@ -489,26 +514,18 @@ export function PrincipalTeachers() {
       {/* Search & Filter Controls ABOVE the Grid | Table Switcher */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <div className="relative sm:col-span-2 min-w-0">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              aria-label="Search faculty teachers"
-              placeholder="Search faculty by name, ID, phone, email, or subject..."
+          <div className="sm:col-span-2 min-w-0">
+            <SearchBar
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 pl-9 pr-10 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+              onChange={handleSearchQueryChange}
+              placeholder="Search faculty by name, ID, phone, email, qualification, or subject..."
+              ariaLabel="Search faculty teachers"
+              enableShortcut
+              showResultCount
+              resultCount={tableData.length}
+              totalCount={teachers.length}
+              accentColor="emerald"
             />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-0 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] h-11 w-11 flex items-center justify-center text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
           </div>
 
           <select
@@ -546,7 +563,7 @@ export function PrincipalTeachers() {
               <button
                 type="button"
                 onClick={() => {
-                  setSearchQuery('');
+                  handleSearchQueryChange('');
                   setSubjectFilter('ALL');
                   setAssignmentFilter('ALL');
                 }}
@@ -620,7 +637,7 @@ export function PrincipalTeachers() {
                   type="button"
                   variant="outline"
                   onClick={() => {
-                    setSearchQuery('');
+                    handleSearchQueryChange('');
                     setSubjectFilter('ALL');
                     setAssignmentFilter('ALL');
                   }}
@@ -759,8 +776,8 @@ export function PrincipalTeachers() {
         <DataTable
           data={tableData}
           columns={columns}
-          searchPlaceholder="Search faculty by teacher name, email, or subject..."
-          searchKeys={['name', 'email', 'schoolId', 'phone']}
+          searchPlaceholder="Search faculty by teacher name, email, phone, or subject..."
+          searchKeys={['name', 'email', 'schoolId', 'phone', 'whatsappPhone', 'subjects', 'qualification']}
           exportFilename="principal_faculty_directory"
           pageSize={10}
           mobileCardRender={(row) => (

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { User, Class, FeeRecord } from '../../types';
@@ -19,6 +19,8 @@ import { toast } from 'sonner';
 import { useEventListener, EVENTS } from '../../lib/events';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter, buildUserSearchFields } from '@/lib/search/smartSearch';
 import { AppModal } from '@/components/common/AppModal';
 import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
 import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
@@ -32,12 +34,16 @@ import {
 interface StudentTableRow {
   id: string;
   name: string;
+  regNo: string;
   schoolId: string;
   className: string;
   classId: string;
   guardianName: string;
   guardianPhone: string;
   phone: string;
+  whatsappPhone: string;
+  fatherCnic: string;
+  bFormNumber: string;
   email: string;
   status: string;
   rawStudent: User;
@@ -61,6 +67,25 @@ export function PrincipalStudents() {
     setSearchParams(next, { replace: true });
   };
   const [viewMode, setViewMode] = useState<'table' | 'report'>('table');
+  const urlSearch = searchParams.get('search') || '';
+  const [searchQuery, setSearchQuery] = useState(urlSearch);
+
+  useEffect(() => {
+    setSearchQuery(urlSearch);
+  }, [urlSearch]);
+
+  const handleSearchQueryChange = (val: string) => {
+    setSearchQuery(val);
+    if (searchParams.has('search')) {
+      const next = new URLSearchParams(searchParams);
+      if (val.trim()) {
+        next.set('search', val);
+      } else {
+        next.delete('search');
+      }
+      setSearchParams(next, { replace: true });
+    }
+  };
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAdmissionWizardOpen, setIsAdmissionWizardOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -430,7 +455,7 @@ export function PrincipalStudents() {
       : students.filter((s) => s.classId === filterClass);
   }, [students, filterClass]);
 
-  const tableData: StudentTableRow[] = useMemo(() => {
+  const baseTableData: StudentTableRow[] = useMemo(() => {
     return filteredStudents.map((s) => {
       const cls = classes.find((c) => c.id === s.classId);
       const parent = parents.find((p) => p.studentIds?.includes(s.id));
@@ -439,18 +464,31 @@ export function PrincipalStudents() {
       return {
         id: s.id,
         name: s.name,
-        schoolId: s.regNo || s.schoolId || 'ID',
+        regNo: s.regNo || '',
+        schoolId: s.schoolId || '',
         className: cls ? `${cls.name} (${cls.section})` : 'Unassigned',
         classId: s.classId || '',
         guardianName: parent?.name || s.fatherName || 'Awaiting Link',
         guardianPhone,
-        phone: guardianPhone,
+        phone: formatPkPhone(s.phone) || '',
+        whatsappPhone: formatPkPhone(s.whatsappPhone) || '',
+        fatherCnic: s.fatherCnic || '',
+        bFormNumber: s.bFormNumber || '',
         email: s.email || '—',
         status: s.status || 'active',
         rawStudent: s,
       };
     });
   }, [filteredStudents, classes, parents]);
+
+  const tableData: StudentTableRow[] = useMemo(() => {
+    if (!searchQuery.trim()) return baseTableData;
+    return smartSearchFilter(baseTableData, searchQuery, (row) => [
+      ...buildUserSearchFields(row.rawStudent, row.className),
+      { value: row.guardianName, weight: 1.1 },
+      { value: row.guardianPhone, weight: 1.25, isPhone: true },
+    ]);
+  }, [baseTableData, searchQuery]);
 
   const handleDownloadRosterPdf = async () => {
     setIsDownloadingPdf(true);
@@ -480,7 +518,7 @@ export function PrincipalStudents() {
           ],
           headers: ['ID / Reg No', 'Student Name', 'Class & Section', 'Guardian', 'Guardian Phone', 'Status'],
           rows: tableData.map((r) => [
-            r.schoolId,
+            r.regNo || r.schoolId || 'ID',
             r.name,
             r.className,
             r.guardianName,
@@ -518,7 +556,7 @@ export function PrincipalStudents() {
           </div>
           <div className="min-w-0">
             <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{row.name}</div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 truncate">{row.schoolId}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 truncate">{row.regNo || row.schoolId || 'ID'}</div>
           </div>
         </div>
       ),
@@ -778,12 +816,38 @@ export function PrincipalStudents() {
         </div>
       )}
 
+      {viewMode === 'table' && (searchQuery.trim() !== '' || searchParams.has('search')) && (
+        <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="flex-1 min-w-0">
+            <SearchBar
+              value={searchQuery}
+              onChange={handleSearchQueryChange}
+              placeholder="Deep-link filter: name, RegNo, school ID, guardian, phone, or CNIC..."
+              ariaLabel="Deep-link student search"
+              showResultCount
+              resultCount={tableData.length}
+              totalCount={baseTableData.length}
+              accentColor="emerald"
+            />
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => handleSearchQueryChange('')}
+            className="min-h-[44px] h-auto py-2 px-3 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 shrink-0"
+          >
+            Clear Deep-Link Filter
+          </Button>
+        </div>
+      )}
+
       {viewMode === 'table' ? (
         <DataTable
           data={tableData}
           columns={columns}
-          searchPlaceholder="Search students by name, school ID, guardian, or +923 phone..."
-          searchKeys={['name', 'schoolId', 'guardianName', 'className', 'guardianPhone']}
+          searchPlaceholder="Search students by name, RegNo, school ID, guardian, CNIC, or +923 phone..."
+          searchKeys={['name', 'regNo', 'schoolId', 'guardianName', 'className', 'guardianPhone', 'phone', 'whatsappPhone', 'fatherCnic', 'bFormNumber']}
           exportFilename="principal_students_registry"
           pageSize={10}
           filters={[
@@ -810,7 +874,7 @@ export function PrincipalStudents() {
                   </div>
                   <div className="min-w-0">
                     <div className="font-bold text-slate-900 dark:text-white text-sm truncate">{row.name}</div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{row.schoolId}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{row.regNo || row.schoolId || 'ID'}</div>
                   </div>
                 </div>
                 <span
@@ -885,6 +949,19 @@ export function PrincipalStudents() {
         />
       ) : (
         <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm print:hidden">
+            <SearchBar
+              value={searchQuery}
+              onChange={handleSearchQueryChange}
+              placeholder="Filter report roster by name, RegNo, school ID, guardian, phone, or CNIC..."
+              ariaLabel="Filter student report sheet"
+              showResultCount
+              resultCount={tableData.length}
+              totalCount={baseTableData.length}
+              enableShortcut
+              accentColor="emerald"
+            />
+          </div>
           {/* Mobile Student Roster Card List (with Download A4 PDF + Print) */}
           <div className="md:hidden print:hidden space-y-3">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-sm">
@@ -952,7 +1029,7 @@ export function PrincipalStudents() {
                             {row.name}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                            {row.schoolId}
+                            {row.regNo || row.schoolId || 'ID'}
                           </div>
                         </div>
                       </div>
@@ -1018,7 +1095,7 @@ export function PrincipalStudents() {
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {tableData.map((row) => (
                         <tr key={row.id}>
-                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">{row.schoolId}</td>
+                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">{row.regNo || row.schoolId || 'ID'}</td>
                           <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">{row.name}</td>
                           <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.className}</td>
                           <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{row.guardianName}</td>

@@ -15,6 +15,8 @@ import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
+import { SearchBar } from '@/components/common/SearchBar';
+import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Save, ArrowLeft, Trophy, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -29,6 +31,7 @@ export default function TeacherResultsEntry() {
   const [session, setSession] = useState<string>('Final Term 2026');
   const [defaultTotalMarks, setDefaultTotalMarks] = useState<string>('100');
   const [students, setStudents] = useState<User[]>([]);
+  const [candidateSearch, setCandidateSearch] = useState<string>('');
   const [existingResults, setExistingResults] = useState<ExamResult[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -121,6 +124,7 @@ export default function TeacherResultsEntry() {
   const handleClassSelect = async (classId: string, subject: string) => {
     setSelectedClass(classId);
     setAssignedSubject(subject);
+    setCandidateSearch('');
 
     const cls = assignedClasses.find((c) => c.id === classId);
     const fromClass = cls?.subjects?.filter((s) => s && s !== 'All Subjects') || [];
@@ -182,6 +186,15 @@ export default function TeacherResultsEntry() {
       return next;
     });
   };
+
+  const filteredStudents = useMemo(() => {
+    if (!candidateSearch.trim()) return students;
+    return smartSearchFilter(students, candidateSearch, (s) => [
+      { value: s.name, weight: 1.35 },
+      { value: s.regNo, weight: 1.45, isId: true },
+      { value: s.schoolId, weight: 1.35, isId: true },
+    ]);
+  }, [students, candidateSearch]);
 
   const handleMarkChange = (studentId: string, field: string, value: string) => {
     setMarksData(prev => {
@@ -445,14 +458,50 @@ export default function TeacherResultsEntry() {
             </div>
           </div>
 
+          {/* Candidate Search Bar (preserves unsaved marks in hidden rows) */}
+          {students.length > 0 && (
+            <div className="px-4 sm:px-6 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white dark:bg-slate-900">
+              <SearchBar
+                value={candidateSearch}
+                onChange={setCandidateSearch}
+                placeholder="Filter students by name, RegNo, or school ID..."
+                ariaLabel="Filter students in marks entry"
+                showResultCount
+                resultCount={filteredStudents.length}
+                totalCount={students.length}
+                accentColor="emerald"
+                className="w-full sm:w-80"
+              />
+              {candidateSearch.trim() !== '' && (
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Showing {filteredStudents.length} of {students.length} students (unsaved marks in other rows are preserved)
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Mobile Stacked Student Mark Cards (< md) */}
           <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
             {students.length === 0 ? (
               <div className="px-4 py-12 text-center text-sm text-slate-400">
                 No active students enrolled in this class yet.
               </div>
+            ) : filteredStudents.length === 0 ? (
+              <div className="px-4 py-10 text-center space-y-2">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  No students match &ldquo;{candidateSearch.trim()}&rdquo;.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCandidateSearch('')}
+                  className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+                >
+                  Clear Filter
+                </Button>
+              </div>
             ) : (
-              students.map((s, index) => {
+              filteredStudents.map((s, index) => {
                 const rowData = marksData[s.id] || {
                   obtained: '',
                   total: defaultTotalMarks || '100',
@@ -460,7 +509,7 @@ export default function TeacherResultsEntry() {
                   remarks: '',
                 };
                 const rollLabel = s.regNo || s.schoolId || 'STU-ID';
-                const isLast = index >= students.length - 1;
+                const isLast = index >= filteredStudents.length - 1;
 
                 return (
                   <div key={s.id} className="p-4 space-y-3 bg-white dark:bg-slate-900">
@@ -509,7 +558,7 @@ export default function TeacherResultsEntry() {
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              const nextStudent = students[index + 1];
+                              const nextStudent = filteredStudents[index + 1];
                               if (nextStudent) {
                                 mobileObtainedRefs.current[nextStudent.id]?.focus();
                               } else {
@@ -596,8 +645,24 @@ export default function TeacherResultsEntry() {
                       No active students enrolled in this class yet.
                     </td>
                   </tr>
+                ) : filteredStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-10 text-center space-y-2">
+                      <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        No students match &ldquo;{candidateSearch.trim()}&rdquo;.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setCandidateSearch('')}
+                        className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+                      >
+                        Clear Filter
+                      </Button>
+                    </td>
+                  </tr>
                 ) : (
-                  students.map((s, index) => (
+                  filteredStudents.map((s, index) => (
                     <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
                       <td className="px-6 py-5">
                         <div className="text-sm font-semibold text-slate-900 dark:text-white">{s.name}</div>
@@ -610,14 +675,14 @@ export default function TeacherResultsEntry() {
                           }}
                           type="number"
                           inputMode="decimal"
-                          enterKeyHint={index < students.length - 1 ? 'next' : 'done'}
+                          enterKeyHint={index < filteredStudents.length - 1 ? 'next' : 'done'}
                           min={0}
                           value={marksData[s.id]?.obtained ?? ''}
                           onChange={(e) => handleMarkChange(s.id, 'obtained', e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              const nextStudent = students[index + 1];
+                              const nextStudent = filteredStudents[index + 1];
                               if (nextStudent) {
                                 desktopObtainedRefs.current[nextStudent.id]?.focus();
                               }

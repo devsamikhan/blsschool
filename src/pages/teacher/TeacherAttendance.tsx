@@ -46,6 +46,8 @@ import { toast } from 'sonner';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import { QrAttendanceScannerModal } from '../../components/attendance/QrAttendanceScannerModal';
 import { cn } from '../../lib/utils';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 
 const getLocalDateString = () => todayLocalYmd();
@@ -557,17 +559,26 @@ export function TeacherAttendance() {
   );
 
   const filteredStudents = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const hasQuery = searchQuery.trim().length > 0;
     return currentClassStudents
       .map((student, originalIndex) => ({ student, originalIndex }))
       .filter(({ student }) => {
         if (statusFilter === 'absent' && student.status !== 'absent') return false;
         if (statusFilter === 'late' && student.status !== 'late') return false;
         if (statusFilter === 'leave' && student.status !== 'leave') return false;
-        if (!query) return true;
+        if (!hasQuery) return true;
         const u = students.find((st) => st.id === student.studentId);
-        const reg = (student.regNo || u?.regNo || u?.schoolId || '').toLowerCase();
-        return student.studentName.toLowerCase().includes(query) || reg.includes(query);
+        return matchesSmartSearch(
+          [
+            { value: student.studentName, weight: 1.35 },
+            { value: student.regNo || u?.regNo, weight: 1.45, isId: true },
+            { value: u?.schoolId, weight: 1.35, isId: true },
+            { value: u?.fatherName, weight: 1.15 },
+            { value: student.phone || u?.phone, weight: 1.25, isPhone: true },
+            { value: student.whatsappPhone || u?.whatsappPhone, weight: 1.25, isPhone: true },
+          ],
+          searchQuery
+        );
       });
   }, [currentClassStudents, students, searchQuery, statusFilter]);
 
@@ -1276,14 +1287,17 @@ export function TeacherAttendance() {
           {/* Search, Status Filter Chips & Bulk Action Toolbar */}
           <div className="flex flex-col gap-2.5 pb-3 sm:pb-4 border-b border-slate-100 dark:border-slate-800">
             <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-2.5">
-              <div className="relative w-full md:w-72">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Search student or RegNo..."
+              <div className="w-full md:w-80">
+                <SearchBar
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm sm:text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                  onChange={setSearchQuery}
+                  placeholder="Search student, RegNo, father, or phone..."
+                  ariaLabel="Search students in class attendance"
+                  enableShortcut
+                  showResultCount
+                  resultCount={filteredStudents.length}
+                  totalCount={currentClassStudents.length}
+                  accentColor="emerald"
                 />
               </div>
 

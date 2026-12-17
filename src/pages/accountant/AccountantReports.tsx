@@ -42,8 +42,6 @@ import {
   Receipt,
   Users,
   AlertTriangle,
-  Search,
-  X,
   CheckCircle2,
   FileDown,
   MessageCircle,
@@ -53,6 +51,8 @@ import {
   BellRing,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { toast } from 'sonner';
@@ -213,17 +213,20 @@ export function AccountantReports() {
   }, [billableFees, students]);
 
   const filteredDefaulters = useMemo(() => {
-    const q = defaulterSearch.trim().toLowerCase();
     return defaultersList.filter((d) => {
       if (selectedClassId !== '__ALL__' && d.classId !== selectedClassId) {
         return false;
       }
-      if (!q) return true;
-      return (
-        d.studentName.toLowerCase().includes(q) ||
-        d.regNo.toLowerCase().includes(q) ||
-        d.className.toLowerCase().includes(q) ||
-        d.phone.toLowerCase().includes(q)
+      if (!defaulterSearch.trim()) return true;
+      return matchesSmartSearch(
+        [
+          { value: d.studentName, weight: 1.35 },
+          { value: d.fatherName, weight: 1.1 },
+          { value: d.regNo, weight: 1.4, isId: true },
+          d.className,
+          { value: d.phone, weight: 1.25, isPhone: true },
+        ],
+        defaulterSearch
       );
     });
   }, [defaultersList, defaulterSearch, selectedClassId]);
@@ -724,34 +727,20 @@ export function AccountantReports() {
               : defaultersList.length})
           </h2>
 
-          <div className="relative w-full sm:w-72 print:hidden">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              value={defaulterSearch}
-              onChange={(e) => {
-                setDefaulterSearch(e.target.value);
-                setMobileDefaulterPage(1);
-              }}
-              placeholder="Search student, RegNo, class, phone..."
-              className="w-full min-h-[44px] pl-9 pr-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-            {defaulterSearch && (
-              <button
-                type="button"
-                data-compact="true"
-                onClick={() => {
-                  setDefaulterSearch('');
-                  setMobileDefaulterPage(1);
-                }}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                title="Clear search"
-                aria-label="Clear defaulter search"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
+          <SearchBar
+            value={defaulterSearch}
+            onChange={(val) => {
+              setDefaulterSearch(val);
+              setMobileDefaulterPage(1);
+            }}
+            placeholder="Search student, father, RegNo, class, phone..."
+            ariaLabel="Search defaulters"
+            accentColor="emerald"
+            showResultCount
+            resultCount={filteredDefaulters.length}
+            totalCount={defaultersList.length}
+            className="w-full sm:w-80 print:hidden"
+          />
         </div>
 
         {/* Batch Defaulter Action Bar */}

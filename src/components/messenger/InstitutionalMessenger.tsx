@@ -6,10 +6,12 @@ import { getAllClasses, getAllUsers } from '@/lib/api';
 import { Class, User } from '@/types';
 import { 
   MessageSquare, X, Send, Mic, Square, Play, Pause, 
-  Volume2, Users, Search, Radio, ChevronLeft, ShieldCheck, 
+  Volume2, Users, Radio, ChevronLeft, ShieldCheck, 
   Sparkles, CheckCheck
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SearchBar } from '@/components/common/SearchBar';
+import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
@@ -171,7 +173,15 @@ export function InstitutionalMessenger() {
   const filteredChannels = useMemo(() => {
     if (!searchQuery.trim()) return channels;
     return channels.filter((c) =>
-      c.name.toLowerCase().includes(searchQuery.toLowerCase())
+      matchesSmartSearch(
+        [
+          { value: c.name, weight: 1.4 },
+          c.description,
+          c.type,
+          c.lastMessage,
+        ],
+        searchQuery
+      )
     );
   }, [channels, searchQuery]);
 
@@ -250,16 +260,13 @@ export function InstitutionalMessenger() {
                 'w-full sm:w-48 bg-slate-50 dark:bg-slate-950 sm:border-r border-slate-200 dark:border-slate-800 flex-col p-2.5 sm:p-2 gap-2 min-h-0 shrink-0'
               )}
             >
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                <input
-                  type="text"
-                  placeholder="Filter channels..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full min-w-0 min-h-[44px] pl-9 pr-3 py-2 text-sm sm:text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
-                />
-              </div>
+              <SearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="Filter channels..."
+                ariaLabel="Filter channels"
+                showResultCount={false}
+              />
 
               <div className="flex-1 overflow-y-auto space-y-1">
                 {filteredChannels.map((c) => (
