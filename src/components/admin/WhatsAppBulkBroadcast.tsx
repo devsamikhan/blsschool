@@ -14,6 +14,11 @@ import {
 import { toast } from 'sonner';
 import { Class, User } from '@/types';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import {
+  getWhatsAppActionLabel,
+  isDesktopWhatsAppPlatform,
+  openWhatsApp,
+} from '@/lib/whatsapp';
 
 interface WhatsAppRecipient {
   key: string;
@@ -121,12 +126,11 @@ export function WhatsAppBulkBroadcast({
     return Array.from(byPhone.values());
   }, [students, allUsers, selectedClassId, classMap]);
 
-  const buildPersonalizedUrl = (rec: WhatsAppRecipient): string => {
-    const personalized = messageText
+  const buildPersonalizedMessage = (rec: WhatsAppRecipient): string => {
+    return messageText
       .replace(/\{parentName\}/gi, rec.parentName)
       .replace(/\{studentName\}/gi, rec.studentNames.join(', '))
       .replace(/\{className\}/gi, rec.classNames.join(', '));
-    return `https://wa.me/${rec.waDigits}?text=${encodeURIComponent(personalized)}`;
   };
 
   const openRecipientWhatsApp = (rec: WhatsAppRecipient) => {
@@ -134,8 +138,13 @@ export function WhatsAppBulkBroadcast({
       toast.error('Please write a message first.');
       return;
     }
-    const url = buildPersonalizedUrl(rec);
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const personalized = buildPersonalizedMessage(rec);
+    void openWhatsApp({
+      phone: rec.waDigits,
+      message: personalized,
+      recipientName: rec.parentName,
+      requirePhone: true,
+    });
     setSentKeys((prev) => ({ ...prev, [rec.key]: true }));
   };
 
@@ -229,7 +238,7 @@ export function WhatsAppBulkBroadcast({
       <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-3 text-xs text-amber-900 dark:text-amber-200">
         <Info className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
         <span>
-          Per WhatsApp Web policy, silent background bulk messaging is only available through the paid Meta WhatsApp Business API. Here, the <strong>1-Click Broadcast Queue</strong> opens each parent&apos;s personalized WhatsApp chat at 3.5-second intervals (please allow browser pop-ups), or click <strong>Copy Numbers</strong> to paste into a WhatsApp Broadcast List on your phone.
+          Per WhatsApp policy, silent background bulk messaging is only available through the paid Meta WhatsApp Business API. Here, the <strong>1-Click Broadcast Queue</strong> opens each parent&apos;s personalized chat at 3.5-second intervals ({isDesktopWhatsAppPlatform() ? 'directly in WhatsApp Web in your default browser' : 'in your WhatsApp app / browser'}), or click <strong>Copy Numbers</strong> to paste into a WhatsApp Broadcast List on your phone.
         </span>
       </div>
 
@@ -363,6 +372,7 @@ export function WhatsAppBulkBroadcast({
                     size="sm"
                     variant={sentKeys[rec.key] ? 'secondary' : 'outline'}
                     onClick={() => openRecipientWhatsApp(rec)}
+                    title={getWhatsAppActionLabel('Send via')}
                     className="min-h-[44px] h-auto py-2 px-3 text-[11px] font-semibold shrink-0 gap-1"
                   >
                     {sentKeys[rec.key] ? (

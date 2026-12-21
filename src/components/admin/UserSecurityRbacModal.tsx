@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import type { User, UserPermissionKey, UserRole, UserSessionRecord } from '@/types';
 import { updateUser, recordActivityLog } from '@/lib/api';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { openWhatsApp } from '@/lib/whatsapp';
 import { hashCredentialSecret, validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import {
   ALL_PERMISSION_DEFINITIONS,
@@ -41,6 +42,7 @@ export interface UserSecurityRbacModalProps {
   isOpen: boolean;
   onClose: () => void;
   targetUser: User | null;
+  initialTab?: ModalTab;
   actorName?: string;
   actorRole?: UserRole;
   onUserUpdated?: (updated?: User) => void;
@@ -119,6 +121,7 @@ export function UserSecurityRbacModal({
   isOpen,
   onClose,
   targetUser,
+  initialTab = 'permissions',
   actorName = 'Administrator',
   actorRole = 'admin',
   onUserUpdated,
@@ -160,7 +163,7 @@ export function UserSecurityRbacModal({
       return;
     }
 
-    setActiveTab('permissions');
+    setActiveTab(initialTab);
     setSelectedPermissions(getEffectivePermissions(targetUser));
     setMustChangePassword(false);
     setNewPassword('');
@@ -171,7 +174,7 @@ export function UserSecurityRbacModal({
     const revokedCutoff = targetUser.sessionRevokedBefore ?? 0;
     setEffectiveRevokedBefore(revokedCutoff);
     setSessions(getUserTrackedSessions(targetUser.id, revokedCutoff, targetUser.tenantId));
-  }, [isOpen, targetUser]);
+  }, [isOpen, targetUser, initialTab]);
 
   const groupedPermissions = useMemo(() => {
     return PERMISSION_GROUPS.map((group) => ({
@@ -363,8 +366,12 @@ export function UserSecurityRbacModal({
         : '',
     ].filter(Boolean);
 
-    const url = `https://wa.me/${waDigits}?text=${encodeURIComponent(messageLines.join('\n'))}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    void openWhatsApp({
+      phone: waDigits,
+      message: messageLines.join('\n'),
+      recipientName: targetUser.name,
+      requirePhone: true,
+    });
   };
 
   const handleRevokeAllSessions = async () => {

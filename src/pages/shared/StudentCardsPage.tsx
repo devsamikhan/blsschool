@@ -698,7 +698,7 @@ export function StudentCardsPage() {
             : `Print preview opened (${res.count} card${res.count === 1 ? '' : 's'}).`
         );
       } else if (res.mode === 'popup_blocked') {
-        toast.error('Print popup was blocked. Try Download A4 PDF instead.');
+        toast.error('Unable to start printing on this device. Please use Download A4 PDF instead.');
       }
     } catch {
       toast.error('Failed to print ID cards.');

@@ -6,7 +6,8 @@ import {
   getAllHomework, getAllSubmissions, getAllAttendance, 
   getExamResultsByStudent, updateUser 
 } from '../../lib/api';
-import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
+import { createUserWithRelations, updateUserWithRelations } from '../../lib/DataManager';
+import { archiveUserRecord } from '../../lib/users/userLifecycleEngine';
 import { 
   Plus, Trash2, Edit2, Users, 
   BarChart2, BookOpen, CheckCircle2, Clock, 
@@ -75,9 +76,9 @@ export function TeacherStudentManagement() {
     participationStatus: 'No Records Yet',
   });
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silent = false) => {
     if (!user) return;
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
     try {
       const [allU, allC, tClasses, allHw, allSubs] = await Promise.all([
         getAllUsers(),
@@ -121,13 +122,18 @@ export function TeacherStudentManagement() {
     }
   }, [user]);
 
-  useEffect(() => {
-    fetchData();
+  const handleLiveRefresh = useCallback(() => {
+    void fetchData(true);
   }, [fetchData]);
 
-  useEventListener(EVENTS.USER_CHANGE, fetchData);
-  useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
-  useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
+  useEffect(() => {
+    void fetchData(false);
+  }, [fetchData]);
+
+  useEventListener(EVENTS.USER_CHANGE, handleLiveRefresh);
+  useEventListener(EVENTS.CLASS_CHANGE, handleLiveRefresh);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, handleLiveRefresh);
+  useEventListener(EVENTS.SUBMISSION_CHANGE, handleLiveRefresh);
 
   const handleOpenInsights = async (student: User) => {
     setSelectedStudent(student);
@@ -243,10 +249,25 @@ export function TeacherStudentManagement() {
     setIsModalOpen(true);
   };
 
+  const generateTempPassword = (): string => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    const bytes = new Uint32Array(10);
+    crypto.getRandomValues(bytes);
+    let out = 'BLS@';
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += chars[bytes[i] % chars.length];
+    }
+    return out;
+  };
+
   const handleSubmitStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name.trim() || !formData.classId) {
       toast.error('Student name and classroom are required.');
+      return;
+    }
+    if (!assignedClasses.some((c) => c.id === formData.classId)) {
+      toast.error('Please select one of your assigned classrooms.');
       return;
     }
 
@@ -281,7 +302,7 @@ export function TeacherStudentManagement() {
           await createUserWithRelations({
             name: parentData.name.trim(),
             role: 'parent',
-            password: 'welcome123',
+            password: generateTempPassword(),
             phone: normalizedParentPhone,
             email: parentData.email.trim(),
             studentIds: [editingStudent.id],
@@ -293,7 +314,7 @@ export function TeacherStudentManagement() {
         const saved = await createUserWithRelations({
           name: formData.name.trim(),
           role: 'student',
-          password: formData.password || 'welcome123',
+          password: formData.password || generateTempPassword(),
           classId: formData.classId,
           email: formData.email.trim(),
           phone: normalizedStudentPhone,
@@ -304,7 +325,7 @@ export function TeacherStudentManagement() {
           await createUserWithRelations({
             name: parentData.name.trim(),
             role: 'parent',
-            password: 'welcome123',
+            password: generateTempPassword(),
             phone: normalizedParentPhone,
             email: parentData.email.trim(),
             studentIds: [saved.id],
@@ -325,8 +346,12 @@ export function TeacherStudentManagement() {
   const handleDeleteStudent = async (id: string, name: string) => {
     if (!confirm(`Are you sure you want to archive student record "${name}"?`)) return;
     try {
-      await deleteUserWithRelations(id);
-      toast.success('Student record archived.');
+      await archiveUserRecord(id, {
+        archivedBy: user?.name || 'Teacher',
+        archivedByRole: user?.role || 'teacher',
+        reason: 'Archived via Teacher Student Management',
+      });
+      toast.success('Student record archived safely (historical records preserved).');
       fetchData();
     } catch {
       toast.error('Failed to archive student record.');

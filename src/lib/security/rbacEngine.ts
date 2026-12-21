@@ -19,6 +19,7 @@ import {
 } from '@/lib/saas/tenantManager';
 import { pushMutationToSupabase } from '@/lib/supabase/supabaseSync';
 import { recordActivityLog } from '@/lib/api';
+import { timingSafeEqual } from '@/lib/security/credentialCrypto';
 
 export type PermissionGroup =
   | 'Users & Access'
@@ -256,7 +257,7 @@ function verifySealedSessionTokenForUser(
       exp: parsed.exp,
       nonce: parsed.nonce,
     });
-    if (parsed.seal !== expectedSeal) {
+    if (!timingSafeEqual(parsed.seal, expectedSeal)) {
       return { valid: false, iat: 0 };
     }
     return { valid: true, iat: parsed.iat };
@@ -622,6 +623,7 @@ export function revokeAllUserSessions(
   actorName: string,
   tenantId?: string
 ): number {
+  assertActivePermission('users.reset_credentials', 'revoke user sessions');
   const key = getSessionsStorageKey(tenantId);
   const existing = readTenantStorage<UserSessionRecord[]>(key, []);
   const now = Date.now();
@@ -770,6 +772,7 @@ function buildPatchForApprovedRequest(
       return {
         studentLifecycleStatus: lifecycle,
         status: 'inactive',
+        sessionRevokedBefore: Date.now(),
       };
     }
     case 'user_archive': {
@@ -786,6 +789,7 @@ function buildPatchForApprovedRequest(
         archivedAt: new Date().toISOString(),
         archivedBy: actorName || req.reviewedBy || req.requestedBy || 'Administrator',
         archiveReason,
+        sessionRevokedBefore: Date.now(),
       };
     }
     case 'permission_escalation': {
@@ -927,12 +931,77 @@ export function reviewApprovalRequest(
     throw new Error(`Approval request "${requestId}" is already ${current.status}.`);
   }
 
-  if (current.requestedById && effectiveReviewerId && current.requestedById === effectiveReviewerId) {
+  if (
+    effectiveReviewerId &&
+    current.targetUserId &&
+    current.targetUserId === effectiveReviewerId &&
+    decision === 'approved'
+  ) {
+    throw new Error('Self-approval blocked: User cannot approve a request targeting their own account.');
+  }
+
+  if (
+    current.requestedById &&
+    effectiveReviewerId &&
+    current.requestedById === effectiveReviewerId
+  ) {
+    throw new Error('Self-approval blocked: Maker cannot approve own request.');
+  }
+  if (
+    decision === 'approved' &&
+    current.requestedBy &&
+    effectiveReviewerName &&
+    !current.requestedById &&
+    current.requestedBy.trim().toLowerCase() === effectiveReviewerName.trim().toLowerCase()
+  ) {
     throw new Error('Self-approval blocked: Maker cannot approve own request.');
   }
 
+  if (decision === 'approved' && current.actionType === 'permission_escalation') {
+    if (activeUser && !hasUserPermission(activeUser, 'users.manage_permissions')) {
+      throw new Error(
+        `Permission denied: user "${activeUser.name}" lacks "users.manage_permissions" capability.`
+      );
+    }
+    if (!activeUser && !DEFAULT_ROLE_PERMISSIONS[effectiveRole]?.includes('users.manage_permissions')) {
+      throw new Error(
+        `Permission denied: role "${effectiveRole}" lacks "users.manage_permissions" capability.`
+      );
+    }
+    const targetUsers = reactiveStore.getCollection<User>('users', resolvedTenant);
+    const targetUser = targetUsers.find((u) => u.id === current.targetUserId);
+    if (targetUser && (targetUser.role === 'parent' || targetUser.role === 'student')) {
+      throw new Error(
+        `Permission escalation denied: "${targetUser.role}" accounts cannot receive elevated staff permissions.`
+      );
+    }
+    const rawPerms =
+      current.payload && typeof current.payload === 'object' && Array.isArray((current.payload as Record<string, unknown>).permissions)
+        ? ((current.payload as Record<string, unknown>).permissions as unknown[])
+        : [];
+    const reviewerPerms = new Set(
+      activeUser ? getEffectivePermissions(activeUser) : DEFAULT_ROLE_PERMISSIONS[effectiveRole] ?? []
+    );
+    for (const perm of rawPerms) {
+      if (
+        typeof perm === 'string' &&
+        VALID_PERMISSION_SET.has(perm as UserPermissionKey) &&
+        !reviewerPerms.has(perm as UserPermissionKey)
+      ) {
+        throw new Error(
+          `Permission escalation denied: reviewer cannot grant "${perm}" beyond their own permissions.`
+        );
+      }
+    }
+  }
+
   if (decision === 'approved') {
-    executeApprovedRequestAction(current, resolvedTenant, effectiveReviewerName);
+    const execResult = executeApprovedRequestAction(current, resolvedTenant, effectiveReviewerName);
+    if (!execResult.executed) {
+      throw new Error(
+        `Approval action could not be executed (${execResult.reason || 'unknown_error'}). Request remains pending.`
+      );
+    }
   }
 
   const latestApprovals = readTenantStorage<TrackedApprovalRequest[]>(key, []);

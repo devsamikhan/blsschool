@@ -9,6 +9,7 @@ import { getEffectiveTenantStatus, SUPERADMIN_TENANT_ID } from '../../lib/saas/t
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CommandPalette } from '../ui/CommandPalette';
+import { GlobalUserProfileHost } from '../common/GlobalUserProfileHost';
 import { AlertTriangle, ArrowLeft, ShieldAlert, X } from 'lucide-react';
 
 export function DashboardLayout() {
@@ -178,6 +179,8 @@ export function DashboardLayout() {
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
       />
+
+      <GlobalUserProfileHost />
     </div>
   );
 }

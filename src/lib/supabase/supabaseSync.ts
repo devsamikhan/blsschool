@@ -51,8 +51,27 @@ export function resolveActiveTenantIdFromStorage(): string {
     }
 
     let resolved = DEFAULT_TENANT_ID;
+    let parsedUser: { role?: string; tenantId?: string; isArchived?: boolean; status?: string } | null = null;
 
-    if (impersonated && impersonated.trim()) {
+    if (rawUser) {
+      try {
+        parsedUser = JSON.parse(rawUser) as {
+          role?: string;
+          tenantId?: string;
+          isArchived?: boolean;
+          status?: string;
+        };
+      } catch {
+        parsedUser = null;
+      }
+    }
+
+    const isActiveSuperAdmin =
+      parsedUser?.role === 'superadmin' &&
+      !parsedUser.isArchived &&
+      parsedUser.status !== 'inactive';
+
+    if (isActiveSuperAdmin && impersonated && impersonated.trim()) {
       const normalized = normalizeTenantId(impersonated);
       if (normalized !== SUPERADMIN_TENANT_ID) {
         resolved = normalized;
@@ -61,15 +80,14 @@ export function resolveActiveTenantIdFromStorage(): string {
       }
     }
 
-    if (rawUser) {
-      const parsed = JSON.parse(rawUser) as { role?: string; tenantId?: string };
-      if (parsed?.role === 'superadmin') {
+    if (parsedUser) {
+      if (parsedUser.role === 'superadmin') {
         resolved = SUPERADMIN_TENANT_ID;
         cachedTenantLookup = { impersonated, rawUser, active, rawCfg, resolved };
         return resolved;
       }
-      if (parsed && parsed.role !== 'superadmin' && parsed.tenantId) {
-        const normalized = normalizeTenantId(parsed.tenantId);
+      if (parsedUser.role !== 'superadmin' && parsedUser.tenantId) {
+        const normalized = normalizeTenantId(parsedUser.tenantId);
         if (normalized !== SUPERADMIN_TENANT_ID) {
           resolved = normalized;
           cachedTenantLookup = { impersonated, rawUser, active, rawCfg, resolved };
@@ -195,8 +213,10 @@ interface RealtimeHandlers {
 
 const RECONNECT_BACKOFF_MS = [2_000, 5_000, 15_000, 30_000] as const;
 const OUTBOX_FLUSH_INTERVAL_MS = 10_000;
+const REALTIME_CATCHUP_INTERVAL_MS = 12_000;
 const OUTBOX_RETRY_DEBOUNCE_MS = 2_000;
-const VISIBILITY_SYNC_COOLDOWN_MS = 30_000;
+const VISIBILITY_SYNC_COOLDOWN_MS = 3_000;
+const CURSOR_OVERLAP_MS = 300_000;
 const UPSERT_CHUNK_SIZE = 100;
 const SYNC_CONCURRENCY_LIMIT = 4;
 const SELF_ECHO_TTL_MS = 30_000;
@@ -208,6 +228,7 @@ const PRIORITIZED_SYNC_RESOURCES = [
 ];
 
 let realtimeChannel: RealtimeChannel | null = null;
+let realtimeChannelSubscribed = false;
 let activeRealtimeTenantId: string | null = null;
 let realtimeHandlers: RealtimeHandlers | null = null;
 let lmsRealtimeSeq = 0;
@@ -215,9 +236,11 @@ let realtimeEpoch = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempt = 0;
 let flushTimer: ReturnType<typeof setInterval> | null = null;
+let catchupPollTimer: ReturnType<typeof setInterval> | null = null;
 let outboxRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let onlineListenerBound = false;
 let visibilityListenerBound = false;
+let focusListenerBound = false;
 let lastVisibilitySyncAt = 0;
 let syncAllInFlight: { tenantId: string; promise: Promise<void> } | null = null;
 const inFlightFlushes = new Map<string, Promise<number>>();
@@ -463,6 +486,10 @@ export function buildSupabaseRow(resource: string, rawItem: SyncRecord): SyncRec
 
   switch (resource) {
     case 'users':
+      // IMPORTANT: Live Supabase `public.users` schema stores security/hash/RBAC fields
+      // (`passwordHash`, `pinHash`, `mustChangePassword`, `sessionRevokedBefore`,
+      // `isArchived`, `householdId`, `permissions`, `lastLoginAt`, `lastLoginDevice`)
+      // inside the `data` JSONB column — never emit unmigrated top-level columns that trigger PGRST204.
       return {
         ...base,
         school_id: item.schoolId || null,
@@ -706,9 +733,36 @@ export function entityFromSupabaseRow(row: SyncRecord): SyncRecord {
     const studentLifecycleStatus = normalizeCoalescedLifecycleStatus(
       payload.studentLifecycleStatus ?? row.student_lifecycle_status
     );
-    const password = payload.password ?? row.password;
-    const pin = payload.pin ?? row.pin;
-    const parentAccessPassword = payload.parentAccessPassword ?? row.parent_access_password;
+    const password =
+      typeof payload.password === 'string' && payload.password.length > 0
+        ? payload.password
+        : typeof row.password === 'string' && row.password.length > 0
+          ? row.password
+          : undefined;
+    const passwordHash =
+      typeof payload.passwordHash === 'string' && payload.passwordHash.length > 0
+        ? payload.passwordHash
+        : typeof row.password_hash === 'string' && row.password_hash.length > 0
+          ? row.password_hash
+          : undefined;
+    const pin =
+      typeof payload.pin === 'string' && payload.pin.length > 0
+        ? payload.pin
+        : typeof row.pin === 'string' && row.pin.length > 0
+          ? row.pin
+          : undefined;
+    const pinHash =
+      typeof payload.pinHash === 'string' && payload.pinHash.length > 0
+        ? payload.pinHash
+        : typeof row.pin_hash === 'string' && row.pin_hash.length > 0
+          ? row.pin_hash
+          : undefined;
+    const parentAccessPassword =
+      typeof payload.parentAccessPassword === 'string' && payload.parentAccessPassword.length > 0
+        ? payload.parentAccessPassword
+        : typeof row.parent_access_password === 'string' && row.parent_access_password.length > 0
+          ? row.parent_access_password
+          : undefined;
 
     if (schoolId !== undefined) userCoalesced.schoolId = schoolId;
     if (regNo !== undefined) userCoalesced.regNo = regNo;
@@ -724,9 +778,43 @@ export function entityFromSupabaseRow(row: SyncRecord): SyncRecord {
       userCoalesced.studentLifecycleStatus = studentLifecycleStatus;
     }
     if (password !== undefined) userCoalesced.password = password;
+    if (passwordHash !== undefined) userCoalesced.passwordHash = passwordHash;
     if (pin !== undefined) userCoalesced.pin = pin;
+    if (pinHash !== undefined) userCoalesced.pinHash = pinHash;
     if (parentAccessPassword !== undefined) {
       userCoalesced.parentAccessPassword = parentAccessPassword;
+    }
+    if (payload.mustChangePassword !== undefined || row.must_change_password !== undefined) {
+      userCoalesced.mustChangePassword = Boolean(payload.mustChangePassword ?? row.must_change_password);
+    }
+    if (payload.sessionRevokedBefore !== undefined || row.session_revoked_before != null) {
+      userCoalesced.sessionRevokedBefore = payload.sessionRevokedBefore ?? row.session_revoked_before;
+    }
+    if (payload.isArchived !== undefined || row.is_archived !== undefined) {
+      userCoalesced.isArchived = Boolean(payload.isArchived ?? row.is_archived);
+    }
+    if (payload.householdId !== undefined || row.household_id) {
+      userCoalesced.householdId = payload.householdId ?? row.household_id;
+    }
+    if (Array.isArray(payload.permissions) || Array.isArray(row.permissions)) {
+      userCoalesced.permissions = Array.isArray(payload.permissions)
+        ? payload.permissions
+        : row.permissions;
+    }
+    if (payload.lastLoginAt !== undefined || row.last_login_at) {
+      userCoalesced.lastLoginAt = payload.lastLoginAt ?? row.last_login_at;
+    }
+    if (payload.lastLoginDevice !== undefined || row.last_login_device) {
+      userCoalesced.lastLoginDevice = payload.lastLoginDevice ?? row.last_login_device;
+    }
+    if (password || passwordHash || payload.hasPassword) {
+      userCoalesced.hasPassword = true;
+    }
+    if (pin || pinHash || payload.hasPin) {
+      userCoalesced.hasPin = true;
+    }
+    if (parentAccessPassword || payload.hasParentPin) {
+      userCoalesced.hasParentPin = true;
     }
   }
 
@@ -817,6 +905,12 @@ async function executePushMutationToSupabase(
         .eq('tenant_id', rowTenantId);
       if (error) throw error;
     } else {
+      const activeSyncUser = getActiveSyncUserFromStorage();
+      const isParentUserSession = activeSyncUser?.role === 'parent';
+      if (resource === 'users' && mutationType === 'UPDATE' && isParentUserSession) {
+        // Never let a credential-stripped parent cache overwrite `public.users` credentials in Postgres.
+        return true;
+      }
       const row = buildSupabaseRow(resource, { ...record, tenantId: rowTenantId });
       recordRecentPushEcho(resource, String(record.id), mutationType, row.updated_at);
       const { error } = await client
@@ -834,6 +928,7 @@ async function executePushMutationToSupabase(
     // Never retry immutable attendance trigger rejections or non-retryable Postgres/PostgREST 4xx errors
     if (isNonRetryableSupabaseError(err)) {
       statusState.lastError = msg;
+      console.error(`[SupabaseSync] Non-retryable push failure on ${resource} (${mutationType} ${record.id}):`, msg);
       if (!msg.toLowerCase().includes('permanently locked')) {
         const nowIso = new Date().toISOString();
         quarantineToDlq(
@@ -1326,14 +1421,18 @@ function coalescePreservedUserCredentials(
     const localVal = localRec[key];
     const shouldPreserve =
       localVal !== undefined &&
-      (remoteVal === undefined || (preserveEmptyRemote && !remoteVal && Boolean(localVal)));
+      Boolean(localVal) &&
+      (remoteVal === undefined || (preserveEmptyRemote && !remoteVal));
     if (shouldPreserve) {
       if (!copy) copy = { ...remoteRec };
       copy[key] = localVal;
     }
   }
   for (const flagKey of ['hasPassword', 'hasPin', 'hasParentPin'] as const) {
-    if (remoteRec[flagKey] === undefined && localRec[flagKey] !== undefined) {
+    if (localRec[flagKey] === true && remoteRec[flagKey] !== true) {
+      if (!copy) copy = { ...remoteRec };
+      copy[flagKey] = true;
+    } else if (remoteRec[flagKey] === undefined && localRec[flagKey] !== undefined) {
       if (!copy) copy = { ...remoteRec };
       copy[flagKey] = localRec[flagKey];
     }
@@ -1447,7 +1546,7 @@ export async function syncSingleResource<T extends object = SyncRecord>(
       const existingLocal = mergedMap.get(rId);
       const safeRemote =
         resource === 'users'
-          ? coalescePreservedUserCredentials(existingLocal, r, isParentUser)
+          ? coalescePreservedUserCredentials(existingLocal, r, true)
           : r;
 
       if (!existingLocal) {
@@ -1533,7 +1632,7 @@ export async function syncSingleResource<T extends object = SyncRecord>(
       } else {
         const safeRemote =
           resource === 'users'
-            ? coalescePreservedUserCredentials(l, existing, false)
+            ? coalescePreservedUserCredentials(l, existing, true)
             : existing;
         if (safeRemote !== existing) {
           mergedMap.set(lId, safeRemote);
@@ -1579,7 +1678,12 @@ export async function syncSingleResource<T extends object = SyncRecord>(
       }
     }
     if (maxRemoteMs > 0) {
-      resourceSyncCursors.set(cursorKey, new Date(Math.max(0, maxRemoteMs - 60_000)).toISOString());
+      // Clamp to local clock and keep a 5-minute overlap so minor device clock skew never hides new records.
+      const safeCeilingMs = Math.min(maxRemoteMs, Date.now());
+      resourceSyncCursors.set(
+        cursorKey,
+        new Date(Math.max(0, safeCeilingMs - CURSOR_OVERLAP_MS)).toISOString()
+      );
     }
   }
 
@@ -1809,7 +1913,7 @@ function handleConnectivityRestored(): void {
 
   void triggerSyncAllResources(currentTenant);
 
-  if (!statusState.connected && activeRealtimeTenantId === currentTenant) {
+  if (!realtimeChannelSubscribed && activeRealtimeTenantId === currentTenant) {
     const latestClient = getSupabaseClient();
     if (latestClient) {
       if (reconnectTimer) {
@@ -1822,10 +1926,38 @@ function handleConnectivityRestored(): void {
   }
 }
 
+function ensureRealtimeCatchupLoop(): void {
+  if (catchupPollTimer || typeof window === 'undefined') return;
+  catchupPollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const handlers = realtimeHandlers;
+    if (!handlers) return;
+    const tenant = normalizeTenantId(handlers.tenantId || resolveActiveTenantIdFromStorage());
+    if (tenant === SUPERADMIN_TENANT_ID) return;
+    void triggerSyncAllResources(tenant);
+    if (!realtimeChannelSubscribed && activeRealtimeTenantId === tenant) {
+      const latestClient = getSupabaseClient();
+      if (latestClient && !reconnectTimer) {
+        subscribeLmsRealtimeChannel(latestClient, tenant, realtimeEpoch, true);
+      }
+    }
+  }, REALTIME_CATCHUP_INTERVAL_MS);
+}
+
 function bindLifecycleListeners(): void {
   if (!onlineListenerBound && typeof window !== 'undefined') {
     onlineListenerBound = true;
     window.addEventListener('online', handleConnectivityRestored);
+  }
+  if (!focusListenerBound && typeof window !== 'undefined') {
+    focusListenerBound = true;
+    window.addEventListener('focus', () => {
+      const now = Date.now();
+      if (now - lastVisibilitySyncAt < VISIBILITY_SYNC_COOLDOWN_MS) return;
+      lastVisibilitySyncAt = now;
+      handleConnectivityRestored();
+    });
   }
   if (!visibilityListenerBound && typeof document !== 'undefined') {
     visibilityListenerBound = true;
@@ -1978,6 +2110,7 @@ function subscribeLmsRealtimeChannel(
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
+        realtimeChannelSubscribed = true;
         statusState.connected = true;
         statusState.lastSyncedAt = new Date().toISOString();
         statusState.lastError = null;
@@ -1986,6 +2119,7 @@ function subscribeLmsRealtimeChannel(
           void triggerSyncAllResources(activeTenantId);
         }
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        realtimeChannelSubscribed = false;
         statusState.connected = false;
         statusState.lastError =
           err?.message ||
@@ -1997,11 +2131,13 @@ function subscribeLmsRealtimeChannel(
         notifyStatusChange();
         scheduleRealtimeReconnect(client, activeTenantId, epoch);
       } else {
+        realtimeChannelSubscribed = false;
         statusState.connected = false;
         notifyStatusChange();
       }
     });
   } catch (err: unknown) {
+    realtimeChannelSubscribed = false;
     statusState.connected = false;
     statusState.lastError = getErrorDetails(err).message;
     notifyStatusChange();
@@ -2012,6 +2148,8 @@ function subscribeLmsRealtimeChannel(
 export async function stopSupabaseRealtimeEngine(): Promise<void> {
   realtimeEpoch += 1;
   reconnectAttempt = 0;
+  realtimeChannelSubscribed = false;
+  resourceSyncCursors.clear();
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -2019,6 +2157,10 @@ export async function stopSupabaseRealtimeEngine(): Promise<void> {
   if (flushTimer) {
     clearInterval(flushTimer);
     flushTimer = null;
+  }
+  if (catchupPollTimer) {
+    clearInterval(catchupPollTimer);
+    catchupPollTimer = null;
   }
   if (outboxRetryTimer) {
     clearTimeout(outboxRetryTimer);
@@ -2062,6 +2204,9 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
   }
 
   if (realtimeChannel && activeRealtimeTenantId === activeTenantId) {
+    if (!realtimeChannelSubscribed && !reconnectTimer) {
+      subscribeLmsRealtimeChannel(client, activeTenantId, realtimeEpoch, true);
+    }
     await triggerSyncAllResources(activeTenantId);
     return;
   }
@@ -2071,6 +2216,11 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
 
   bindLifecycleListeners();
   ensureOutboxFlushLoop();
+  ensureRealtimeCatchupLoop();
+
+  // Subscribe immediately so no mutations committed during initial chunk pull are missed.
+  reconnectAttempt = 0;
+  subscribeLmsRealtimeChannel(client, activeTenantId, myEpoch, false);
 
   await flushSupabaseOutbox(activeTenantId);
   if (myEpoch !== realtimeEpoch || !realtimeHandlers || activeRealtimeTenantId !== activeTenantId) {
@@ -2082,15 +2232,6 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
     (res, items) => handlers.setCollection(res, items),
     activeTenantId
   );
-
-  if (myEpoch !== realtimeEpoch || !realtimeHandlers || activeRealtimeTenantId !== activeTenantId) {
-    return;
-  }
-
-  if (realtimeChannel) return;
-
-  reconnectAttempt = 0;
-  subscribeLmsRealtimeChannel(client, activeTenantId, myEpoch, false);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2203,9 +2344,34 @@ export async function fetchAppReleases(filters?: {
   });
 }
 
+function assertSuperAdminSessionOrHeadless(action: string): void {
+  if (typeof localStorage === 'undefined') return;
+  let rawUser: string | null = null;
+  try {
+    rawUser = localStorage.getItem('bls_user');
+  } catch {
+    return;
+  }
+  if (!rawUser) return;
+
+  let parsed: { role?: string; isArchived?: boolean; status?: string } | null = null;
+  try {
+    parsed = JSON.parse(rawUser) as { role?: string; isArchived?: boolean; status?: string };
+  } catch {
+    throw new Error(`Permission denied (${action}): invalid active user session.`);
+  }
+  if (!parsed || !parsed.role) return;
+  if (parsed.role !== 'superadmin' || parsed.isArchived || parsed.status === 'inactive') {
+    throw new Error(
+      `Permission denied (${action}): Platform SuperAdmin session is required (active role: "${parsed.role}").`
+    );
+  }
+}
+
 export async function upsertAppRelease(
   release: Omit<AppRelease, 'id'> & { id?: string }
 ): Promise<AppRelease> {
+  assertSuperAdminSessionOrHeadless('upsert app release');
   const nowIso = new Date().toISOString();
   const id =
     release.id ||
@@ -2244,6 +2410,7 @@ export async function upsertAppRelease(
 }
 
 export async function deleteAppRelease(id: string): Promise<boolean> {
+  assertSuperAdminSessionOrHeadless('delete app release');
   const cached = readReleasesCache();
   writeReleasesCache(cached.filter((r) => r.id !== id));
 

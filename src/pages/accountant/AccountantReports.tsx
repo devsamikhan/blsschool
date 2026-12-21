@@ -13,7 +13,7 @@ import {
 } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
-  buildWhatsAppReminderUrl,
+  buildWhatsAppReminderMessage,
   computeDualWalletStats,
   isAdvanceFeeRecord,
   roundMoney,
@@ -57,6 +57,7 @@ import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { toast } from 'sonner';
 import { formatPkPhone } from '@/lib/phoneUtils';
+import { getWhatsAppActionLabel, openWhatsApp } from '@/lib/whatsapp';
 import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
@@ -879,17 +880,19 @@ export function AccountantReports() {
                         type="button"
                         size="sm"
                         variant="outline"
+                        title={getWhatsAppActionLabel('Send fee reminder via')}
                         onClick={() =>
-                          window.open(
-                            buildWhatsAppReminderUrl(
-                              d.phone,
+                          void openWhatsApp({
+                            phone: d.phone,
+                            message: buildWhatsAppReminderMessage(
                               d.studentName,
                               d.fatherName,
                               d.dueAmount,
                               'Outstanding Dues'
                             ),
-                            '_blank'
-                          )
+                            recipientName: d.studentName,
+                            requirePhone: true,
+                          })
                         }
                         className="min-h-[44px] rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                       >
@@ -998,18 +1001,19 @@ export function AccountantReports() {
                           type="button"
                           size="sm"
                           variant="ghost"
-                          title="Send WhatsApp Reminder"
+                          title={getWhatsAppActionLabel('Send fee reminder via')}
                           onClick={() =>
-                            window.open(
-                              buildWhatsAppReminderUrl(
-                                d.phone,
+                            void openWhatsApp({
+                              phone: d.phone,
+                              message: buildWhatsAppReminderMessage(
                                 d.studentName,
                                 d.fatherName,
                                 d.dueAmount,
                                 'Outstanding Dues'
                               ),
-                              '_blank'
-                            )
+                              recipientName: d.studentName,
+                              requirePhone: true,
+                            })
                           }
                           className="min-h-[32px] h-8 w-8 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                         >

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useCallback, useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Class, User } from '../../types';
 import { getAllClasses, getAllUsers, getAllTeacherClasses, createClass, updateClass, deleteClass } from '../../lib/api';
@@ -73,10 +73,18 @@ export function PrincipalClasses() {
 
   const isLoading = classesLoading || usersLoading;
 
-  // Real-time Event Listener
-  useEventListener(EVENTS.CLASS_CHANGE, () => {
+  // Real-time Event Listeners (stable callbacks prevent re-subscribe flicker)
+  const handleClassSync = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['classes'] });
-  });
+    queryClient.invalidateQueries({ queryKey: ['teacherClasses'] });
+  }, [queryClient]);
+
+  const handleUserSync = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['users'] });
+  }, [queryClient]);
+
+  useEventListener(EVENTS.CLASS_CHANGE, handleClassSync);
+  useEventListener(EVENTS.USER_CHANGE, handleUserSync);
 
   // Mutations
   const createMutation = useMutation({

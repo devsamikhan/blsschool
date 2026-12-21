@@ -81,33 +81,10 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
     audio.play().catch(() => setPlayingAudioId(null));
   };
 
-  const demoContacts: LocalConversation[] = [
-    { id: 'parent_101', peer_name: 'Muhammad Ali (Parent)', peer_role: 'Parent', last_message: 'Assalam-o-Alaikum, is the fee voucher issued?', updated_at: new Date().toISOString(), unread_count: 1 },
-    { id: 'teacher_201', peer_name: 'Sir Usman (Maths Teacher)', peer_role: 'Teacher', last_message: 'Class 5-A homework submitted.', updated_at: new Date().toISOString(), unread_count: 0 },
-    { id: 'class_5a_broadcast', peer_name: '📢 Class 5-A Broadcast Channel', peer_role: 'Broadcast', last_message: 'Notice: Parent-Teacher Meeting tomorrow.', updated_at: new Date().toISOString(), unread_count: 0 },
-  ];
-
   const loadConversations = async () => {
     if (!resolvedUserId) return;
     const localConvs = await localChatDb.getConversations(resolvedTenantId);
-    if (localConvs.length === 0) {
-      for (const c of demoContacts) {
-        const seedMsg: LocalMessage = {
-          id: `seed_${c.id}`,
-          conversation_id: c.id,
-          sender_id: c.id,
-          recipient_id: resolvedUserId,
-          content: c.last_message,
-          timestamp: c.updated_at,
-          status: 'read',
-          is_mine: false,
-        };
-        await localChatDb.saveMessage(seedMsg, resolvedTenantId);
-      }
-      setConversations(demoContacts);
-    } else {
-      setConversations(localConvs);
-    }
+    setConversations(localConvs);
 
     const unreadSum = localConvs.reduce((acc, c) => acc + (c.unread_count || 0), 0);
     setTotalUnread(unreadSum);
@@ -178,10 +155,12 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
   const handleStopRecordingAndSend = async () => {
     if (!recordingTimerRef.current) return;
     clearInterval(recordingTimerRef.current);
+    recordingTimerRef.current = null;
     setIsRecording(false);
 
+    const targetPeerId = activePeerId;
     const audioBlob = await voiceRecorder.stopRecording();
-    if (audioBlob && activePeerId && resolvedUserId) {
+    if (audioBlob && targetPeerId && resolvedUserId) {
       const reader = new FileReader();
       reader.readAsDataURL(audioBlob);
       reader.onloadend = async () => {
@@ -191,7 +170,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
           return;
         }
         await wsService.relayPayload(
-          activePeerId,
+          targetPeerId,
           {
             text: '🎤 Voice Note',
             media_url: base64Audio,
@@ -199,13 +178,16 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
           },
           resolvedUserId
         );
-        await loadMessages(activePeerId);
+        await loadMessages(targetPeerId);
       };
     }
   };
 
   const handleCancelRecording = () => {
-    if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
     voiceRecorder.cancelRecording();
     setIsRecording(false);
   };
@@ -214,6 +196,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
     const file = e.target.files?.[0];
     if (!file || !activePeerId || !resolvedUserId) return;
 
+    const targetPeerId = activePeerId;
     const allowedImageMimes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
     if (!allowedImageMimes.has(file.type)) {
       toast.error('Only PNG, JPEG, WEBP, and GIF images are allowed.');
@@ -235,7 +218,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
         return;
       }
       await wsService.relayPayload(
-        activePeerId,
+        targetPeerId,
         {
           text: '📷 Image Attachment',
           media_url: base64Data,
@@ -243,7 +226,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
         },
         resolvedUserId
       );
-      await loadMessages(activePeerId);
+      await loadMessages(targetPeerId);
     };
   };
 

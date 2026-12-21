@@ -52,6 +52,8 @@ import {
   type SmartSearchField,
 } from '@/lib/search/smartSearch';
 import { reactiveStore } from '@/lib/reactiveStore';
+import { sanitizeUrl } from '@/lib/api';
+import { buildProfileDeepLinkHref } from '@/lib/users/profileAccess';
 import { cn } from '../../lib/utils';
 import type {
   Class,
@@ -88,6 +90,7 @@ interface CommandItem {
   permission?: UserPermissionKey;
   action?: () => void;
   searchFields?: SmartSearchField[];
+  avatarUrl?: string;
 }
 
 interface StoredRecentItem {
@@ -207,6 +210,50 @@ function isUserActiveVisible(user: User): boolean {
     return false;
   }
   return true;
+}
+
+function PaletteItemLeading({
+  icon: Icon,
+  avatarUrl,
+  isSelected,
+}: {
+  icon: LucideIcon;
+  avatarUrl?: string;
+  isSelected: boolean;
+}) {
+  const [imgError, setImgError] = useState(false);
+  const safeAvatar = avatarUrl ? sanitizeUrl(avatarUrl) : '';
+
+  useEffect(() => {
+    setImgError(false);
+  }, [avatarUrl]);
+
+  if (safeAvatar && !imgError) {
+    return (
+      <div className="h-9 w-9 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0">
+        <img
+          src={safeAvatar}
+          alt=""
+          aria-hidden="true"
+          onError={() => setImgError(true)}
+          className="h-full w-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={cn(
+        'p-2 rounded-lg transition-colors shrink-0',
+        isSelected
+          ? 'bg-indigo-100 text-indigo-600 dark:bg-emerald-500/20 dark:text-emerald-400'
+          : 'bg-slate-100 text-slate-500 group-hover:bg-indigo-100 group-hover:text-indigo-600 dark:bg-slate-800 dark:text-slate-400 dark:group-hover:bg-emerald-500/20 dark:group-hover:text-emerald-400'
+      )}
+    >
+      <Icon className="w-5 h-5" aria-hidden="true" />
+    </div>
+  );
 }
 
 export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> = ({
@@ -416,10 +463,23 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           }
         }
 
+        if (entry.href && !/^\/(?!\/)/.test(entry.href)) {
+          continue;
+        }
+
+        // Ensure cached user/student recent entries also deep-link straight to their profile
+        let resolvedHref = entry.href;
+        if (entry.kind === 'user' && resolvedHref && entry.id.startsWith('entity-user-')) {
+          const cachedUserId = entry.id.slice('entity-user-'.length);
+          if (cachedUserId && !resolvedHref.includes('profile=')) {
+            resolvedHref = buildProfileDeepLinkHref(resolvedHref, cachedUserId);
+          }
+        }
+
         validated.push({
           id: entry.id,
           name: entry.name,
-          href: entry.href,
+          href: resolvedHref,
           subtitle: entry.subtitle,
           category: entry.category,
           group: 'Recent',
@@ -455,11 +515,16 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
       try {
         const raw = localStorage.getItem(recentStorageKey);
         const existing: StoredRecentItem[] = raw ? JSON.parse(raw) : [];
+        const sanitizedSubtitle =
+          item.kind === 'user' || item.kind === 'fee'
+            ? undefined
+            : item.subtitle;
+        const safeHref = item.href && /^\/(?!\/)/.test(item.href) ? item.href : undefined;
         const nextEntry: StoredRecentItem = {
           id: item.id,
           name: item.name,
-          href: item.href,
-          subtitle: item.subtitle,
+          href: safeHref,
+          subtitle: sanitizedSubtitle,
           category: item.category,
           kind: item.kind,
           roleScope: effectiveRole,
@@ -649,12 +714,16 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
             id: `entity-user-${u.id}`,
             name: u.name,
             subtitle: buildUserSubtitle(u, classLabel, lifecycleBadge),
-            href: `/admin/users?tab=${tab}&search=${encodeURIComponent(token)}`,
+            href: buildProfileDeepLinkHref(
+              `/admin/users?tab=${tab}&search=${encodeURIComponent(token)}`,
+              u.id
+            ),
             category: lifecycleBadge || (u.role === 'student' ? 'Student' : u.role === 'teacher' ? 'Teacher' : u.role.toUpperCase()),
             group: 'People & Students',
             kind: 'user',
             permission: 'users.view',
             icon: u.role === 'student' ? GraduationCap : Users,
+            avatarUrl: u.profilePic,
           };
         });
       }
@@ -683,10 +752,12 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
             const cls = u.classId ? classById.get(u.classId) : undefined;
             const classLabel = cls ? formatClassLabel(cls) : undefined;
             const token = u.regNo || u.schoolId || u.name;
-            const href =
+            const href = buildProfileDeepLinkHref(
               u.role === 'teacher'
                 ? `/principal/teachers?search=${encodeURIComponent(u.name)}`
-                : `/principal/students?search=${encodeURIComponent(token)}`;
+                : `/principal/students?search=${encodeURIComponent(token)}`,
+              u.id
+            );
             return {
               id: `entity-user-${u.id}`,
               name: u.name,
@@ -697,6 +768,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
               kind: 'user',
               permission: 'users.view',
               icon: u.role === 'student' ? GraduationCap : Users,
+              avatarUrl: u.profilePic,
             };
           });
       }
@@ -721,12 +793,14 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           .map((u): CommandItem => {
             const cls = u.classId ? classById.get(u.classId) : undefined;
             const classLabel = cls ? formatClassLabel(cls) : undefined;
-            const href =
+            const href = buildProfileDeepLinkHref(
               u.role === 'student'
                 ? `/accountant/erp?tab=student_fees&student=${encodeURIComponent(u.id)}`
                 : `/accountant/erp?tab=student_fees&search=${encodeURIComponent(
                     u.regNo || u.phone || u.name
-                  )}`;
+                  )}`,
+              u.id
+            );
             return {
               id: `entity-user-${u.id}`,
               name: u.name,
@@ -737,6 +811,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
               kind: 'user',
               moduleKey: 'fees',
               icon: u.role === 'student' ? GraduationCap : Users,
+              avatarUrl: u.profilePic,
             };
           });
 
@@ -767,11 +842,15 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
             id: `entity-user-${stu.id}`,
             name: stu.name,
             subtitle: buildUserSubtitle(stu, classLabel),
-            href: `/teacher/attendance?classId=${encodeURIComponent(stu.classId || '')}&student=${encodeURIComponent(token)}`,
+            href: buildProfileDeepLinkHref(
+              `/teacher/attendance?classId=${encodeURIComponent(stu.classId || '')}&student=${encodeURIComponent(token)}`,
+              stu.id
+            ),
             category: 'Student',
             group: 'People & Students',
             kind: 'user',
             icon: GraduationCap,
+            avatarUrl: stu.profilePic,
           };
         });
 
@@ -796,11 +875,15 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
             id: `entity-user-${child.id}`,
             name: child.name,
             subtitle: buildUserSubtitle(child, classLabel),
-            href: `/parent/dashboard?studentId=${encodeURIComponent(child.id)}`,
+            href: buildProfileDeepLinkHref(
+              `/parent/dashboard?studentId=${encodeURIComponent(child.id)}`,
+              child.id
+            ),
             category: 'My Child',
             group: 'People & Students',
             kind: 'user',
             icon: GraduationCap,
+            avatarUrl: child.profilePic,
           };
         });
     }
@@ -1160,16 +1243,11 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
                         )}
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div
-                            className={cn(
-                              'p-2 rounded-lg transition-colors shrink-0',
-                              isSelected
-                                ? 'bg-indigo-100 text-indigo-600 dark:bg-emerald-500/20 dark:text-emerald-400'
-                                : 'bg-slate-100 text-slate-500 group-hover:bg-indigo-100 group-hover:text-indigo-600 dark:bg-slate-800 dark:text-slate-400 dark:group-hover:bg-emerald-500/20 dark:group-hover:text-emerald-400'
-                            )}
-                          >
-                            <Icon className="w-5 h-5" aria-hidden="true" />
-                          </div>
+                          <PaletteItemLeading
+                            icon={Icon}
+                            avatarUrl={item.avatarUrl}
+                            isSelected={isSelected}
+                          />
                           <div className="min-w-0">
                             <h4 className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                               <HighlightText text={item.name} tokens={highlightTokens} />

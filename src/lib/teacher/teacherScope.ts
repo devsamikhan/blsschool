@@ -41,7 +41,10 @@ export function extractHomeworkMedia(hw: Pick<Homework, 'attachments' | 'imageAt
         pushImage(url);
         return;
       }
-      if (/^data:(application|text)\//i.test(url) || /^https?:\/\//i.test(url)) {
+      if (
+        /^data:(application\/pdf|text\/plain|image\/(png|jpe?g|webp|gif))(?:;[^,]+)?,/i.test(url) ||
+        /^https?:\/\//i.test(url)
+      ) {
         files.push({ name, url });
       }
     } else if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(entry)) {

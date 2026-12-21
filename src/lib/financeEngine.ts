@@ -14,7 +14,8 @@ import {
   FeeRecord,
   User,
 } from '@/types';
-import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { formatPkPhone } from '@/lib/phoneUtils';
+import { buildWhatsAppUrls } from '@/lib/whatsapp';
 
 export const DISCOUNT_POLICIES: DiscountPolicyType[] = [
   'None',
@@ -265,9 +266,113 @@ export function extractPairVoucher(description?: string): string {
   return match && match[1] ? match[1].trim() : '';
 }
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+/**
+ * Returns total amount received/credited against a specific fee record,
+ * reconciling stored `paid` with the sum of `payments[]` so stale `paid`
+ * fields never cause balance/received mismatches.
+ */
+export function resolveReceivedAmount(fee: Partial<FeeRecord> | null | undefined): number {
+  if (!fee || fee.isDeleted) return 0;
+  const storedPaid = sanitizeMoney(fee.paid);
+  const paymentsSum = Array.isArray(fee.payments)
+    ? fee.payments.reduce((sum, p) => sum + sanitizeMoney(p.amount), 0)
+    : 0;
+  return roundMoney(Math.max(storedPaid, paymentsSum));
+}
+
+/**
+ * Returns true if any active (non-deleted, non-advance) fee record for the
+ * student in the given academic/calendar year already billed Annual Charges.
+ */
+export function hasAnnualChargeBilledForYear(
+  studentFees: FeeRecord[],
+  year: string | number
+): boolean {
+  const targetYear = String(year ?? '').trim();
+  if (!targetYear || !Array.isArray(studentFees)) return false;
+
+  const annualDescRegex = /\bannual\s+(?:session\s+)?(?:charges?|fees?|fund)\b/i;
+  const negatedAnnualRegex = /\b(?:no|without|skipped|excluded)\s+annual\b/i;
+
+  return studentFees.some((f) => {
+    if (!f || f.isDeleted || isAdvanceFeeRecord(f)) return false;
+    const fYear = String(f.year || '').trim();
+    const recordYear =
+      fYear ||
+      (f.dueDate || '').trim().slice(0, 4) ||
+      (f.createdAt || '').trim().slice(0, 4);
+    if (recordYear !== targetYear) return false;
+
+    if (f.feeType === 'annual') return true;
+    const embeddedAnnual = sanitizeMoney((f as { annualCharges?: unknown }).annualCharges);
+    if (embeddedAnnual > 0) return true;
+
+    const desc = (f.description || '').trim();
+    if (desc && annualDescRegex.test(desc) && !negatedAnnualRegex.test(desc)) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Returns true if any active (non-deleted, non-advance) fee record for the
+ * student in the given month + year already billed Other Charges.
+ */
+export function hasOtherChargeBilledForCycle(
+  studentFees: FeeRecord[],
+  month: string,
+  year: string | number
+): boolean {
+  const targetMonthLower = (month || '').trim().toLowerCase();
+  const targetYear = String(year ?? '').trim();
+  if (!targetMonthLower || !targetYear || !Array.isArray(studentFees)) return false;
+
+  const monthRegex = new RegExp(`\\b${targetMonthLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+
+  return studentFees.some((f) => {
+    if (!f || f.isDeleted || isAdvanceFeeRecord(f)) return false;
+    const fYear = String(f.year || '').trim();
+    if (fYear !== targetYear) return false;
+    const fMonth = (f.month || '').trim().toLowerCase();
+    if (!fMonth || (fMonth !== targetMonthLower && !monthRegex.test(fMonth))) return false;
+
+    if (f.feeType === 'other') return true;
+    const embeddedOther = sanitizeMoney((f as { otherCharges?: unknown }).otherCharges);
+    if (embeddedOther > 0) return true;
+
+    return false;
+  });
+}
+
+/**
+ * Selects the single authoritative monthly FeeRecord when accidental duplicate
+ * invoices exist for the same student/month/year cycle (prevents doubling).
+ */
+export function pickAuthoritativeFeeRecord(records: FeeRecord[]): FeeRecord | null {
+  if (!records || records.length === 0) return null;
+  if (records.length === 1) return records[0];
+  return [...records].sort((a, b) => {
+    const recDiff = resolveReceivedAmount(b) - resolveReceivedAmount(a);
+    if (Math.abs(recDiff) > 0.005) return recDiff;
+    const aPaidRank = a.status === 'paid' ? 1 : 0;
+    const bPaidRank = b.status === 'paid' ? 1 : 0;
+    if (bPaidRank !== aPaidRank) return bPaidRank - aPaidRank;
+    const aTs = new Date(a.createdAt || a.dueDate || 0).getTime() || 0;
+    const bTs = new Date(b.createdAt || b.dueDate || 0).getTime() || 0;
+    return bTs - aTs;
+  })[0];
+}
+
 /**
  * Calculates previous unpaid months' arrears (up to 12 months) for a student.
  * Handles paid, partial, pending, and unbilled historical months cleanly without double-counting.
+ * Strictly excludes the reference billing month itself, advance wallet credits, and duplicate rows.
  */
 export function calculateMultiMonthArrears(
   admissionDateIso: string | undefined,
@@ -297,10 +402,6 @@ export function calculateMultiMonthArrears(
   const parsedAdm = parseLocalDate(admissionDateIso);
   const admDate = parsedAdm || new Date(safeRefDate.getFullYear(), safeRefDate.getMonth(), 1);
   const admMonthStart = new Date(admDate.getFullYear(), admDate.getMonth(), 1);
-  const monthNames = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
-  ];
 
   const unpaidMonths: string[] = [];
   const unbilledMonths: string[] = [];
@@ -310,29 +411,31 @@ export function calculateMultiMonthArrears(
 
   const targetSlots: Array<{
     monthLower: string;
+    monthRegex: RegExp;
     yearStr: string;
     label: string;
   }> = [];
-  const slotsByYear = new Map<string, Array<{ monthLower: string; label: string }>>();
+  const slotsByYear = new Map<string, Array<{ monthLower: string; monthRegex: RegExp; label: string }>>();
 
+  // Start at i = 1 so the reference/current billing month is NEVER counted as arrears.
   for (let i = 1; i <= 12; i++) {
     const d = new Date(safeRefDate.getFullYear(), safeRefDate.getMonth() - i, 1);
     if (d < admMonthStart) break;
-    const monthName = monthNames[d.getMonth()];
+    const monthName = MONTH_NAMES[d.getMonth()];
     const monthLower = monthName.toLowerCase();
+    const monthRegex = new RegExp(`\\b${monthLower}\\b`, 'i');
     const yearStr = String(d.getFullYear());
     const label = `${monthName} ${yearStr}`;
-    targetSlots.push({ monthLower, yearStr, label });
+    targetSlots.push({ monthLower, monthRegex, yearStr, label });
     const list = slotsByYear.get(yearStr);
-    if (list) list.push({ monthLower, label });
-    else slotsByYear.set(yearStr, [{ monthLower, label }]);
+    if (list) list.push({ monthLower, monthRegex, label });
+    else slotsByYear.set(yearStr, [{ monthLower, monthRegex, label }]);
   }
 
-  const hasInvoiceLabels = new Set<string>();
-  const remainingByLabel = new Map<string, number>();
+  const recordsByLabel = new Map<string, FeeRecord[]>();
 
   for (const f of studentFeeRecords) {
-    if (f.isDeleted) continue;
+    if (!f || f.isDeleted || isAdvanceFeeRecord(f)) continue;
     if (f.feeType && f.feeType !== 'monthly') continue;
     const fYear = String(f.year || '').trim();
     const yearSlots = slotsByYear.get(fYear);
@@ -341,21 +444,27 @@ export function calculateMultiMonthArrears(
     if (!fMonthLower) continue;
 
     for (const slot of yearSlots) {
-      if (fMonthLower.includes(slot.monthLower)) {
-        hasInvoiceLabels.add(slot.label);
-        const rem = Math.max(0, sanitizeMoney(f.totalFee) - sanitizeMoney(f.paid));
-        remainingByLabel.set(slot.label, (remainingByLabel.get(slot.label) ?? 0) + rem);
+      if (fMonthLower === slot.monthLower || slot.monthRegex.test(fMonthLower)) {
+        const list = recordsByLabel.get(slot.label);
+        if (list) list.push(f);
+        else recordsByLabel.set(slot.label, [f]);
       }
     }
   }
 
   for (const slot of targetSlots) {
-    if (hasInvoiceLabels.has(slot.label)) {
-      const remainingForMonth = roundMoney(remainingByLabel.get(slot.label) ?? 0);
-      if (remainingForMonth > 0) {
-        unpaidMonths.push(slot.label);
-        arrearsAmount += remainingForMonth;
-        billedPendingBalance += remainingForMonth;
+    const matching = recordsByLabel.get(slot.label);
+    if (matching && matching.length > 0) {
+      const authoritative = pickAuthoritativeFeeRecord(matching);
+      if (authoritative) {
+        const remainingForMonth = roundMoney(
+          Math.max(0, sanitizeMoney(authoritative.totalFee) - resolveReceivedAmount(authoritative))
+        );
+        if (remainingForMonth > 0) {
+          unpaidMonths.push(slot.label);
+          arrearsAmount += remainingForMonth;
+          billedPendingBalance += remainingForMonth;
+        }
       }
     } else if (safeMonthlyFee > 0) {
       unpaidMonths.push(slot.label);
@@ -371,6 +480,272 @@ export function calculateMultiMonthArrears(
     unbilledArrearsAmount: roundMoney(unbilledArrearsAmount),
     unbilledMonths,
     billedPendingBalance: roundMoney(billedPendingBalance),
+  };
+}
+
+export interface ChallanChargeBreakdownInput {
+  student: Partial<User>;
+  cls?: Partial<import('@/types').Class>;
+  studentFees?: FeeRecord[];
+  singleFee?: FeeRecord;
+  referenceDate?: Date;
+  includeAnnualCharges?: boolean;
+  includeOtherCharges?: boolean;
+  defaultLateFine?: number;
+  fallbackMonthlyFee?: number;
+}
+
+export interface ChallanChargeBreakdown {
+  tuitionFee: number;
+  discountPolicy: string;
+  discountAmount: number;
+  netTuitionFee: number;
+  annualCharges: number;
+  otherCharges: number;
+  arrearsAmount: number;
+  unpaidMonthsCount: number;
+  unpaidMonths: string[];
+  lateFine: number;
+  totalBeforeFine: number;
+  totalAfterFine: number;
+  receivedAmount: number;
+  balanceDue: number;
+  annualSkippedReason?: string;
+  otherSkippedReason?: string;
+  alreadyPaidForCycle: boolean;
+  targetMonth: string;
+  targetYear: string;
+}
+
+/**
+ * Canonical, non-duplicated fee challan breakdown for both single FeeRecord views
+ * and bulk monthly generation/printing previews.
+ *
+ * Rules:
+ * - `includeAnnualCharges` defaults to `false`; even when `true`, auto-skips if already billed for that year.
+ * - `includeOtherCharges` defaults to `false`; even when `true`, auto-skips if already billed for that month+year.
+ * - When `singleFee` is passed, reads exact stored amounts without re-adding student annual/other or doubling fines/discounts.
+ * - Reduced/concession fee subtracts `discountAmount` exactly once, floored at 0.
+ * - `receivedAmount` reconciles `fee.paid` with `fee.payments` sum.
+ */
+export function computeChallanChargeBreakdown(
+  input: ChallanChargeBreakdownInput
+): ChallanChargeBreakdown {
+  const {
+    student,
+    cls,
+    studentFees = [],
+    singleFee,
+    referenceDate,
+    includeAnnualCharges = false,
+    includeOtherCharges = false,
+    defaultLateFine,
+    fallbackMonthlyFee,
+  } = input;
+
+  const safeRefDate =
+    referenceDate && !Number.isNaN(referenceDate.getTime()) ? referenceDate : new Date();
+  const configuredFine = roundMoney(
+    sanitizeMoney(defaultLateFine ?? cls?.defaultLateFine ?? 0)
+  );
+
+  if (singleFee) {
+    const targetMonth = (singleFee.month || MONTH_NAMES[safeRefDate.getMonth()]).trim();
+    const targetYear = String(singleFee.year || safeRefDate.getFullYear()).trim();
+    const storedTotal = roundMoney(sanitizeMoney(singleFee.totalFee));
+    const storedLateFine = roundMoney(sanitizeMoney(singleFee.lateFine));
+    const storedConcession = roundMoney(sanitizeMoney(singleFee.concessionAmount));
+    const receivedAmount = resolveReceivedAmount(singleFee);
+    const baseTotalBeforeFine = roundMoney(Math.max(0, storedTotal - storedLateFine));
+    const isMonthlySingle = !singleFee.feeType || singleFee.feeType === 'monthly';
+
+    const tuitionFee =
+      singleFee.baseFee !== undefined && singleFee.baseFee !== null
+        ? roundMoney(sanitizeMoney(singleFee.baseFee))
+        : roundMoney(Math.max(0, baseTotalBeforeFine + storedConcession));
+
+    let discountAmount = 0;
+    if (storedConcession > 0) {
+      discountAmount = roundMoney(Math.min(tuitionFee, storedConcession));
+    } else if (
+      isMonthlySingle &&
+      singleFee.baseFee !== undefined &&
+      singleFee.baseFee !== null &&
+      baseTotalBeforeFine < tuitionFee
+    ) {
+      discountAmount = roundMoney(Math.max(0, tuitionFee - baseTotalBeforeFine));
+    }
+
+    const netTuitionFee = roundMoney(Math.max(0, tuitionFee - discountAmount));
+    const discountPolicy = singleFee.concessionType || student.discountType || 'None';
+    const rawRemaining = roundMoney(Math.max(0, storedTotal - receivedAmount));
+    const balanceDue = rawRemaining <= 0.005 ? 0 : rawRemaining;
+    const alreadyPaidForCycle = balanceDue === 0;
+    const lateFine =
+      storedLateFine > 0 ? storedLateFine : alreadyPaidForCycle ? 0 : configuredFine;
+    const totalAfterFine = roundMoney(baseTotalBeforeFine + lateFine);
+
+    return {
+      tuitionFee,
+      discountPolicy,
+      discountAmount,
+      netTuitionFee,
+      annualCharges: 0,
+      otherCharges: 0,
+      arrearsAmount: 0,
+      unpaidMonthsCount: 0,
+      unpaidMonths: [],
+      lateFine,
+      totalBeforeFine: baseTotalBeforeFine,
+      totalAfterFine,
+      receivedAmount,
+      balanceDue,
+      annualSkippedReason: includeAnnualCharges
+        ? 'Single fee record mode — stored charges only'
+        : undefined,
+      otherSkippedReason: includeOtherCharges
+        ? 'Single fee record mode — stored charges only'
+        : undefined,
+      alreadyPaidForCycle,
+      targetMonth,
+      targetYear,
+    };
+  }
+
+  const targetMonth = MONTH_NAMES[safeRefDate.getMonth()];
+  const targetMonthLower = targetMonth.toLowerCase();
+  const targetYear = String(safeRefDate.getFullYear());
+  const targetMonthRegex = new RegExp(`\\b${targetMonthLower}\\b`, 'i');
+
+  const activeFees = studentFees.filter(
+    (f) => f && !f.isDeleted && (!student.id || !f.studentId || f.studentId === student.id)
+  );
+
+  const cycleMonthlyCandidates = activeFees.filter((f) => {
+    if (isAdvanceFeeRecord(f)) return false;
+    if (f.feeType && f.feeType !== 'monthly') return false;
+    if (String(f.year || '').trim() !== targetYear) return false;
+    const fMonth = (f.month || '').trim().toLowerCase();
+    return fMonth === targetMonthLower || targetMonthRegex.test(fMonth);
+  });
+
+  const existingInv = pickAuthoritativeFeeRecord(cycleMonthlyCandidates);
+
+  let tuitionFee = 0;
+  let discountPolicy = student.discountType || 'None';
+  let discountAmount = 0;
+  let netTuitionFee = 0;
+  let receivedAmount = 0;
+  let storedLateFine = 0;
+  let alreadyPaidForCycle = false;
+
+  if (existingInv) {
+    storedLateFine = roundMoney(sanitizeMoney(existingInv.lateFine));
+    const storedTotal = roundMoney(sanitizeMoney(existingInv.totalFee));
+    const storedConcession = roundMoney(sanitizeMoney(existingInv.concessionAmount));
+    const baseTotalBeforeFine = roundMoney(Math.max(0, storedTotal - storedLateFine));
+    receivedAmount = resolveReceivedAmount(existingInv);
+    discountPolicy = existingInv.concessionType || student.discountType || 'None';
+
+    tuitionFee =
+      existingInv.baseFee !== undefined && existingInv.baseFee !== null
+        ? roundMoney(sanitizeMoney(existingInv.baseFee))
+        : roundMoney(Math.max(0, baseTotalBeforeFine + storedConcession));
+
+    if (storedConcession > 0) {
+      discountAmount = roundMoney(Math.min(tuitionFee, storedConcession));
+    } else if (
+      existingInv.baseFee !== undefined &&
+      existingInv.baseFee !== null &&
+      baseTotalBeforeFine < tuitionFee
+    ) {
+      discountAmount = roundMoney(Math.max(0, tuitionFee - baseTotalBeforeFine));
+    }
+
+    netTuitionFee = roundMoney(Math.max(0, tuitionFee - discountAmount));
+    const cycleRem = roundMoney(Math.max(0, storedTotal - receivedAmount));
+    alreadyPaidForCycle =
+      cycleRem <= 0.005 && (existingInv.status === 'paid' || receivedAmount > 0 || netTuitionFee === 0);
+  } else {
+    tuitionFee = roundMoney(
+      sanitizeMoney(student.monthlyFee ?? cls?.defaultMonthlyFee ?? fallbackMonthlyFee ?? 0)
+    );
+    netTuitionFee = roundMoney(calculateDiscountedFee(tuitionFee, discountPolicy));
+    discountAmount = roundMoney(Math.max(0, tuitionFee - netTuitionFee));
+    receivedAmount = 0;
+    alreadyPaidForCycle = false;
+  }
+
+  let annualCharges = 0;
+  let annualSkippedReason: string | undefined;
+  if (includeAnnualCharges) {
+    if (hasAnnualChargeBilledForYear(activeFees, targetYear)) {
+      annualCharges = 0;
+      annualSkippedReason = `Already billed for ${targetYear}`;
+    } else {
+      annualCharges = roundMoney(
+        sanitizeMoney(student.annualCharges ?? cls?.defaultAnnualCharges ?? 0)
+      );
+    }
+  }
+
+  let otherCharges = 0;
+  let otherSkippedReason: string | undefined;
+  if (includeOtherCharges) {
+    if (hasOtherChargeBilledForCycle(activeFees, targetMonth, targetYear)) {
+      otherCharges = 0;
+      otherSkippedReason = `Already billed for ${targetMonth} ${targetYear}`;
+    } else {
+      otherCharges = roundMoney(
+        sanitizeMoney(student.otherCharges ?? cls?.defaultOtherCharges ?? 0)
+      );
+    }
+  }
+
+  const arrearsRefDate = new Date(
+    Number(targetYear) || safeRefDate.getFullYear(),
+    safeRefDate.getMonth(),
+    1
+  );
+  const arrearsInfo = calculateMultiMonthArrears(
+    student.admissionDate || student.createdAt,
+    netTuitionFee,
+    activeFees,
+    arrearsRefDate
+  );
+
+  const lateFine =
+    storedLateFine > 0 ? storedLateFine : alreadyPaidForCycle ? 0 : configuredFine;
+
+  const totalBeforeFine = roundMoney(
+    netTuitionFee + annualCharges + otherCharges + arrearsInfo.arrearsAmount
+  );
+  const totalAfterFine = roundMoney(totalBeforeFine + lateFine);
+  const rawBalanceDue = roundMoney(
+    Math.max(0, totalBeforeFine + storedLateFine - receivedAmount)
+  );
+  const balanceDue = rawBalanceDue <= 0.005 ? 0 : rawBalanceDue;
+
+  return {
+    tuitionFee,
+    discountPolicy,
+    discountAmount,
+    netTuitionFee,
+    annualCharges,
+    otherCharges,
+    arrearsAmount: arrearsInfo.arrearsAmount,
+    unpaidMonthsCount: arrearsInfo.unpaidMonths.length,
+    unpaidMonths: arrearsInfo.unpaidMonths,
+    lateFine,
+    totalBeforeFine,
+    totalAfterFine,
+    receivedAmount,
+    balanceDue,
+    annualSkippedReason,
+    otherSkippedReason,
+    alreadyPaidForCycle,
+    targetMonth,
+    targetYear,
   };
 }
 
@@ -858,6 +1233,16 @@ export function groupStudentsByFamily(students: User[]): { familyKey: string; gu
   }));
 }
 
+export function buildWhatsAppReminderMessage(
+  studentName: string,
+  fatherName: string | undefined,
+  amountDue: number,
+  monthLabel: string
+): string {
+  const greeting = fatherName ? `Assalam-o-Alaikum ${fatherName}` : 'Assalam-o-Alaikum Respected Parent';
+  return `${greeting},\n\nThis is a polite reminder from BLS School regarding ${studentName}'s pending tuition fee of Rs. ${amountDue.toLocaleString()} for ${monthLabel}.\nKindly clear the dues at the school accounts office at your earliest convenience.\n\nJazakAllah Khair,\nBLS Accounts Office`;
+}
+
 export function buildWhatsAppReminderUrl(
   phone: string,
   studentName: string,
@@ -865,8 +1250,6 @@ export function buildWhatsAppReminderUrl(
   amountDue: number,
   monthLabel: string
 ): string {
-  const normalized = normalizeWaDigits(phone);
-  const greeting = fatherName ? `Assalam-o-Alaikum ${fatherName}` : 'Assalam-o-Alaikum Respected Parent';
-  const msg = `${greeting},\n\nThis is a polite reminder from BLS School regarding ${studentName}'s pending tuition fee of Rs. ${amountDue.toLocaleString()} for ${monthLabel}.\nKindly clear the dues at the school accounts office at your earliest convenience.\n\nJazakAllah Khair,\nBLS Accounts Office`;
-  return `https://wa.me/${normalized}?text=${encodeURIComponent(msg)}`;
+  const msg = buildWhatsAppReminderMessage(studentName, fatherName, amountDue, monthLabel);
+  return buildWhatsAppUrls({ phone, message: msg }).primaryUrl;
 }

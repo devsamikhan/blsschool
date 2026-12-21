@@ -1183,18 +1183,19 @@ export function StudentCardModal({
         title: isSingle
           ? `${primaryCard?.name || 'Student'} ID Card`
           : `${resolvedSchoolName} Student ID Cards`,
-        preferPopup: true,
         downloadFallbackFilename: pdfFilename.replace(/\.pdf$/i, '.html'),
       });
 
-      if (result.ok) {
+      if (result.method === 'download') {
+        toast.info('Direct print is unavailable on this device — downloaded printable ID cards HTML. Open it to print.');
+      } else if (result.ok) {
         toast.success(
           isSingle
-            ? `Print preview opened for ${primaryCard?.name || 'student'}.`
-            : `Print preview opened (${exportCards.length} cards).`
+            ? `Print dialog opened for ${primaryCard?.name || 'student'}.`
+            : `Print dialog opened (${exportCards.length} cards).`
         );
       } else {
-        toast.error('Print popup was blocked. Try A4 PDF instead.');
+        toast.error('Unable to start printing on this device. Please use Download A4 PDF instead.');
       }
     } catch {
       toast.error('Failed to prepare ID card print preview.');

@@ -5,7 +5,7 @@ import { Class, User, UserRole } from '@/types';
 import { getAllClasses, getAllUsers, recordActivityLog } from '@/lib/api';
 import { createUserWithRelations } from '@/lib/DataManager';
 import { cn } from '@/lib/utils';
-import { normalizeWaDigits } from '@/lib/phoneUtils';
+import { openWhatsApp } from '@/lib/whatsapp';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
 import { toast } from 'sonner';
@@ -352,11 +352,11 @@ export function QuickAccountGeneratorModal({
   const handleShareWhatsApp = () => {
     if (!shareMessage) return;
     const targetWa = createdUser?.whatsappPhone || createdUser?.phone || '';
-    const normalized = normalizeWaDigits(targetWa);
-    const url = normalized
-      ? `https://wa.me/${normalized}?text=${encodeURIComponent(shareMessage)}`
-      : `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    void openWhatsApp({
+      phone: targetWa,
+      message: shareMessage,
+      recipientName: createdUser?.name,
+    });
   };
 
   const handleResetToCreateAnother = () => {

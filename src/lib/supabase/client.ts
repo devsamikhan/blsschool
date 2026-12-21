@@ -48,6 +48,23 @@ function createFetchWithTimeout(timeoutMs: number = SUPABASE_FETCH_TIMEOUT_MS): 
 }
 
 let cachedClient: SupabaseClient | null = null;
+let cachedAccessToken: string | null = null;
+
+export function getSupabaseAccessToken(): string | null {
+  return cachedAccessToken;
+}
+
+/**
+ * Updates the Authorization Bearer JWT used by PostgREST and Realtime
+ * when Phase D server-side auth (`bls-auth`) is active.
+ * Pass `null` on logout to revert cleanly to the publishable/anon key.
+ */
+export function setSupabaseAccessToken(jwt: string | null): void {
+  const normalized = jwt && jwt.trim() ? jwt.trim() : null;
+  if (normalized === cachedAccessToken) return;
+  cachedAccessToken = normalized;
+  cachedClient = null;
+}
 
 /**
  * Returns the shared Supabase client when VITE_SUPABASE_URL and publishable key
@@ -56,12 +73,17 @@ let cachedClient: SupabaseClient | null = null;
 export function getSupabaseClient(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null;
   if (!cachedClient) {
+    const extraHeaders: Record<string, string> = {};
+    if (cachedAccessToken) {
+      extraHeaders.Authorization = `Bearer ${cachedAccessToken}`;
+    }
     cachedClient = createClient(SUPABASE_URL, SUPABASE_KEY, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
       },
       global: {
+        headers: extraHeaders,
         fetch: createFetchWithTimeout(),
       },
       realtime: {
@@ -70,6 +92,13 @@ export function getSupabaseClient(): SupabaseClient | null {
         },
       },
     });
+    if (cachedAccessToken) {
+      try {
+        cachedClient.realtime.setAuth(cachedAccessToken);
+      } catch {
+        /* ignore realtime auth setup warning */
+      }
+    }
   }
   return cachedClient;
 }

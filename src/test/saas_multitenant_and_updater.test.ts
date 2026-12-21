@@ -68,7 +68,8 @@ describe('Multi-Tenant SaaS Control Plane, SuperAdmin & OTA Updater', () => {
     expect(adminUser.role).toBe('admin');
     expect(adminUser.tenantId).toBe(tenant.id);
 
-    // Impersonate newly created tenant and verify its users are strictly isolated
+    // Impersonate newly created tenant as active SuperAdmin and verify its users are strictly isolated
+    localStorage.setItem('bls_user', JSON.stringify(superAdmin));
     setImpersonatedTenantId(tenant.id);
     expect(getImpersonatedTenantId()).toBe(tenant.id);
     expect(getActiveTenantId()).toBe(tenant.id);

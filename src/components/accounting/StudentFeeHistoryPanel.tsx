@@ -745,9 +745,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       downloadFallbackFilename: `Receipt_${pmt.receipt_no}_${regOrId}.html`,
     });
     if (printRes.method === 'download') {
-      toast.info('Print popup unavailable on this device — downloaded printable receipt instead.');
+      toast.info('Direct print unavailable on this device — downloaded printable receipt instead.');
     } else if (!printRes.ok || printRes.method === 'blocked') {
-      toast.error('Print popup blocked. Please allow popups to print the A4 receipt.');
+      toast.error('Unable to start printing on this device. Please use Download A4 PDF instead.');
     }
   };
 
@@ -990,6 +990,33 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       return;
     }
 
+    const linkedErpPayment = refPaymentId
+      ? history?.payments?.find((p) => p.id === refPaymentId)
+      : undefined;
+    if (refPaymentId && !linkedErpPayment) {
+      toast.error('Selected payment could not be verified for this student.');
+      return;
+    }
+    if (refFromAdvance) {
+      const maxAdvance = linkedErpPayment
+        ? roundMoney(sanitizeMoney(linkedErpPayment.unallocated_amount))
+        : roundMoney(sanitizeMoney(history?.summary?.advance_credit ?? 0));
+      if (amount > maxAdvance + 0.005) {
+        toast.error(
+          `Refund amount (${formatCurrency(amount, activeCurrency)}) exceeds available advance credit (${formatCurrency(maxAdvance, activeCurrency)}).`
+        );
+        return;
+      }
+    } else if (linkedErpPayment) {
+      const maxPay = roundMoney(sanitizeMoney(linkedErpPayment.amount));
+      if (amount > maxPay + 0.005) {
+        toast.error(
+          `Refund amount (${formatCurrency(amount, activeCurrency)}) exceeds payment amount (${formatCurrency(maxPay, activeCurrency)}).`
+        );
+        return;
+      }
+    }
+
     setSubmittingRefund(true);
     try {
       const rfd = await issueFeeRefund(resolvedTenantId, {
@@ -1004,9 +1031,6 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         approvedBy: resolvedCurrentUserId,
         createdBy: resolvedCurrentUserId,
       });
-      const linkedErpPayment = refPaymentId
-        ? history?.payments?.find((p) => p.id === refPaymentId)
-        : undefined;
       await syncRefundToOperationalFeeRecords({
         studentId: selectedStudent.id,
         refundNo: rfd.refund_no,
@@ -1017,6 +1041,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         linkedPaymentId: refPaymentId,
       }).catch((err) => {
         console.warn('[StudentFeeHistoryPanel] Operational fee record refund sync warning:', err);
+        toast.warning(
+          err instanceof Error
+            ? `Refund ${rfd.refund_no} posted to GL, but operational fee sync failed: ${err.message}`
+            : `Refund ${rfd.refund_no} posted to GL, but operational fee sync failed.`
+        );
       });
       toast.success(`Refund ${rfd.refund_no} issued.`);
       setRefundModalOpen(false);

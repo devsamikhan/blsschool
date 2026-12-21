@@ -119,7 +119,7 @@ function validateAndMergeRestoredUsers(
       existingRootAdmin?.pin
   );
 
-  if (rawRows.length === 0 && existingRootHasCreds) {
+  if (rawRows.length === 0) {
     throw new Error(
       'Backup rejected: cannot overwrite active campus users with an empty users collection.'
     );
@@ -257,8 +257,16 @@ export function buildTenantBackupSnapshot(params: {
 
   ALL_SYNCED_RESOURCES.forEach((res) => {
     const items = reactiveStore.getCollection(res, targetTenantId);
-    backupData.resources[res] = items;
-    backupData.tables[`bls_device_${res}`] = items;
+    const exportItems =
+      res === 'users'
+        ? items.map((row: Record<string, any>) => {
+            if (!row || typeof row !== 'object') return row;
+            const { password: _p, pin: _pin, parentAccessPassword: _pap, ...safeRow } = row;
+            return safeRow;
+          })
+        : items;
+    backupData.resources[res] = exportItems;
+    backupData.tables[`bls_device_${res}`] = exportItems;
   });
 
   if (typeof localStorage !== 'undefined') {
@@ -315,15 +323,18 @@ export async function validateAndRestoreTenantBackup(
       return;
     }
 
-    const stampedRows = candidate
-      .filter(
-        (item): item is Record<string, any> =>
-          Boolean(item && typeof item === 'object' && !Array.isArray(item))
-      )
-      .map((item) => ({
+    const stampedRows = candidate.map((item, idx) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error(`Backup rejected: malformed record at "${res}[${idx}]".`);
+      }
+      if (typeof (item as Record<string, unknown>).id !== 'string' || !(item as Record<string, string>).id.trim()) {
+        throw new Error(`Backup rejected: record at "${res}[${idx}]" is missing a valid id.`);
+      }
+      return {
         ...item,
         tenantId: normalizedTargetTenantId,
-      }));
+      };
+    });
     stagedCollections.push({ resource: res, rows: stampedRows });
   });
 
@@ -490,7 +501,7 @@ export async function validateAndRestoreTenantBackup(
       ...(restoredPhone !== undefined ? { phone: formatPkPhone(restoredPhone) } : {}),
       ...(restoredYear !== undefined ? { academicYear: restoredYear.trim() } : {}),
       ...(restoredLogoUrl !== undefined ? { logoUrl: restoredLogoUrl } : {}),
-    }).catch(() => null);
+    });
   }
 
   if (syncPromises.length > 0) {
@@ -845,7 +856,7 @@ export function AdminSettings() {
       a.href = url;
       a.download = `BLS_Database_Backup_${dateStr}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
       const exportTs = new Date().toISOString();
       localStorage.setItem(getTenantStorageKey(LAST_BACKUP_EXPORT_KEY, targetTenantId), exportTs);
       setLastBackupExportAt(exportTs);
@@ -935,7 +946,7 @@ export function AdminSettings() {
     }
     setIsSyncing(true);
     try {
-      await reactiveStore.initSupabaseCloudSync();
+      await reactiveStore.initSupabaseCloudSync(true);
       const syncTs = new Date().toISOString();
       localStorage.setItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId), syncTs);
       setLastCloudSyncAt(syncTs);
@@ -948,9 +959,14 @@ export function AdminSettings() {
   };
 
   // Safe Data Purge
+  const expectedPurgeToken = (activeTenant?.schoolCode || activeTenant?.id || activeTenantId || 'PURGE').trim();
+  const isPurgeConfirmed =
+    purgeConfirm === 'PURGE' ||
+    (expectedPurgeToken.length > 0 && purgeConfirm === expectedPurgeToken);
+
   const handlePurgeData = async () => {
-    if (purgeConfirm !== 'PURGE') {
-      toast.error('Please type "PURGE" exactly to confirm.');
+    if (!isPurgeConfirmed) {
+      toast.error(`Please type "${expectedPurgeToken}" or "PURGE" exactly to confirm.`);
       return;
     }
 
@@ -964,8 +980,8 @@ export function AdminSettings() {
       setPurgeConfirm('');
       setIsPurgeModalOpen(false);
       setTimeout(() => window.location.reload(), 1500);
-    } catch {
-      toast.error('Failed to purge data');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to purge data');
     } finally {
       setIsPurging(false);
     }
@@ -1541,20 +1557,20 @@ export function AdminSettings() {
           <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
             <p>
-              This wipes all students, teachers, classes, fee vouchers, diaries, and attendance logs from local storage. Export a JSON backup first if you may need to recover data.
+              This permanently wipes all students, teachers, classes, fee vouchers, diaries, and attendance logs across <strong>SQLite + localStorage + Supabase Cloud</strong>. Export a JSON backup first if you may need to recover data.
             </p>
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="purge-confirm-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-              Type <span className="font-mono font-bold text-rose-600 dark:text-rose-400">PURGE</span> to confirm:
+              Type <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{expectedPurgeToken}</span> or <span className="font-mono font-bold text-rose-600 dark:text-rose-400">PURGE</span> to confirm:
             </label>
             <input
               id="purge-confirm-input"
               type="text"
               value={purgeConfirm}
               onChange={(e) => setPurgeConfirm(e.target.value)}
-              placeholder="Type PURGE here"
+              placeholder={`Type ${expectedPurgeToken} or PURGE`}
               className="w-full min-h-[44px] h-11 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 px-3 text-sm sm:text-xs font-mono font-bold text-rose-900 dark:text-white outline-none focus:ring-2 focus:ring-rose-500"
             />
           </div>
@@ -1572,7 +1588,7 @@ export function AdminSettings() {
             <Button
               type="button"
               onClick={handlePurgeData}
-              disabled={isPurging || purgeConfirm !== 'PURGE'}
+              disabled={isPurging || !isPurgeConfirmed}
               className="min-h-[44px] h-11 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Trash2 className="h-4 w-4 shrink-0" /> {isPurging ? 'Purging...' : 'Wipe Test Data & Reset'}

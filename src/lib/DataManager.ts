@@ -21,7 +21,12 @@ import {
   User, Class, Homework, Submission, UserRole,
   FeeRecord, Payment, StudentLifecycleStatus,
 } from '@/types';
-import { calculateDiscountedFee, generateAtomicVoucherNo } from '@/lib/financeEngine';
+import {
+  calculateDiscountedFee,
+  generateAtomicVoucherNo,
+  hasAnnualChargeBilledForYear,
+  hasOtherChargeBilledForCycle,
+} from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { syncEngine } from '@/lib/p2p/syncEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
@@ -36,6 +41,16 @@ import {
 // ID GENERATORS
 // ─────────────────────────────────────────
 export const generateId = () => Date.now().toString();
+
+const generateSafeEntityId = (prefix: string): string => {
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.randomUUID === 'function'
+  ) {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
 
 export const ROLE_ID_PREFIXES: Record<UserRole, string> = {
   admin: 'ADM',
@@ -575,6 +590,7 @@ export const updateUserWithRelations = async (
     cnic?: string;
     qualification?: string;
     monthlySalary?: number;
+    profilePic?: string;
   }
 ) => {
   const existingUser = await getUser(userId).catch(() => null);
@@ -614,6 +630,7 @@ export const updateUserWithRelations = async (
   if (data.cnic !== undefined) updatePayload.cnic = data.cnic;
   if (data.qualification !== undefined) updatePayload.qualification = data.qualification;
   if (data.monthlySalary !== undefined) updatePayload.monthlySalary = data.monthlySalary;
+  if (data.profilePic !== undefined) updatePayload.profilePic = data.profilePic;
 
   // 1. User update karo
   const updatedUser = await updateUser(userId, updatePayload);
@@ -695,6 +712,29 @@ export const deleteUserWithRelations = async (userId: string) => {
         teacherClasses.map((tc) => removeClassFromTeacher(tc.id))
       );
     } catch (e) { /* ignore */ }
+  }
+
+  if (user?.role === 'student') {
+    try {
+      const targetTenantId = normalizeTenantId(user.tenantId || getActiveTenantId());
+      const storeUsers = reactiveStore.getCollection<User>('users', targetTenantId);
+      const linkedParents = storeUsers.filter(
+        (u) =>
+          u.role === 'parent' &&
+          assertTenantIsolation(u.tenantId, targetTenantId) &&
+          Array.isArray(u.studentIds) &&
+          u.studentIds.includes(userId)
+      );
+      await Promise.all(
+        linkedParents.map((parent) =>
+          updateUser(parent.id, {
+            studentIds: (parent.studentIds || []).filter((sid) => sid !== userId),
+          }).catch(() => null)
+        )
+      );
+    } catch (e) {
+      console.warn('[DataManager] Failed to prune deleted studentId from parent records:', e);
+    }
   }
 
   await deleteUser(userId);
@@ -900,18 +940,30 @@ export const admitStudentWithInitialFees = async (
     }
   }
 
+  const targetClassId = (input.classId || '').trim();
+  if (!targetClassId) {
+    throw new Error('Class selection is required for student admission.');
+  }
+
   const userIndex = buildUserIdentifierIndex(existingUsers, activeTenantId);
-  const targetClass = allClasses.find((c) => c.id === input.classId);
+  const targetClass = allClasses.find((c) => c.id === targetClassId);
+  if (allClasses.length > 0 && !targetClass) {
+    throw new Error(`Selected class "${targetClassId}" does not exist.`);
+  }
   const classLabelForReg =
     input.className?.trim() ||
     input.classNameLabel?.trim() ||
     targetClass?.name ||
-    input.classId;
+    targetClassId;
 
-  const assignedRegNo = input.regNo?.trim()
-    ? input.regNo.trim()
+  const requestedRegNo = input.regNo?.trim();
+  if (requestedRegNo && userIndex.usedIds.has(requestedRegNo.toUpperCase())) {
+    throw new Error(`Registration No "${requestedRegNo}" is already in use in this campus.`);
+  }
+  const assignedRegNo = requestedRegNo
+    ? requestedRegNo
     : allocateNextRegNoFromIndex(userIndex, classLabelForReg, new Date());
-  if (input.regNo?.trim()) {
+  if (requestedRegNo) {
     userIndex.usedIds.add(assignedRegNo.toUpperCase());
   }
   const studentSchoolId = allocateNextSchoolIdFromIndex(userIndex, 'student');
@@ -938,17 +990,15 @@ export const admitStudentWithInitialFees = async (
   const normalizeCnicDigits = (val?: string) => (val || '').replace(/\D/g, '');
   const callPhoneDigits = normalizeDigits(callPhone);
   const whatsappDigits = normalizeDigits(resolvedWhatsappPhone);
-  const cleanEmail = (input.email || '').trim().toLowerCase();
   const cleanFatherCnic = normalizeCnicDigits(input.fatherCnic);
 
   const canMatchParent =
     shouldCreateParent &&
     Boolean(input.fatherName.trim()) &&
     Boolean(
-      callPhoneDigits.length >= 7 ||
-        whatsappDigits.length >= 7 ||
-        cleanEmail ||
-        cleanFatherCnic.length >= 10
+      callPhoneDigits.length >= 10 ||
+        whatsappDigits.length >= 10 ||
+        cleanFatherCnic.length === 13
     );
 
   const existingParent = canMatchParent
@@ -956,7 +1006,7 @@ export const admitStudentWithInitialFees = async (
         if (
           u.role !== 'parent' ||
           u.isArchived ||
-          u.status !== 'inactive' ||
+          u.status === 'inactive' ||
           !assertTenantIsolation(u.tenantId, activeTenantId)
         ) {
           return false;
@@ -964,52 +1014,34 @@ export const admitStudentWithInitialFees = async (
         const uPhone = normalizeDigits(u.phone);
         const uWhatsapp = normalizeDigits(u.whatsappPhone);
         const matchesCallPhone =
-          callPhoneDigits.length >= 7 &&
+          callPhoneDigits.length >= 10 &&
           (uPhone === callPhoneDigits || uWhatsapp === callPhoneDigits);
         const matchesWhatsapp =
-          whatsappDigits.length >= 7 &&
+          whatsappDigits.length >= 10 &&
           (uPhone === whatsappDigits || uWhatsapp === whatsappDigits);
-        const matchesEmail =
-          Boolean(cleanEmail) && (u.email || '').trim().toLowerCase() === cleanEmail;
         const uCnic = normalizeCnicDigits(u.fatherCnic || u.cnic);
-        const matchesCnic = cleanFatherCnic.length >= 10 && uCnic === cleanFatherCnic;
-        return matchesCallPhone || matchesWhatsapp || matchesEmail || matchesCnic;
+        const matchesCnic = cleanFatherCnic.length === 13 && uCnic === cleanFatherCnic;
+        return matchesCnic || matchesCallPhone || matchesWhatsapp;
       })
     : undefined;
-
-  const existingParentFlags = existingParent as
-    | (User & { hasPassword?: boolean; hasPin?: boolean; hasParentPin?: boolean })
-    | undefined;
-  const existingHasPass = Boolean(
-    existingParent &&
-      (existingParentFlags?.hasPassword ||
-        existingParentFlags?.hasParentPin ||
-        existingParent.password ||
-        existingParent.passwordHash ||
-        existingParent.parentAccessPassword)
-  );
-  const existingHasPin = Boolean(
-    existingParent &&
-      (existingParentFlags?.hasPin || existingParent.pin || existingParent.pinHash)
-  );
 
   const generatedParentAccessPassword =
     input.parentAccessPassword?.trim() || generateParentAccessPassword();
   const resolvedParentPin =
     input.pin?.trim() || generateRandomStrongFourDigitPin(callPhone);
   const credentialStatus: 'newly_created' | 'existing_preserved' =
-    existingParent && existingHasPass ? 'existing_preserved' : 'newly_created';
+    existingParent ? 'existing_preserved' : 'newly_created';
   const returnedParentAccessPassword =
-    credentialStatus === 'existing_preserved'
-      ? existingParent?.parentAccessPassword || ''
+    existingParent
+      ? existingParent.parentAccessPassword || ''
       : generatedParentAccessPassword;
   const studentParentAccessPassword =
-    credentialStatus === 'existing_preserved'
-      ? existingParent?.parentAccessPassword || undefined
+    existingParent
+      ? existingParent.parentAccessPassword || undefined
       : generatedParentAccessPassword;
   const studentPin =
     input.pin?.trim() ||
-    (existingParent && existingHasPin ? undefined : resolvedParentPin);
+    (existingParent ? undefined : resolvedParentPin);
 
   // Compensating transaction tracking for atomic rollback on partial failure
   let createdStudentId: string | null = null;
@@ -1017,11 +1049,6 @@ export const admitStudentWithInitialFees = async (
   let updatedParentSnapshot: {
     id: string;
     studentIds: string[];
-    phone: string;
-    whatsappPhone?: string;
-    passwordHash?: string;
-    pinHash?: string;
-    parentAccessPassword?: string;
   } | null = null;
   const createdFeeRecords: FeeRecord[] = [];
 
@@ -1070,37 +1097,13 @@ export const admitStudentWithInitialFees = async (
         updatedParentSnapshot = {
           id: existingParent.id,
           studentIds: [...(existingParent.studentIds || [])],
-          phone: existingParent.phone,
-          whatsappPhone: existingParent.whatsappPhone,
-          passwordHash: existingParent.passwordHash,
-          pinHash: existingParent.pinHash,
-          parentAccessPassword: existingParent.parentAccessPassword,
         };
         const mergedIds = Array.from(
           new Set([...(existingParent.studentIds || []), savedStudent.id])
         );
-        const requestedPin = input.pin?.trim();
+        // Never overwrite an existing parent's credentials or whatsappPhone during child admission
         savedParent = await updateUser(existingParent.id, {
           studentIds: mergedIds,
-          phone: formatPkPhone(existingParent.phone) || callPhone,
-          whatsappPhone:
-            formatPkPhone(input.whatsappPhone) ||
-            formatPkPhone(existingParent.whatsappPhone) ||
-            resolvedWhatsappPhone,
-          ...(existingHasPass && existingParent.parentAccessPassword
-            ? { parentAccessPassword: existingParent.parentAccessPassword }
-            : {}),
-          ...(!existingHasPass
-            ? {
-                password: generatedParentAccessPassword,
-                parentAccessPassword: generatedParentAccessPassword,
-              }
-            : {}),
-          ...(requestedPin
-            ? { pin: requestedPin }
-            : !existingHasPin && !existingHasPass
-              ? { pin: resolvedParentPin }
-              : {}),
         });
       } else {
         const parentSchoolId = allocateNextSchoolIdFromIndex(userIndex, 'parent');
@@ -1125,8 +1128,10 @@ export const admitStudentWithInitialFees = async (
     }
 
     // 3. 4-Head Waterfall Initial Fee Allocation
-    const currentMonth = now.toLocaleString('en-US', { month: 'long' });
-    const currentYear = String(now.getFullYear());
+    const parsedAdmDate = new Date(admissionDateIso);
+    const billingDate = Number.isNaN(parsedAdmDate.getTime()) ? now : parsedAdmDate;
+    const currentMonth = billingDate.toLocaleString('en-US', { month: 'long' });
+    const currentYear = String(billingDate.getFullYear());
     const dueDate = admissionDateIso.split('T')[0];
 
     const discountedMonthly = calculateDiscountedFee(baseMonthly, discountType);
@@ -1175,6 +1180,15 @@ export const admitStudentWithInitialFees = async (
 
     for (const head of heads) {
       if (head.due <= 0 && !head.alwaysCreateIfZeroBase) continue;
+      if (head.feeType === 'annual' && hasAnnualChargeBilledForYear(createdFeeRecords, currentYear)) {
+        continue;
+      }
+      if (
+        head.feeType === 'other' &&
+        hasOtherChargeBilledForCycle(createdFeeRecords, currentMonth, currentYear)
+      ) {
+        continue;
+      }
 
       const paidAmt = head.due > 0 && remaining > 0 ? Math.min(remaining, head.due) : 0;
       remaining = Math.max(0, remaining - paidAmt);
@@ -1187,7 +1201,7 @@ export const admitStudentWithInitialFees = async (
         paidAmt > 0 && headVoucherNo
           ? [
               {
-                id: `pay-${Date.now()}-${head.feeType}`,
+                id: generateSafeEntityId(`pay-${head.feeType}`),
                 amount: paidAmt,
                 date: nowIso,
                 method: mode,
@@ -1242,7 +1256,7 @@ export const admitStudentWithInitialFees = async (
         year: currentYear,
         payments: [
           {
-            id: `pay-${Date.now()}-advance`,
+            id: generateSafeEntityId('pay-advance'),
             amount: remaining,
             date: nowIso,
             method: mode,
@@ -1303,17 +1317,6 @@ export const admitStudentWithInitialFees = async (
     } else if (updatedParentSnapshot) {
       await updateUser(updatedParentSnapshot.id, {
         studentIds: updatedParentSnapshot.studentIds,
-        phone: updatedParentSnapshot.phone,
-        whatsappPhone: updatedParentSnapshot.whatsappPhone,
-        ...(updatedParentSnapshot.passwordHash !== undefined
-          ? { passwordHash: updatedParentSnapshot.passwordHash }
-          : {}),
-        ...(updatedParentSnapshot.pinHash !== undefined
-          ? { pinHash: updatedParentSnapshot.pinHash }
-          : {}),
-        ...(updatedParentSnapshot.parentAccessPassword !== undefined
-          ? { parentAccessPassword: updatedParentSnapshot.parentAccessPassword }
-          : {}),
       }).catch(() => {});
     }
     if (createdStudentId) {

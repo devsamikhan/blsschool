@@ -197,6 +197,45 @@ fn query_native_sqlite(
                     obj.insert(col.clone(), serde_json::Value::String("[REDACTED]".to_string()));
                     continue;
                 }
+                if actual_table == "users" && col.eq_ignore_ascii_case("data_json") {
+                    let val: rusqlite::types::Value = row.get(i)?;
+                    let json_val = match val {
+                        rusqlite::types::Value::Text(s) => {
+                            if s.trim().is_empty() {
+                                serde_json::Value::String(s)
+                            } else {
+                                match serde_json::from_str::<serde_json::Value>(&s) {
+                                    Ok(mut parsed) => {
+                                        if let Some(map) = parsed.as_object_mut() {
+                                            for secret_key in [
+                                                "passwordHash",
+                                                "pinHash",
+                                                "parentAccessPassword",
+                                                "password",
+                                                "pin",
+                                            ] {
+                                                if map.contains_key(secret_key) {
+                                                    map.insert(
+                                                        secret_key.to_string(),
+                                                        serde_json::Value::String("[REDACTED]".to_string()),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        serde_json::Value::String(
+                                            serde_json::to_string(&parsed).unwrap_or_else(|_| "{}".to_string()),
+                                        )
+                                    }
+                                    Err(_) => serde_json::Value::String("{}".to_string()),
+                                }
+                            }
+                        }
+                        rusqlite::types::Value::Null => serde_json::Value::Null,
+                        _ => serde_json::Value::String("{}".to_string()),
+                    };
+                    obj.insert(col.clone(), json_val);
+                    continue;
+                }
                 let val: rusqlite::types::Value = row.get(i)?;
                 let json_val = match val {
                     rusqlite::types::Value::Null => serde_json::Value::Null,
@@ -352,6 +391,141 @@ struct SavedPdfResult {
     filename: String,
     bytes_written: usize,
     opened: bool,
+    #[serde(default)]
+    opened_in_browser: bool,
+}
+
+fn percent_encode_uri_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for (i, b) in raw.bytes().enumerate() {
+        let is_drive_colon = i == 1 && b == b':' && raw.as_bytes()[0].is_ascii_alphabetic();
+        if b.is_ascii_alphanumeric()
+            || b == b'-'
+            || b == b'_'
+            || b == b'.'
+            || b == b'~'
+            || b == b'/'
+            || is_drive_colon
+        {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            let hex_chars = b"0123456789ABCDEF";
+            out.push(hex_chars[(b >> 4) as usize] as char);
+            out.push(hex_chars[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn path_to_safe_pdf_file_uri(path: &std::path::Path) -> Result<String, String> {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!("//{}", unc.replace('\\', "/"))
+    } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+        local.replace('\\', "/")
+    } else {
+        raw.replace('\\', "/")
+    };
+
+    if stripped.chars().any(|c| c.is_control()) {
+        return Err("Refusing to open PDF path containing control characters".to_string());
+    }
+    if !stripped.to_ascii_lowercase().ends_with(".pdf") {
+        return Err("Refusing to open non-PDF file in external browser".to_string());
+    }
+
+    let encoded = percent_encode_uri_path(&stripped);
+    let uri = if encoded.starts_with("//") {
+        format!("file:{}", encoded)
+    } else if encoded.starts_with('/') {
+        format!("file://{}", encoded)
+    } else {
+        format!("file:///{}", encoded)
+    };
+
+    if !uri.starts_with("file:///") && !uri.starts_with("file://") {
+        return Err("Constructed file URI is invalid".to_string());
+    }
+    Ok(uri)
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_browser_executables() -> Vec<PathBuf> {
+    let pf_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let relative_paths = [
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"Google\Chrome\Application\chrome.exe",
+        r"Mozilla Firefox\firefox.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+    ];
+
+    for rel in relative_paths {
+        if let Some(ref base) = pf_x86 {
+            candidates.push(base.join(rel));
+        }
+        if let Some(ref base) = pf {
+            candidates.push(base.join(rel));
+        }
+        if let Some(ref base) = local_app_data {
+            candidates.push(base.join(rel));
+        }
+    }
+
+    candidates.into_iter().filter(|p| p.is_file()).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn open_pdf_in_external_browser(
+    dest_path: &std::path::Path,
+    reports_dir: &std::path::Path,
+) -> (bool, bool) {
+    use std::process::{Command, Stdio};
+
+    // Canonicalize & confine strictly within BLS-Reports directory (prevents symlink/junction escape)
+    let canonical_reports = match std::fs::canonicalize(reports_dir) {
+        Ok(p) => p,
+        Err(_) => return (false, false),
+    };
+    let canonical_dest = match std::fs::canonicalize(dest_path) {
+        Ok(p) => p,
+        Err(_) => return (false, false),
+    };
+    if !canonical_dest.starts_with(&canonical_reports) {
+        return (false, false);
+    }
+
+    let file_uri = match path_to_safe_pdf_file_uri(&canonical_dest) {
+        Ok(uri) => uri,
+        Err(_) => return (false, false),
+    };
+
+    // Direct argv array spawn (ZERO cmd /C, ZERO shell interpolation)
+    for browser_exe in find_windows_browser_executables() {
+        let spawned = Command::new(&browser_exe)
+            .arg(&file_uri)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if spawned.is_ok() {
+            return (true, true);
+        }
+    }
+
+    // Safe fallback to Windows Explorer / default PDF handler if no browser binary was detected
+    let fallback_ok = Command::new("explorer.exe")
+        .arg(&canonical_dest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok();
+    (fallback_ok, false)
 }
 
 fn sanitize_pdf_filename(raw: Option<String>) -> Result<String, String> {
@@ -431,6 +605,7 @@ async fn save_and_open_pdf(
     base64_data: String,
     open_after_save: Option<bool>,
     open_folder: Option<bool>,
+    open_in_browser: Option<bool>,
 ) -> Result<SavedPdfResult, String> {
     let safe_name = sanitize_pdf_filename(Some(filename))?;
     let bytes = decode_base64_clean(&base64_data)?;
@@ -439,6 +614,9 @@ async fn save_and_open_pdf(
     }
     if bytes.len() > 32 * 1024 * 1024 {
         return Err("PDF payload exceeds 32 MB limit".to_string());
+    }
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("Invalid PDF payload: missing %PDF- header".to_string());
     }
 
     let base_dir = app
@@ -457,8 +635,10 @@ async fn save_and_open_pdf(
         .map_err(|e| format!("Failed to write PDF file: {}", e))?;
 
     let mut opened = false;
+    let mut opened_in_browser = false;
     let should_open = open_after_save.unwrap_or(true);
     let highlight_folder = open_folder.unwrap_or(false);
+    let should_open_in_browser = open_in_browser.unwrap_or(should_open) && !highlight_folder;
 
     #[cfg(target_os = "windows")]
     {
@@ -467,6 +647,10 @@ async fn save_and_open_pdf(
             if std::process::Command::new("explorer.exe").arg(select_arg).spawn().is_ok() {
                 opened = true;
             }
+        } else if should_open_in_browser {
+            let (ok, in_browser) = open_pdf_in_external_browser(&dest_path, &reports_dir);
+            opened = ok;
+            opened_in_browser = in_browser;
         } else if should_open {
             if std::process::Command::new("explorer.exe").arg(&dest_path).spawn().is_ok() {
                 opened = true;
@@ -475,14 +659,101 @@ async fn save_and_open_pdf(
     }
 
     #[cfg(not(target_os = "windows"))]
-    let _ = (should_open, highlight_folder);
+    let _ = (should_open, highlight_folder, should_open_in_browser);
 
     Ok(SavedPdfResult {
         file_path: dest_path.to_string_lossy().to_string(),
         filename: safe_name,
         bytes_written: bytes.len(),
         opened,
+        opened_in_browser,
     })
+}
+
+const MAX_INSTALLER_BYTES: u64 = 250 * 1024 * 1024; // 250 MB
+
+fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || octets[0] == 0
+                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+                || octets[0] >= 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_disallowed_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn validate_installer_url(url: &reqwest::Url) -> Result<(), String> {
+    if url.scheme() != "https" {
+        return Err("Invalid installer download URL: HTTPS (https://) is required".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Invalid installer download URL: credentials in URL are not allowed".to_string());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Invalid installer download URL: missing host".to_string())?
+        .to_ascii_lowercase();
+
+    if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
+        if is_disallowed_ip(ip) {
+            return Err("Blocked installer download target IP address".to_string());
+        }
+        return Err(format!("Installer host '{}' is not on the allowlist", host));
+    }
+
+    let path = url.path();
+    let allowed = (host == "github.com" && path.starts_with("/devsamikhan/blsschool/releases/"))
+        || host == "objects.githubusercontent.com";
+
+    if !allowed {
+        return Err(format!(
+            "Installer download URL is not allowed (must be github.com/devsamikhan/blsschool/releases/ or objects.githubusercontent.com): {}",
+            host
+        ));
+    }
+    Ok(())
+}
+
+async fn verify_url_resolves_public(url: &reqwest::Url) -> Result<(), String> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Missing host in installer URL".to_string())?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("Failed to resolve installer host '{}': {}", host, e))?;
+    let mut saw_addr = false;
+    for addr in addrs {
+        saw_addr = true;
+        if is_disallowed_ip(addr.ip()) {
+            return Err(format!(
+                "Blocked private/loopback/metadata IP address for host '{}'",
+                host
+            ));
+        }
+    }
+    if !saw_addr {
+        return Err(format!("Installer host '{}' did not resolve to any address", host));
+    }
+    Ok(())
 }
 
 #[command]
@@ -493,9 +764,10 @@ async fn download_and_launch_installer(
     filename: Option<String>,
 ) -> Result<InstallerLaunchResult, String> {
     let trimmed_url = url.trim().to_string();
-    if !trimmed_url.starts_with("https://") {
-        return Err("Invalid installer download URL: HTTPS (https://) is required".to_string());
-    }
+    let parsed_url = reqwest::Url::parse(&trimmed_url)
+        .map_err(|e| format!("Invalid installer download URL: {}", e))?;
+    validate_installer_url(&parsed_url)?;
+    verify_url_resolves_public(&parsed_url).await?;
 
     let expected_sha256_normalized = match expected_sha256 {
         Some(ref s) => {
@@ -534,8 +806,8 @@ async fn download_and_launch_installer(
     let client = reqwest::Client::builder()
         .user_agent(format!("BLS-School-Updater/{}", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.url().scheme() != "https" {
-                attempt.error("Refusing non-HTTPS redirect for installer download")
+            if let Err(err) = validate_installer_url(attempt.url()) {
+                attempt.error(err)
             } else if attempt.previous().len() > 5 {
                 attempt.error("Too many redirects during installer download")
             } else {
@@ -546,14 +818,13 @@ async fn download_and_launch_installer(
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
     let mut response = client
-        .get(&trimmed_url)
+        .get(parsed_url)
         .send()
         .await
         .map_err(|e| format!("Download request failed: {}", e))?;
 
-    if response.url().scheme() != "https" {
-        return Err("Refusing installer download from non-HTTPS final URL".to_string());
-    }
+    validate_installer_url(response.url())?;
+    verify_url_resolves_public(response.url()).await?;
 
     if !response.status().is_success() {
         return Err(format!(
@@ -563,6 +834,11 @@ async fn download_and_launch_installer(
     }
 
     let total_bytes = response.content_length();
+    if let Some(len) = total_bytes {
+        if len > MAX_INSTALLER_BYTES {
+            return Err("Installer exceeds maximum allowed size (250 MB)".to_string());
+        }
+    }
     let mut file = tokio::fs::File::create(&dest_path)
         .await
         .map_err(|e| format!("Failed to create installer file: {}", e))?;
@@ -575,13 +851,18 @@ async fn download_and_launch_installer(
         let chunk_res = response.chunk().await;
         match chunk_res {
             Ok(Some(chunk)) => {
+                downloaded_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
+                if downloaded_bytes > MAX_INSTALLER_BYTES {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&dest_path).await;
+                    return Err("Installer download exceeded maximum allowed size (250 MB)".to_string());
+                }
                 if let Err(e) = file.write_all(&chunk).await {
                     drop(file);
                     let _ = tokio::fs::remove_file(&dest_path).await;
                     return Err(format!("Failed writing installer chunk: {}", e));
                 }
                 hasher.update(&chunk);
-                downloaded_bytes += chunk.len() as u64;
 
                 let percent = match total_bytes {
                     Some(total) if total > 0 => ((downloaded_bytes.saturating_mul(100)) / total).min(100) as u8,
@@ -731,4 +1012,37 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri distributed application");
+}
+
+#[cfg(test)]
+mod pdf_delivery_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn encodes_windows_pdf_path_to_safe_file_uri() {
+        let path = Path::new(r"\\?\C:\Users\Latif Ullah Khan\Downloads\BLS-Reports\Fee Challan #1.pdf");
+        let uri = path_to_safe_pdf_file_uri(path).expect("valid pdf uri");
+        assert_eq!(
+            uri,
+            "file:///C:/Users/Latif%20Ullah%20Khan/Downloads/BLS-Reports/Fee%20Challan%20%231.pdf"
+        );
+    }
+
+    #[test]
+    fn rejects_non_pdf_and_control_chars_in_file_uri() {
+        assert!(path_to_safe_pdf_file_uri(Path::new(r"C:\Temp\evil.exe")).is_err());
+        assert!(path_to_safe_pdf_file_uri(Path::new("C:\\Temp\\bad\nname.pdf")).is_err());
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_reserved_names_in_pdf_filename() {
+        assert!(sanitize_pdf_filename(Some("../secret.pdf".to_string())).is_err());
+        assert!(sanitize_pdf_filename(Some(r"foo\bar.pdf".to_string())).is_err());
+        assert!(sanitize_pdf_filename(Some("CON.pdf".to_string())).is_err());
+        assert_eq!(
+            sanitize_pdf_filename(Some("Fee Challan 01".to_string())).unwrap(),
+            "Fee_Challan_01.pdf"
+        );
+    }
 }

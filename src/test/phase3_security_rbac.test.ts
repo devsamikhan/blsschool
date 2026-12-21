@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { User, UserPermissionKey } from '@/types';
 import * as apiModule from '@/lib/api';
+import { reactiveStore } from '@/lib/reactiveStore';
 import {
   hashCredentialSecret,
   isHashedCredential,
@@ -105,7 +106,7 @@ describe('Phase 3: Salted Credential Crypto', () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
+  }, 20000);
 
   it('performs constant-time comparison across equal, unequal, and differing length strings', () => {
     expect(timingSafeEqual('abc123', 'abc123')).toBe(true);
@@ -227,6 +228,30 @@ describe('Phase 3: RBAC Permissions, Session Revocation & Maker-Checker Queue', 
   });
 
   it('submits Maker-Checker requests and restricts approval/rejection to Admin, Principal, or SuperAdmin', () => {
+    reactiveStore.setCollection(
+      'users',
+      [
+        {
+          id: 'stu-101',
+          name: 'Ali Raza',
+          role: 'student',
+          schoolId: 'STU101',
+          regNo: '2026-5A-101',
+          password: '',
+          email: '',
+          phone: '+923001234567',
+          whatsappPhone: '+923001234567',
+          address: 'Esakhel',
+          classId: 'cls-5a',
+          subjects: [],
+          profilePic: '',
+          status: 'active',
+          tenantId: TEST_TENANT,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        } as User,
+      ],
+      TEST_TENANT
+    );
     const created = submitApprovalRequest({
       actionType: 'fee_concession_change',
       targetUserId: 'stu-101',
@@ -315,10 +340,19 @@ describe('Phase 3: Security & RBAC UI Components', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders ForcePasswordChangeModal when mustChangePassword=true and saves PBKDF2 hash', async () => {
-    const updateSpy = vi
-      .spyOn(apiModule, 'updateUser')
-      .mockImplementation(async (_id, patch) => ({ ...sampleTeacher, ...patch }));
+  it('renders ForcePasswordChangeModal when mustChangePassword=true and saves PBKDF2 hash via changeOwnPassword', async () => {
+    const changeSpy = vi
+      .spyOn(apiModule, 'changeOwnPassword')
+      .mockImplementation(async (_id, newPassword) => {
+        expect(newPassword).toBe('TariqSecure#99');
+        return {
+          ...sampleTeacher,
+          password: '',
+          passwordHash: 'pbkdf2$100000$salt$hash',
+          mustChangePassword: false,
+          sessionRevokedBefore: Date.now(),
+        };
+      });
     vi.spyOn(apiModule, 'recordActivityLog').mockResolvedValue({} as never);
     const onPasswordUpdated = vi.fn();
 
@@ -349,18 +383,30 @@ describe('Phase 3: Security & RBAC UI Components', () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(changeSpy).toHaveBeenCalledTimes(1);
     });
 
-    const [updatedId, updatePayload] = updateSpy.mock.calls[0];
+    const [updatedId, updatedPassword] = changeSpy.mock.calls[0];
     expect(updatedId).toBe(sampleTeacher.id);
-    expect(isHashedCredential(updatePayload.passwordHash)).toBe(true);
-    expect(updatePayload.mustChangePassword).toBe(false);
-    expect(updatePayload.password).toBe('');
+    expect(updatedPassword).toBe('TariqSecure#99');
     expect(onPasswordUpdated).toHaveBeenCalledTimes(1);
   });
 
   it('renders ApprovalQueuePanel and lets Principal approve a pending request', async () => {
+    reactiveStore.setCollection(
+      'users',
+      [
+        {
+          ...sampleTeacher,
+          id: 'usr-old-1',
+          name: 'Former Clerk',
+          role: 'accountant',
+          schoolId: 'ACC099',
+          tenantId: 'bls-ui-test',
+        },
+      ],
+      'bls-ui-test'
+    );
     submitApprovalRequest({
       actionType: 'user_archive',
       targetUserId: 'usr-old-1',

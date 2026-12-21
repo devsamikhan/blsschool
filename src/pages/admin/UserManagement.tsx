@@ -8,7 +8,9 @@ import {
   recordActivityLog,
   updateUser,
   generateDefaultParentFourDigitPin,
+  sanitizeUrl,
 } from '@/lib/api';
+import { compressImageFileToDataUrl } from '@/lib/teacher/teacherScope';
 import {
   createUserWithRelations,
   updateUserWithRelations,
@@ -18,8 +20,16 @@ import {
 } from '@/lib/DataManager';
 import { DISCOUNT_POLICIES } from '@/lib/financeEngine';
 import { formatPkPhone, formatPkPhoneInput, normalizeWaDigits } from '@/lib/phoneUtils';
+import {
+  buildWhatsAppUrls,
+  getWhatsAppActionLabel,
+  handleWhatsAppLinkClick,
+  openWhatsApp,
+} from '@/lib/whatsapp';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import { escapeCsvCell } from '@/lib/rustReports';
 import { EVENTS, useEventListener } from '@/lib/events';
+import { reactiveStore } from '@/lib/reactiveStore';
 import { useActivation } from '@/contexts/ActivationContext';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { UserWelcomeSlipModal } from '@/components/admin/UserWelcomeSlipModal';
@@ -64,7 +74,7 @@ import {
   ChevronDown, ChevronRight, QrCode, Award, KeyRound,
   Phone, MessageCircle, RefreshCw, AlertTriangle, Shield,
   Upload, IdCard, Archive, ArchiveRestore, ClipboardCheck, Eye,
-  MoreHorizontal, ChevronsUpDown, Copy, Check, Share2, Lock
+  MoreHorizontal, ChevronsUpDown, Copy, Check, Share2, Lock, Camera, X
 } from 'lucide-react';
 import { SearchBar } from '@/components/common/SearchBar';
 import { matchesSmartSearch, buildUserSearchFields } from '@/lib/search/smartSearch';
@@ -87,6 +97,46 @@ const SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 type ViewTab = 'by_class' | 'all' | 'teachers' | 'staff' | 'parents' | 'archived' | 'approvals';
 
 const VALID_TABS: ViewTab[] = ['by_class', 'all', 'teachers', 'staff', 'parents', 'archived', 'approvals'];
+const MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024;
+const ACCEPTED_PROFILE_PHOTO_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
+function MemberAvatar({
+  user,
+  className,
+}: {
+  user: Pick<User, 'name' | 'profilePic'>;
+  className: string;
+}) {
+  const [imgError, setImgError] = useState(false);
+  const safeSrc = user.profilePic ? sanitizeUrl(user.profilePic) : '';
+
+  useEffect(() => {
+    setImgError(false);
+  }, [safeSrc]);
+
+  if (safeSrc && !imgError) {
+    return (
+      <img
+        src={safeSrc}
+        alt={user.name || 'User'}
+        onError={() => setImgError(true)}
+        className={cn(className, 'object-cover bg-slate-100 dark:bg-slate-800')}
+      />
+    );
+  }
+
+  return (
+    <div className={className}>
+      {(user.name || '?').charAt(0).toUpperCase()}
+    </div>
+  );
+}
 
 export function UserManagement() {
   const { user: authUser, activeTenant } = useAuth();
@@ -193,10 +243,44 @@ export function UserManagement() {
     setSearchParams(next, { replace: true });
   };
 
+  const clearProfileParam = useCallback(() => {
+    if (!searchParams.has('profile')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('profile');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const handleCloseProfileDrawer = useCallback(() => {
+    setProfileDrawerUser(null);
+    clearProfileParam();
+  }, [clearProfileParam]);
+
+  // Deep-link ?profile=<userId> support: immediately open 360° profile drawer
+  useEffect(() => {
+    const profileParam = (searchParams.get('profile') || '').trim();
+    if (!profileParam) return;
+    const resolvedTenantId = activeTenant?.id ?? authUser?.tenantId;
+    const matched =
+      users.find((u) => u.id === profileParam) ||
+      reactiveStore
+        .getCollection<User>('users', resolvedTenantId)
+        .find((u) => u.id === profileParam);
+
+    if (matched) {
+      setProfileDrawerUser((prev) => (prev?.id === matched.id ? prev : matched));
+    } else if (!isLoading) {
+      toast.error('Requested user profile could not be found.');
+      clearProfileParam();
+    }
+  }, [activeTenant?.id, authUser?.tenantId, clearProfileParam, isLoading, searchParams, users]);
+
   // Enterprise Phase 1 / 2 / 3 Modals & Drawers
   const [profileDrawerUser, setProfileDrawerUser] = useState<User | null>(null);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [securityModalUser, setSecurityModalUser] = useState<User | null>(null);
+  const [securityModalInitialTab, setSecurityModalInitialTab] = useState<
+    'permissions' | 'credentials' | 'sessions'
+  >('permissions');
 
   const { generateToken } = useActivation();
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -262,8 +346,11 @@ export function UserManagement() {
     studentIds: [],
     subjects: [],
     status: 'active',
-    password: ''
+    password: '',
+    profilePic: '',
   });
+  const profilePicInputRef = useRef<HTMLInputElement | null>(null);
+  const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [parentChildSearch, setParentChildSearch] = useState('');
 
@@ -329,8 +416,13 @@ export function UserManagement() {
       }
 
       const isEasyLoginReady = Boolean(resolvedPhone && resolvedRegNo);
+      const flaggedTarget = target as User & { hasPin?: boolean; hasParentPin?: boolean };
       const hasPinConfigured = Boolean(
-        target.pin || (target as User & { hasPin?: boolean }).hasPin
+        target.pin ||
+          target.pinHash ||
+          flaggedTarget.hasPin ||
+          target.parentAccessPassword ||
+          flaggedTarget.hasParentPin
       );
       return {
         resolvedPhone,
@@ -442,11 +534,11 @@ export function UserManagement() {
 
   const handleWhatsAppSharePinDetails = () => {
     if (!pinResetShareMessage || !pinResetSavedInfo) return;
-    const waDigits = normalizeWaDigits(pinResetSavedInfo.phone);
-    const url = waDigits
-      ? `https://wa.me/${waDigits}?text=${encodeURIComponent(pinResetShareMessage)}`
-      : `https://wa.me/?text=${encodeURIComponent(pinResetShareMessage)}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    void openWhatsApp({
+      phone: pinResetSavedInfo.phone,
+      message: pinResetShareMessage,
+      recipientName: pinResetSavedInfo.user.name,
+    });
   };
 
   const handleOpenSlip = async (targetUser: User, pass?: string) => {
@@ -474,8 +566,8 @@ export function UserManagement() {
     }
   };
 
-  const fetchUsers = useCallback(async () => {
-    setIsLoading(true);
+  const fetchUsers = useCallback(async (silent = false) => {
+    if (!silent) setIsLoading(true);
     setFetchError(null);
     try {
       const [u, c] = await Promise.all([getAllUsers(), getAllClasses()]);
@@ -509,12 +601,16 @@ export function UserManagement() {
     setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
   }, [activeTenant?.id, authUser?.tenantId]);
 
-  useEffect(() => {
-    fetchUsers();
+  const handleLiveUsersRefresh = useCallback(() => {
+    void fetchUsers(true);
   }, [fetchUsers]);
 
-  useEventListener(EVENTS.USER_CHANGE, fetchUsers);
-  useEventListener(EVENTS.CLASS_CHANGE, fetchUsers);
+  useEffect(() => {
+    void fetchUsers(false);
+  }, [fetchUsers]);
+
+  useEventListener(EVENTS.USER_CHANGE, handleLiveUsersRefresh);
+  useEventListener(EVENTS.CLASS_CHANGE, handleLiveUsersRefresh);
   useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, refreshApprovalBadge);
 
   const toggleSelectGroup = (ids: string[], shouldSelect: boolean) => {
@@ -646,7 +742,7 @@ export function UserManagement() {
     } else if (res.mode === 'print_preview') {
       toast.success(`Opened A4 ID Cards Print Preview (${res.count} cards).`);
     } else if (res.mode === 'popup_blocked') {
-      toast.error('Pop-up blocked. Please allow pop-ups or start Python PDF server for A4 ID cards.');
+      toast.error('Unable to start printing on this device. Please use Download A4 PDF for ID cards.');
     }
   };
 
@@ -708,7 +804,6 @@ export function UserManagement() {
       return;
     }
     const headers = ['School ID', 'Reg No', 'Name', 'Role', 'Call Phone', 'WhatsApp', 'Email', 'Status'];
-    const escapeCsv = (val?: string) => `"${String(val || '').replace(/"/g, '""')}"`;
     const rows = chosen.map((u) =>
       [
         u.schoolId,
@@ -720,10 +815,10 @@ export function UserManagement() {
         u.email || '',
         u.isArchived ? 'archived' : u.status,
       ]
-        .map(escapeCsv)
+        .map((v) => escapeCsvCell(String(v ?? '')))
         .join(',')
     );
-    const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([[headers.map(escapeCsvCell).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -797,6 +892,10 @@ export function UserManagement() {
         return;
       }
     }
+    setIsProcessingPhoto(false);
+    if (profilePicInputRef.current) {
+      profilePicInputRef.current.value = '';
+    }
     if (user) {
       setEditingUser(user);
       setFormData({
@@ -809,6 +908,7 @@ export function UserManagement() {
         studentIds: Array.isArray(user.studentIds) ? user.studentIds : [],
         status: user.status || 'active',
         password: '',
+        profilePic: user.profilePic || '',
       });
     } else {
       setEditingUser(null);
@@ -831,10 +931,63 @@ export function UserManagement() {
         studentIds: [],
         subjects: [],
         status: 'active',
-        password: ''
+        password: '',
+        profilePic: '',
       });
     }
     setIsModalOpen(true);
+  };
+
+  const handleProfilePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const mime = (file.type || '').toLowerCase();
+    if (!mime.startsWith('image/') || !ACCEPTED_PROFILE_PHOTO_MIME.has(mime)) {
+      toast.error('Please select a valid raster image file (JPG, PNG, WEBP, or GIF).');
+      return;
+    }
+    if (file.size > MAX_PROFILE_PHOTO_BYTES) {
+      toast.error('Image is too large. Please choose a photo up to 5 MB.');
+      return;
+    }
+
+    setIsProcessingPhoto(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file, 400, 0.82);
+      const safeDataUrl = sanitizeUrl(compressed);
+      if (!safeDataUrl) {
+        toast.error('Unable to process the selected image. Try a JPG or PNG photo.');
+        return;
+      }
+      setFormData((prev) => ({
+        ...prev,
+        profilePic: safeDataUrl,
+        ...(prev.role === 'student' || editingUser?.role === 'student'
+          ? {
+              documents: {
+                schoolCertAttached: false,
+                formBAttached: false,
+                fatherCnicAttached: false,
+                ...(prev.documents || {}),
+                picsAttached: true,
+              },
+            }
+          : {}),
+      }));
+    } catch {
+      toast.error('Failed to read the selected photo. Please try again.');
+    } finally {
+      setIsProcessingPhoto(false);
+    }
+  };
+
+  const handleRemoveProfilePhoto = () => {
+    setFormData((prev) => ({ ...prev, profilePic: '' }));
+    if (profilePicInputRef.current) {
+      profilePicInputRef.current.value = '';
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -890,6 +1043,7 @@ export function UserManagement() {
           cnic: formData.cnic,
           qualification: formData.qualification,
           monthlySalary: formData.monthlySalary,
+          profilePic: formData.profilePic !== undefined ? formData.profilePic : undefined,
         });
 
         if (editingUser.role === 'student' && enteredPin) {
@@ -965,6 +1119,7 @@ export function UserManagement() {
           cnic: formData.cnic,
           qualification: formData.qualification,
           monthlySalary: formData.monthlySalary,
+          profilePic: formData.profilePic || '',
         });
 
         setIsModalOpen(false);
@@ -1273,16 +1428,15 @@ export function UserManagement() {
                 className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
               />
             </label>
-            <div
+            <MemberAvatar
+              user={row}
               className={cn(
                 'h-10 w-10 rounded-xl flex items-center justify-center font-bold text-sm border shrink-0',
                 variant === 'student'
                   ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
                   : 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
               )}
-            >
-              {row.name.charAt(0).toUpperCase()}
-            </div>
+            />
             <div className="min-w-0 flex-1">
               <div className="font-bold text-slate-900 dark:text-white text-sm truncate">
                 {row.name}
@@ -1334,10 +1488,17 @@ export function UserManagement() {
             )}
             {waDigits && (
               <a
-                href={`https://wa.me/${waDigits}`}
+                href={buildWhatsAppUrls({ phone: waDigits }).primaryUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
+                title={getWhatsAppActionLabel('Chat on')}
+                onClick={(e) =>
+                  handleWhatsAppLinkClick(e, {
+                    phone: waDigits,
+                    recipientName: row.name,
+                    stopPropagation: true,
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
               >
                 <MessageCircle className="h-3 w-3 shrink-0" />
@@ -1460,9 +1621,10 @@ export function UserManagement() {
       className: 'min-w-[180px]',
       cell: (student) => (
         <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 flex items-center justify-center font-bold text-xs border border-blue-100 dark:border-blue-800 shrink-0">
-            {student.name.charAt(0).toUpperCase()}
-          </div>
+          <MemberAvatar
+            user={student}
+            className="h-9 w-9 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 flex items-center justify-center font-bold text-xs border border-blue-100 dark:border-blue-800 shrink-0"
+          />
           <div className="min-w-0">
             <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{student.name}</div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 font-mono mt-0.5">
@@ -1521,9 +1683,10 @@ export function UserManagement() {
       className: 'min-w-[180px]',
       cell: (user) => (
         <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800 shrink-0">
-            {user.name.charAt(0).toUpperCase()}
-          </div>
+          <MemberAvatar
+            user={user}
+            className="h-9 w-9 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800 shrink-0"
+          />
           <div className="min-w-0">
             <div className="font-semibold text-slate-900 dark:text-white text-xs truncate">{user.name}</div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 font-mono mt-0.5">
@@ -2641,6 +2804,96 @@ export function UserManagement() {
               )}
             </div>
           )}
+          {/* Profile / Passport Photo Picker */}
+          {(() => {
+            const safePreviewUrl = formData.profilePic ? sanitizeUrl(formData.profilePic) : '';
+            const isStudentMember = (editingUser?.role ?? formData.role) === 'student';
+            return (
+              <div className="flex flex-col min-[380px]:flex-row items-start min-[380px]:items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+                <input
+                  ref={profilePicInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={handleProfilePhotoUpload}
+                  aria-label="Upload profile photo"
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={isProcessingPhoto}
+                  onClick={() => profilePicInputRef.current?.click()}
+                  aria-label={safePreviewUrl ? 'Change profile photo' : 'Upload profile photo'}
+                  className={cn(
+                    'h-16 w-16 rounded-2xl border-2 border-dashed flex flex-col items-center justify-center overflow-hidden shrink-0 transition-colors bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                    safePreviewUrl
+                      ? 'border-emerald-500 border-solid'
+                      : 'border-slate-300 dark:border-slate-600 hover:border-indigo-500 dark:hover:border-indigo-400',
+                    isProcessingPhoto && 'opacity-60 cursor-wait'
+                  )}
+                >
+                  {safePreviewUrl ? (
+                    <img
+                      src={safePreviewUrl}
+                      alt={`${formData.name || 'Member'} profile preview`}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <>
+                      <Camera className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+                      <span className="text-[9px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                        {isProcessingPhoto ? '...' : 'Photo'}
+                      </span>
+                    </>
+                  )}
+                </button>
+                <div className="flex-1 min-w-0 w-full">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">
+                    {safePreviewUrl
+                      ? 'Passport Photo Attached'
+                      : isStudentMember
+                      ? 'Student Passport Photo (Optional)'
+                      : 'Profile / Passport Photo (Optional)'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Optional passport photo — shown on Class Roster &amp; Student ID Cards (auto-compressed).
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isProcessingPhoto}
+                      onClick={() => profilePicInputRef.current?.click()}
+                      className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-semibold gap-1.5"
+                    >
+                      <Camera className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {isProcessingPhoto
+                          ? 'Processing...'
+                          : safePreviewUrl
+                          ? 'Change Photo'
+                          : 'Upload Photo'}
+                      </span>
+                    </Button>
+                    {safePreviewUrl && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isProcessingPhoto}
+                        onClick={handleRemoveProfilePhoto}
+                        className="min-h-[44px] h-11 px-3 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:text-rose-500 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 gap-1.5"
+                      >
+                        <X className="h-3.5 w-3.5 shrink-0" />
+                        <span>Remove Photo</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="user-full-name" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2704,6 +2957,7 @@ export function UserManagement() {
                 id="user-email-input"
                 required={formData.role !== 'student'}
                 type="email"
+                autoComplete="off"
                 placeholder="e.g. user@blsschool.edu.pk"
                 value={formData.email || ''}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -2814,6 +3068,7 @@ export function UserManagement() {
                     id="student-parent-pin"
                     type="text"
                     inputMode="numeric"
+                    autoComplete="off"
                     maxLength={4}
                     placeholder={editingUser ? 'Leave blank to keep existing PIN' : 'e.g. 4829'}
                     value={formData.pin || ''}
@@ -2845,6 +3100,7 @@ export function UserManagement() {
                   <input
                     id="student-parent-password"
                     type="text"
+                    autoComplete="off"
                     placeholder={editingUser ? 'Leave blank to keep existing' : 'e.g. BLS-7K9M'}
                     value={formData.parentAccessPassword || ''}
                     onChange={(e) =>
@@ -3107,6 +3363,7 @@ export function UserManagement() {
                     id="parent-pin-input"
                     type="text"
                     inputMode="numeric"
+                    autoComplete="off"
                     maxLength={4}
                     placeholder={editingUser ? 'Leave blank to keep existing PIN' : 'e.g. 4829'}
                     value={formData.pin || ''}
@@ -3138,6 +3395,7 @@ export function UserManagement() {
                   <input
                     id="parent-access-key-input"
                     type="text"
+                    autoComplete="off"
                     placeholder={editingUser ? 'Leave blank to keep existing' : 'e.g. BLS-7K9M'}
                     value={formData.parentAccessPassword || ''}
                     onChange={(e) =>
@@ -3225,6 +3483,8 @@ export function UserManagement() {
               <input
                 id="user-account-password"
                 type="password"
+                name="bls-account-new-password"
+                autoComplete="new-password"
                 placeholder={
                   editingUser
                     ? 'Leave blank to keep existing'
@@ -3320,6 +3580,7 @@ export function UserManagement() {
         }
         onOpenSecurity={(target) => {
           setSlipModalOpen(false);
+          setSecurityModalInitialTab('credentials');
           setSecurityModalUser(target);
         }}
       />
@@ -3370,20 +3631,24 @@ export function UserManagement() {
       {/* 360° Slide-Over User Profile Drawer */}
       <UserProfileDrawer
         isOpen={Boolean(profileDrawerUser)}
-        onClose={() => setProfileDrawerUser(null)}
-        user={profileDrawerUser}
+        onClose={handleCloseProfileDrawer}
+        user={
+          profileDrawerUser
+            ? users.find((u) => u.id === profileDrawerUser.id) || profileDrawerUser
+            : null
+        }
         allUsers={users}
         classes={classes}
         onEditUser={(target) => {
-          setProfileDrawerUser(null);
+          handleCloseProfileDrawer();
           handleOpenModal(target);
         }}
         onOpenPassQr={(target) => {
-          setProfileDrawerUser(null);
+          handleCloseProfileDrawer();
           void handleOpenSlip(target);
         }}
         onOpenSecurity={(target) => {
-          setProfileDrawerUser(null);
+          handleCloseProfileDrawer();
           setSecurityModalUser(target);
         }}
         onArchivedOrRestored={() => fetchUsers()}
@@ -3404,8 +3669,16 @@ export function UserManagement() {
       {/* Enterprise Security, Permissions Matrix & Force Logout Modal */}
       <UserSecurityRbacModal
         isOpen={Boolean(securityModalUser)}
-        onClose={() => setSecurityModalUser(null)}
-        targetUser={securityModalUser}
+        onClose={() => {
+          setSecurityModalUser(null);
+          setSecurityModalInitialTab('permissions');
+        }}
+        targetUser={
+          securityModalUser
+            ? users.find((u) => u.id === securityModalUser.id) || securityModalUser
+            : null
+        }
+        initialTab={securityModalInitialTab}
         actorName={authUser?.name || 'Administrator'}
         actorRole={authUser?.role || 'admin'}
         onUserUpdated={() => fetchUsers()}

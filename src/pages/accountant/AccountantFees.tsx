@@ -16,19 +16,23 @@ import {
 } from '../../lib/api';
 import {
   downloadSmartBulk3PartChallanPdf,
-  openBulk3PartChallanPrintWindow,
+  printBulk3PartChallanSafely,
 } from '../../lib/pdf/bulkChallanPrinter';
 import {
   calculateDiscountedFee,
   calculateMultiMonthArrears,
   calculateStudentAdvanceWallet,
+  computeChallanChargeBreakdown,
   computeDualWalletStats,
   computeLateFineSuggestion,
   convertNumberToWords,
+  hasAnnualChargeBilledForYear,
+  hasOtherChargeBilledForCycle,
   recalculateFeeWithDiscountAndFine,
+  resolveReceivedAmount,
   getDueDateForMonth,
   groupStudentsByFamily,
-  buildWhatsAppReminderUrl,
+  buildWhatsAppReminderMessage,
   generateAtomicVoucherNo,
   isAdvanceFeeRecord,
   isFeeOverdue,
@@ -38,7 +42,8 @@ import {
 } from '../../lib/financeEngine';
 import { exportToCSV } from '@/lib/rustReports';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
-import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { formatPkPhone } from '@/lib/phoneUtils';
+import { getWhatsAppActionLabel, openWhatsApp } from '@/lib/whatsapp';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { hasUserPermission } from '@/lib/security/rbacEngine';
 import { isActiveEnrolledStudent } from '@/lib/teacher/teacherScope';
@@ -139,6 +144,8 @@ export function AccountantFees() {
   const [bulkMonth, setBulkMonth] = useState(new Date().toLocaleString('en-US', { month: 'long' }));
   const [bulkYear, setBulkYear] = useState(String(new Date().getFullYear()));
   const [bulkDefaultFee, setBulkDefaultFee] = useState('2500');
+  const [bulkIncludeAnnual, setBulkIncludeAnnual] = useState(false);
+  const [bulkIncludeOther, setBulkIncludeOther] = useState(false);
 
   // Family Fee Collection Modal + Per-Sibling Interactive Editor
   const [isFamilyOpen, setIsFamilyOpen] = useState(false);
@@ -153,6 +160,7 @@ export function AccountantFees() {
 
   // Soft-Delete Confirmation Modal State
   const [trashTargetFee, setTrashTargetFee] = useState<FeeRecord | null>(null);
+  const [confirmPaidDelete, setConfirmPaidDelete] = useState(false);
   const [isDeletingFee, setIsDeletingFee] = useState(false);
 
   // Student Exit Settlement Modal
@@ -195,8 +203,8 @@ export function AccountantFees() {
     return years.sort();
   }, [bulkYear]);
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
+  const fetchData = useCallback(async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const [f, u, c] = await Promise.all([getAllFeeRecordsWithDeleted(), getAllUsers(), getAllClasses()]);
       setAllFeesRaw(f);
@@ -209,13 +217,17 @@ export function AccountantFees() {
     }
   }, []);
 
-  useEffect(() => {
-    fetchData();
+  const handleLiveRefresh = useCallback(() => {
+    void fetchData(true);
   }, [fetchData]);
 
-  useEventListener(EVENTS.FEE_CHANGE, fetchData);
-  useEventListener(EVENTS.USER_CHANGE, fetchData);
-  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
+  useEffect(() => {
+    void fetchData(false);
+  }, [fetchData]);
+
+  useEventListener(EVENTS.FEE_CHANGE, handleLiveRefresh);
+  useEventListener(EVENTS.USER_CHANGE, handleLiveRefresh);
+  useEventListener(EVENTS.CLASS_CHANGE, handleLiveRefresh);
 
   const studentById = useMemo(
     () => new Map(students.map((s) => [s.id, s])),
@@ -273,14 +285,18 @@ export function AccountantFees() {
 
   const missingCurrentMonthCount = useMemo(() => {
     const activeStus = students.filter(isActiveEnrolledStudent);
+    const bulkMonthLower = bulkMonth.toLowerCase();
+    const bulkYearStr = String(bulkYear);
     return activeStus.filter(
       (stu) =>
         !fees.some(
           (f) =>
+            !f.isDeleted &&
+            !isAdvanceFeeRecord(f) &&
             f.studentId === stu.id &&
-            f.feeType === 'monthly' &&
-            f.month.toLowerCase() === bulkMonth.toLowerCase() &&
-            String(f.year) === String(bulkYear)
+            (!f.feeType || f.feeType === 'monthly') &&
+            (f.month || '').trim().toLowerCase() === bulkMonthLower &&
+            String(f.year || '').trim() === bulkYearStr
         )
     ).length;
   }, [students, fees, bulkMonth, bulkYear]);
@@ -290,29 +306,81 @@ export function AccountantFees() {
       (s) =>
         isActiveEnrolledStudent(s) && (bulkClassId === '__ALL__' || s.classId === bulkClassId)
     );
-    const needGenerationCount = scopedStudents.filter(
-      (stu) =>
-        !fees.some(
-          (f) =>
-            f.studentId === stu.id &&
-            f.feeType === 'monthly' &&
-            f.month.toLowerCase() === bulkMonth.toLowerCase() &&
-            String(f.year) === String(bulkYear)
-        )
-    ).length;
+    const bulkMonthLower = bulkMonth.trim().toLowerCase();
+    const bulkYearStr = String(bulkYear).trim();
+    const monthIdx = Math.max(
+      0,
+      MONTH_OPTIONS.findIndex((m) => m.toLowerCase() === bulkMonthLower)
+    );
+    const billingRefDate = new Date(parseInt(bulkYearStr, 10) || new Date().getFullYear(), monthIdx, 1);
+    const fallbackFeeNum = sanitizeMoney(bulkDefaultFee) || 2500;
+
+    let needGenerationCount = 0;
+    let annualToBillCount = 0;
+    let annualSkippedCount = 0;
+    let otherToBillCount = 0;
+    let otherSkippedCount = 0;
+    let estimatedTotal = 0;
+
+    for (const stu of scopedStudents) {
+      const stuFees = fees.filter((f) => f.studentId === stu.id && !f.isDeleted);
+      const hasMonthly = stuFees.some(
+        (f) =>
+          !isAdvanceFeeRecord(f) &&
+          (!f.feeType || f.feeType === 'monthly') &&
+          (f.month || '').trim().toLowerCase() === bulkMonthLower &&
+          String(f.year || '').trim() === bulkYearStr
+      );
+      if (!hasMonthly) needGenerationCount += 1;
+
+      const cls = classes.find((c) => c.id === stu.classId);
+      const breakdown = computeChallanChargeBreakdown({
+        student: stu,
+        cls,
+        studentFees: stuFees,
+        referenceDate: billingRefDate,
+        includeAnnualCharges: bulkIncludeAnnual,
+        includeOtherCharges: bulkIncludeOther,
+        defaultLateFine: cls?.defaultLateFine ?? 300,
+        fallbackMonthlyFee: fallbackFeeNum,
+      });
+
+      if (bulkIncludeAnnual) {
+        if (breakdown.annualSkippedReason) annualSkippedCount += 1;
+        else if (breakdown.annualCharges > 0) annualToBillCount += 1;
+      }
+      if (bulkIncludeOther) {
+        if (breakdown.otherSkippedReason) otherSkippedCount += 1;
+        else if (breakdown.otherCharges > 0) otherToBillCount += 1;
+      }
+
+      if (!hasMonthly) {
+        estimatedTotal += breakdown.netTuitionFee;
+      }
+      estimatedTotal += breakdown.annualCharges + breakdown.otherCharges;
+    }
+
     const readyToPrintCount = fees.filter(
       (f) =>
+        !f.isDeleted &&
+        !isAdvanceFeeRecord(f) &&
         (bulkClassId === '__ALL__' || f.classId === bulkClassId) &&
-        f.month.toLowerCase() === bulkMonth.toLowerCase() &&
-        String(f.year) === String(bulkYear) &&
+        (f.month || '').trim().toLowerCase() === bulkMonthLower &&
+        String(f.year || '').trim() === bulkYearStr &&
         f.balance > 0
     ).length;
+
     return {
       scopedStudentsCount: scopedStudents.length,
       needGenerationCount,
+      annualToBillCount,
+      annualSkippedCount,
+      otherToBillCount,
+      otherSkippedCount,
+      estimatedTotal,
       readyToPrintCount,
     };
-  }, [students, fees, bulkClassId, bulkMonth, bulkYear]);
+  }, [students, fees, classes, bulkClassId, bulkMonth, bulkYear, bulkDefaultFee, bulkIncludeAnnual, bulkIncludeOther]);
 
   // Live recalculated fee breakdown inside Collect Modal (prevents lateFine double-counting!)
   const liveCollectBreakdown = useMemo(() => {
@@ -320,14 +388,19 @@ export function AccountantFees() {
     const rawBase =
       selectedFee.baseFee ??
       (selectedFee.feeType === 'monthly'
-        ? (students.find((s) => s.id === selectedFee.studentId)?.monthlyFee ||
-            (selectedFee.totalFee + (selectedFee.concessionAmount || 0) - (selectedFee.lateFine || 0)))
-        : (selectedFee.totalFee - (selectedFee.lateFine || 0)));
+        ? (students.find((s) => s.id === selectedFee.studentId)?.monthlyFee ??
+            Math.max(
+              0,
+              sanitizeMoney(selectedFee.totalFee) +
+                sanitizeMoney(selectedFee.concessionAmount) -
+                sanitizeMoney(selectedFee.lateFine)
+            ))
+        : Math.max(0, sanitizeMoney(selectedFee.totalFee) - sanitizeMoney(selectedFee.lateFine)));
 
     return recalculateFeeWithDiscountAndFine({
       baseFee: rawBase,
       discountType: selectedFee.feeType === 'monthly' ? selectedDiscountPolicy : 'None',
-      paid: selectedFee.paid || 0,
+      paid: resolveReceivedAmount(selectedFee),
       lateFine: lateFineInput,
     });
   }, [selectedFee, students, selectedDiscountPolicy, lateFineInput]);
@@ -360,7 +433,12 @@ export function AccountantFees() {
   }, [selectedFee?.id]);
 
   const checkStudentPolicyAndArrears = useCallback(
-    (studentId: string, feeConcessionType?: string): number => {
+    (
+      studentId: string,
+      feeConcessionType?: string,
+      billingMonth?: string,
+      billingYear?: string
+    ): number => {
       const currentStudent = students.find((s) => s.id === studentId);
       if (!currentStudent) {
         setSelectedDiscountPolicy(feeConcessionType || 'None');
@@ -374,10 +452,25 @@ export function AccountantFees() {
       setSelectedDiscountPolicy(policy);
 
       const stuFees = fees.filter((f) => f.studentId === studentId);
-      const baseFee = currentStudent.monthlyFee || 2500;
+      const baseFee = currentStudent.monthlyFee ?? 2500;
       const discounted = calculateDiscountedFee(baseFee, policy);
+      let refDate = new Date();
+      if (billingMonth && billingYear) {
+        const mIdx = MONTH_OPTIONS.findIndex(
+          (m) => m.toLowerCase() === billingMonth.trim().toLowerCase()
+        );
+        const yNum = parseInt(String(billingYear), 10);
+        if (mIdx >= 0 && Number.isFinite(yNum)) {
+          refDate = new Date(yNum, mIdx, 1);
+        }
+      }
       setArrearsSummary(
-        calculateMultiMonthArrears(currentStudent.admissionDate || currentStudent.createdAt, discounted, stuFees)
+        calculateMultiMonthArrears(
+          currentStudent.admissionDate || currentStudent.createdAt,
+          discounted,
+          stuFees,
+          refDate
+        )
       );
       const adv = calculateStudentAdvanceWallet(stuFees);
       setStudentAdvanceBalance(adv.advanceBalance);
@@ -420,7 +513,12 @@ export function AccountantFees() {
     const initialFine = existingFine > 0 ? existingFine : fineCheck.suggestedFine;
     setLateFineInput(initialFine);
     setIsFineSuggested(existingFine === 0 && fineCheck.isPastDue && fineCheck.suggestedFine > 0);
-    const advBal = checkStudentPolicyAndArrears(fee.studentId, fee.concessionType);
+    const advBal = checkStudentPolicyAndArrears(
+      fee.studentId,
+      fee.concessionType,
+      fee.month,
+      String(fee.year || '')
+    );
     setUseAdvanceCredit(advBal > 0);
   };
 
@@ -435,23 +533,16 @@ export function AccountantFees() {
     setSelectedDiscountPolicy(nextPolicy);
   };
 
-  const handleToggleWaiveFine = async () => {
+  const handleToggleWaiveFine = () => {
     if (!selectedFee) return;
     if (!hasUserPermission(user, 'fees.waive')) {
       toast.error('Permission denied: Only authorized users with "fees.waive" can waive or alter late fines.');
       return;
     }
     if (!isFineWaived) {
-      const prevFine = lateFineInput;
       setLateFineInput(0);
       setIsFineWaived(true);
-      await recordActivityLog({
-        action: `Waived Rs. ${prevFine} late fee fine for ${selectedFee.studentName} (${selectedFee.month} ${selectedFee.year})`,
-        user: user?.name || 'Accountant',
-        role: user?.role || 'accountant',
-        type: 'finance',
-      });
-      toast.info('Late fee fine waived and audited.');
+      toast.info('Late fee fine marked for waiver. It will be audited when payment is confirmed.');
     } else {
       const targetCls = classes.find((c) => c.id === selectedFee.classId);
       const fineAmt = targetCls?.defaultLateFine ?? 300;
@@ -468,8 +559,20 @@ export function AccountantFees() {
     const baselinePolicy = selectedFee.concessionType || currentStu?.discountType || 'None';
     const isDiscountOverride =
       selectedFee.feeType === 'monthly' && selectedDiscountPolicy !== baselinePolicy;
-    if ((isDiscountOverride || isFineWaived) && !hasUserPermission(user, 'fees.waive')) {
-      toast.error('Permission denied: "fees.waive" permission is required for concession overrides or fine waivers.');
+
+    const targetCls = classes.find((c) => c.id === selectedFee.classId);
+    const fineCheck = computeLateFineSuggestion(
+      selectedFee.dueDate,
+      targetCls?.dueDayOfMonth ?? 8,
+      targetCls?.defaultLateFine ?? 300
+    );
+    const existingFine = Math.max(0, Number(selectedFee.lateFine || 0));
+    const baselineFine = existingFine > 0 ? existingFine : fineCheck.suggestedFine;
+    const fineNum = Math.max(0, Number(lateFineInput) || 0);
+    const isFineLowered = fineNum < baselineFine;
+
+    if ((isDiscountOverride || isFineWaived || isFineLowered) && !hasUserPermission(user, 'fees.waive')) {
+      toast.error('Permission denied: "fees.waive" permission is required for concession overrides or late fine waivers.');
       return;
     }
 
@@ -482,7 +585,6 @@ export function AccountantFees() {
     try {
       setIsSubmitting(true);
       const receiptNo = generateAtomicVoucherNo('BLS-REC', allFeesRaw.length);
-      const fineNum = Math.max(0, Number(lateFineInput) || 0);
       const dueBalance = liveCollectBreakdown.balance;
       const appliedAdvance = useAdvanceCredit ? Math.min(studentAdvanceBalance, dueBalance) : 0;
       const netDue = Math.max(0, dueBalance - appliedAdvance);
@@ -513,7 +615,7 @@ export function AccountantFees() {
         });
       }
 
-      const newPaid = (selectedFee.paid || 0) + totalAppliedToThisInvoice;
+      const newPaid = resolveReceivedAmount(selectedFee) + totalAppliedToThisInvoice;
       const newBalance = Math.max(0, liveCollectBreakdown.totalFee - newPaid);
       const newStatus: FeeRecord['status'] =
         newBalance === 0 ? 'paid' : newPaid > 0 ? 'partial' : selectedFee.status;
@@ -534,9 +636,12 @@ export function AccountantFees() {
         payments: [...(selectedFee.payments || []), ...paymentEntries],
       });
 
+      let createdAdvFee: FeeRecord | null = null;
+      let createdAdvReceipt = '';
       if (advanceExcess > 0) {
         const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 1);
-        await createFeeRecord({
+        createdAdvReceipt = advReceipt;
+        createdAdvFee = await createFeeRecord({
           studentId: selectedFee.studentId,
           studentName: selectedFee.studentName,
           classId: selectedFee.classId,
@@ -629,11 +734,15 @@ export function AccountantFees() {
         selectedFee.feeType === 'monthly' && selectedDiscountPolicy !== prevPolicy
           ? ` [Discount Override: ${prevPolicy} -> ${selectedDiscountPolicy}]`
           : '';
+      const fineWaiverNote =
+        isFineLowered || isFineWaived
+          ? ` [Late Fine Waived: Rs. ${baselineFine} -> Rs. ${fineNum}]`
+          : '';
 
       await recordActivityLog({
         action: `Collected Rs. ${totalSettledDisplay.toLocaleString()} (${methodLabel.toUpperCase()}) from ${selectedFee.studentName} [${receiptNo}]${
           appliedAdvance > 0 ? ` (Advance Credit Applied: Rs. ${appliedAdvance.toLocaleString()})` : ''
-        }${advanceExcess > 0 ? ` (+Rs. ${advanceExcess} Advance Credit)` : ''}${discountOverrideNote}`,
+        }${advanceExcess > 0 ? ` (+Rs. ${advanceExcess} Advance Credit)` : ''}${discountOverrideNote}${fineWaiverNote}`,
         user: user?.name || 'Accountant',
         role: user?.role || 'accountant',
         type: 'finance',
@@ -661,20 +770,17 @@ export function AccountantFees() {
           idempotencyKey: `op-fee-${receiptNo}-${selectedFee.id}`,
         });
       }
-      if (advanceExcess > 0) {
+      if (advanceExcess > 0 && createdAdvFee) {
+        const advPaymentId = createdAdvFee.payments?.[0]?.id;
         void recordFeeCollectionToErp({
-          fee: {
-            ...selectedFee,
-            month: 'Advance Credit',
-            voucherNo: `${receiptNo}-ADV`,
-            description: `Advance Wallet Credit from overpayment on ${receiptNo}`,
-          },
+          fee: createdAdvFee,
           amount: advanceExcess,
           method: paymentMethod,
-          receiptNo: `${receiptNo}-ADV`,
+          receiptNo: createdAdvReceipt,
+          paymentId: advPaymentId,
           paymentDate: todayLocalYmd(),
           receivedBy: user?.name || 'Accountant',
-          idempotencyKey: `op-fee-adv-${receiptNo}-${selectedFee.id}`,
+          idempotencyKey: `op-fee-${advPaymentId || createdAdvReceipt}-${createdAdvFee.id}`,
         });
       }
 
@@ -750,10 +856,16 @@ export function AccountantFees() {
       typeof localStorage !== 'undefined'
         ? localStorage.getItem('bls_school_name') || undefined
         : undefined;
-    const options = {
+    const options: Parameters<typeof printBulk3PartChallanSafely>[1] & {
+      includeAnnualCharges?: boolean;
+      includeOtherCharges?: boolean;
+    } = {
       monthYear: `${bulkMonth} ${bulkYear}`,
       dueDayOfMonth: selectedCls?.dueDayOfMonth ?? 8,
       lateFine: selectedCls?.defaultLateFine ?? 300,
+      includeAnnualCharges: bulkIncludeAnnual,
+      includeOtherCharges: bulkIncludeOther,
+      includeAnnualAndOther: false,
       schoolName,
       printedByName: user?.name,
       printedByRole: user?.role,
@@ -768,9 +880,13 @@ export function AccountantFees() {
     }
 
     const { items, options } = buildBatchPrintPayload(recordsToPrint, allStudentFees);
-    const opened = openBulk3PartChallanPrintWindow(items, options);
-    if (!opened) {
-      toast.error('Unable to open print preview window. Please allow popups.');
+    const printRes = printBulk3PartChallanSafely(items, options);
+    if (printRes.method === 'download') {
+      toast.info(
+        `Direct print is unavailable on this device — downloaded printable challan sheet (${items.length} students) instead.`
+      );
+    } else if (!printRes.ok) {
+      toast.error('Unable to start printing on this device. Please use Download A4 PDF instead.');
     }
   };
 
@@ -820,6 +936,10 @@ export function AccountantFees() {
     try {
       setIsSubmitting(true);
       let createdCount = 0;
+      let annualCreatedCount = 0;
+      let annualSkippedCount = 0;
+      let otherCreatedCount = 0;
+      let otherSkippedCount = 0;
       const newlyCreated: FeeRecord[] = [];
       const bulkMonthLower = bulkMonth.trim().toLowerCase();
       const bulkYearStr = String(bulkYear).trim();
@@ -832,73 +952,177 @@ export function AccountantFees() {
         else studentsByClassId.set(s.classId, [s]);
       }
 
+      const feesByStudentId = new Map<string, FeeRecord[]>();
       const existingMonthlyFeeKeys = new Set<string>();
       for (const f of fees) {
-        if (f.isDeleted || f.feeType !== 'monthly') continue;
-        existingMonthlyFeeKeys.add(
-          `${f.studentId}::${(f.month || '').trim().toLowerCase()}::${String(f.year || '').trim()}`
-        );
+        if (f.isDeleted || isAdvanceFeeRecord(f)) continue;
+        const sList = feesByStudentId.get(f.studentId);
+        if (sList) sList.push(f);
+        else feesByStudentId.set(f.studentId, [f]);
+
+        if (!f.feeType || f.feeType === 'monthly') {
+          existingMonthlyFeeKeys.add(
+            `${f.studentId}::${(f.month || '').trim().toLowerCase()}::${String(f.year || '').trim()}`
+          );
+        }
       }
+
+      const fallbackFeeNum = sanitizeMoney(bulkDefaultFee) || 2500;
 
       for (const cls of targetClasses) {
         const classStudents = studentsByClassId.get(cls.id) || [];
         const dueDate = getDueDateForMonth(bulkMonth, bulkYear, cls.dueDayOfMonth ?? 8);
+        const clsLabel = `${cls.name} ${cls.section}`.trim();
 
         for (const stu of classStudents) {
+          const stuFees = feesByStudentId.get(stu.id) || [];
           const feeKey = `${stu.id}::${bulkMonthLower}::${bulkYearStr}`;
-          if (existingMonthlyFeeKeys.has(feeKey)) continue;
-          existingMonthlyFeeKeys.add(feeKey);
+          let issuedThisStudentTotal = 0;
+          let issuedMonthlyForStudent = false;
 
-          const baseFee =
-            stu.monthlyFee ?? cls.defaultMonthlyFee ?? (Number(bulkDefaultFee) || 2500);
-          const discounted = calculateDiscountedFee(baseFee, stu.discountType);
-          const concessionAmount = Math.max(0, baseFee - discounted);
+          if (!existingMonthlyFeeKeys.has(feeKey)) {
+            existingMonthlyFeeKeys.add(feeKey);
 
-          const created = await createFeeRecord({
-            studentId: stu.id,
-            studentName: stu.name,
-            classId: stu.classId,
-            className: `${cls.name} ${cls.section}`.trim(),
-            feeType: 'monthly',
-            baseFee,
-            totalFee: discounted,
-            paid: 0,
-            balance: discounted,
-            dueDate,
-            status: discounted === 0 ? 'paid' : 'pending',
-            month: bulkMonth,
-            year: bulkYear,
-            payments: [],
-            concessionAmount,
-            concessionType: stu.discountType || 'None',
-            voucherNo: generateAtomicVoucherNo('BLS-REC', allFeesRaw.length + createdCount),
-            recordedBy: user?.name || 'Accountant',
-            createdAt: new Date().toISOString(),
-          });
-          newlyCreated.push(created);
+            const baseFee = sanitizeMoney(
+              stu.monthlyFee ?? cls.defaultMonthlyFee ?? fallbackFeeNum
+            );
+            const discounted = calculateDiscountedFee(baseFee, stu.discountType);
+            const concessionAmount = Math.max(0, baseFee - discounted);
 
-          await createParentNotification({
-            studentId: stu.id,
-            studentName: stu.name,
-            studentRegNo: stu.regNo || stu.schoolId,
-            classId: stu.classId,
-            className: `${cls.name} ${cls.section}`.trim(),
-            title: `Fee Challan Issued (${bulkMonth} ${bulkYear})`,
-            message: `Monthly fee challan of Rs ${discounted.toLocaleString()} for ${bulkMonth} ${bulkYear} is due by ${dueDate}.`,
-            type: 'fee',
-            senderName: user?.name || 'Accounts Office',
-            senderRole: user?.role || 'accountant',
-            channel: 'push',
-            isRead: false,
-            createdAt: new Date().toISOString(),
-          }).catch(() => {});
-          createdCount++;
+            const created = await createFeeRecord({
+              studentId: stu.id,
+              studentName: stu.name,
+              classId: stu.classId,
+              className: clsLabel,
+              feeType: 'monthly',
+              baseFee,
+              totalFee: discounted,
+              paid: 0,
+              balance: discounted,
+              dueDate,
+              status: discounted === 0 ? 'paid' : 'pending',
+              month: bulkMonth,
+              year: bulkYear,
+              payments: [],
+              concessionAmount,
+              concessionType: stu.discountType || 'None',
+              voucherNo: generateAtomicVoucherNo(
+                'BLS-REC',
+                allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount
+              ),
+              recordedBy: user?.name || 'Accountant',
+              description: `Monthly Tuition Fee (${bulkMonth} ${bulkYear})`,
+              createdAt: new Date().toISOString(),
+            });
+            newlyCreated.push(created);
+            stuFees.push(created);
+            feesByStudentId.set(stu.id, stuFees);
+            createdCount++;
+            issuedThisStudentTotal += discounted;
+            issuedMonthlyForStudent = true;
+          }
+
+          if (bulkIncludeAnnual) {
+            const annualAmt = sanitizeMoney(stu.annualCharges ?? cls.defaultAnnualCharges ?? 0);
+            if (hasAnnualChargeBilledForYear(stuFees, bulkYearStr)) {
+              annualSkippedCount++;
+            } else if (annualAmt > 0) {
+              const createdAnnual = await createFeeRecord({
+                studentId: stu.id,
+                studentName: stu.name,
+                classId: stu.classId,
+                className: clsLabel,
+                feeType: 'annual',
+                baseFee: annualAmt,
+                totalFee: annualAmt,
+                paid: 0,
+                balance: annualAmt,
+                dueDate,
+                status: 'pending',
+                month: bulkMonth,
+                year: bulkYear,
+                payments: [],
+                voucherNo: generateAtomicVoucherNo(
+                  'BLS-REC',
+                  allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount
+                ),
+                recordedBy: user?.name || 'Accountant',
+                description: `Annual Session Charges (${bulkYearStr})`,
+                createdAt: new Date().toISOString(),
+              });
+              newlyCreated.push(createdAnnual);
+              stuFees.push(createdAnnual);
+              feesByStudentId.set(stu.id, stuFees);
+              annualCreatedCount++;
+              issuedThisStudentTotal += annualAmt;
+            }
+          }
+
+          if (bulkIncludeOther) {
+            const otherAmt = sanitizeMoney(stu.otherCharges ?? cls.defaultOtherCharges ?? 0);
+            if (hasOtherChargeBilledForCycle(stuFees, bulkMonth, bulkYearStr)) {
+              otherSkippedCount++;
+            } else if (otherAmt > 0) {
+              const createdOther = await createFeeRecord({
+                studentId: stu.id,
+                studentName: stu.name,
+                classId: stu.classId,
+                className: clsLabel,
+                feeType: 'other',
+                baseFee: otherAmt,
+                totalFee: otherAmt,
+                paid: 0,
+                balance: otherAmt,
+                dueDate,
+                status: 'pending',
+                month: bulkMonth,
+                year: bulkYear,
+                payments: [],
+                voucherNo: generateAtomicVoucherNo(
+                  'BLS-REC',
+                  allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount
+                ),
+                recordedBy: user?.name || 'Accountant',
+                description: `Other Charges (${bulkMonth} ${bulkYearStr})`,
+                createdAt: new Date().toISOString(),
+              });
+              newlyCreated.push(createdOther);
+              stuFees.push(createdOther);
+              feesByStudentId.set(stu.id, stuFees);
+              otherCreatedCount++;
+              issuedThisStudentTotal += otherAmt;
+            }
+          }
+
+          if (issuedMonthlyForStudent) {
+            await createParentNotification({
+              studentId: stu.id,
+              studentName: stu.name,
+              studentRegNo: stu.regNo || stu.schoolId,
+              classId: stu.classId,
+              className: clsLabel,
+              title: `Fee Challan Issued (${bulkMonth} ${bulkYear})`,
+              message: `Fee challan totaling Rs ${issuedThisStudentTotal.toLocaleString()} for ${bulkMonth} ${bulkYear} is due by ${dueDate}.`,
+              type: 'fee',
+              senderName: user?.name || 'Accounts Office',
+              senderRole: user?.role || 'accountant',
+              channel: 'push',
+              isRead: false,
+              createdAt: new Date().toISOString(),
+            }).catch(() => {});
+          }
         }
       }
 
-      if (createdCount > 0) {
+      const totalGenerated = createdCount + annualCreatedCount + otherCreatedCount;
+      if (totalGenerated > 0) {
+        const extras: string[] = [];
+        if (annualCreatedCount > 0) extras.push(`${annualCreatedCount} annual`);
+        if (annualSkippedCount > 0) extras.push(`${annualSkippedCount} annual skipped (already billed)`);
+        if (otherCreatedCount > 0) extras.push(`${otherCreatedCount} other`);
+        if (otherSkippedCount > 0) extras.push(`${otherSkippedCount} other skipped`);
         toast.success(
-          `Generated ${createdCount} monthly challans (${bulkMonth} ${bulkYear}) across ${targetClasses.length} class(es).`
+          `Generated ${createdCount} monthly challans (${bulkMonth} ${bulkYear})${extras.length > 0 ? ` • ${extras.join(', ')}` : ''}.`
         );
       } else {
         toast.info(`All active students in scope already have ${bulkMonth} ${bulkYear} challans.`);
@@ -910,9 +1134,11 @@ export function AccountantFees() {
         const mergedFees = [...fees, ...newlyCreated];
         const targetRecords = mergedFees.filter(
           (f) =>
+            !f.isDeleted &&
+            !isAdvanceFeeRecord(f) &&
             (bulkClassId === '__ALL__' || f.classId === bulkClassId) &&
-            f.month.toLowerCase() === bulkMonth.toLowerCase() &&
-            String(f.year) === String(bulkYear) &&
+            (f.month || '').trim().toLowerCase() === bulkMonthLower &&
+            String(f.year || '').trim() === bulkYearStr &&
             f.balance > 0
         );
         printBatchRecords(targetRecords, mergedFees);
@@ -951,11 +1177,11 @@ export function AccountantFees() {
         cls?.dueDayOfMonth ?? 8,
         cls?.defaultLateFine ?? 300
       );
-      const existingFine = Number(f.lateFine || 0);
+      const existingFine = sanitizeMoney(f.lateFine);
       const rowFine =
         existingFine > 0 ? existingFine : fineCheck.isPastDue ? fineCheck.suggestedFine : 0;
-      const baseExclFine = Math.max(0, (f.totalFee || 0) - existingFine);
-      const payAmt = Math.max(0, baseExclFine + rowFine - (f.paid || 0));
+      const baseExclFine = Math.max(0, sanitizeMoney(f.totalFee) - existingFine);
+      const payAmt = Math.max(0, baseExclFine + rowFine - resolveReceivedAmount(f));
       return {
         fee: f,
         payAmount: payAmt,
@@ -974,6 +1200,31 @@ export function AccountantFees() {
       return;
     }
 
+    const waivedFineNotes: string[] = [];
+    for (const row of activeRows) {
+      const cls = classes.find((c) => c.id === row.fee.classId);
+      const fineCheck = computeLateFineSuggestion(
+        row.fee.dueDate,
+        cls?.dueDayOfMonth ?? 8,
+        cls?.defaultLateFine ?? 300
+      );
+      const existingFine = Math.max(0, Number(row.fee.lateFine || 0));
+      const baselineFine =
+        existingFine > 0 ? existingFine : fineCheck.isPastDue ? fineCheck.suggestedFine : 0;
+      const requestedFine = Math.max(0, Number(row.lateFine) || 0);
+      if (requestedFine < baselineFine) {
+        if (!hasUserPermission(user, 'fees.waive')) {
+          toast.error(
+            `Permission denied: "fees.waive" permission is required to lower or waive late fine for ${row.fee.studentName}.`
+          );
+          return;
+        }
+        waivedFineNotes.push(
+          `${row.fee.studentName}: Rs. ${baselineFine} -> Rs. ${requestedFine}`
+        );
+      }
+    }
+
     try {
       setIsSubmitting(true);
       const bundleVoucher = generateAtomicVoucherNo('BLS-FAM', allFeesRaw.length);
@@ -983,15 +1234,16 @@ export function AccountantFees() {
 
       for (let idx = 0; idx < activeRows.length; idx++) {
         const row = activeRows[idx];
-        const payNum = Math.max(0, Number(row.payAmount) || 0);
-        const fineNum = Math.max(0, Number(row.lateFine) || 0);
-        const priorFine = Math.max(0, Number(row.fee.lateFine) || 0);
-        const adjTotal = Math.max(0, row.fee.totalFee - priorFine) + fineNum;
-        const dueForRow = Math.max(0, adjTotal - (row.fee.paid || 0));
+        const payNum = sanitizeMoney(row.payAmount);
+        const fineNum = sanitizeMoney(row.lateFine);
+        const priorFine = sanitizeMoney(row.fee.lateFine);
+        const priorPaid = resolveReceivedAmount(row.fee);
+        const adjTotal = Math.max(0, sanitizeMoney(row.fee.totalFee) - priorFine) + fineNum;
+        const dueForRow = Math.max(0, adjTotal - priorPaid);
         const appliedToRow = Math.min(payNum, dueForRow);
         const rowExcess = Math.max(0, payNum - dueForRow);
 
-        const newPaid = (row.fee.paid || 0) + appliedToRow;
+        const newPaid = priorPaid + appliedToRow;
         const newBalance = Math.max(0, adjTotal - newPaid);
         const newStatus: FeeRecord['status'] = newBalance === 0 ? 'paid' : 'partial';
         const nowIso = new Date().toISOString();
@@ -1096,8 +1348,10 @@ export function AccountantFees() {
         totalPaidSum += payNum;
       }
 
+      const waiverSuffix =
+        waivedFineNotes.length > 0 ? ` [Late Fine Waived: ${waivedFineNotes.join('; ')}]` : '';
       await recordActivityLog({
-        action: `Family Bundle Receipt ${bundleVoucher}: Rs. ${totalPaidSum.toLocaleString()} (${activeRows.length} challans for ${activeFamilyBundle.guardianName})`,
+        action: `Family Bundle Receipt ${bundleVoucher}: Rs. ${totalPaidSum.toLocaleString()} (${activeRows.length} challans for ${activeFamilyBundle.guardianName})${waiverSuffix}`,
         user: user?.name || 'Accountant',
         role: user?.role || 'accountant',
         type: 'finance',
@@ -1231,6 +1485,23 @@ export function AccountantFees() {
 
   const handleConfirmSoftDelete = async () => {
     if (!trashTargetFee) return;
+    const paidAmount = sanitizeMoney(trashTargetFee.paid);
+    if (paidAmount > 0) {
+      const canDeletePaid =
+        hasUserPermission(user, 'fees.waive') ||
+        hasUserPermission(user, 'approvals.review') ||
+        ['admin', 'principal', 'superadmin'].includes((user?.role || '').toLowerCase());
+      if (!canDeletePaid) {
+        toast.error(
+          'Permission denied: Moving a paid/partially-paid fee voucher to Trash requires "fees.waive" or Admin/Principal approval.'
+        );
+        return;
+      }
+      if (!confirmPaidDelete) {
+        toast.error('Please confirm you understand this voucher already has collected payments.');
+        return;
+      }
+    }
     try {
       setIsDeletingFee(true);
       await softDeleteFeeRecord(trashTargetFee.id);
@@ -1240,15 +1511,24 @@ export function AccountantFees() {
         trashTargetFee.id,
         user?.name || 'Accountant',
         `Soft-deleted Fee Voucher ${trashTargetFee.voucherNo || trashTargetFee.id}`
-      ).catch(() => 0);
+      ).catch((err) => {
+        console.warn('[AccountantFees] ERP journal reversal warning:', err);
+        toast.warning(
+          err instanceof Error
+            ? `Fee moved to trash, but ERP journal reversal failed: ${err.message}`
+            : 'Fee moved to trash, but ERP journal reversal failed. Please check General Ledger.'
+        );
+        return 0;
+      });
       await recordActivityLog({
-        action: `Soft-deleted Fee Voucher ${trashTargetFee.voucherNo || trashTargetFee.id} (${trashTargetFee.studentName}: Rs. ${trashTargetFee.totalFee})`,
+        action: `Soft-deleted Fee Voucher ${trashTargetFee.voucherNo || trashTargetFee.id} (${trashTargetFee.studentName}: Rs. ${trashTargetFee.totalFee}, Paid: Rs. ${paidAmount})`,
         user: user?.name || 'Accountant',
         role: user?.role || 'accountant',
         type: 'finance',
       });
       toast.success('Fee record moved to Trash (restore available).');
       setTrashTargetFee(null);
+      setConfirmPaidDelete(false);
       fetchData();
     } catch {
       toast.error('Failed to move fee record to trash.');
@@ -1258,9 +1538,19 @@ export function AccountantFees() {
   };
 
   const handleRestoreRecord = async (row: FeeRecord) => {
-    const restored = await restoreFeeRecord(row.id);
     const tenantId = user?.tenantId || row.tenantId || 'bls-esakhel-main';
-    const hasPosted = await hasActivePostedJournalForSource(tenantId, row.id).catch(() => false);
+    let hasPosted: boolean;
+    try {
+      hasPosted = await hasActivePostedJournalForSource(tenantId, row.id);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? `Unable to verify General Ledger status before restoring: ${err.message}`
+          : 'Unable to verify General Ledger status. Restore aborted to prevent duplicate posting.'
+      );
+      return;
+    }
+    const restored = await restoreFeeRecord(row.id);
     if (!hasPosted) {
       const ts = Date.now();
       if (restored.payments && restored.payments.length > 0) {
@@ -1519,17 +1809,30 @@ export function AccountantFees() {
       cell: (row) => {
         const stu = students.find((s) => s.id === row.studentId);
         return (
-          <div className="flex items-center gap-3">
-            <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!row.studentId) return;
+              const next = new URLSearchParams(searchParams);
+              next.set('profile', row.studentId);
+              setSearchParams(next, { replace: true });
+            }}
+            className="flex items-center gap-3 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/stu"
+            aria-label={`View profile of ${row.studentName}`}
+          >
+            <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
               {row.studentName.charAt(0)}
             </div>
             <div>
-              <div className="font-semibold text-slate-900 dark:text-white text-xs">{row.studentName}</div>
+              <div className="font-semibold text-slate-900 dark:text-white group-hover/stu:text-emerald-600 dark:group-hover/stu:text-emerald-400 text-xs transition-colors">
+                {row.studentName}
+              </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 {row.className} {stu?.regNo ? `• ${stu.regNo}` : ''}
               </div>
             </div>
-          </div>
+          </button>
         );
       },
     },
@@ -1617,19 +1920,20 @@ export function AccountantFees() {
                 size="sm"
                 variant="ghost"
                 onClick={() =>
-                  window.open(
-                    buildWhatsAppReminderUrl(
-                      stu.whatsappPhone || stu.phone,
+                  void openWhatsApp({
+                    phone: stu.whatsappPhone || stu.phone,
+                    message: buildWhatsAppReminderMessage(
                       row.studentName,
                       stu.fatherName,
                       row.balance,
                       `${row.month} ${row.year}`
                     ),
-                    '_blank'
-                  )
+                    recipientName: row.studentName,
+                    requirePhone: true,
+                  })
                 }
                 className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                title="Send WhatsApp Reminder"
+                title={getWhatsAppActionLabel('Send fee reminder via')}
               >
                 <MessageCircle className="h-4 w-4" />
               </Button>
@@ -1643,7 +1947,7 @@ export function AccountantFees() {
                 setIsVoucherOpen(true);
               }}
               className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-              title="3-Part Challan / 80mm Thermal Slip"
+              title="2-Part A5 Challan (School & Parent) / 80mm Thermal Slip"
             >
               <Printer className="h-4 w-4" />
             </Button>
@@ -2012,17 +2316,19 @@ export function AccountantFees() {
                         <Button
                           size="sm"
                           variant="outline"
+                          title={getWhatsAppActionLabel('Send fee reminder via')}
                           onClick={() =>
-                            window.open(
-                              buildWhatsAppReminderUrl(
-                                stu!.whatsappPhone || stu!.phone,
+                            void openWhatsApp({
+                              phone: stu!.whatsappPhone || stu!.phone,
+                              message: buildWhatsAppReminderMessage(
                                 row.studentName,
                                 stu!.fatherName,
                                 row.balance,
                                 `${row.month} ${row.year}`
                               ),
-                              '_blank'
-                            )
+                              recipientName: row.studentName,
+                              requirePhone: true,
+                            })
                           }
                           className="min-h-[44px] px-3 rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                         >
@@ -2483,17 +2789,20 @@ export function AccountantFees() {
                 }}
                 className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-bold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal text-center"
               >
-                <Printer className="h-4 w-4 shrink-0" /> Print 3-Part / 80mm Slip
+                <Printer className="h-4 w-4 shrink-0" /> Print 2-Part A5 / 80mm Slip
               </Button>
               {(receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone) && (
                 <Button
                   type="button"
+                  title={getWhatsAppActionLabel('Send fee receipt via')}
                   onClick={() => {
                     const msg = `Assalam-o-Alaikum, Fee Receipt ${receiptSuccess.receiptNo}: Received Rs ${receiptSuccess.amountCollected.toLocaleString()} for ${receiptSuccess.fee.studentName} (${receiptSuccess.fee.month} ${receiptSuccess.fee.year}). Remaining Balance: Rs ${receiptSuccess.fee.balance.toLocaleString()}. Thank you - BLS Accounts`;
-                    const intl = normalizeWaDigits(
-                      receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone
-                    );
-                    window.open(`https://wa.me/${intl}?text=${encodeURIComponent(msg)}`, '_blank');
+                    void openWhatsApp({
+                      phone: receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone,
+                      message: msg,
+                      recipientName: receiptSuccess.fee.studentName,
+                      requirePhone: true,
+                    });
                   }}
                   className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center"
                 >
@@ -2581,18 +2890,56 @@ export function AccountantFees() {
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-            <span className="text-slate-600 dark:text-slate-300">
-              Need Generation:{' '}
-              <strong className={cn(bulkScopeStats.needGenerationCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400')}>
-                {bulkScopeStats.needGenerationCount}
-              </strong>{' '}
-              <span className="text-slate-400">/ {bulkScopeStats.scopedStudentsCount} active</span>
-            </span>
-            <span className="text-slate-600 dark:text-slate-300">
-              Ready to Print:{' '}
-              <strong className="text-indigo-600 dark:text-indigo-400">{bulkScopeStats.readyToPrintCount}</strong> unpaid
-            </span>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bulkIncludeAnnual}
+                onChange={(e) => setBulkIncludeAnnual(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+              />
+              <span>Include Annual Charges (once/year, auto-skips already billed)</span>
+            </label>
+            <label className="flex items-center gap-2.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bulkIncludeOther}
+                onChange={(e) => setBulkIncludeOther(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+              />
+              <span>Include Other Charges (this cycle, auto-skips already billed)</span>
+            </label>
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-slate-600 dark:text-slate-300">
+                Need Generation:{' '}
+                <strong className={cn(bulkScopeStats.needGenerationCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400')}>
+                  {bulkScopeStats.needGenerationCount}
+                </strong>{' '}
+                <span className="text-slate-400">/ {bulkScopeStats.scopedStudentsCount} active</span>
+              </span>
+              <span className="text-slate-600 dark:text-slate-300">
+                Ready to Print:{' '}
+                <strong className="text-indigo-600 dark:text-indigo-400">{bulkScopeStats.readyToPrintCount}</strong> unpaid
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Est. New Batch Total:{' '}
+                <strong className="text-slate-800 dark:text-slate-200">
+                  Rs. {bulkScopeStats.estimatedTotal.toLocaleString()}
+                </strong>
+              </span>
+              {(bulkIncludeAnnual || bulkIncludeOther) && (
+                <span>
+                  {bulkIncludeAnnual ? `Annual: ${bulkScopeStats.annualToBillCount} bill / ${bulkScopeStats.annualSkippedCount} skip` : ''}
+                  {bulkIncludeAnnual && bulkIncludeOther ? ' • ' : ''}
+                  {bulkIncludeOther ? `Other: ${bulkScopeStats.otherToBillCount} bill / ${bulkScopeStats.otherSkippedCount} skip` : ''}
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -3041,7 +3388,10 @@ export function AccountantFees() {
       {/* Soft-Delete Fee Confirmation Modal */}
       <AppModal
         isOpen={!!trashTargetFee}
-        onClose={() => setTrashTargetFee(null)}
+        onClose={() => {
+          setTrashTargetFee(null);
+          setConfirmPaidDelete(false);
+        }}
         title="Move Fee Challan to Trash?"
         subtitle="Soft-deleted challans can be restored anytime from the Trash Audit view"
         maxWidth="sm"
@@ -3067,18 +3417,42 @@ export function AccountantFees() {
               </div>
             </div>
 
+            {sanitizeMoney(trashTargetFee.paid) > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Warning:</strong> This voucher already has{' '}
+                    <strong>Rs {Number(trashTargetFee.paid || 0).toLocaleString()}</strong> collected. Moving it to Trash will reverse its posted GL journal.
+                  </span>
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer font-semibold pt-1">
+                  <input
+                    type="checkbox"
+                    checked={confirmPaidDelete}
+                    onChange={(e) => setConfirmPaidDelete(e.target.checked)}
+                    className="h-4 w-4 rounded border-amber-400"
+                  />
+                  <span>I confirm moving this paid voucher to Trash</span>
+                </label>
+              </div>
+            )}
+
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setTrashTargetFee(null)}
+                onClick={() => {
+                  setTrashTargetFee(null);
+                  setConfirmPaidDelete(false);
+                }}
                 className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
               >
                 Cancel
               </Button>
               <Button
                 type="button"
-                disabled={isDeletingFee}
+                disabled={isDeletingFee || (sanitizeMoney(trashTargetFee.paid) > 0 && !confirmPaidDelete)}
                 onClick={handleConfirmSoftDelete}
                 className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >

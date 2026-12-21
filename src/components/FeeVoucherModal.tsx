@@ -16,7 +16,13 @@ import {
   shareA4PdfViaWhatsApp,
 } from '@/lib/pdf/pythonPrintClient';
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
+import { buildBulk3PartChallanHtml, TWO_PART_A5_COPIES } from '@/lib/pdf/bulkChallanPrinter';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import {
+  buildWhatsAppUrls,
+  getWhatsAppActionLabel,
+  handleWhatsAppLinkClick,
+} from '@/lib/whatsapp';
 
 interface FeeVoucherModalProps {
   isOpen: boolean;
@@ -123,6 +129,66 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       ? Number(fee.baseFee) || 0
       : Math.max(0, (Number(fee.totalFee) || 0) + concessionDisplay - appliedLateFine)
     : 0;
+  const feeBreakdown = useMemo(() => {
+    if (!fee) {
+      return {
+        tuitionFee: 0,
+        annualCharges: 0,
+        otherCharges: 0,
+        totalPayable: 0,
+        receivedAmount: 0,
+      };
+    }
+    const feeExt = fee as FeeRecord & { annualCharges?: number; otherCharges?: number };
+    const netBase = Math.max(0, baseDisplayFee - concessionDisplay);
+    const rawTotal = Number(fee.totalFee) || 0;
+    const hasExplicitAnnual = feeExt.annualCharges !== undefined && feeExt.annualCharges !== null;
+    const hasExplicitOther = feeExt.otherCharges !== undefined && feeExt.otherCharges !== null;
+    let tuitionFee = 0;
+    let annualCharges = 0;
+    let otherCharges = 0;
+
+    if (hasExplicitAnnual || hasExplicitOther) {
+      annualCharges = hasExplicitAnnual ? Math.max(0, Number(feeExt.annualCharges) || 0) : 0;
+      otherCharges = hasExplicitOther ? Math.max(0, Number(feeExt.otherCharges) || 0) : 0;
+      if (fee.feeType === 'annual' && annualCharges === 0 && otherCharges === 0) {
+        annualCharges = netBase;
+      } else if (
+        (fee.feeType === 'other' ||
+          fee.feeType === 'exam' ||
+          fee.feeType === 'transport' ||
+          fee.feeType === 'admission') &&
+        annualCharges === 0 &&
+        otherCharges === 0
+      ) {
+        otherCharges = netBase;
+      } else if (
+        Math.abs(netBase + appliedLateFine - rawTotal) <= 1 &&
+        netBase >= annualCharges + otherCharges
+      ) {
+        tuitionFee = Math.max(0, netBase - annualCharges - otherCharges);
+      } else {
+        tuitionFee = netBase;
+      }
+    } else if (fee.feeType === 'annual') {
+      annualCharges = netBase;
+    } else if (
+      fee.feeType === 'other' ||
+      fee.feeType === 'exam' ||
+      fee.feeType === 'transport' ||
+      fee.feeType === 'admission'
+    ) {
+      otherCharges = netBase;
+    } else {
+      tuitionFee = netBase;
+    }
+
+    const receivedAmount = Math.max(0, Number(fee.paid) || 0);
+    const totalPayable =
+      rawTotal > 0 ? rawTotal : tuitionFee + annualCharges + otherCharges + appliedLateFine;
+    return { tuitionFee, annualCharges, otherCharges, totalPayable, receivedAmount };
+  }, [fee, baseDisplayFee, concessionDisplay, appliedLateFine]);
+  const issueDateLabel = useMemo(() => new Date().toLocaleDateString('en-GB'), []);
   const standardLateFine = appliedLateFine > 0 ? appliedLateFine : 300;
   const computedBalance = fee
     ? fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0))
@@ -140,7 +206,12 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         : payableByDueDate
       : printableAmount
     : 0;
+  const challanAmountInWords = convertNumberToWords(feeBreakdown.totalPayable);
   const amountInWords = convertNumberToWords(primaryPayableAmount);
+  const hasConfirmedReceiver =
+    receivedByInfo.isPaidOrReceipt &&
+    feeBreakdown.receivedAmount > 0 &&
+    receivedByInfo.name !== 'Unpaid / Counter Pending';
   const regNoLabel = resolvedStudent?.regNo || resolvedStudent?.schoolId || 'N/A';
   const fatherLabel = resolvedStudent?.fatherName || 'Guardian';
   const rawContact = resolvedStudent?.whatsappPhone || resolvedStudent?.phone || '';
@@ -149,25 +220,73 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
 
   const handlePrint = () => {
     if (!fee) return;
+
+    const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const voucherNoSlug = (fee.voucherNo || fee.id.substring(0, 8)).replace(/[^a-zA-Z0-9_-]+/g, '');
+
+    if (printMode === 'challan3') {
+      const studentObj: User =
+        resolvedStudent ||
+        ({
+          id: fee.studentId,
+          name: fee.studentName,
+          classId: fee.classId,
+          regNo: regNoLabel !== 'N/A' ? regNoLabel : undefined,
+          fatherName: fatherLabel,
+          phone: contactLabel || undefined,
+          monthlyFee: baseDisplayFee,
+        } as User);
+      const html2Part = buildBulk3PartChallanHtml(
+        [{ student: studentObj, studentFees: [fee], singleFee: fee }],
+        {
+          monthYear: `${fee.month} ${fee.year}`.trim(),
+          lateFine: standardLateFine,
+          schoolName: schoolDisplayName,
+          printedByName: printActor.name,
+          printedByRole: printActor.role,
+          receivedByName:
+            receivedByInfo.isPaidOrReceipt && receivedByInfo.name !== 'Unpaid / Counter Pending'
+              ? receivedByInfo.name
+              : undefined,
+          receivedByRole:
+            receivedByInfo.isPaidOrReceipt && receivedByInfo.name !== 'Unpaid / Counter Pending'
+              ? receivedByInfo.role
+              : undefined,
+        }
+      );
+      const res = printHtmlContentSafely(html2Part, {
+        title: `BLS 2-Part A5 Fee Challan - ${fee.studentName || 'Student'}`,
+        downloadFallbackFilename: `BLS_Challan_2xA5_${safeSlug}_${voucherNoSlug}.html`,
+      });
+      if (res.method === 'download') {
+        toast.info('Direct print unavailable on this device — downloaded printable 2×A5 challan instead.');
+      } else if (!res.ok || res.method === 'blocked') {
+        toast.error(
+          'Unable to start printing on this device. Please use Save & Open PDF instead.',
+          { duration: 6000 }
+        );
+      }
+      return;
+    }
+
     const printContent = document.getElementById('fee-voucher-print-area');
     if (!printContent) return;
 
     const safeTitle = escapeHtml(fee.studentName || 'Student');
-    const baseHref = typeof window !== 'undefined' ? escapeHtml(window.location.origin) : '';
+    const rawOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const safeBaseTag = /^https?:\/\//i.test(rawOrigin) ? `<base href="${escapeHtml(rawOrigin)}/" />` : '';
     const pageRule =
       printMode === 'thermal'
         ? 'size: 80mm auto; margin: 3mm;'
-        : printMode === 'challan3'
-          ? 'size: A4 landscape; margin: 5mm;'
-          : 'size: A4 portrait; margin: 12mm;';
+        : 'size: A4 portrait; margin: 12mm;';
 
     const fullHtml = `
       <!DOCTYPE html>
       <html>
         <head>
           <meta charset="utf-8" />
-          ${baseHref ? `<base href="${baseHref}/" />` : ''}
-          <title>Fee Voucher - ${safeTitle}</title>
+          ${safeBaseTag}
+          <title>Fee Receipt - ${safeTitle}</title>
           <style>
             @page {
               ${pageRule}
@@ -381,18 +500,16 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       </html>
     `;
 
-    const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
-    const voucherNoSlug = (fee.voucherNo || fee.id.substring(0, 8)).replace(/[^a-zA-Z0-9_-]+/g, '');
     const res = printHtmlContentSafely(fullHtml, {
-      title: `Fee Voucher - ${fee.studentName || 'Student'}`,
-      downloadFallbackFilename: `Fee_Voucher_${safeSlug}_${voucherNoSlug}.html`,
+      title: `Fee Receipt - ${fee.studentName || 'Student'}`,
+      downloadFallbackFilename: `Fee_Receipt_${safeSlug}_${voucherNoSlug}.html`,
     });
 
     if (res.method === 'download') {
-      toast.info('Print popup unavailable on this device — downloaded printable voucher instead.');
+      toast.info('Direct print unavailable on this device — downloaded printable voucher instead.');
     } else if (!res.ok || res.method === 'blocked') {
       toast.error(
-        'Unable to open print preview on this device/WebView. Please allow popups or use Download A4 PDF.',
+        'Unable to start printing on this device. Please use Download A4 PDF instead.',
         { duration: 6000 }
       );
     }
@@ -422,23 +539,62 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       status: fee.status,
       feeType: fee.feeType,
       baseFee: baseDisplayFee,
+      tuitionFee: feeBreakdown.tuitionFee,
+      annualCharges: feeBreakdown.annualCharges,
+      otherCharges: feeBreakdown.otherCharges,
+      annualAndOther: feeBreakdown.annualCharges + feeBreakdown.otherCharges,
       concessionAmount: concessionDisplay,
       concessionType: fee.concessionType || 'Policy',
       lateFine: appliedLateFine,
+      appliedLateFine,
       standardLateFine,
       totalFee: fee.totalFee,
+      totalPayable: feeBreakdown.totalPayable,
+      totalWithinDue: feeBreakdown.totalPayable,
+      totalAfterDue:
+        computedBalance > 0 && appliedLateFine === 0
+          ? feeBreakdown.totalPayable + standardLateFine
+          : feeBreakdown.totalPayable,
+      receivedAmount: feeBreakdown.receivedAmount,
       paid: fee.paid || 0,
       balance: computedBalance,
-      primaryPayableAmount,
-      payableAfterDueDate,
-      amountInWords,
+      issueDate: issueDateLabel,
+      primaryPayableAmount: printMode === 'challan3' ? feeBreakdown.totalPayable : primaryPayableAmount,
+      payableAfterDueDate:
+        printMode === 'challan3'
+          ? computedBalance > 0 && appliedLateFine === 0
+            ? feeBreakdown.totalPayable + standardLateFine
+            : feeBreakdown.totalPayable
+          : payableAfterDueDate,
+      amountInWords: printMode === 'challan3' ? challanAmountInWords : amountInWords,
       payments: paymentsList,
       printedBy: printActor.label,
       printedByName: printActor.name,
       printedByRole: printActor.roleLabel,
-      receivedBy: receivedByInfo.isPaidOrReceipt ? receivedByInfo.label : undefined,
-      receivedByName: receivedByInfo.isPaidOrReceipt ? receivedByInfo.name : undefined,
-      receivedByRole: receivedByInfo.isPaidOrReceipt ? receivedByInfo.role : undefined,
+      receivedBy:
+        printMode === 'challan3'
+          ? hasConfirmedReceiver
+            ? receivedByInfo.label
+            : undefined
+          : receivedByInfo.isPaidOrReceipt
+            ? receivedByInfo.label
+            : undefined,
+      receivedByName:
+        printMode === 'challan3'
+          ? hasConfirmedReceiver
+            ? receivedByInfo.name
+            : undefined
+          : receivedByInfo.isPaidOrReceipt
+            ? receivedByInfo.name
+            : undefined,
+      receivedByRole:
+        printMode === 'challan3'
+          ? hasConfirmedReceiver
+            ? receivedByInfo.role
+            : undefined
+          : receivedByInfo.isPaidOrReceipt
+            ? receivedByInfo.role
+            : undefined,
       printedAt: printedTimestamp,
     };
     return { endpoint, payload, filename, voucherNo };
@@ -506,7 +662,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         isOpen={false}
         onClose={onClose}
         title="Financial Challan & Receipt"
-        subtitle="Official 3-Part Bank Challan & 80mm POS Thermal Slip"
+        subtitle="BLS Cash Record 2-Part A4 (2×A5 School & Parent Copy) & 80mm POS Slip"
         maxWidth="2xl"
       >
         {null}
@@ -514,125 +670,306 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     );
   }
 
-  const VoucherPart = ({ title }: { title: string }) => (
-    <div className="voucher-part p-3 sm:p-5 bg-white rounded-xl border-2 border-dashed border-slate-200 mb-4 last:mb-0 relative text-slate-900 min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100 min-w-0">
-        <span className="inline-flex items-center bg-slate-900 text-white px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest">
-          {title}
-        </span>
-        <div className="text-left sm:text-right min-w-0">
-          <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mr-1.5 sm:mr-0 sm:block sm:mb-1">
-            Voucher No
+  const VoucherPart = ({
+    title,
+    accentColor = '#0f172a',
+    softBg = '#f8fafc',
+  }: {
+    title: string;
+    accentColor?: string;
+    softBg?: string;
+  }) => (
+    <div
+      className="voucher-part p-3 sm:p-4 bg-white rounded-xl border mb-0 relative text-slate-900 min-w-0 flex flex-col justify-between"
+      style={{ borderColor: accentColor === '#0f172a' ? '#cbd5e1' : `${accentColor}55` }}
+    >
+      <div className="min-w-0">
+        <div
+          className="rounded-lg px-3 py-2 text-center text-white mb-2.5"
+          style={{ backgroundColor: accentColor }}
+        >
+          <h4 className="text-sm sm:text-base font-black tracking-tight leading-tight break-words">
+            {schoolDisplayName}
+          </h4>
+          <p className="text-[9px] font-semibold uppercase tracking-[0.12em] opacity-90 mt-0.5 break-words">
+            {printMode === 'a4receipt'
+              ? 'Official Fee Payment Receipt (A4)'
+              : `BLS Cash Record • Official A5 Fee Challan (${fee.month} ${fee.year})`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100 min-w-0">
+          <span
+            className="inline-flex items-center px-3 py-1 rounded-md text-[10px] font-black uppercase tracking-wider border"
+            style={{ backgroundColor: softBg, color: accentColor, borderColor: `${accentColor}33` }}
+          >
+            {title}
           </span>
-          <span className="text-sm sm:text-base font-black text-slate-900 font-mono break-all">
-            {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
-          </span>
-        </div>
-      </div>
-
-      <div className="flex justify-between items-start gap-3 mb-4 min-w-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-slate-900 rounded-xl flex items-center justify-center p-2 shrink-0">
-            <img src="/assets/logo.png" className="w-full h-full object-contain brightness-0 invert" alt="Logo" />
-          </div>
-          <div className="min-w-0">
-            <h4 className="text-base sm:text-xl font-black text-slate-900 tracking-tighter leading-none break-words">{schoolDisplayName}</h4>
-            <p className="text-[9px] text-slate-500 font-bold uppercase tracking-[0.12em] sm:tracking-[0.2em] mt-1 break-words">
-              {printMode === 'a4receipt' ? 'Official Fee Payment Receipt (A4)' : 'Official 3-Part Institutional Challan'}
-            </p>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[9px] font-bold text-slate-500 font-mono break-all">
+              {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
+            </span>
+            {printMode === 'challan3' && fee.status && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[8px] font-black uppercase">
+                {fee.status}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-6 mb-4 border-y border-slate-100 py-3 min-w-0">
-        <div className="min-w-0">
-          <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Student &amp; Guardian</p>
-          <p className="text-sm font-black text-slate-900 uppercase break-words">{fee.studentName}</p>
-          <p className="text-[10px] font-bold text-slate-600 mt-0.5 break-words">
-            RegNo: <span className="font-mono break-all">{regNoLabel}</span> | S/D/O: {fatherLabel}
-          </p>
-          <p className="text-[10px] font-bold text-slate-500 uppercase mt-0.5 break-words">
-            Class: {fee.className} | Cycle: {fee.month} {fee.year}
-          </p>
-          {contactLabel && (
-            <p className="text-[10px] font-semibold text-slate-600 font-mono mt-0.5 break-all">
-              Contact: {contactLabel}
-            </p>
-          )}
-        </div>
-        <div className="text-left sm:text-right min-w-0">
-          <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Due Date &amp; Cutoff</p>
-          <p className="text-sm font-black text-rose-600 uppercase italic">
-            {fee.dueDate ? new Date(fee.dueDate).toLocaleDateString() : '08th of Month'}
-          </p>
-          <p className="text-[10px] font-bold uppercase text-slate-500 mt-0.5">Status: {fee.status}</p>
-          {fee.status !== 'paid' && (
-            <p className="text-[9px] font-bold text-slate-500 mt-1 break-words tabular-nums">
-              After Due Date (+Rs {standardLateFine}): Rs {payableAfterDueDate.toLocaleString()}
-            </p>
-          )}
-        </div>
-      </div>
+      {printMode === 'challan3' ? (
+        <div className="min-w-0 flex-1 flex flex-col justify-between">
+          <div>
+            <div className="flex justify-between items-center text-[9px] text-slate-500 mb-1.5">
+              <span>
+                <strong>Challan #:</strong>{' '}
+                <span className="font-mono">{fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}</span>
+              </span>
+              <span className="font-black text-rose-700">
+                DUE: {fee.dueDate ? new Date(fee.dueDate).toLocaleDateString('en-GB') : `08th ${fee.month} ${fee.year}`}
+              </span>
+            </div>
 
-      <div className="space-y-1.5 mb-4 min-w-0">
-        <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-slate-600 uppercase">
-          <span className="min-w-0 break-words">Gross {fee.feeType} Fee</span>
-          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {baseDisplayFee.toLocaleString()}</span>
-        </div>
-        {concessionDisplay > 0 ? (
-          <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-emerald-600 uppercase">
-            <span className="min-w-0 break-words">Concession ({fee.concessionType || 'Policy'})</span>
-            <span className="shrink-0 whitespace-nowrap tabular-nums">- Rs {concessionDisplay.toLocaleString()}</span>
-          </div>
-        ) : null}
-        {appliedLateFine > 0 ? (
-          <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-rose-600 uppercase">
-            <span className="min-w-0 break-words">Applied Late Fee Fine</span>
-            <span className="shrink-0 whitespace-nowrap tabular-nums">+ Rs {appliedLateFine.toLocaleString()}</span>
-          </div>
-        ) : null}
-        <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-emerald-700 uppercase">
-          <span className="min-w-0 break-words">Paid Till Date</span>
-          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {(fee.paid || 0).toLocaleString()}</span>
-        </div>
-        <div className="h-px bg-slate-200 mt-2" />
-        <div className="flex justify-between items-baseline gap-2 text-base sm:text-lg font-black text-slate-950 pt-1 uppercase">
-          <span className="min-w-0 break-words">
-            {computedBalance > 0
-              ? isAlreadyOverdue
-                ? 'Payable Now (Overdue)'
-                : 'Payable By Due Date'
-              : 'Total Settled'}
-          </span>
-          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {primaryPayableAmount.toLocaleString()}</span>
-        </div>
-        {computedBalance > 0 && appliedLateFine === 0 && (
-          <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-rose-600 uppercase">
-            <span className="min-w-0 break-words">Payable After Due Date (Incl. Rs {standardLateFine} Fine)</span>
-            <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {payableAfterDueDate.toLocaleString()}</span>
-          </div>
-        )}
-        <p className="text-[10px] font-semibold text-slate-500 italic pt-1 break-words">
-          In Words: {amountInWords}
-        </p>
-      </div>
-
-      {paymentsList.length > 0 && (
-        <div className="mb-4 p-2.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
-          <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider mb-1">
-            Payment Receipt History ({paymentsList.length})
-          </p>
-          <div className="space-y-1">
-            {paymentsList.map((p, idx) => (
-              <div key={p.id || idx} className="flex justify-between items-baseline gap-2 text-[10px] font-mono text-slate-700">
-                <span className="min-w-0 break-words">
-                  {p.receiptNo || 'REC'} &bull; {new Date(p.date).toLocaleDateString()} &bull; {p.method.toUpperCase()}
+            <div className="rounded-lg border border-slate-300 overflow-hidden mb-2.5 text-[10.5px]">
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200" style={{ backgroundColor: softBg }}>
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">1.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Reg No</span>
+                <span className="flex-1 font-mono font-black text-[11px] break-all" style={{ color: accentColor }}>
+                  {regNoLabel}
                 </span>
-                <span className="font-bold shrink-0 whitespace-nowrap tabular-nums">Rs {Number(p.amount).toLocaleString()}</span>
               </div>
-            ))}
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">2.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Date</span>
+                <span className="flex-1 font-mono font-semibold text-slate-900">{issueDateLabel}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">3.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Name</span>
+                <span className="flex-1 font-black uppercase text-slate-900 break-words">{fee.studentName}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">4.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Father Name</span>
+                <span className="flex-1 font-semibold text-slate-900 break-words">{fatherLabel}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b-2 border-slate-400">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">5.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Class</span>
+                <span className="flex-1 font-semibold text-slate-900 break-words">{fee.className}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">6.</span>
+                <div className="w-[42%] shrink-0">
+                  <div className="font-bold text-slate-700">Tuition Fee</div>
+                  {concessionDisplay > 0 && feeBreakdown.tuitionFee > 0 && (
+                    <div className="text-[8px] font-bold text-emerald-700 leading-tight">
+                      (- Rs {concessionDisplay.toLocaleString()} Discount)
+                    </div>
+                  )}
+                </div>
+                <span className="flex-1 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                  Rs {feeBreakdown.tuitionFee.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">7.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Annual Charges</span>
+                <span className="flex-1 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                  Rs {feeBreakdown.annualCharges.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">8.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Other</span>
+                <span className="flex-1 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                  Rs {feeBreakdown.otherCharges.toLocaleString()}
+                </span>
+              </div>
+              <div
+                className="flex items-center gap-1.5 px-2 py-2 border-y-2"
+                style={{ backgroundColor: softBg, borderColor: accentColor }}
+              >
+                <span className="w-4 text-right text-[9px] font-black shrink-0" style={{ color: accentColor }}>9.</span>
+                <div className="w-[42%] shrink-0">
+                  <div className="font-black uppercase text-[11px]" style={{ color: accentColor }}>Total</div>
+                  {appliedLateFine > 0 && (
+                    <div className="text-[8px] font-semibold text-slate-600 leading-tight">
+                      Incl. Late Fine: Rs {appliedLateFine.toLocaleString()}
+                    </div>
+                  )}
+                </div>
+                <span className="flex-1 text-right font-mono font-black text-xs tabular-nums whitespace-nowrap" style={{ color: accentColor }}>
+                  Rs {feeBreakdown.totalPayable.toLocaleString()}
+                </span>
+              </div>
+              <div
+                className={cn(
+                  'flex items-center gap-1.5 px-2 py-1.5 border-b border-slate-200',
+                  feeBreakdown.receivedAmount > 0 && 'bg-emerald-50'
+                )}
+              >
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">10.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Received</span>
+                <span
+                  className={cn(
+                    'flex-1 text-right font-mono tabular-nums whitespace-nowrap',
+                    feeBreakdown.receivedAmount > 0 ? 'font-black text-emerald-800' : 'text-slate-500 font-semibold'
+                  )}
+                >
+                  Rs {feeBreakdown.receivedAmount.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2 py-1.5">
+                <span className="w-4 text-right text-[9px] font-black text-slate-500 shrink-0">11.</span>
+                <span className="w-[42%] font-bold text-slate-700 shrink-0">Received By</span>
+                <span
+                  className={cn(
+                    'flex-1 break-words',
+                    hasConfirmedReceiver ? 'font-bold text-emerald-800' : 'text-slate-400 tracking-widest'
+                  )}
+                >
+                  {hasConfirmedReceiver ? receivedByInfo.label : '_________________'}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 text-[9px] text-slate-600 space-y-0.5 mb-2">
+              <p className="italic break-words">
+                <strong>In Words:</strong> {challanAmountInWords}
+              </p>
+              {computedBalance > 0 && feeBreakdown.receivedAmount > 0 && (
+                <div className="flex justify-between gap-2 font-bold text-slate-800">
+                  <span>Balance Due:</span>
+                  <span className="font-mono tabular-nums">Rs {computedBalance.toLocaleString()}</span>
+                </div>
+              )}
+              {computedBalance > 0 && appliedLateFine === 0 && (
+                <div className="flex justify-between gap-2 font-bold text-rose-700">
+                  <span>After Due (+Rs {standardLateFine} Fine):</span>
+                  <span className="font-mono tabular-nums">
+                    Rs {(feeBreakdown.totalPayable + standardLateFine).toLocaleString()}
+                  </span>
+                </div>
+              )}
+              {contactLabel && (
+                <p className="text-[8.5px] font-mono text-slate-500">Contact: {contactLabel}</p>
+              )}
+            </div>
           </div>
+
+          {paymentsList.length > 0 && (
+            <div className="mb-2 p-2 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+              <p className="text-[8px] font-black text-slate-500 uppercase tracking-wider mb-1">
+                Payment History ({paymentsList.length})
+              </p>
+              <div className="space-y-0.5">
+                {paymentsList.map((p, idx) => (
+                  <div key={p.id || idx} className="flex justify-between items-baseline gap-2 text-[9px] font-mono text-slate-700">
+                    <span className="min-w-0 break-words">
+                      {p.receiptNo || 'REC'} &bull; {new Date(p.date).toLocaleDateString('en-GB')} &bull; {p.method.toUpperCase()}
+                    </span>
+                    <span className="font-bold shrink-0 whitespace-nowrap tabular-nums">Rs {Number(p.amount).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-6 mb-4 border-y border-slate-100 py-3 min-w-0">
+            <div className="min-w-0">
+              <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Student &amp; Guardian</p>
+              <p className="text-sm font-black text-slate-900 uppercase break-words">{fee.studentName}</p>
+              <p className="text-[10px] font-bold text-slate-600 mt-0.5 break-words">
+                RegNo: <span className="font-mono break-all">{regNoLabel}</span> | S/D/O: {fatherLabel}
+              </p>
+              <p className="text-[10px] font-bold text-slate-500 uppercase mt-0.5 break-words">
+                Class: {fee.className} | Cycle: {fee.month} {fee.year}
+              </p>
+              {contactLabel && (
+                <p className="text-[10px] font-semibold text-slate-600 font-mono mt-0.5 break-all">
+                  Contact: {contactLabel}
+                </p>
+              )}
+            </div>
+            <div className="text-left sm:text-right min-w-0">
+              <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Due Date &amp; Cutoff</p>
+              <p className="text-sm font-black text-rose-600 uppercase italic">
+                {fee.dueDate ? new Date(fee.dueDate).toLocaleDateString() : '08th of Month'}
+              </p>
+              <p className="text-[10px] font-bold uppercase text-slate-500 mt-0.5">Status: {fee.status}</p>
+              {fee.status !== 'paid' && (
+                <p className="text-[9px] font-bold text-slate-500 mt-1 break-words tabular-nums">
+                  After Due Date (+Rs {standardLateFine}): Rs {payableAfterDueDate.toLocaleString()}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 mb-4 min-w-0">
+            <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-slate-600 uppercase">
+              <span className="min-w-0 break-words">Gross {fee.feeType} Fee</span>
+              <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {baseDisplayFee.toLocaleString()}</span>
+            </div>
+            {concessionDisplay > 0 ? (
+              <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-emerald-600 uppercase">
+                <span className="min-w-0 break-words">Concession ({fee.concessionType || 'Policy'})</span>
+                <span className="shrink-0 whitespace-nowrap tabular-nums">- Rs {concessionDisplay.toLocaleString()}</span>
+              </div>
+            ) : null}
+            {appliedLateFine > 0 ? (
+              <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-rose-600 uppercase">
+                <span className="min-w-0 break-words">Applied Late Fee Fine</span>
+                <span className="shrink-0 whitespace-nowrap tabular-nums">+ Rs {appliedLateFine.toLocaleString()}</span>
+              </div>
+            ) : null}
+            <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-emerald-700 uppercase">
+              <span className="min-w-0 break-words">Paid Till Date</span>
+              <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {(fee.paid || 0).toLocaleString()}</span>
+            </div>
+            <div className="h-px bg-slate-200 mt-2" />
+            <div className="flex justify-between items-baseline gap-2 text-base sm:text-lg font-black text-slate-950 pt-1 uppercase">
+              <span className="min-w-0 break-words">
+                {computedBalance > 0
+                  ? isAlreadyOverdue
+                    ? 'Payable Now (Overdue)'
+                    : 'Payable By Due Date'
+                  : 'Total Settled'}
+              </span>
+              <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {primaryPayableAmount.toLocaleString()}</span>
+            </div>
+            {computedBalance > 0 && appliedLateFine === 0 && (
+              <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-rose-600 uppercase">
+                <span className="min-w-0 break-words">Payable After Due Date (Incl. Rs {standardLateFine} Fine)</span>
+                <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {payableAfterDueDate.toLocaleString()}</span>
+              </div>
+            )}
+            <p className="text-[10px] font-semibold text-slate-500 italic pt-1 break-words">
+              In Words: {amountInWords}
+            </p>
+          </div>
+
+          {paymentsList.length > 0 && (
+            <div className="mb-4 p-2.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+              <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider mb-1">
+                Payment Receipt History ({paymentsList.length})
+              </p>
+              <div className="space-y-1">
+                {paymentsList.map((p, idx) => (
+                  <div key={p.id || idx} className="flex justify-between items-baseline gap-2 text-[10px] font-mono text-slate-700">
+                    <span className="min-w-0 break-words">
+                      {p.receiptNo || 'REC'} &bull; {new Date(p.date).toLocaleDateString()} &bull; {p.method.toUpperCase()}
+                    </span>
+                    <span className="font-bold shrink-0 whitespace-nowrap tabular-nums">Rs {Number(p.amount).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <div className="grid grid-cols-2 gap-4 opacity-60">
@@ -640,7 +977,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest break-words">Accounts Signature</p>
         </div>
         <div className="border-t border-slate-300 mt-4 pt-2 text-center min-w-0">
-          <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest break-words">Bank / Cashier Stamp</p>
+          <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest break-words">Cashier Stamp</p>
         </div>
       </div>
 
@@ -648,7 +985,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         <span>
           <strong>Printed By:</strong> {printActor.label}
         </span>
-        {receivedByInfo.isPaidOrReceipt && (
+        {printMode !== 'challan3' && receivedByInfo.isPaidOrReceipt && (
           <span>
             <strong>Received By:</strong> {receivedByInfo.label}
           </span>
@@ -757,7 +1094,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       isOpen={isOpen}
       onClose={onClose}
       title="Financial Challan & Receipt"
-      subtitle="Official 3-Part Bank Challan & 80mm POS Thermal Slip"
+      subtitle="BLS Cash Record 2-Part A4 (2×A5 School & Parent Copy) & 80mm POS Slip"
       maxWidth="2xl"
     >
       <div className="space-y-4 min-w-0">
@@ -777,7 +1114,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               )}
             >
-              3-Part A4
+              2-Part A4 (2×A5)
             </button>
             <button
               type="button"
@@ -810,10 +1147,24 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         <div className="bg-slate-100 dark:bg-slate-950/60 p-2 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[50dvh] sm:max-h-[60dvh] overflow-y-auto scroll-touch custom-scrollbar min-w-0">
           <div id="fee-voucher-print-area" className="flex flex-col gap-0 min-w-0">
             {printMode === 'challan3' ? (
-              <div className="challan3-grid grid grid-cols-1 gap-3">
-                <VoucherPart title="Bank Copy" />
-                <VoucherPart title="School Copy" />
-                <VoucherPart title="Student / Parent Copy" />
+              <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-stretch">
+                <VoucherPart
+                  title={`${TWO_PART_A5_COPIES[0].label} (A5)`}
+                  accentColor={TWO_PART_A5_COPIES[0].color}
+                  softBg={TWO_PART_A5_COPIES[0].softBg}
+                />
+                <div className="flex md:flex-col items-center justify-center gap-1 text-[9px] font-black uppercase tracking-widest text-slate-400">
+                  <div className="flex-1 h-px md:h-auto md:w-px border-t md:border-t-0 md:border-l border-dashed border-slate-400" />
+                  <span className="md:[writing-mode:vertical-rl] md:rotate-180 px-1 py-0.5 whitespace-nowrap">
+                    ✂ Cut (2×A5)
+                  </span>
+                  <div className="flex-1 h-px md:h-auto md:w-px border-t md:border-t-0 md:border-l border-dashed border-slate-400" />
+                </div>
+                <VoucherPart
+                  title={`${TWO_PART_A5_COPIES[1].label} (A5)`}
+                  accentColor={TWO_PART_A5_COPIES[1].color}
+                  softBg={TWO_PART_A5_COPIES[1].softBg}
+                />
               </div>
             ) : printMode === 'a4receipt' ? (
               <VoucherPart title="Official Payment Receipt" />
@@ -829,17 +1180,32 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             <span className="truncate">
               Accounts Helpline: <strong className="font-mono">{accountsPhoneFormatted}</strong>
             </span>
-            <a
-              href={`https://wa.me/${accountsWaDigits}?text=${encodeURIComponent(
-                `Assalam-o-Alaikum, I need help regarding fee challan ${fee.voucherNo || fee.id.substring(0, 8).toUpperCase()} for ${fee.studentName} (${regNoLabel}) — ${fee.month} ${fee.year} (Balance: Rs ${computedBalance.toLocaleString()}).`
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0"
-            >
-              <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-              WhatsApp Accounts Help
-            </a>
+            {(() => {
+              const helpMsg = `Assalam-o-Alaikum, I need help regarding fee challan ${fee.voucherNo || fee.id.substring(0, 8).toUpperCase()} for ${fee.studentName} (${regNoLabel}) — ${fee.month} ${fee.year} (Balance: Rs ${computedBalance.toLocaleString()}).`;
+              const helpUrls = buildWhatsAppUrls({
+                phone: accountsWaDigits,
+                message: helpMsg,
+              });
+              return (
+                <a
+                  href={helpUrls.primaryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={getWhatsAppActionLabel('Contact Accounts via')}
+                  onClick={(e) =>
+                    handleWhatsAppLinkClick(e, {
+                      phone: accountsWaDigits,
+                      message: helpMsg,
+                      recipientName: 'Accounts Office',
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0"
+                >
+                  <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                  WhatsApp Accounts Help
+                </a>
+              );
+            })()}
           </div>
 
           <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:gap-2.5">
@@ -871,7 +1237,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
               <span>
                 Print{' '}
                 {printMode === 'challan3'
-                  ? '3-Part Challan'
+                  ? '2-Part A5 Challan'
                   : printMode === 'a4receipt'
                     ? 'A4 Receipt'
                     : '80mm Slip'}

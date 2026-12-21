@@ -577,9 +577,10 @@ describe('Unified Finance Engine, SaaS Isolation & 32 Bounded AI Agents', () => 
       );
 
       expect(html).toContain('@page { size: A4 landscape;');
-      expect(html).toContain('SCHOOL COPY');
-      expect(html).toContain('ACCOUNTS COPY');
-      expect(html).toContain('STUDENT / PARENT COPY');
+      expect(html).toContain('SCHOOL COPY (A5)');
+      expect(html).toContain('STUDENT / PARENT COPY (A5)');
+      expect(html).not.toContain('BANK COPY');
+      expect(html).not.toContain('ACCOUNTS COPY');
       expect(html).toContain('DUE: 08th November 2026');
       expect(html).toContain('BLS-25-0001');
       expect(html).toContain('2,400'); // 3000 - 20% sibling discount

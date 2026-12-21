@@ -49,7 +49,23 @@ fn get_admin_signing_key() -> SigningKey {
     SigningKey::from_bytes(&seed)
 }
 
-/// Derives the Institutional Ed25519 Verifying Key (Public Key)
+/// Optional server-side Ed25519 v2 public verifying key (64-hex chars).
+/// Provision via `BLS_ACTIVATION_V2_PUBKEY_HEX` once `bls-activation` Edge Function is live.
+/// No private key is ever needed on the client when v2 verification is pinned.
+pub fn get_server_v2_public_key() -> Option<VerifyingKey> {
+    let raw = std::env::var("BLS_ACTIVATION_V2_PUBKEY_HEX")
+        .ok()
+        .or_else(|| option_env!("BLS_ACTIVATION_V2_PUBKEY_HEX").map(str::to_string))?;
+    let clean = raw.trim();
+    if clean.len() != 64 {
+        return None;
+    }
+    let bytes = hex::decode(clean).ok()?;
+    let arr: [u8; 32] = bytes.try_into().ok()?;
+    VerifyingKey::from_bytes(&arr).ok()
+}
+
+/// Derives the legacy v1 Institutional Ed25519 Verifying Key (grace period for already-activated nodes)
 pub fn get_institutional_public_key() -> VerifyingKey {
     let signing_key = get_admin_signing_key();
     signing_key.verifying_key()
@@ -63,6 +79,15 @@ pub fn generate_activation_token(
     permissions: Vec<String>,
     validity_days: i64,
 ) -> Result<String, String> {
+    if matches!(
+        std::env::var("BLS_DISABLE_LOCAL_SIGNING").as_deref(),
+        Ok("true" | "1")
+    ) {
+        return Err(
+            "Local Ed25519 signing is disabled (Phase D). Issue activation tokens via the server bls-activation Edge Function."
+                .to_string(),
+        );
+    }
     if validity_days <= 0 {
         return Err("Invalid validity_days: must be greater than 0".to_string());
     }
@@ -119,9 +144,9 @@ pub fn verify_and_activate(conn: &Connection, bundle_str: &str) -> Result<Active
         }
     };
 
-    // 1. Asymmetric Cryptographic Verification via Institutional Public Key
-    let institutional_public_key = get_institutional_public_key();
-    
+    // 1. Asymmetric Cryptographic Verification:
+    //    Prefer pinned server-side v2 Ed25519 public key when configured;
+    //    fall back to legacy v1 key only when local signing is not disabled.
     let sig_bytes = hex::decode(&bundle.signature_hex)
         .map_err(|_| "Invalid hex in signature".to_string())?;
     
@@ -133,9 +158,25 @@ pub fn verify_and_activate(conn: &Connection, bundle_str: &str) -> Result<Active
     sig_arr.copy_from_slice(&sig_bytes);
     let signature = Signature::from_bytes(&sig_arr);
 
-    // Verify signature against Institutional Public Key
-    if let Err(e) = institutional_public_key.verify(bundle.payload_b64.as_bytes(), &signature) {
-        return Err(format!("Zero-Trust Cryptographic Check Failed: Unauthorized or Tampered Token ({})", e));
+    let local_signing_disabled = matches!(
+        std::env::var("BLS_DISABLE_LOCAL_SIGNING").as_deref(),
+        Ok("true" | "1")
+    );
+    let verified_v2 = get_server_v2_public_key()
+        .map(|pk| pk.verify(bundle.payload_b64.as_bytes(), &signature).is_ok())
+        .unwrap_or(false);
+
+    if !verified_v2 {
+        if local_signing_disabled {
+            return Err(
+                "Zero-Trust Cryptographic Check Failed: v2 server-signed activation token required."
+                    .to_string(),
+            );
+        }
+        let institutional_public_key = get_institutional_public_key();
+        if let Err(e) = institutional_public_key.verify(bundle.payload_b64.as_bytes(), &signature) {
+            return Err(format!("Zero-Trust Cryptographic Check Failed: Unauthorized or Tampered Token ({})", e));
+        }
     }
 
     // 2. Decode and validate payload structure

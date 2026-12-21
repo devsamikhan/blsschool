@@ -44,11 +44,25 @@ import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
 import { exportSubjectWiseDiaryPdf } from '../../lib/pdf/diaryPdfGenerator';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import {
+  buildWhatsAppUrls,
+  getWhatsAppActionLabel,
+  handleWhatsAppLinkClick,
+} from '@/lib/whatsapp';
+import {
   extractHomeworkMedia,
   isActiveEnrolledStudent,
   todayLocalYmd,
 } from '@/lib/teacher/teacherScope';
 import { cn } from '@/lib/utils';
+
+const SAFE_ATTACHMENT_HREF_RE =
+  /^(?:https?:\/\/|data:(?:application\/pdf|text\/plain|image\/(?:png|jpe?g|webp|gif));base64,)/i;
+
+function isSafeAttachmentHref(raw?: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  return SAFE_ATTACHMENT_HREF_RE.test(trimmed);
+}
 
 const PARENT_SELECTED_CHILD_KEY = 'bls_parent_selected_child';
 
@@ -453,8 +467,8 @@ export function ParentDiary() {
       if (result.outcome === 'opened') {
         toast.success('Opened Subject-Wise Diary PDF');
       } else if (result.outcome === 'blocked-fallback') {
-        toast.warning(
-          `Popup blocked by Android WebView. Attempted direct save (${result.filename}) — please check Downloads or allow popups.`
+        toast.info(
+          `Saved diary PDF directly to Downloads (${result.filename}).`
         );
       } else {
         toast.success(`Downloaded PDF: ${result.filename}`);
@@ -524,9 +538,16 @@ export function ParentDiary() {
               <Phone className="h-3.5 w-3.5 text-indigo-600" /> Call Office ({helplineFormatted})
             </a>
             <a
-              href={`https://wa.me/${helplineWaDigits}`}
+              href={buildWhatsAppUrls({ phone: helplineWaDigits }).primaryUrl}
               target="_blank"
               rel="noopener noreferrer"
+              title={getWhatsAppActionLabel('Contact Support via')}
+              onClick={(e) =>
+                handleWhatsAppLinkClick(e, {
+                  phone: helplineWaDigits,
+                  recipientName: 'School Support',
+                })
+              }
               className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <MessageCircle className="h-3.5 w-3.5" /> WhatsApp Support
@@ -854,9 +875,16 @@ export function ParentDiary() {
               <Phone className="h-3.5 w-3.5 text-indigo-600" /> Call Office ({helplineFormatted})
             </a>
             <a
-              href={`https://wa.me/${helplineWaDigits}`}
+              href={buildWhatsAppUrls({ phone: helplineWaDigits }).primaryUrl}
               target="_blank"
               rel="noopener noreferrer"
+              title={getWhatsAppActionLabel('Contact School Help via')}
+              onClick={(e) =>
+                handleWhatsAppLinkClick(e, {
+                  phone: helplineWaDigits,
+                  recipientName: 'School Help',
+                })
+              }
               className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <MessageCircle className="h-3.5 w-3.5" /> WhatsApp School Help
@@ -1013,7 +1041,7 @@ export function ParentDiary() {
                       )}
                       {files.length > 0 && (
                         <div className="flex flex-wrap gap-2">
-                          {files.map((file, idx) => (
+                          {files.filter((file) => isSafeAttachmentHref(file.url)).map((file, idx) => (
                             <a
                               key={`${entry.id}-file-${idx}`}
                               href={file.url}

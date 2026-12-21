@@ -190,16 +190,8 @@ export function PrincipalReports() {
 
   // Class-wise Exam Standings Summary (deduplicated per student to avoid multi-term double counting)
   const examSummaryRows = useMemo(() => {
-    const activeClassByStudent = new Map<string, string>();
-    activeStudents.forEach((s) => activeClassByStudent.set(s.id, s.classId));
-
     return classes.map((cls) => {
-      const clsResults = termFilteredExamResults.filter(
-        (r) =>
-          r.classId === cls.id &&
-          activeClassByStudent.has(r.studentId) &&
-          (!activeClassByStudent.get(r.studentId) || activeClassByStudent.get(r.studentId) === cls.id)
-      );
+      const clsResults = termFilteredExamResults.filter((r) => r.classId === cls.id);
 
       const byStudent = new Map<
         string,
@@ -246,12 +238,15 @@ export function PrincipalReports() {
         passRate,
       };
     });
-  }, [classes, termFilteredExamResults, activeStudents]);
+  }, [classes, termFilteredExamResults]);
 
   const reportPayload = useMemo(() => {
+    const tenantKey = activeTenant?.id ? `bls_school_name_${activeTenant.id}` : 'bls_school_name';
     const schoolName =
       activeTenant?.schoolName ||
-      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')) ||
+      (typeof localStorage !== 'undefined' &&
+        (localStorage.getItem(tenantKey) ||
+          (!activeTenant?.id ? localStorage.getItem('bls_school_name') : null))) ||
       'BLS School System';
     const termSubtitle = selectedTerm === 'ALL' ? 'All Terms' : selectedTerm;
     return {
@@ -306,7 +301,7 @@ export function PrincipalReports() {
         },
       ],
     };
-  }, [activeTenant?.schoolName, alignedStats, attendanceSummaryRows, examSummaryRows, selectedTerm, docRef, printActor, printedTimestamp, todayDate]);
+  }, [activeTenant?.id, activeTenant?.schoolName, alignedStats, attendanceSummaryRows, examSummaryRows, selectedTerm, docRef, printActor, printedTimestamp, todayDate]);
 
   const handleExportCSV = () => {
     if (!report) return;

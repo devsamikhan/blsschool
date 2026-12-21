@@ -25,8 +25,9 @@ import {
   isAdvanceFeeRecord,
   sanitizeMoney,
   todayLocalYmd,
-  buildWhatsAppReminderUrl,
+  buildWhatsAppReminderMessage,
 } from '../../lib/financeEngine';
+import { getWhatsAppActionLabel, openWhatsApp } from '@/lib/whatsapp';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
 import { EVENTS, useEventListener } from '../../lib/events';
 import {
@@ -358,8 +359,22 @@ export function AccountantDashboard() {
     }
   };
 
+  const canCloseDailyClosing = Boolean(
+    user &&
+      user.status !== 'inactive' &&
+      !user.isArchived &&
+      (hasAccountingPermission(user.role, 'accounting.periods.close', user.permissions) ||
+        ['admin', 'principal', 'accountant', 'superadmin'].includes(
+          (user.role || '').toLowerCase()
+        ))
+  );
+
   const handleConfirmCloseDay = async () => {
     if (!user) return;
+    if (!canCloseDailyClosing) {
+      toast.error('Permission denied: Only Admin, Principal, or Accountant can close the daily ledger.');
+      return;
+    }
     try {
       setIsClosingDay(true);
       const closedRecord: DailyClosing = {
@@ -1055,17 +1070,19 @@ export function AccountantDashboard() {
                             type="button"
                             size="sm"
                             variant="outline"
+                            title={getWhatsAppActionLabel('Send fee reminder via')}
                             onClick={() =>
-                              window.open(
-                                buildWhatsAppReminderUrl(
-                                  phone,
+                              void openWhatsApp({
+                                phone,
+                                message: buildWhatsAppReminderMessage(
                                   record.studentName,
                                   stu?.fatherName,
                                   record.balance,
                                   `${record.month} ${record.year}`
                                 ),
-                                '_blank'
-                              )
+                                recipientName: record.studentName,
+                                requirePhone: true,
+                              })
                             }
                             className="flex-1 min-h-[44px] md:min-h-[32px] h-auto py-1.5 px-2.5 rounded-lg border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1"
                           >

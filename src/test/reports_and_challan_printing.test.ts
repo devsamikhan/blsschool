@@ -7,6 +7,7 @@ import {
 } from '../lib/pdf/clientA4PdfEngine';
 import {
   printHtmlContentSafely,
+  sanitizePrintHtml,
   stripUnsafePrintCloseScripts,
 } from '../lib/pdf/printBridge';
 import {
@@ -21,6 +22,7 @@ import {
   buildBulkChallanPythonPayload,
   downloadSmartBulk3PartChallanPdf,
   openBulk3PartChallanPrintWindow,
+  printBulk3PartChallanSafely,
 } from '../lib/pdf/bulkChallanPrinter';
 import { downloadSmartIdCardsPdf } from '../lib/pdf/idCardPrinter';
 import { Class, FeeRecord, User } from '../types';
@@ -91,6 +93,7 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       const bytes = generateClientA4ChallanPdfBytes({
         schoolName: 'BISMILLAH LOGICAL SCHOOL (BLS)',
         voucherNo: 'CHL-BLS-26-0001',
+        issueDate: '21/12/2026',
         studentName: 'Amina Bibi',
         fatherName: 'Saeed Khan',
         regNo: 'BLS-26-0001',
@@ -99,12 +102,17 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
         year: '2026',
         dueDayOrdinal: '08th',
         contact: '03001234567',
-        baseFee: 3000,
-        concessionAmount: 500,
-        concessionType: 'Sibling',
+        grossMonthly: 3000,
+        tuitionFee: 2500,
+        discountAmount: 500,
+        discountPolicy: 'Sibling',
+        annualCharges: 400,
+        otherCharges: 100,
         lateFine: 300,
-        primaryPayableAmount: 2500,
-        payableAfterDueDate: 2800,
+        totalPayable: 3000,
+        receivedAmount: 1500,
+        balance: 1500,
+        payableAfterDueDate: 3300,
         printedBy: 'Bilal Ahmad (Accountant)',
         receivedBy: 'Sanaullah (Accountant)',
       });
@@ -114,15 +122,35 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       expect(pdf.trimEnd().endsWith('%%EOF')).toBe(true);
       expect(pdf).toContain('/MediaBox [0 0 841.89 595.28]');
       expect(pdf).toContain('/Count 1');
-      expect(pdf).toContain('SCHOOL COPY');
-      expect(pdf).toContain('ACCOUNTS COPY');
-      expect(pdf).toContain('STUDENT / PARENT COPY');
+      expect(pdf).toContain('SCHOOL COPY (A5)');
+      expect(pdf).toContain('STUDENT / PARENT COPY (A5)');
+      expect(pdf).not.toContain('BANK COPY');
+      expect(pdf).not.toContain('ACCOUNTS COPY');
       expect(pdf).toContain('+923001234567');
-      expect(pdf).toContain('Payable By Due Date:');
-      expect(pdf).toContain('After Due Date:');
-      expect(pdf).toContain('Two Thousand Five Hundred Rupees Only');
+      expect(pdf).toContain('Three Thousand Rupees Only');
       expect(pdf).toContain('Printed By: Bilal Ahmad (Accountant)');
-      expect(pdf).toContain('Received By: Sanaullah (Accountant)');
+      expect(pdf).toContain('Sanaullah (Accountant)');
+
+      // Verify exact 1-to-11 BLS Cash Record field order inside the first A5 copy
+      const orderedLabels = [
+        'Reg No',
+        'Date',
+        'Name',
+        'Father Name',
+        'Class',
+        'Tuition Fee',
+        'Annual Charges',
+        'Other',
+        'TOTAL',
+        'Received',
+        'Received By',
+      ];
+      let cursor = -1;
+      for (const lbl of orderedLabels) {
+        const nextIdx = pdf.indexOf(`(${lbl}) Tj`, cursor + 1);
+        expect(nextIdx, `Missing or out-of-order field: ${lbl}`).toBeGreaterThan(cursor);
+        cursor = nextIdx;
+      }
     });
 
     it('generates multi-page bulk 12-student Landscape A4 Challan PDF (/Count 12)', () => {
@@ -148,7 +176,7 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       expect(pdf).toContain('+923121234501');
       expect(pdf).toContain('+923121234512');
       expect(pdf).toContain('Printed By: Tariq Aziz (Principal)');
-      expect(pdf).toContain('Received By: Kashif Raza (Accountant)');
+      expect(pdf).toContain('Kashif Raza (Accountant)');
     });
 
     it('generates Portrait A4 Official Fee Payment Receipt PDF with Amount Received, In Words & audit stamps', () => {
@@ -360,6 +388,164 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       expect(result).toEqual({ ok: true, method: 'download' });
       expect(createUrlMock).toHaveBeenCalledTimes(1);
     });
+
+    it('sanitizes scripts, iframes, opaque base tags, javascript URLs, and inline handlers without mangling text', () => {
+      const dirty = `<!DOCTYPE html>
+<html>
+  <head>
+    <base href="null/" />
+    <meta http-equiv="refresh" content="0;url=https://evil.example" />
+    <style>body { color: #111; }</style>
+  </head>
+  <body>
+    <p>Status ongoing=active for term</p>
+    <a href="javascript:alert(1)" onclick="evil()">Bad</a>
+    <img src="/assets/logo.png" data-fallback="BL" onerror="this.parentElement.textContent='BL';" />
+    <iframe src="https://evil.example"></iframe>
+    <object data="evil.swf"></object>
+    <embed src="evil.swf" />
+    <script>window.close();</script>
+  </body>
+</html>`;
+      const safe = sanitizePrintHtml(dirty);
+      expect(safe).not.toMatch(/<script|<iframe|<object|<embed|http-equiv="refresh"|javascript:|onclick=|onerror=|<base\s+href="null\/"/i);
+      expect(safe).toContain('Status ongoing=active for term');
+      expect(safe).toContain('data-fallback="BL"');
+      expect(safe).toContain('body { color: #111; }');
+    });
+
+    it('retries hidden iframe without sandbox when sandboxed iframe rejects document access', () => {
+      vi.useFakeTimers();
+      const openSpy = vi.spyOn(window, 'open');
+      const fakeFramePrint = vi.fn();
+      const fakeFrameFocus = vi.fn();
+      const origCreateElement = document.createElement.bind(document);
+      let iframeAttempts = 0;
+
+      vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === 'iframe') {
+          iframeAttempts += 1;
+          const isFirst = iframeAttempts === 1;
+          Object.defineProperty(el, 'contentWindow', {
+            value: isFirst
+              ? null
+              : {
+                  focus: fakeFrameFocus,
+                  print: fakeFramePrint,
+                  addEventListener: vi.fn(),
+                  document: {
+                    open: vi.fn(),
+                    write: vi.fn(),
+                    close: vi.fn(),
+                  },
+                },
+          });
+          Object.defineProperty(el, 'contentDocument', {
+            value: isFirst
+              ? null
+              : {
+                  open: vi.fn(),
+                  write: vi.fn(),
+                  close: vi.fn(),
+                },
+          });
+        }
+        return el;
+      });
+
+      const result = printHtmlContentSafely('<html><body><h1>Access Pass</h1></body></html>', {
+        preferPopup: true,
+      });
+      expect(result).toEqual({ ok: true, method: 'iframe' });
+      expect(iframeAttempts).toBe(2);
+      expect(openSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(200);
+      expect(fakeFrameFocus).toHaveBeenCalledTimes(1);
+      expect(fakeFramePrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to zero-popup in-DOM @media print host when iframe fails and window.print exists', () => {
+      vi.useFakeTimers();
+      const openSpy = vi.spyOn(window, 'open');
+      const origPrint = window.print;
+      const winPrintSpy = vi.fn();
+      Object.defineProperty(window, 'print', { value: winPrintSpy, configurable: true, writable: true });
+
+      const origCreateElement = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === 'iframe') {
+          Object.defineProperty(el, 'contentWindow', { value: null });
+          Object.defineProperty(el, 'contentDocument', { value: null });
+        }
+        return el;
+      });
+
+      try {
+        const result = printHtmlContentSafely(
+          '<html><head><style>@page { size: A4; } body { color: #0f172a; }</style></head><body><div class="slip">Official Slip</div></body></html>'
+        );
+        expect(result).toEqual({ ok: true, method: 'inline' });
+        expect(openSpy).not.toHaveBeenCalled();
+        const host = document.getElementById('bls-inline-print-host');
+        expect(host).not.toBeNull();
+        expect(host?.textContent).toContain('Official Slip');
+
+        vi.advanceTimersByTime(200);
+        expect(winPrintSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        Object.defineProperty(window, 'print', { value: origPrint, configurable: true, writable: true });
+        document.getElementById('bls-inline-print-host')?.remove();
+        document.getElementById('bls-inline-print-style')?.remove();
+      }
+    });
+
+    it('cascades cleanly if frameWin.print throws asynchronously', () => {
+      vi.useFakeTimers();
+      const origPrint = window.print;
+      const winPrintSpy = vi.fn();
+      Object.defineProperty(window, 'print', { value: winPrintSpy, configurable: true, writable: true });
+
+      const origCreateElement = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === 'iframe') {
+          Object.defineProperty(el, 'contentWindow', {
+            value: {
+              focus: vi.fn(),
+              print: () => {
+                throw new Error('Blocked by sandbox policy');
+              },
+              addEventListener: vi.fn(),
+              document: { open: vi.fn(), write: vi.fn(), close: vi.fn() },
+            },
+          });
+          Object.defineProperty(el, 'contentDocument', {
+            value: { open: vi.fn(), write: vi.fn(), close: vi.fn() },
+          });
+        }
+        return el;
+      });
+
+      try {
+        const result = printHtmlContentSafely('<html><body><div>Voucher</div></body></html>');
+        expect(result).toEqual({ ok: true, method: 'iframe' });
+        vi.advanceTimersByTime(400);
+        expect(winPrintSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        Object.defineProperty(window, 'print', { value: origPrint, configurable: true, writable: true });
+        document.getElementById('bls-inline-print-host')?.remove();
+        document.getElementById('bls-inline-print-style')?.remove();
+      }
+    });
+
+    it('printBulk3PartChallanSafely returns blocked metadata for empty input without throwing', () => {
+      const res = printBulk3PartChallanSafely([], { monthYear: 'December 2026' });
+      expect(res.ok).toBe(false);
+      expect(res.method).toBe('blocked');
+    });
   });
 
   describe('3. Smart Python -> Client PDF Failover & Bulk Challan Normalization', () => {
@@ -459,12 +645,113 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       URL.createObjectURL = createUrlMock;
       URL.revokeObjectURL = vi.fn();
 
-      const student = makeStudent(7, { phone: '03007778899', whatsappPhone: '' });
-      const html = buildBulk3PartChallanHtml(
+      const student = makeStudent(7, {
+        phone: '03007778899',
+        whatsappPhone: '',
+        createdAt: '2026-12-01T09:00:00Z',
+        annualCharges: 1200,
+        otherCharges: 350,
+      });
+      // Default bulk monthly challan must NOT include annualCharges/otherCharges (anti-duplication guard)
+      const defaultPayload = buildBulkChallanPythonPayload(
         [{ student, cls: SAMPLE_CLASS, studentFees: [] }],
         { monthYear: 'December 2026' }
       );
+      const defaultChallan = (defaultPayload.challans as Array<Record<string, unknown>>)[0];
+      expect(defaultChallan.annualCharges).toBe(0);
+      expect(defaultChallan.otherCharges).toBe(0);
+      expect(defaultChallan.tuitionFee).toBe(3000);
+      expect(defaultChallan.totalPayable).toBe(3000);
+
+      // Explicit opt-in includes annualCharges and otherCharges separately
+      const optInPayload = buildBulkChallanPythonPayload(
+        [{ student, cls: SAMPLE_CLASS, studentFees: [] }],
+        { monthYear: 'December 2026', includeAnnualCharges: true, includeOtherCharges: true }
+      );
+      const optInChallan = (optInPayload.challans as Array<Record<string, unknown>>)[0];
+      expect(optInChallan.annualCharges).toBe(1200);
+      expect(optInChallan.otherCharges).toBe(350);
+      expect(optInChallan.totalPayable).toBe(4550);
+
+      // singleFee anti-duplication: reads explicit annualCharges/otherCharges/lateFine without re-adding student defaults
+      const singleFeeRecord: FeeRecord & { annualCharges?: number; otherCharges?: number } = {
+        id: 'fee-single-1',
+        studentId: student.id,
+        studentName: student.name,
+        classId: SAMPLE_CLASS.id,
+        className: 'Class 5 (A)',
+        feeType: 'monthly',
+        baseFee: 3000,
+        annualCharges: 500,
+        otherCharges: 200,
+        concessionAmount: 0,
+        lateFine: 300,
+        totalFee: 4000,
+        paid: 1500,
+        balance: 2500,
+        dueDate: '2026-12-08',
+        status: 'partial',
+        month: 'December',
+        year: '2026',
+        payments: [
+          {
+            id: 'pay-1',
+            amount: 1500,
+            date: '2026-12-05',
+            method: 'cash',
+            receiptNo: 'REC-701',
+            receivedBy: 'Ayesha (Accountant)',
+          },
+        ],
+        voucherNo: 'VCH-701',
+        createdAt: '2026-12-01T09:00:00Z',
+      };
+      const singlePayload = buildBulkChallanPythonPayload(
+        [{ student, cls: SAMPLE_CLASS, studentFees: [singleFeeRecord], singleFee: singleFeeRecord }],
+        { monthYear: 'December 2026', includeAnnualAndOther: true }
+      );
+      const singleChallan = (singlePayload.challans as Array<Record<string, unknown>>)[0];
+      expect(singleChallan.tuitionFee).toBe(3000);
+      expect(singleChallan.annualCharges).toBe(500);
+      expect(singleChallan.otherCharges).toBe(200);
+      expect(singleChallan.totalPayable).toBe(4000);
+      expect(singleChallan.totalAfterDue).toBe(4000); // lateFine NOT doubled
+      expect(singleChallan.receivedAmount).toBe(1500);
+      expect(singleChallan.receivedBy).toBe('Ayesha (Accountant)');
+
+      const html = buildBulk3PartChallanHtml(
+        [{ student, cls: SAMPLE_CLASS, studentFees: [] }],
+        { monthYear: 'December 2026', includeAnnualAndOther: true }
+      );
+      expect(html).toContain('SCHOOL COPY (A5)');
+      expect(html).toContain('STUDENT / PARENT COPY (A5)');
+      expect(html).not.toContain('BANK COPY');
+      expect(html).not.toContain('ACCOUNTS COPY');
       expect(html).toContain('+923007778899');
+
+      // Verify exact 1-to-11 field order in HTML
+      const htmlLabels = [
+        'Reg No',
+        'Date',
+        'Name',
+        'Father Name',
+        'Class',
+        'Tuition Fee',
+        'Annual Charges',
+        'Other',
+        'Total',
+        'Received',
+        'Received By',
+      ];
+      let htmlCursor = -1;
+      for (const lbl of htmlLabels) {
+        const re = new RegExp(`<td[^>]*class="f-lbl[^"]*"[^>]*>\\s*${lbl}\\b`, 'g');
+        re.lastIndex = Math.max(0, htmlCursor + 1);
+        const m = re.exec(html);
+        expect(m, `HTML missing or out-of-order field: ${lbl}`).not.toBeNull();
+        expect(m!.index, `HTML out-of-order field: ${lbl}`).toBeGreaterThan(htmlCursor);
+        htmlCursor = m!.index;
+      }
 
       const bulkRes = await downloadSmartBulk3PartChallanPdf(
         [{ student, cls: SAMPLE_CLASS, studentFees: [] }],

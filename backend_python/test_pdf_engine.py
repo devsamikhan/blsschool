@@ -153,15 +153,21 @@ class TestPdfDocumentsAndRoleStamps(unittest.TestCase):
         return pdf_bytes, drawn
 
     def test_all_six_document_types_pdf_header_and_role_stamps(self) -> None:
-        # 1. Fee Voucher (3-part Challan)
+        # 1. Fee Voucher (2-part A5 BLS Cash Record 11-field Challan)
         challan_pdf, challan_texts = self._capture_drawn_texts(
             engine.generate_a4_3part_challan_pdf,
             {
                 "voucherNo": "CH-2026-001",
+                "regNo": "BLS-26-0001",
+                "issueDate": "21/12/2026",
                 "studentName": "Hamza Tariq",
+                "fatherName": "Tariq Mahmood",
                 "className": "Grade 8-A",
-                "totalFee": 4500,
-                "paid": 4500,
+                "tuitionFee": 3500,
+                "annualCharges": 700,
+                "otherCharges": 300,
+                "totalPayable": 4500,
+                "receivedAmount": 4500,
                 "balance": 0,
                 "status": "paid",
                 "printedByName": "Zainab Bibi",
@@ -172,8 +178,36 @@ class TestPdfDocumentsAndRoleStamps(unittest.TestCase):
         )
         self.assertTrue(challan_pdf.startswith(b"%PDF-1."))
         self.assertIn(b"%%EOF", challan_pdf)
+        self.assertTrue(any("SCHOOL COPY (A5)" in t for t in challan_texts))
+        self.assertTrue(any("STUDENT / PARENT COPY (A5)" in t for t in challan_texts))
+        self.assertFalse(any("BANK COPY" in t.upper() for t in challan_texts))
+        self.assertFalse(any("ACCOUNTS COPY" in t.upper() for t in challan_texts))
         self.assertTrue(any("Printed By: Zainab Bibi (Accountant)" in t for t in challan_texts))
-        self.assertTrue(any("Received By: Bilal Ahmed (Cashier)" in t for t in challan_texts))
+        self.assertTrue(any("Bilal Ahmed (Cashier)" in t for t in challan_texts))
+
+        # Verify exact 1-to-11 field order inside the first A5 copy
+        expected_order = [
+            "Reg No",
+            "Date",
+            "Name",
+            "Father Name",
+            "Class",
+            "Tuition Fee",
+            "Annual Charges",
+            "Other",
+            "Total",
+            "Received",
+            "Received By",
+        ]
+        cursor = -1
+        for field_label in expected_order:
+            found_idx = -1
+            for i in range(cursor + 1, len(challan_texts)):
+                if challan_texts[i].strip() == field_label:
+                    found_idx = i
+                    break
+            self.assertGreater(found_idx, cursor, f"Missing or out-of-order field: {field_label}")
+            cursor = found_idx
 
         # 2. Receipt
         receipt_pdf, receipt_texts = self._capture_drawn_texts(

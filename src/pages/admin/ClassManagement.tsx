@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Class, TeacherClass, User } from '../../types';
 import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, getAllTeacherClasses, removeTeacherFromClass, bulkPromoteClassWithRollover } from '../../lib/api';
@@ -67,8 +67,8 @@ export function ClassManagement() {
     defaultLateFine: '300',
   });
 
-  const fetchData = async () => {
-    setIsLoading(true);
+  const fetchData = useCallback(async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const [c, u, tc] = await Promise.all([
         getAllClasses(),
@@ -83,14 +83,18 @@ export function ClassManagement() {
     } finally {
       setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchData();
   }, []);
 
-  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
-  useEventListener(EVENTS.USER_CHANGE, fetchData);
+  const handleLiveRefresh = useCallback(() => {
+    void fetchData(true);
+  }, [fetchData]);
+
+  useEffect(() => {
+    void fetchData(false);
+  }, [fetchData]);
+
+  useEventListener(EVENTS.CLASS_CHANGE, handleLiveRefresh);
+  useEventListener(EVENTS.USER_CHANGE, handleLiveRefresh);
 
   const handleOpenModal = (cls?: Class) => {
     if (cls) {
@@ -176,9 +180,14 @@ export function ClassManagement() {
   };
 
   const requestDelete = (cls: Class) => {
-    const studentCount = users.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
-    if (studentCount > 0) {
-      toast.error(`Cannot delete class because it has ${studentCount} students enrolled.`);
+    const activeStudentCount = users.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
+    const archivedStudentCount = users.filter((u) => u.role === 'student' && u.isArchived && u.classId === cls.id).length;
+    if (activeStudentCount > 0) {
+      toast.error(`Cannot delete class because it has ${activeStudentCount} active student(s) enrolled.`);
+      return;
+    }
+    if (archivedStudentCount > 0) {
+      toast.error(`Cannot delete class because it has ${archivedStudentCount} archived student record(s) linked for historical integrity.`);
       return;
     }
     setDeleteTarget(cls);
@@ -192,12 +201,13 @@ export function ClassManagement() {
         const rawClassId = typeof tc.classId === 'object' ? tc.classId?.classId : tc.classId;
         return rawClassId === deleteTarget.id && Boolean(tc.id);
       });
+      // Delete class FIRST so teacher allocations are preserved if class deletion fails
+      await deleteClass(deleteTarget.id);
       if (matchingAllocations.length > 0) {
-        await Promise.all(
+        await Promise.allSettled(
           matchingAllocations.map((tc) => removeTeacherFromClass(tc.id))
         );
       }
-      await deleteClass(deleteTarget.id);
       toast.success(`Class ${deleteTarget.name} (${deleteTarget.section}) deleted`);
       setDeleteTarget(null);
       await fetchData();
@@ -789,7 +799,7 @@ export function ClassManagement() {
                     targetClassId,
                     direction: rolloverDirection,
                     applyAnnualCharges: isDemote ? false : applyAnnualCharges,
-                    annualChargeAmount: isDemote ? 0 : (Number(annualChargeAmount) || 0),
+                    annualChargeAmount: isDemote ? 0 : Math.max(0, Number(annualChargeAmount) || 0),
                     recordedBy: user?.name || 'Admin',
                   });
                   toast.success(

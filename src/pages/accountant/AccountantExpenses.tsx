@@ -103,6 +103,23 @@ export function AccountantExpenses() {
     (user?.role || '').toLowerCase()
   );
 
+  const isPendingApprovalStatus = useCallback((exp: Expense): boolean => {
+    const status = String(exp.approvedBy || '').trim().toLowerCase();
+    return status === 'pending approval' || status === 'pending';
+  }, []);
+
+  const isCreatorOfExpense = useCallback(
+    (exp: Expense): boolean => {
+      if (!user) return false;
+      const creator = String(exp.recordedBy || '').trim().toLowerCase();
+      if (!creator) return false;
+      return [user.id, user.schoolId, user.name]
+        .filter(Boolean)
+        .some((v) => String(v).trim().toLowerCase() === creator);
+    },
+    [user]
+  );
+
   const [formData, setFormData] = useState({
     date: todayLocalYmd(),
     category: 'maintenance' as Expense['category'],
@@ -117,8 +134,8 @@ export function AccountantExpenses() {
   const expenses = useMemo(() => allExpensesRaw.filter((e) => !e.isDeleted), [allExpensesRaw]);
   const deletedExpenses = useMemo(() => allExpensesRaw.filter((e) => e.isDeleted), [allExpensesRaw]);
   const pendingApprovalExpenses = useMemo(
-    () => expenses.filter((e) => e.approvedBy === 'Pending Approval'),
-    [expenses]
+    () => expenses.filter((e) => isPendingApprovalStatus(e)),
+    [expenses, isPendingApprovalStatus]
   );
 
   useEffect(() => {
@@ -214,6 +231,8 @@ export function AccountantExpenses() {
     try {
       setIsSubmitting(true);
       if (editingExpense) {
+        const wasPending = isPendingApprovalStatus(editingExpense);
+        const isSelf = isCreatorOfExpense(editingExpense);
         const updatedPayload: Partial<Expense> = {
           date: formData.date,
           category: formData.category,
@@ -225,19 +244,27 @@ export function AccountantExpenses() {
           invoiceNo: formData.invoiceNo.trim() || undefined,
           approvedBy: requiresApproval
             ? 'Pending Approval'
-            : editingExpense.approvedBy === 'Pending Approval' && isAdminOrPrincipal
+            : wasPending && isAdminOrPrincipal && !isSelf
               ? (user?.name || 'Admin')
               : editingExpense.approvedBy,
         };
         const updated = await updateExpense(editingExpense.id, updatedPayload);
         const tenantId = user?.tenantId || editingExpense.tenantId || 'bls-esakhel-main';
-        await syncUpdatedOperationalExpenseToErp(
-          tenantId,
-          editingExpense,
-          updated,
-          user?.schoolId || user?.id || user?.name || 'Accountant',
-          user?.name || 'Accountant'
-        ).catch(() => {});
+        try {
+          await syncUpdatedOperationalExpenseToErp(
+            tenantId,
+            editingExpense,
+            updated,
+            user?.schoolId || user?.id || user?.name || 'Accountant',
+            user?.name || 'Accountant'
+          );
+        } catch (erpErr) {
+          toast.warning(
+            erpErr instanceof Error
+              ? `Voucher updated, but ERP General Ledger sync failed: ${erpErr.message}`
+              : 'Voucher updated, but ERP General Ledger sync failed.'
+          );
+        }
         await recordActivityLog({
           action: `Edited Expense ${editingExpense.receiptNo || editingExpense.id}: Rs. ${numericAmount.toLocaleString()} (${formData.category}) to ${updatedPayload.paidTo}`,
           user: user?.name || 'Accountant',
@@ -304,27 +331,29 @@ export function AccountantExpenses() {
       toast.error('Only Admin or Principal can approve high-value expenses.');
       return;
     }
+    if (isCreatorOfExpense(row)) {
+      toast.error('Maker-Checker violation: Expense creator cannot approve their own entry.');
+      return;
+    }
     try {
-      const approved = await updateExpense(row.id, { approvedBy: user?.name || 'Admin' });
       const tenantId = user?.tenantId || row.tenantId || 'bls-esakhel-main';
       await approveOperationalExpenseInErp(
         tenantId,
-        approved,
+        { ...row, approvedBy: user?.name || 'Admin' },
         user?.schoolId || user?.id || user?.name || 'Admin',
         user?.name || 'Admin'
-      ).catch((err) => {
-        console.warn('[AccountantExpenses] ERP approval sync warning:', err);
-      });
+      );
+      await updateExpense(row.id, { approvedBy: user?.name || 'Admin' });
       await recordActivityLog({
         action: `Approved high-value expense ${row.receiptNo || row.id} (Rs. ${Number(row.amount || 0).toLocaleString()})`,
         user: user?.name || 'Admin',
         role: user?.role || 'admin',
         type: 'finance',
       });
-      toast.success(`Expense ${row.receiptNo || ''} approved.`);
+      toast.success(`Expense ${row.receiptNo || ''} approved and posted to ERP.`);
       fetchData();
-    } catch {
-      toast.error('Failed to approve expense.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to approve expense.');
     }
   };
 
@@ -423,7 +452,9 @@ export function AccountantExpenses() {
       downloadFallbackFilename: `Voucher_${row.receiptNo || row.id}.html`,
     });
     if (res.method === 'download') {
-      toast.info('Print popup unavailable — downloaded printable voucher HTML.');
+      toast.info('Direct print unavailable on this device — downloaded printable voucher HTML.');
+    } else if (!res.ok) {
+      toast.error('Unable to start printing on this device. Please try again.');
     }
   };
 
@@ -433,12 +464,20 @@ export function AccountantExpenses() {
       setIsDeletingExpense(true);
       await softDeleteExpense(trashTargetExpense.id);
       const tenantId = user?.tenantId || trashTargetExpense.tenantId || 'bls-esakhel-main';
-      await reverseOperationalSourceJournals(
-        tenantId,
-        trashTargetExpense.id,
-        user?.name || 'Accountant',
-        `Soft-deleted expense ${trashTargetExpense.receiptNo || trashTargetExpense.id}`
-      ).catch(() => 0);
+      try {
+        await reverseOperationalSourceJournals(
+          tenantId,
+          trashTargetExpense.id,
+          user?.name || 'Accountant',
+          `Soft-deleted expense ${trashTargetExpense.receiptNo || trashTargetExpense.id}`
+        );
+      } catch (erpErr) {
+        toast.warning(
+          erpErr instanceof Error
+            ? `Expense moved to trash, but ERP journal reversal failed: ${erpErr.message}`
+            : 'Expense moved to trash, but ERP journal reversal failed.'
+        );
+      }
       await recordActivityLog({
         action: `Soft-deleted expense ${trashTargetExpense.receiptNo || trashTargetExpense.id} ("${trashTargetExpense.description}", Rs. ${Number(trashTargetExpense.amount || 0).toLocaleString()})`,
         user: user?.name || 'Accountant',
@@ -459,12 +498,20 @@ export function AccountantExpenses() {
     try {
       const restored = await restoreExpense(row.id);
       const tenantId = user?.tenantId || row.tenantId || 'bls-esakhel-main';
-      await restoreOperationalExpenseToErp(
-        tenantId,
-        restored,
-        user?.schoolId || user?.id || user?.name || 'Accountant',
-        user?.name || 'Accountant'
-      ).catch(() => {});
+      try {
+        await restoreOperationalExpenseToErp(
+          tenantId,
+          restored,
+          user?.schoolId || user?.id || user?.name || 'Accountant',
+          user?.name || 'Accountant'
+        );
+      } catch (erpErr) {
+        toast.warning(
+          erpErr instanceof Error
+            ? `Expense restored, but ERP General Ledger sync failed: ${erpErr.message}`
+            : 'Expense restored, but ERP General Ledger sync failed.'
+        );
+      }
       await recordActivityLog({
         action: `Restored expense ${row.receiptNo || row.id} ("${row.description}") from trash`,
         user: user?.name || 'Accountant',
@@ -509,13 +556,13 @@ export function AccountantExpenses() {
   const activeList = useMemo(() => {
     const base = showTrash ? deletedExpenses : expenses;
     return base.filter((exp) => {
-      if (!showTrash && pendingOnly && exp.approvedBy !== 'Pending Approval') return false;
+      if (!showTrash && pendingOnly && !isPendingApprovalStatus(exp)) return false;
       const ymd = (exp.date || '').slice(0, 10);
       if (dateFrom && ymd < dateFrom) return false;
       if (dateTo && ymd > dateTo) return false;
       return true;
     });
-  }, [showTrash, pendingOnly, deletedExpenses, expenses, dateFrom, dateTo]);
+  }, [showTrash, pendingOnly, deletedExpenses, expenses, dateFrom, dateTo, isPendingApprovalStatus]);
 
   const mobileFilteredExpenses = useMemo(() => {
     const filtered = activeList.filter((exp) => {
@@ -610,7 +657,7 @@ export function AccountantExpenses() {
       cell: (row) => {
         const cat = CATEGORY_MAP[row.category] || CATEGORY_MAP.other;
         const isContra = Boolean(row.isContra || isContraTransfer(row.category));
-        const isPendingApproval = row.approvedBy === 'Pending Approval';
+        const isPendingApproval = isPendingApprovalStatus(row);
         return (
           <div className="max-w-md">
             <div className="flex flex-wrap items-center gap-1.5 mb-1">
@@ -680,7 +727,7 @@ export function AccountantExpenses() {
         }
         return (
           <div className="inline-flex items-center justify-end gap-1">
-            {row.approvedBy === 'Pending Approval' && isAdminOrPrincipal && (
+            {isPendingApprovalStatus(row) && isAdminOrPrincipal && !isCreatorOfExpense(row) && (
               <Button
                 size="sm"
                 onClick={() => handleApproveOperationalExpense(row)}
@@ -1092,7 +1139,7 @@ export function AccountantExpenses() {
                             Contra
                           </span>
                         )}
-                        {row.approvedBy === 'Pending Approval' && (
+                        {isPendingApprovalStatus(row) && (
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800">
                             Pending Approval
                           </span>
@@ -1135,7 +1182,7 @@ export function AccountantExpenses() {
                     </Button>
                   ) : (
                     <div className="grid grid-cols-2 gap-2">
-                      {row.approvedBy === 'Pending Approval' && isAdminOrPrincipal && (
+                      {isPendingApprovalStatus(row) && isAdminOrPrincipal && !isCreatorOfExpense(row) && (
                         <Button
                           size="sm"
                           onClick={() => handleApproveOperationalExpense(row)}

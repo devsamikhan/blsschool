@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -14,6 +15,8 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.provider.MediaStore
 import android.util.Base64
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.FileProvider
@@ -22,6 +25,7 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -30,10 +34,12 @@ import java.util.concurrent.Executors
 class PdfSharePlugin : Plugin() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var activePrintWebView: WebView? = null
 
     companion object {
         private const val MAX_PDF_BYTES = 32 * 1024 * 1024 // 32 MB
         private const val CLEANUP_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+        private const val DOWNLOADS_SUBFOLDER = "BLS School"
     }
 
     private fun sanitizePdfFilename(raw: String?): String {
@@ -60,7 +66,7 @@ class PdfSharePlugin : Plugin() {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                 put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/BLS-School")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_SUBFOLDER")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -82,9 +88,31 @@ class PdfSharePlugin : Plugin() {
                 throw err
             }
         } else {
+            // Legacy Android (< API 29): try public Downloads/BLS School first, then app external Downloads fallback
+            @Suppress("DEPRECATION")
+            val publicFile = runCatching {
+                val pubDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val destDir = File(pubDownloads, DOWNLOADS_SUBFOLDER).apply { if (!exists()) mkdirs() }
+                val destFile = File(destDir, safeName)
+                FileOutputStream(destFile).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf("application/pdf"),
+                    null
+                )
+                destFile.absolutePath
+            }.getOrNull()
+            if (publicFile != null) {
+                return publicFile
+            }
+
             val appDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: context.filesDir
-            val destDir = File(appDownloads, "BLS-School").apply { if (!exists()) mkdirs() }
+            val destDir = File(appDownloads, DOWNLOADS_SUBFOLDER).apply { if (!exists()) mkdirs() }
             val destFile = File(destDir, safeName)
             FileOutputStream(destFile).use { out ->
                 out.write(bytes)
@@ -132,6 +160,11 @@ class PdfSharePlugin : Plugin() {
                     call.reject("PDF exceeds maximum allowed size (${MAX_PDF_BYTES / (1024 * 1024)} MB)")
                     return@execute
                 }
+                val pdfMagic = "%PDF-".toByteArray(Charsets.US_ASCII)
+                if (pdfBytes.size < pdfMagic.size || !pdfBytes.copyOfRange(0, pdfMagic.size).contentEquals(pdfMagic)) {
+                    call.reject("Invalid PDF payload: missing %PDF- header")
+                    return@execute
+                }
 
                 // Cache inside FileProvider-exposed directory for URI sharing/viewing
                 val cacheDir = File(context.cacheDir, "shared_pdfs").apply {
@@ -147,10 +180,26 @@ class PdfSharePlugin : Plugin() {
                 val authority = "${context.packageName}.fileprovider"
                 val contentUri: Uri = FileProvider.getUriForFile(context, authority, cachedFile)
 
-                // Always persist a copy in Downloads/BLS-School on save/open
+                // Persist a copy in public Downloads/BLS School on save/open
                 var downloadsRef: String? = null
                 if (action == "save" || action == "open") {
                     downloadsRef = runCatching { writePdfToDownloads(pdfBytes, safeName) }.getOrNull()
+                }
+
+                // Direct download on Android APK (NO viewer chooser, NO in-app WebView trap)
+                if (action == "save" && !shareToWhatsApp) {
+                    val savedMethod = if (downloadsRef != null) "android_direct_download" else "saved_app_storage"
+                    val displayPath = if (downloadsRef != null) "Downloads/$DOWNLOADS_SUBFOLDER/$safeName" else safeName
+                    Handler(Looper.getMainLooper()).post {
+                        call.resolve(JSObject().apply {
+                            put("ok", true)
+                            put("filename", safeName)
+                            put("method", savedMethod)
+                            put("filePath", downloadsRef ?: cachedFile.absolutePath)
+                            put("displayPath", displayPath)
+                        })
+                    }
+                    return@execute
                 }
 
                 Handler(Looper.getMainLooper()).post {
@@ -159,41 +208,11 @@ class PdfSharePlugin : Plugin() {
                             val res = JSObject().apply {
                                 put("ok", true)
                                 put("filename", safeName)
-                                put("method", "saved")
+                                put("method", if (downloadsRef != null) "android_direct_download" else "saved")
                                 put("filePath", downloadsRef ?: cachedFile.absolutePath)
                             }
                             call.resolve(res)
                             return@post
-                        }
-
-                        if (action == "save" && !shareToWhatsApp) {
-                            // Try opening chooser or return saved path cleanly; when user taps PDF button on Android,
-                            // opening viewer gives immediate visual preview + system Share/Download options.
-                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(contentUri, "application/pdf")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            val chooser = Intent.createChooser(viewIntent, title)
-                            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            val resInfoList = context.packageManager.queryIntentActivities(viewIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                            if (resInfoList.isNotEmpty()) {
-                                for (resolveInfo in resInfoList) {
-                                    context.grantUriPermission(
-                                        resolveInfo.activityInfo.packageName,
-                                        contentUri,
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                    )
-                                }
-                                currentActivity.startActivity(chooser)
-                                call.resolve(JSObject().apply {
-                                    put("ok", true)
-                                    put("filename", safeName)
-                                    put("method", "saved_and_opened")
-                                    put("filePath", downloadsRef ?: cachedFile.absolutePath)
-                                })
-                                return@post
-                            }
                         }
 
                         if (action == "open") {
@@ -285,8 +304,42 @@ class PdfSharePlugin : Plugin() {
                     call.reject("Activity unavailable for printing")
                     return@post
                 }
-                val webView = WebView(currentActivity)
+                val webView = WebView(currentActivity).apply {
+                    settings.javaScriptEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    settings.allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.blockNetworkLoads = true
+                }
+                activePrintWebView = webView
                 webView.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest
+                    ): WebResourceResponse? {
+                        val scheme = request.url?.scheme?.lowercase()
+                        return if (scheme == "data" || scheme == "about") {
+                            super.shouldInterceptRequest(view, request)
+                        } else {
+                            WebResourceResponse(
+                                "text/plain",
+                                "UTF-8",
+                                403,
+                                "Forbidden",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+                    }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        request: WebResourceRequest
+                    ): Boolean = true
+
                     override fun onPageFinished(view: WebView, url: String?) {
                         try {
                             val printManager = currentActivity.getSystemService(Context.PRINT_SERVICE) as? PrintManager

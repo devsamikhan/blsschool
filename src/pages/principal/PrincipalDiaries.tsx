@@ -70,7 +70,7 @@ export function PrincipalDiaries() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'waiting' | 'published'>('all');
   const [hideApproved, setHideApproved] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
-  const [isPublishingId, setIsPublishingId] = useState<string | null>(null);
+  const [publishingIds, setPublishingIds] = useState<Set<string>>(() => new Set());
   const [isPublishingAll, setIsPublishingAll] = useState(false);
 
   // Subject Checklist Config Modal per class
@@ -320,7 +320,11 @@ export function PrincipalDiaries() {
 
     const hadPreviouslyNotifiedSubjects = pipeline.activeEntries.some(isAlreadyNotified);
 
-    setIsPublishingId(pipeline.cls.id);
+    setPublishingIds((prev) => {
+      const next = new Set(prev);
+      next.add(pipeline.cls.id);
+      return next;
+    });
     try {
       const nowIso = new Date().toISOString();
       await Promise.all(
@@ -386,7 +390,11 @@ export function PrincipalDiaries() {
         toast.error('Failed to publish compiled daily diary.');
       }
     } finally {
-      setIsPublishingId(null);
+      setPublishingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(pipeline.cls.id);
+        return next;
+      });
     }
   };
 
@@ -983,7 +991,7 @@ export function PrincipalDiaries() {
                     disabled={
                       pipeline.activeEntries.length === 0 ||
                       pipeline.allPublished ||
-                      isPublishingId === cls.id
+                      publishingIds.has(cls.id)
                     }
                     onClick={() => handlePublishClassDiary(pipeline)}
                     className={cn(
@@ -1009,7 +1017,7 @@ export function PrincipalDiaries() {
                       <>
                         <Send className="h-3.5 w-3.5 shrink-0" /> Publish Available Subjects ({pipeline.activeEntries.length})
                       </>
-                    ) : isPublishingId === cls.id ? (
+                    ) : publishingIds.has(cls.id) ? (
                       'Publishing...'
                     ) : (
                       <>
@@ -1147,7 +1155,7 @@ export function PrincipalDiaries() {
         return (
           <AppModal
             isOpen={Boolean(partialPipeline)}
-            onClose={() => !isPublishingId && setPartialPublishTarget(null)}
+            onClose={() => publishingIds.size === 0 && setPartialPublishTarget(null)}
             title="Publish Available Subjects?"
             subtitle={partialPipeline ? `Class ${partialPipeline.cls.name} (${partialPipeline.cls.section || 'A'})` : undefined}
             maxWidth="md"
@@ -1167,7 +1175,7 @@ export function PrincipalDiaries() {
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={Boolean(isPublishingId)}
+                    disabled={publishingIds.size > 0}
                     onClick={() => setPartialPublishTarget(null)}
                     className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl text-xs font-semibold justify-center"
                   >
@@ -1175,11 +1183,11 @@ export function PrincipalDiaries() {
                   </Button>
                   <Button
                     type="button"
-                    disabled={Boolean(isPublishingId)}
+                    disabled={publishingIds.size > 0}
                     onClick={() => handlePublishClassDiary(partialPipeline, { allowPartial: true })}
                     className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold justify-center"
                   >
-                    {isPublishingId ? 'Publishing...' : `Publish ${partialPipeline.activeEntries.length} Subjects`}
+                    {publishingIds.size > 0 ? 'Publishing...' : `Publish ${partialPipeline.activeEntries.length} Subjects`}
                   </Button>
                 </div>
               </div>

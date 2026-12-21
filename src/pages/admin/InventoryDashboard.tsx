@@ -50,23 +50,27 @@ export function InventoryDashboard() {
   const [quantityInput, setQuantityInput] = useState('1');
   const [costInput, setCostInput] = useState('0');
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silent = false) => {
     try {
-      setIsLoading(true);
+      if (!silent) setIsLoading(true);
       const data = await getAllInventory();
       setItems(Array.isArray(data) ? data : []);
     } catch {
-      toast.error('Failed to load asset registry.');
+      if (!silent) toast.error('Failed to load asset registry.');
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    fetchData();
+  const handleSilentRefresh = useCallback(() => {
+    void fetchData(true);
   }, [fetchData]);
 
-  useEventListener(EVENTS.INVENTORY_CHANGE, fetchData);
+  useEffect(() => {
+    void fetchData(false);
+  }, [fetchData]);
+
+  useEventListener(EVENTS.INVENTORY_CHANGE, handleSilentRefresh);
 
   const openModal = (item?: InventoryItem) => {
     if (item) {

@@ -2,11 +2,11 @@ import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { User } from '@/types';
 import { Button } from '@/components/ui/button';
-import { recordActivityLog, sanitizeUser, updateUser } from '@/lib/api';
+import { changeOwnPassword, recordActivityLog } from '@/lib/api';
+import { createSealedSessionToken } from '@/contexts/AuthContext';
+import { Cookies } from '@/lib/CookieManager';
 import { dispatchCustomEvent, EVENTS } from '@/lib/events';
-import { reactiveStore } from '@/lib/reactiveStore';
-import { SUPERADMIN_TENANT_ID } from '@/lib/saas/tenantManager';
-import { hashCredentialSecret, validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { CheckCircle2, Eye, EyeOff, KeyRound, Lock, LogOut, ShieldAlert } from 'lucide-react';
@@ -68,39 +68,20 @@ export function ForcePasswordChangeModal({
 
     setIsSubmitting(true);
     try {
-      const passwordHash = await hashCredentialSecret(trimmedNew);
-      const passwordUpdatedAt = new Date().toISOString();
-      let updated: User;
-      if (user.role === 'superadmin') {
-        const superUsers = reactiveStore.getCollection<User>('users', SUPERADMIN_TENANT_ID);
-        const freshSuper = superUsers.find(
-          (u) => u.id === user.id || u.schoolId === 'SUP001' || u.role === 'superadmin'
-        );
-        const targetId = freshSuper?.id || user.id;
-        const mutated = reactiveStore.mutate<Partial<User>>(
-          'users',
-          'UPDATE',
-          {
-            ...(freshSuper ?? {}),
-            id: targetId,
-            passwordHash,
-            password: '',
-            mustChangePassword: false,
-            passwordUpdatedAt,
-            tenantId: SUPERADMIN_TENANT_ID,
-          },
-          { superadminContext: true }
-        );
-        updated = sanitizeUser({ ...user, ...mutated } as User);
-        dispatchCustomEvent(EVENTS.USER_CHANGE);
-      } else {
-        updated = await updateUser(user.id, {
-          passwordHash,
-          password: '',
-          mustChangePassword: false,
-          passwordUpdatedAt,
-        });
+      const updated = await changeOwnPassword(user.id, trimmedNew, { deferEvent: true });
+
+      // Rotate the active tab's sealed session token so sessionRevokedBefore invalidates
+      // prior sessions while keeping this newly secured session active.
+      if (typeof localStorage !== 'undefined') {
+        const rotatedIat = Math.max(Date.now(), Number(updated.sessionRevokedBefore || 0));
+        const rotatedToken = createSealedSessionToken(updated, undefined, rotatedIat);
+        localStorage.setItem('bls_session', rotatedToken);
+        Cookies.set('bls_session', rotatedToken, 7);
+        const userStr = JSON.stringify(updated);
+        localStorage.setItem('bls_user', userStr);
+        Cookies.set('bls_user', userStr, 7);
       }
+      dispatchCustomEvent(EVENTS.USER_CHANGE);
 
       try {
         await recordActivityLog({

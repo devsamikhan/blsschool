@@ -11,7 +11,7 @@
 import { reactiveStore } from '@/lib/reactiveStore';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { formatPkPhone } from '@/lib/phoneUtils';
-import { hashCredentialSecret } from '@/lib/security/credentialCrypto';
+import { hashCredentialSecret, validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import {
   DEFAULT_SCHOOL_CODE,
   DEFAULT_TENANT_ID,
@@ -400,6 +400,10 @@ export function setActiveTenantId(tenantId: string | null): void {
 export function getImpersonatedTenantId(): string | null {
   if (typeof localStorage === 'undefined') return null;
   try {
+    const activeUser = getActiveStoredUserForTenant();
+    if (!activeUser || activeUser.role !== 'superadmin' || activeUser.isArchived || activeUser.status === 'inactive') {
+      return null;
+    }
     const raw = localStorage.getItem(TENANT_IMPERSONATION_STORAGE_KEY);
     if (!raw || !raw.trim()) return null;
     const normalized = normalizeTenantId(raw);
@@ -1389,7 +1393,11 @@ export async function createSaasInvoice(
 ): Promise<SaaSInvoice> {
   assertSuperAdminSessionOrHeadless('create SaaS invoice');
   const nowIso = new Date().toISOString();
-  const id = invoice.id || `inv-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const randomSuffix =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().slice(0, 8)
+      : String(Date.now()).slice(-6);
+  const id = invoice.id || `inv-${Date.now()}-${randomSuffix}`;
   const full: SaaSInvoice = {
     ...invoice,
     id,
@@ -1546,6 +1554,10 @@ export async function onboardNewSchool(
   options?: { throwOnCloudError?: boolean }
 ): Promise<{ tenant: SaaSTenant; adminUser: User }> {
   assertSuperAdminSessionOrHeadless('onboard new school');
+  const passwordCheck = validatePasswordStrength(input.adminPassword, 'password');
+  if (!passwordCheck.valid) {
+    throw new Error(passwordCheck.reason || 'Admin password does not meet security requirements.');
+  }
   const cleanCode = input.schoolCode.trim().toUpperCase();
   const baseSlug =
     input.schoolCode

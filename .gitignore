@@ -20,6 +20,9 @@ dev-dist
 # Tauri & Rust build artifacts / local SQLite databases
 src-tauri/target
 src-tauri/*.db*
+*.db
+db.json
+**/__pycache__/
 backend_rust/
 
 # Android & Cross-Platform release artifacts
@@ -29,6 +32,9 @@ android/app/build/
 android/build/
 android/capacitor-cordova-android-plugins/build/
 android/local.properties
+*.jks
+*.keystore
+google-services.json
 
 # Local reference backup folder
 bls-cash-record (2)

@@ -8,6 +8,7 @@ import {
   type SmartSearchField,
 } from '@/lib/search/smartSearch';
 import { toast } from 'sonner';
+import { escapeCsvCell } from '../../lib/rustReports';
 import { cn } from '../../lib/utils';
 
 export interface Column<T> {
@@ -161,15 +162,17 @@ export function DataTable<T extends object>({
       toast.error('No records available to export');
       return;
     }
-    const headers = columns.map((c) => `"${String(c.header).replace(/"/g, '""')}"`).join(',');
+    const headers = columns.map((c) => escapeCsvCell(String(c.header))).join(',');
     const rows = sortedData
       .map((row) =>
         columns
           .map((c) => {
             const val = c.accessorKey ? row[c.accessorKey] : '';
-            return typeof val === 'object'
-              ? `"${JSON.stringify(val).replace(/"/g, '""')}"`
-              : `"${String(val ?? '').replace(/"/g, '""')}"`;
+            const serialized =
+              val !== null && typeof val === 'object'
+                ? JSON.stringify(val)
+                : String(val ?? '');
+            return escapeCsvCell(serialized);
           })
           .join(',')
       )

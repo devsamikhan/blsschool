@@ -2,7 +2,9 @@ import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { User, TeacherClass, Class } from '../../types';
 import { getAllUsers, getAllTeacherClasses, getAllClasses } from '../../lib/api';
-import { createUserWithRelations, updateUserWithRelations, deleteUserWithRelations } from '../../lib/DataManager';
+import { createUserWithRelations, updateUserWithRelations } from '../../lib/DataManager';
+import { archiveUserRecord } from '../../lib/users/userLifecycleEngine';
+import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { EVENTS, useEventListener } from '../../lib/events';
 import {
   Users, Mail, Phone, BookOpen, Plus, LayoutGrid,
@@ -38,6 +40,7 @@ interface TeacherTableRow {
 }
 
 export function PrincipalTeachers() {
+  const { user: authUser } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlSearch = searchParams.get('search') || '';
   const [teachers, setTeachers] = useState<User[]>([]);
@@ -149,6 +152,15 @@ export function PrincipalTeachers() {
     setIsModalOpen(true);
   };
 
+  const openTeacherProfile = useCallback(
+    (teacher: User) => {
+      const next = new URLSearchParams(searchParams);
+      next.set('profile', teacher.id);
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
   const openEditModal = (teacher: User) => {
     setEditingTeacher(teacher);
     const existingAssignment = assignments.find(
@@ -252,12 +264,16 @@ export function PrincipalTeachers() {
     if (!deleteTarget) return;
     setIsDeleting(true);
     try {
-      await deleteUserWithRelations(deleteTarget.id);
-      toast.success('Teacher record deleted.');
+      await archiveUserRecord(deleteTarget.id, {
+        archivedBy: authUser?.name || 'Principal',
+        archivedByRole: authUser?.role || 'principal',
+        reason: 'Archived via Principal Faculty Directory',
+      });
+      toast.success('Teacher record archived safely (historical records preserved).');
       setDeleteTarget(null);
       fetchData();
     } catch {
-      toast.error('Failed to delete teacher record.');
+      toast.error('Failed to archive teacher record.');
     } finally {
       setIsDeleting(false);
     }
@@ -411,7 +427,10 @@ export function PrincipalTeachers() {
       header: 'Actions',
       className: 'text-right',
       cell: (row) => (
-        <div className="flex items-center justify-end gap-1.5">
+        <div
+          className="flex items-center justify-end gap-1.5"
+          onClick={(e) => e.stopPropagation()}
+        >
           <Button
             size="sm"
             variant="ghost"
@@ -663,17 +682,22 @@ export function PrincipalTeachers() {
               >
                 <div className="min-w-0">
                   <div className="flex items-start justify-between gap-2 mb-4 min-w-0">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="h-10 w-10 sm:h-12 sm:w-12 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-base sm:text-lg border border-emerald-100 dark:border-emerald-800">
+                    <button
+                      type="button"
+                      onClick={() => openTeacherProfile(teacher)}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/profile"
+                      aria-label={`View profile of ${teacher.name}`}
+                    >
+                      <div className="h-10 w-10 sm:h-12 sm:w-12 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-base sm:text-lg border border-emerald-100 dark:border-emerald-800 overflow-hidden">
                         {(teacher.name || '?').charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug truncate">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover/profile:text-emerald-600 dark:group-hover/profile:text-emerald-400 leading-snug truncate transition-colors">
                           {teacher.name}
                         </h3>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{teacher.schoolId || 'ID'}</p>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1 shrink-0">
                       <Button
@@ -776,6 +800,7 @@ export function PrincipalTeachers() {
         <DataTable
           data={tableData}
           columns={columns}
+          onRowClick={(row) => openTeacherProfile(row.rawTeacher)}
           searchPlaceholder="Search faculty by teacher name, email, phone, or subject..."
           searchKeys={['name', 'email', 'schoolId', 'phone', 'whatsappPhone', 'subjects', 'qualification']}
           exportFilename="principal_faculty_directory"
@@ -1112,15 +1137,15 @@ export function PrincipalTeachers() {
       <AppModal
         isOpen={Boolean(deleteTarget)}
         onClose={() => !isDeleting && setDeleteTarget(null)}
-        title="Delete Teacher Record"
-        subtitle="All classroom and subject allocations for this teacher will be removed."
+        title="Archive Teacher Record"
+        subtitle="The teacher will be moved to Archived status while preserving historical diaries, attendance, and audit records."
         maxWidth="sm"
       >
         <div className="space-y-4">
-          <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
-            <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
-              Are you sure you want to delete teacher <strong className="font-bold">{deleteTarget?.name}</strong>? This action cannot be undone.
+          <div className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
+            <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+              Are you sure you want to archive teacher <strong className="font-bold">{deleteTarget?.name}</strong>? You can restore this account later from User Management.
             </p>
           </div>
           <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -1137,9 +1162,9 @@ export function PrincipalTeachers() {
               type="button"
               disabled={isDeleting}
               onClick={handleConfirmDeleteTeacher}
-              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
-              {isDeleting ? 'Deleting...' : 'Delete Teacher'}
+              {isDeleting ? 'Archiving...' : 'Archive Teacher'}
             </Button>
           </div>
         </div>

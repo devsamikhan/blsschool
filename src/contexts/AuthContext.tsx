@@ -10,9 +10,16 @@ import { reactiveStore } from '../lib/reactiveStore';
 import { dispatchCustomEvent, EVENTS } from '../lib/events';
 import { Cookies } from '../lib/CookieManager';
 import { queryClient } from '../lib/queryClient';
+import { setSupabaseAccessToken } from '../lib/supabase/client';
+import {
+  isServerAuthEnabled,
+  loginWithServerAuth,
+  setInMemoryServerJwt,
+} from '../lib/security/serverAuthClient';
 import { AuthContext } from './AuthContext/AuthContext';
 import { syncEngine } from '../lib/p2p/syncEngine';
 import { tauriP2PEngine } from '../lib/p2p/tauriP2P';
+import { timingSafeEqual } from '../lib/security/credentialCrypto';
 import {
   DEFAULT_TENANT_ID,
   SUPERADMIN_TENANT_ID,
@@ -78,6 +85,13 @@ function resolveMergedSessionUser(
     fresh.isArchived ||
     fresh.status !== 'active' ||
     fresh.role !== currentSessionUser.role
+  ) {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (
+    fresh.role !== 'superadmin' &&
+    normalizeTenantId(fresh.tenantId || currentSessionUser.tenantId) !==
+      normalizeTenantId(currentSessionUser.tenantId)
   ) {
     return { ok: false, reason: 'invalid' };
   }
@@ -263,7 +277,7 @@ export function verifyAndUpgradeSessionToken(
       nonce: parsed.nonce,
     });
 
-    if (parsed.seal !== expectedSeal) {
+    if (!timingSafeEqual(parsed.seal, expectedSeal)) {
       return { valid: false, token: '', iat: 0 };
     }
 
@@ -298,10 +312,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(() => {
     setUser(null);
+    setInMemoryServerJwt(null);
+    setSupabaseAccessToken(null);
     localStorage.removeItem('bls_user');
     localStorage.removeItem('bls_session');
     localStorage.removeItem('bls_last_path');
     sessionStorage.removeItem('bls_initial_redirect');
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (
+          key &&
+          (key.startsWith('bls_cmd_recent_v1_') ||
+            key.startsWith('bls_read_notifications_') ||
+            key === 'bls_parent_selected_child' ||
+            key.startsWith('bls_parent_hw_done_'))
+        ) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      /* ignore storage errors */
+    }
     Cookies.remove('bls_user');
     Cookies.remove('bls_session');
     persistImpersonatedTenantId(null);
@@ -529,7 +565,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 : normalizeTenantId(parsed.tenantId);
             const latestUsers = await reactiveStore
               .syncResource<User>('users', targetSyncTenant)
-              .catch(() => syncResourceFromSupabase<User>('users'));
+              .catch(() => syncResourceFromSupabase<User>('users', targetSyncTenant));
             const localUsers = reactiveStore.getCollection<User>('users', targetSyncTenant);
             const authoritativeUsers = latestUsers.length > 0 ? latestUsers : localUsers;
 
@@ -715,13 +751,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('bls_session', sessionToken);
     Cookies.set('bls_session', sessionToken, 7);
 
+    // Always clear caches on sign-in so shared devices never leak a prior user's query cache.
+    clearSaasMetadataCache();
+    queryClient.clear();
     if (nextTenantId !== previousTenantId) {
-      clearSaasMetadataCache();
-      queryClient.clear();
       reactiveStore.resetTenantRuntime(nextTenantId);
     }
     if (loggedInUser.role !== 'superadmin') {
-      await reactiveStore.initSupabaseCloudSync().catch(() => {});
+      if (isServerAuthEnabled()) {
+        // Non-blocking Phase D server JWT acquisition — keeps offline local-first login working.
+        void loginWithServerAuth(schoolId, password, nextTenantId)
+          .then((srv) => {
+            if (srv.ok && srv.token) {
+              setSupabaseAccessToken(srv.token);
+            }
+          })
+          .catch(() => {
+            /* graceful offline fallback */
+          });
+      }
+      await reactiveStore.initSupabaseCloudSync(true).catch(() => {});
       syncEngine.start(loggedInUser.id, nextTenantId);
       tauriP2PEngine.init(
         {

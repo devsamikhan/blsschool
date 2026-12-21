@@ -30,6 +30,17 @@ class ApkUpdaterPlugin : Plugin() {
 
     companion object {
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+        private const val MAX_APK_BYTES = 150L * 1024L * 1024L // 150 MB
+    }
+
+    private fun resolveAppVersionName(): String {
+        return try {
+            getInstalledPackageInfo(context.packageManager, context.packageName, 0).versionName
+                ?.takeIf { it.isNotBlank() }
+                ?: "unknown"
+        } catch (_: Exception) {
+            "unknown"
+        }
     }
 
     @PluginMethod
@@ -96,6 +107,11 @@ class ApkUpdaterPlugin : Plugin() {
                 }
 
                 val totalBytes = connection.contentLengthLong.coerceAtLeast(0L)
+                if (totalBytes > MAX_APK_BYTES) {
+                    targetApk.delete()
+                    call.reject("APK exceeds maximum allowed size (${MAX_APK_BYTES / (1024L * 1024L)} MB)")
+                    return@execute
+                }
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloadedBytes = 0L
                 var lastPercent = -1
@@ -106,9 +122,12 @@ class ApkUpdaterPlugin : Plugin() {
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
+                            downloadedBytes += read
+                            if (downloadedBytes > MAX_APK_BYTES) {
+                                throw SecurityException("APK download exceeded maximum allowed size (${MAX_APK_BYTES / (1024L * 1024L)} MB)")
+                            }
                             output.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
-                            downloadedBytes += read
 
                             val percent = if (totalBytes > 0L) {
                                 ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
@@ -199,7 +218,7 @@ class ApkUpdaterPlugin : Plugin() {
                 connectTimeout = 20000
                 readTimeout = 30000
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "BLS-School-Android-Updater/2.1.0")
+                setRequestProperty("User-Agent", "BLS-School-Android-Updater/${resolveAppVersionName()}")
             }
             val code = conn.responseCode
             if (code == HttpURLConnection.HTTP_MOVED_PERM ||

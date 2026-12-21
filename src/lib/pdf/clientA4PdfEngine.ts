@@ -30,6 +30,8 @@ export interface PdfEmbeddedImage {
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const MAX_EMBEDDED_IMAGE_PIXELS = 4_000_000;
+const MAX_BASE64_IMAGE_LENGTH = 5_000_000;
+const MAX_ZLIB_INFLATE_ITERATIONS = 16_000_000;
 
 const LEN_BASE = [
   3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
@@ -139,6 +141,7 @@ function inflateZlibSync(zlibData: Uint8Array, expectedSize: number): Uint8Array
   const out = new Uint8Array(expectedSize);
   let outPos = 0;
   let bfinal = 0;
+  let inflateIterations = 0;
 
   const fixedLitLengths = new Array<number>(288);
   for (let i = 0; i <= 143; i += 1) fixedLitLengths[i] = 8;
@@ -151,6 +154,8 @@ function inflateZlibSync(zlibData: Uint8Array, expectedSize: number): Uint8Array
   if (!fixedLitTable || !fixedDistTable) return null;
 
   while (bfinal === 0) {
+    inflateIterations += 1;
+    if (inflateIterations > MAX_ZLIB_INFLATE_ITERATIONS) return null;
     bfinal = readBits(1);
     const btype = readBits(2);
     if (bfinal < 0 || btype < 0 || btype === 3) return null;
@@ -225,6 +230,8 @@ function inflateZlibSync(zlibData: Uint8Array, expectedSize: number): Uint8Array
     }
 
     while (true) {
+      inflateIterations += 1;
+      if (inflateIterations > MAX_ZLIB_INFLATE_ITERATIONS) return null;
       const sym = decodeSym(litTable);
       if (sym < 0) return null;
       if (sym < 256) {
@@ -514,7 +521,7 @@ function parsePngImageSpec(key: string, bytes: Uint8Array): PdfEmbeddedImage | n
 function decodeDataUrlToPdfImage(rawUrl: unknown): PdfEmbeddedImage | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.length > MAX_BASE64_IMAGE_LENGTH) return null;
   const match = /^data:image\/(jpeg|jpg|png);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
   if (!match) return null;
   const mime = match[1].toLowerCase();
@@ -556,10 +563,9 @@ interface ChallanCopyTheme {
   soft: string;
 }
 
-const THREE_PART_COPIES: ChallanCopyTheme[] = [
-  { label: 'SCHOOL COPY', accent: GREEN_DARK, soft: GREEN_SOFT },
-  { label: 'ACCOUNTS COPY', accent: BLUE_DARK, soft: BLUE_SOFT },
-  { label: 'STUDENT / PARENT COPY', accent: RED_DARK, soft: RED_SOFT },
+const TWO_PART_A5_COPIES: ChallanCopyTheme[] = [
+  { label: 'SCHOOL COPY (A5)', accent: GREEN_DARK, soft: GREEN_SOFT },
+  { label: 'STUDENT / PARENT COPY (A5)', accent: RED_DARK, soft: RED_SOFT },
 ];
 
 function safeStr(value: unknown, fallback = ''): string {
@@ -1059,19 +1065,27 @@ interface NormalizedChallanEntry {
   issueDate: string;
   monthYear: string;
   dueLabel: string;
+  status: string;
   studentName: string;
   fatherName: string;
   regNo: string;
   className: string;
   contact: string;
   grossMonthly: number;
+  tuitionFee: number;
   discountPolicy: string;
   discountAmount: number;
+  annualCharges: number;
+  otherCharges: number;
   annualAndOther: number;
   arrearsAmount: number;
   unpaidMonthsCount: number;
+  appliedLateFine: number;
   paidAmount: number;
+  receivedAmount: number;
+  balance: number;
   lateFine: number;
+  totalPayable: number;
   totalWithinDue: number;
   totalAfterDue: number;
   amountInWords: string;
@@ -1085,7 +1099,7 @@ function normalizeChallanEntry(
   parentPayload: Record<string, unknown>
 ): NormalizedChallanEntry {
   const schoolName = safeStr(raw.schoolName || parentPayload.schoolName, 'BISMILLAH LOGICAL SCHOOL (BLS)');
-  const regNo = safeStr(raw.regNo || raw.studentId, 'BLS-STU');
+  const regNo = safeStr(raw.regNo || raw.schoolId || raw.studentId, 'BLS-STU');
   const challanNo = safeStr(raw.challanNo || raw.voucherNo, `CHL-${regNo}`);
   const issueDate = safeStr(raw.issueDate, new Date().toLocaleDateString('en-GB'));
   const monthPart = safeStr(raw.monthYear || raw.month, '');
@@ -1101,30 +1115,53 @@ function normalizeChallanEntry(
     : dueDateRaw
       ? dueDateRaw.slice(0, 16)
       : `08th ${monthYear}`;
+  const status = safeStr(raw.status).toUpperCase();
 
   const grossMonthly = safeNum(raw.grossMonthly ?? raw.baseFee ?? raw.totalFee, 0);
   const discountAmount = Math.max(0, safeNum(raw.discountAmount ?? raw.concessionAmount, 0));
   const discountPolicy = safeStr(raw.discountPolicy ?? raw.concessionType, 'Discount');
-  const annualAndOther = Math.max(0, safeNum(raw.annualAndOther, 0));
+  const netBase = Math.max(0, grossMonthly - discountAmount);
+
+  const hasExplicitAnnual = raw.annualCharges !== undefined && raw.annualCharges !== null;
+  const hasExplicitOther = raw.otherCharges !== undefined && raw.otherCharges !== null;
+  let annualCharges = 0;
+  let otherCharges = 0;
+  if (hasExplicitAnnual || hasExplicitOther) {
+    annualCharges = hasExplicitAnnual ? Math.max(0, safeNum(raw.annualCharges, 0)) : 0;
+    otherCharges = hasExplicitOther ? Math.max(0, safeNum(raw.otherCharges, 0)) : 0;
+  } else {
+    otherCharges = Math.max(0, safeNum(raw.annualAndOther, 0));
+  }
+  const annualAndOther = annualCharges + otherCharges;
+
   const arrearsAmount = Math.max(0, safeNum(raw.arrearsAmount, 0));
   const unpaidMonthsCount = Math.max(0, Math.floor(safeNum(raw.unpaidMonthsCount, 0)));
-  const paidAmount = Math.max(0, safeNum(raw.paid, 0));
-  const lateFine = Math.max(0, safeNum(raw.lateFine ?? raw.standardLateFine, 0));
+  const appliedLateFine = Math.max(0, safeNum(raw.appliedLateFine, 0));
+  const lateFine = Math.max(0, safeNum(raw.standardLateFine ?? raw.lateFine, 0));
 
-  const computedDue = Math.max(
-    0,
-    grossMonthly - discountAmount + annualAndOther + arrearsAmount - paidAmount
+  const tuitionFee =
+    raw.tuitionFee !== undefined && raw.tuitionFee !== null
+      ? Math.max(0, safeNum(raw.tuitionFee, 0))
+      : netBase;
+
+  const receivedAmount = Math.max(0, safeNum(raw.receivedAmount ?? raw.paid, 0));
+  const computedTotal = tuitionFee + annualCharges + otherCharges + arrearsAmount + appliedLateFine;
+  const totalPayable = safeNum(
+    raw.totalPayable ?? raw.totalWithinDue ?? raw.totalFee ?? raw.primaryPayableAmount,
+    computedTotal
   );
-  const totalWithinDue = safeNum(
-    raw.totalWithinDue ?? raw.primaryPayableAmount ?? raw.balance,
-    computedDue
+  const balance = Math.max(
+    0,
+    raw.balance !== undefined && raw.balance !== null
+      ? safeNum(raw.balance, 0)
+      : totalPayable - receivedAmount
   );
   const totalAfterDue = safeNum(
     raw.totalAfterDue ?? raw.payableAfterDueDate,
-    totalWithinDue + lateFine
+    balance > 0 && appliedLateFine === 0 ? totalPayable + lateFine : totalPayable
   );
   const amountInWords =
-    safeStr(raw.amountInWords) || convertNumberToWords(Math.round(totalWithinDue));
+    safeStr(raw.amountInWords) || convertNumberToWords(Math.round(totalPayable));
 
   const contact = normalizePhoneDisplay(
     raw.contact ?? raw.whatsappPhone ?? raw.phone ?? parentPayload.contact
@@ -1136,20 +1173,28 @@ function normalizeChallanEntry(
     issueDate,
     monthYear,
     dueLabel,
+    status,
     studentName: safeStr(raw.studentName, 'Student'),
     fatherName: safeStr(raw.fatherName, 'Guardian'),
     regNo,
     className: safeStr(raw.className, 'Assigned Class'),
     contact,
     grossMonthly,
+    tuitionFee,
     discountPolicy,
     discountAmount,
+    annualCharges,
+    otherCharges,
     annualAndOther,
     arrearsAmount,
     unpaidMonthsCount,
-    paidAmount,
+    appliedLateFine,
+    paidAmount: receivedAmount,
+    receivedAmount,
+    balance,
     lateFine,
-    totalWithinDue,
+    totalPayable,
+    totalWithinDue: totalPayable,
     totalAfterDue,
     amountInWords,
     printedBy: safeStr(raw.printedBy) || resolvePrintedByStamp(parentPayload),
@@ -1175,300 +1220,409 @@ function renderChallanColumn(
     dash: '[4 3] 0',
   });
 
-  const pad = 8;
+  const pad = 9;
   const innerX = x + pad;
   const innerW = w - pad * 2;
   let cy = y + pad;
 
   // Top colored banner
-  const bannerH = 34;
+  const bannerH = 38;
   page.drawRect(innerX, cy, innerW, bannerH, { fillHex: copy.accent });
-  page.drawText(entry.schoolName, innerX + innerW / 2, cy + 14, {
+  page.drawText(entry.schoolName, innerX + innerW / 2, cy + 16, {
     font: 'F2',
-    size: 9.5,
+    size: 10.2,
     colorHex: WHITE,
     align: 'center',
-    maxWidthPt: innerW - 8,
+    maxWidthPt: innerW - 10,
   });
-  page.drawText('Official 3-Part Institutional Fee Challan', innerX + innerW / 2, cy + 26, {
+  page.drawText(`BLS Cash Record * Official A5 Fee Challan (${entry.monthYear})`, innerX + innerW / 2, cy + 29, {
     font: 'F1',
-    size: 6.8,
+    size: 7.4,
     colorHex: WHITE,
     align: 'center',
-    maxWidthPt: innerW - 8,
+    maxWidthPt: innerW - 10,
   });
-  cy += bannerH + 5;
+  cy += bannerH + 6;
 
-  // Copy badge
-  const badgeH = 17;
-  page.drawRect(innerX, cy, innerW, badgeH, { fillHex: copy.soft });
-  page.drawText(copy.label, innerX + innerW / 2, cy + 11.8, {
+  // Copy badge (+ optional status pill)
+  const badgeH = 18;
+  const hasStatus = Boolean(entry.status);
+  const badgeW = hasStatus ? innerW - 58 : innerW;
+  page.drawRect(innerX, cy, badgeW, badgeH, { fillHex: copy.soft, strokeHex: copy.accent, lineWidth: 0.5 });
+  page.drawText(copy.label, innerX + badgeW / 2, cy + 12.2, {
     font: 'F2',
-    size: 8.5,
+    size: 8.6,
     colorHex: copy.accent,
     align: 'center',
+    maxWidthPt: badgeW - 6,
   });
+  if (hasStatus) {
+    page.drawRect(innerX + badgeW + 4, cy, 54, badgeH, { fillHex: SLATE_900 });
+    page.drawText(entry.status, innerX + badgeW + 31, cy + 12, {
+      font: 'F2',
+      size: 7.2,
+      colorHex: WHITE,
+      align: 'center',
+      maxWidthPt: 50,
+    });
+  }
   cy += badgeH + 10;
 
-  // Meta rows
+  // Sub-metadata strip (Challan # and Due Date)
   page.drawText(`Challan #: ${entry.challanNo}`, innerX, cy, {
     font: 'F2',
-    size: 7.5,
-    colorHex: SLATE_900,
-    maxWidthPt: innerW * 0.62,
-  });
-  page.drawText(`Issue: ${entry.issueDate}`, innerX + innerW, cy, {
-    font: 'F1',
-    size: 7.5,
-    colorHex: SLATE_700,
-    align: 'right',
-  });
-  cy += 11;
-
-  page.drawText(`Month: ${entry.monthYear}`, innerX, cy, {
-    font: 'F1',
-    size: 7.5,
+    size: 7.4,
     colorHex: SLATE_700,
     maxWidthPt: innerW * 0.54,
   });
   page.drawText(`DUE: ${entry.dueLabel}`, innerX + innerW, cy, {
     font: 'F2',
-    size: 7.5,
+    size: 7.4,
     colorHex: RED_DARK,
     align: 'right',
     maxWidthPt: innerW * 0.48,
   });
-  cy += 7;
+  cy += 8;
 
-  // Student Box
-  const stuBoxH = 56;
-  page.drawRect(innerX, cy, innerW, stuBoxH, {
-    fillHex: SLATE_100,
-    strokeHex: SLATE_300,
-    lineWidth: 0.6,
-  });
-  page.drawText(entry.studentName.toUpperCase(), innerX + 6, cy + 13, {
-    font: 'F2',
-    size: 9.2,
-    colorHex: SLATE_900,
-    maxWidthPt: innerW - 12,
-  });
-  page.drawText(`Father: ${entry.fatherName}`, innerX + 6, cy + 25, {
-    font: 'F1',
-    size: 7.8,
-    colorHex: SLATE_700,
-    maxWidthPt: innerW - 12,
-  });
-  page.drawText(`Class: ${entry.className}`, innerX + 6, cy + 37, {
-    font: 'F1',
-    size: 7.8,
-    colorHex: SLATE_700,
-    maxWidthPt: innerW * 0.52,
-  });
-  page.drawText(`Reg: ${entry.regNo}`, innerX + innerW - 6, cy + 37, {
-    font: 'F2',
-    size: 7.8,
-    colorHex: SLATE_900,
-    align: 'right',
-    maxWidthPt: innerW * 0.46,
-  });
-  page.drawText(`Contact: ${entry.contact}`, innerX + 6, cy + 49, {
-    font: 'F4',
-    size: 7.6,
-    colorHex: SLATE_700,
-    maxWidthPt: innerW - 12,
-  });
-  cy += stuBoxH + 8;
-
-  // Fee Table Header
-  const thH = 18;
-  page.drawRect(innerX, cy, innerW, thH, { fillHex: SLATE_200 });
-  page.drawText('FEE PARTICULARS', innerX + 5, cy + 12, {
-    font: 'F2',
-    size: 7.4,
-    colorHex: SLATE_900,
-  });
-  page.drawText('AMOUNT (RS)', innerX + innerW - 5, cy + 12, {
-    font: 'F2',
-    size: 7.4,
-    colorHex: SLATE_900,
-    align: 'right',
-  });
-  cy += thH;
-
-  const feeRows: Array<{ label: string; amount: string; color?: string; bold?: boolean }> = [
-    { label: 'Monthly Tuition Fee', amount: fmtMoney(entry.grossMonthly, '') },
-  ];
-  if (entry.discountAmount > 0) {
-    feeRows.push({
-      label: `Discount (${entry.discountPolicy})`,
-      amount: `-${fmtMoney(entry.discountAmount, '')}`,
-      color: '#2E7D32',
-    });
-  }
-  if (entry.annualAndOther > 0) {
-    feeRows.push({
-      label: 'Annual & Other Charges',
-      amount: fmtMoney(entry.annualAndOther, ''),
-    });
-  }
+  // Exact 11-Field BLS Cash Record Table
+  const isPaid = entry.receivedAmount > 0;
+  const hasDiscount = entry.discountAmount > 0 && entry.tuitionFee > 0;
+  const hasTotalHelper = entry.arrearsAmount > 0 || entry.appliedLateFine > 0;
+  const totalHelperParts: string[] = [];
   if (entry.arrearsAmount > 0) {
-    feeRows.push({
-      label: `Previous Arrears (${entry.unpaidMonthsCount || 1}m)`,
-      amount: fmtMoney(entry.arrearsAmount, ''),
-      color: RED_DARK,
-      bold: true,
-    });
+    totalHelperParts.push(`Incl. Arrears (${entry.unpaidMonthsCount || 1}m): ${fmtMoney(entry.arrearsAmount)}`);
   }
-  if (entry.paidAmount > 0) {
-    feeRows.push({
-      label: 'Already Paid',
-      amount: `-${fmtMoney(entry.paidAmount, '')}`,
-      color: BLUE_DARK,
-    });
+  if (entry.appliedLateFine > 0) {
+    totalHelperParts.push(`Incl. Late Fine: ${fmtMoney(entry.appliedLateFine)}`);
   }
 
-  for (const row of feeRows) {
-    cy += 14;
-    page.drawText(row.label, innerX + 5, cy, {
-      font: row.bold ? 'F2' : 'F1',
-      size: 8.2,
-      colorHex: row.color ?? SLATE_900,
-      maxWidthPt: innerW - 70,
-    });
-    page.drawText(row.amount, innerX + innerW - 5, cy, {
-      font: row.bold ? 'F2' : 'F1',
-      size: 8.2,
-      colorHex: row.color ?? SLATE_900,
+  interface FieldRowSpec {
+    idx: string;
+    label: string;
+    subNote?: string;
+    value: string;
+    rowH: number;
+    bg?: string;
+    borderTop?: string;
+    borderBottom?: string;
+    labelColor?: string;
+    labelFont?: PdfFontId;
+    labelSize?: number;
+    valColor?: string;
+    valFont?: PdfFontId;
+    valSize?: number;
+    valAlign?: 'left' | 'right';
+    subNoteColor?: string;
+  }
+
+  const rows: FieldRowSpec[] = [
+    {
+      idx: '1.',
+      label: 'Reg No',
+      value: entry.regNo,
+      rowH: 26,
+      bg: copy.soft,
+      valColor: copy.accent,
+      valFont: 'F4',
+      valSize: 9.8,
+      valAlign: 'left',
+    },
+    {
+      idx: '2.',
+      label: 'Date',
+      value: entry.issueDate,
+      rowH: 24,
+      valFont: 'F4',
+      valSize: 8.8,
+      valAlign: 'left',
+    },
+    {
+      idx: '3.',
+      label: 'Name',
+      value: entry.studentName.toUpperCase(),
+      rowH: 25,
+      valFont: 'F2',
+      valSize: 9.4,
+      valAlign: 'left',
+    },
+    {
+      idx: '4.',
+      label: 'Father Name',
+      value: entry.fatherName,
+      rowH: 24,
+      valFont: 'F1',
+      valSize: 8.8,
+      valAlign: 'left',
+    },
+    {
+      idx: '5.',
+      label: 'Class',
+      value: entry.className,
+      rowH: 25,
+      borderBottom: SLATE_400,
+      valFont: 'F2',
+      valSize: 8.8,
+      valAlign: 'left',
+    },
+    {
+      idx: '6.',
+      label: 'Tuition Fee',
+      subNote: hasDiscount ? `(- ${fmtMoney(entry.discountAmount)} Discount)` : undefined,
+      subNoteColor: '#2E7D32',
+      value: fmtMoney(entry.tuitionFee),
+      rowH: hasDiscount ? 30 : 25,
+      valFont: 'F4',
+      valSize: 9.0,
+      valAlign: 'right',
+    },
+    {
+      idx: '7.',
+      label: 'Annual Charges',
+      value: fmtMoney(entry.annualCharges),
+      rowH: 24,
+      valFont: 'F4',
+      valSize: 9.0,
+      valAlign: 'right',
+    },
+    {
+      idx: '8.',
+      label: 'Other',
+      value: fmtMoney(entry.otherCharges),
+      rowH: 24,
+      valFont: 'F4',
+      valSize: 9.0,
+      valAlign: 'right',
+    },
+    {
+      idx: '9.',
+      label: 'TOTAL',
+      subNote: hasTotalHelper ? totalHelperParts.join(' * ') : undefined,
+      subNoteColor: SLATE_700,
+      value: fmtMoney(entry.totalPayable),
+      rowH: hasTotalHelper ? 34 : 29,
+      bg: copy.soft,
+      borderTop: copy.accent,
+      borderBottom: copy.accent,
+      labelColor: copy.accent,
+      labelFont: 'F2',
+      labelSize: 9.6,
+      valColor: copy.accent,
+      valFont: 'F2',
+      valSize: 11.0,
+      valAlign: 'right',
+    },
+    {
+      idx: '10.',
+      label: 'Received',
+      value: fmtMoney(entry.receivedAmount),
+      rowH: 25,
+      bg: isPaid ? GREEN_SOFT : undefined,
+      valColor: isPaid ? GREEN_DARK : SLATE_500,
+      valFont: isPaid ? 'F2' : 'F4',
+      valSize: 9.2,
+      valAlign: 'right',
+    },
+    {
+      idx: '11.',
+      label: 'Received By',
+      value: entry.receivedBy || '_________________',
+      rowH: 26,
+      valColor: entry.receivedBy ? GREEN_DARK : SLATE_400,
+      valFont: entry.receivedBy ? 'F2' : 'F1',
+      valSize: entry.receivedBy ? 8.4 : 8.0,
+      valAlign: 'left',
+    },
+  ];
+
+  const tableTop = cy;
+  const totalTableH = rows.reduce((sum, r) => sum + r.rowH, 0);
+  page.drawRect(innerX, tableTop, innerW, totalTableH, {
+    fillHex: WHITE,
+    strokeHex: SLATE_300,
+    lineWidth: 1.0,
+  });
+
+  const idxColW = 22;
+  const labelColX = innerX + idxColW;
+  const labelColW = Math.round(innerW * 0.42);
+  const valColX = labelColX + labelColW + 4;
+  const valColW = innerX + innerW - valColX - 7;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    if (r.bg) {
+      page.drawRect(innerX + 0.5, cy + 0.5, innerW - 1, r.rowH - 1, { fillHex: r.bg });
+    }
+    if (r.borderTop) {
+      page.drawLine(innerX, cy, innerX + innerW, cy, { strokeHex: r.borderTop, lineWidth: 1.3 });
+    }
+
+    const baseLineY = r.subNote ? cy + 12 : cy + r.rowH / 2 + 3;
+    page.drawText(r.idx, innerX + idxColW - 4, baseLineY, {
+      font: 'F2',
+      size: 7.8,
+      colorHex: r.labelColor ?? SLATE_500,
       align: 'right',
     });
-    page.drawLine(innerX, cy + 4, innerX + innerW, cy + 4, {
-      strokeHex: SLATE_200,
-      lineWidth: 0.5,
+    page.drawText(r.label, labelColX, baseLineY, {
+      font: r.labelFont ?? 'F2',
+      size: r.labelSize ?? 8.5,
+      colorHex: r.labelColor ?? SLATE_700,
+      maxWidthPt: labelColW,
     });
-    cy += 4;
+    if (r.subNote) {
+      page.drawText(r.subNote, labelColX, cy + r.rowH - 6.5, {
+        font: 'F1',
+        size: 6.4,
+        colorHex: r.subNoteColor ?? SLATE_500,
+        maxWidthPt: labelColW + valColW * 0.25,
+      });
+    }
+    if (r.valAlign === 'right') {
+      page.drawText(r.value, innerX + innerW - 7, cy + r.rowH / 2 + 3.2, {
+        font: r.valFont ?? 'F1',
+        size: r.valSize ?? 8.8,
+        colorHex: r.valColor ?? SLATE_900,
+        align: 'right',
+        maxWidthPt: valColW,
+      });
+    } else {
+      page.drawText(r.value, valColX, cy + r.rowH / 2 + 3.2, {
+        font: r.valFont ?? 'F1',
+        size: r.valSize ?? 8.8,
+        colorHex: r.valColor ?? SLATE_900,
+        align: 'left',
+        maxWidthPt: valColW,
+      });
+    }
+
+    cy += r.rowH;
+    if (i < rows.length - 1) {
+      page.drawLine(innerX, cy, innerX + innerW, cy, {
+        strokeHex: r.borderBottom ?? SLATE_200,
+        lineWidth: r.borderBottom ? 1.3 : 0.6,
+      });
+    }
   }
 
-  // Bottom anchored totals + signatures + audit block
-  const footerHeight = entry.receivedBy ? 42 : 31;
-  const sigBlockY = y + h - pad - footerHeight - 22;
-  const wordsLines = wrapTextToWidth(`In Words: ${entry.amountInWords}`, innerW - 10, 7.2, 'F3').slice(0, 2);
-  const totalsBoxH = 54 + wordsLines.length * 10;
-  const totalsY = sigBlockY - totalsBoxH - 12;
-
-  page.drawLine(innerX, totalsY, innerX + innerW, totalsY, {
-    strokeHex: SLATE_400,
-    lineWidth: 1,
+  // Re-draw crisp outer border on top
+  page.drawRect(innerX, tableTop, innerW, totalTableH, {
+    strokeHex: SLATE_300,
+    lineWidth: 1.0,
   });
 
-  let ty = totalsY + 14;
-  page.drawText('Payable By Due Date:', innerX + 4, ty, {
-    font: 'F2',
-    size: 9.5,
-    colorHex: SLATE_900,
-  });
-  page.drawText(fmtMoney(entry.totalWithinDue), innerX + innerW - 4, ty, {
-    font: 'F2',
-    size: 10,
-    colorHex: SLATE_900,
-    align: 'right',
-  });
+  cy += 8;
 
-  ty += 14;
-  page.drawText('Late Fee (After Due Date):', innerX + 4, ty, {
-    font: 'F1',
-    size: 8.2,
-    colorHex: RED_DARK,
+  // Compact helper strip (In Words, Balance Due if partial, After Due Date fine, Contact)
+  const wordsLines = wrapTextToWidth(`In Words: ${entry.amountInWords}`, innerW - 14, 7.2, 'F3').slice(0, 2);
+  const showPartialBal = entry.balance > 0 && entry.receivedAmount > 0;
+  const showAfterDue = entry.balance > 0 && entry.appliedLateFine === 0 && entry.lateFine > 0;
+  const helperH =
+    12 +
+    wordsLines.length * 10 +
+    (showPartialBal ? 11 : 0) +
+    (showAfterDue ? 11 : 0) +
+    11;
+  page.drawRect(innerX, cy, innerW, helperH, {
+    fillHex: SLATE_50,
+    strokeHex: SLATE_200,
+    lineWidth: 0.7,
   });
-  page.drawText(`+ ${fmtMoney(entry.lateFine)}`, innerX + innerW - 4, ty, {
-    font: 'F1',
-    size: 8.2,
-    colorHex: RED_DARK,
-    align: 'right',
-  });
-
-  ty += 14;
-  page.drawText('After Due Date:', innerX + 4, ty, {
-    font: 'F2',
-    size: 9,
-    colorHex: RED_DARK,
-  });
-  page.drawText(fmtMoney(entry.totalAfterDue), innerX + innerW - 4, ty, {
-    font: 'F2',
-    size: 9.2,
-    colorHex: RED_DARK,
-    align: 'right',
-  });
-
-  ty += 13;
+  let hy = cy + 10;
   for (const wLine of wordsLines) {
-    page.drawText(wLine, innerX + 4, ty, {
+    page.drawText(wLine, innerX + 7, hy, {
       font: 'F3',
       size: 7.2,
-      colorHex: SLATE_500,
+      colorHex: SLATE_700,
     });
-    ty += 10;
+    hy += 10;
   }
+  if (showPartialBal) {
+    page.drawText('Balance Due:', innerX + 7, hy, {
+      font: 'F2',
+      size: 7.4,
+      colorHex: SLATE_900,
+    });
+    page.drawText(fmtMoney(entry.balance), innerX + innerW - 7, hy, {
+      font: 'F2',
+      size: 7.4,
+      colorHex: SLATE_900,
+      align: 'right',
+    });
+    hy += 11;
+  }
+  if (showAfterDue) {
+    page.drawText(`After Due (+${fmtMoney(entry.lateFine)} Fine):`, innerX + 7, hy, {
+      font: 'F2',
+      size: 7.4,
+      colorHex: RED_DARK,
+    });
+    page.drawText(fmtMoney(entry.totalAfterDue), innerX + innerW - 7, hy, {
+      font: 'F2',
+      size: 7.4,
+      colorHex: RED_DARK,
+      align: 'right',
+    });
+    hy += 11;
+  }
+  page.drawText(`Contact: ${entry.contact}`, innerX + 7, hy, {
+    font: 'F4',
+    size: 7.2,
+    colorHex: SLATE_500,
+    maxWidthPt: innerW - 14,
+  });
 
-  // Signatures
-  const sigHalf = (innerW - 12) / 2;
+  // Signatures & Audit Footer pinned neatly at bottom
+  const auditTopY = y + h - pad - 20;
+  const sigBlockY = auditTopY - 22;
+
+  const sigHalf = (innerW - 14) / 2;
   page.drawLine(innerX, sigBlockY, innerX + sigHalf, sigBlockY, {
     strokeHex: SLATE_400,
     lineWidth: 0.7,
   });
-  page.drawText('ACCOUNTS OFFICE', innerX + sigHalf / 2, sigBlockY + 10, {
+  page.drawText('ACCOUNTS / OFFICE SIGNATURE', innerX + sigHalf / 2, sigBlockY + 10, {
     font: 'F1',
-    size: 6.8,
+    size: 6.4,
     colorHex: SLATE_500,
     align: 'center',
   });
 
-  const rightSigX = innerX + sigHalf + 12;
+  const rightSigX = innerX + sigHalf + 14;
   page.drawLine(rightSigX, sigBlockY, rightSigX + sigHalf, sigBlockY, {
     strokeHex: SLATE_400,
     lineWidth: 0.7,
   });
-  page.drawText('CASHIER / BANK STAMP', rightSigX + sigHalf / 2, sigBlockY + 10, {
+  page.drawText('CASHIER STAMP', rightSigX + sigHalf / 2, sigBlockY + 10, {
     font: 'F1',
-    size: 6.8,
+    size: 6.4,
     colorHex: SLATE_500,
     align: 'center',
   });
 
-  // Audit footer
-  const auditTopY = sigBlockY + 18;
   page.drawLine(innerX, auditTopY, innerX + innerW, auditTopY, {
     strokeHex: SLATE_300,
     lineWidth: 0.6,
     dash: '[2 2] 0',
   });
-  let ay = auditTopY + 10;
-  page.drawText(`Printed By: ${entry.printedBy}`, innerX, ay, {
+  page.drawText(`Printed By: ${entry.printedBy}`, innerX, auditTopY + 12, {
     font: 'F2',
-    size: 7.0,
+    size: 6.8,
     colorHex: SLATE_700,
-    maxWidthPt: innerW,
+    maxWidthPt: innerW * 0.64,
   });
-  if (entry.receivedBy) {
-    ay += 10;
-    page.drawText(`Received By: ${entry.receivedBy}`, innerX, ay, {
-      font: 'F2',
-      size: 7.0,
-      colorHex: GREEN_DARK,
-      maxWidthPt: innerW,
-    });
-  }
-  ay += 10;
-  page.drawText(`Printed: ${entry.printedAt}`, innerX, ay, {
+  page.drawText(`Printed: ${entry.printedAt}`, innerX + innerW, auditTopY + 12, {
     font: 'F4',
-    size: 6.5,
+    size: 6.2,
     colorHex: SLATE_500,
-    maxWidthPt: innerW,
+    align: 'right',
+    maxWidthPt: innerW * 0.36,
   });
 }
 
 /**
- * Generates a Landscape A4 3-Part Challan PDF (`SCHOOL COPY | ACCOUNTS COPY | STUDENT / PARENT COPY`).
+ * Generates a Landscape A4 2-Part (2 × A5 Portrait) Challan PDF (`SCHOOL COPY | STUDENT / PARENT COPY`).
+ * Splitting the Landscape A4 sheet down the center produces two exact A5 Portrait fee challans.
  * Supports both single challan payloads and bulk `payload.challans[]` arrays (one A4 page per student).
  */
 export function generateClientA4ChallanPdfBytes(payload: Record<string, unknown>): Uint8Array {
@@ -1490,21 +1644,27 @@ export function generateClientA4ChallanPdfBytes(payload: Record<string, unknown>
   }
 
   const margin = 16;
-  const colGap = 14;
-  const colW = (A4_LANDSCAPE.width - margin * 2 - colGap * 2) / 3;
+  const colGap = 24;
+  const colW = (A4_LANDSCAPE.width - margin * 2 - colGap) / 2;
   const colH = A4_LANDSCAPE.height - margin * 2;
 
   const pages = entries.map((entry) => {
     const page = new PdfPageCanvas(A4_LANDSCAPE);
-    THREE_PART_COPIES.forEach((copy, colIdx) => {
+    TWO_PART_A5_COPIES.forEach((copy, colIdx) => {
       const colX = margin + colIdx * (colW + colGap);
       renderChallanColumn(page, entry, copy, colX, margin, colW, colH);
-      if (colIdx < THREE_PART_COPIES.length - 1) {
+      if (colIdx < TWO_PART_A5_COPIES.length - 1) {
         const cutX = colX + colW + colGap / 2;
         page.drawLine(cutX, margin, cutX, margin + colH, {
-          strokeHex: SLATE_300,
-          lineWidth: 0.6,
-          dash: '[3 3] 0',
+          strokeHex: SLATE_400,
+          lineWidth: 0.8,
+          dash: '[4 3] 0',
+        });
+        page.drawText('CUT (A5)', cutX, margin + 8, {
+          font: 'F2',
+          size: 5.5,
+          colorHex: SLATE_500,
+          align: 'center',
         });
       }
     });

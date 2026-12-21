@@ -674,6 +674,15 @@ export function validateBulkUserRows({
       }
     }
 
+    // Optional password strength validation
+    const cleanPassword = (row.password || '').trim();
+    if (cleanPassword) {
+      const passwordCheck = validatePasswordStrength(cleanPassword, 'password');
+      if (!passwordCheck.valid) {
+        errors.push(passwordCheck.reason || 'Password does not meet security requirements.');
+      }
+    }
+
     // Optional 4-digit PIN validation
     const cleanPin = (row.pin || '').trim();
     if (cleanPin) {
@@ -682,6 +691,9 @@ export function validateBulkUserRows({
         errors.push(pinCheck.reason || `PIN "${cleanPin}" must be 4 to 6 strong numeric digits.`);
       }
     }
+
+    const resolvedFatherCnic =
+      row.fatherCnic.trim() || (resolvedRole === 'student' ? row.cnic.trim() : '');
 
     const status: BulkRowStatus =
       errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
@@ -702,7 +714,7 @@ export function validateBulkUserRows({
         phone: normalizedPhone,
         whatsappPhone: normalizedWhatsapp,
         fatherName: row.fatherName.trim(),
-        fatherCnic: row.fatherCnic.trim(),
+        fatherCnic: resolvedFatherCnic,
         cnic: row.cnic.trim(),
         email: row.email.trim(),
         regNo,
@@ -712,7 +724,7 @@ export function validateBulkUserRows({
         discountType: row.discountType.trim() || 'None',
         address: row.address.trim(),
         qualification: row.qualification.trim(),
-        password: row.password.trim() || undefined,
+        password: cleanPassword || undefined,
         pin: cleanPin || undefined,
         studentLifecycleStatus: resolvedRole === 'student' ? 'Active' : undefined,
       },
@@ -895,6 +907,15 @@ export async function executeBulkUserImport({
   }
 
   const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
+  if (
+    activeUser &&
+    activeUser.role !== 'superadmin' &&
+    normalizeTenantId(activeUser.tenantId || getActiveTenantId()) !== targetTenantId
+  ) {
+    throw new Error(
+      `Permission denied: cannot bulk-import users into a different campus (${targetTenantId}).`
+    );
+  }
   const importableRows = validRows.filter((row) => row.canImport && row.status !== 'error');
 
   const created: User[] = [];
@@ -1023,12 +1044,14 @@ export async function executeBulkUserImport({
 
       const allocatedSchoolId = allocateNextSchoolIdFromIndex(userIndex, normalized.role);
 
+      const usedDefaultPassword = !normalized.password;
       const saved = await createUserWithRelations({
         name: normalized.name,
         role: normalized.role,
         schoolId: allocatedSchoolId,
         passwordHash: passwordHashes[i],
         pinHash: pinHashByIndex.get(i),
+        mustChangePassword: usedDefaultPassword ? true : undefined,
         passwordUpdatedAt,
         skipUserScan: true,
         classId: normalized.classId || undefined,

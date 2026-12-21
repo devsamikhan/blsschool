@@ -23,6 +23,7 @@ import { dummyUsers } from '../data/users';
 import { formatPkPhone } from './phoneUtils';
 import {
   assertDateNotClosed,
+  hasAnnualChargeBilledForYear,
   isAdvanceFeeRecord,
   isContraTransfer,
   isFeeOverdue,
@@ -41,7 +42,12 @@ import {
   validatePasswordStrength,
   verifyCredentialSecret,
 } from './security/credentialCrypto';
-import { detectCurrentDeviceInfo, hasUserPermission, recordUserSessionLogin } from './security/rbacEngine';
+import {
+  detectCurrentDeviceInfo,
+  getActiveAuthenticatedUser,
+  hasUserPermission,
+  recordUserSessionLogin,
+} from './security/rbacEngine';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:3001';
 
@@ -152,6 +158,9 @@ export function sanitizeRecordFields<T>(record: T): T {
   if (typeof record === 'string') {
     return sanitizeText(record) as unknown as T;
   }
+  if (record instanceof Date) {
+    return record.toISOString() as unknown as T;
+  }
   if (Array.isArray(record)) {
     return record.map((item) => sanitizeRecordFields(item)) as unknown as T;
   }
@@ -169,6 +178,8 @@ export function sanitizeRecordFields<T>(record: T): T {
         } else {
           out[key] = sanitizeText(val);
         }
+      } else if (val instanceof Date) {
+        out[key] = val.toISOString();
       } else if (val && typeof val === 'object') {
         out[key] = sanitizeRecordFields(val);
       } else {
@@ -973,6 +984,17 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     throw new Error('Access denied: Only Admin or SuperAdmin can change user roles.');
   }
 
+  if (data.permissions !== undefined && activeUser) {
+    if (!hasUserPermission(activeUser, 'users.manage_permissions')) {
+      throw new Error(
+        `Permission denied: missing "users.manage_permissions" capability to modify permissions.`
+      );
+    }
+    if (activeUser.role !== 'superadmin' && activeUser.id === id) {
+      throw new Error('Permission denied: non-SuperAdmin users cannot modify their own permissions.');
+    }
+  }
+
   const nextRole = data.role ?? targetUser?.role;
   const nextStatus = data.status ?? targetUser?.status ?? 'active';
   const wasActiveStudent = targetUser?.role === 'student' && targetUser?.status !== 'inactive';
@@ -1073,18 +1095,21 @@ export const updateUser = async (id: string, data: Partial<User>) => {
   if (sanitizedUpdate.whatsappPhone !== undefined) {
     sanitizedUpdate.whatsappPhone = formatPkPhone(sanitizedUpdate.whatsappPhone);
   }
-  if (
-    sanitizedUpdate.password !== undefined &&
-    String(sanitizedUpdate.password).trim() !== '' &&
-    !sanitizedUpdate.passwordHash
-  ) {
+  const hasPlaintextPassword =
+    sanitizedUpdate.password !== undefined && String(sanitizedUpdate.password).trim() !== '';
+  const hasPasswordHash =
+    sanitizedUpdate.passwordHash !== undefined && String(sanitizedUpdate.passwordHash).trim() !== '';
+  if (hasPlaintextPassword && hasPasswordHash) {
+    throw new Error('Conflicting credentials: pass either password or passwordHash, not both.');
+  }
+  if (hasPlaintextPassword) {
     sanitizedUpdate.passwordHash = await hashCredentialSecret(
       String(sanitizedUpdate.password).trim()
     );
     sanitizedUpdate.passwordUpdatedAt =
       sanitizedUpdate.passwordUpdatedAt || new Date().toISOString();
     sanitizedUpdate.password = '';
-  } else if (sanitizedUpdate.passwordHash) {
+  } else if (hasPasswordHash) {
     sanitizedUpdate.password = '';
   } else if (
     sanitizedUpdate.password !== undefined &&
@@ -1093,14 +1118,17 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     delete sanitizedUpdate.password;
   }
 
-  if (
-    sanitizedUpdate.pin !== undefined &&
-    String(sanitizedUpdate.pin).trim() !== '' &&
-    !sanitizedUpdate.pinHash
-  ) {
+  const hasPlaintextPin =
+    sanitizedUpdate.pin !== undefined && String(sanitizedUpdate.pin).trim() !== '';
+  const hasPinHash =
+    sanitizedUpdate.pinHash !== undefined && String(sanitizedUpdate.pinHash).trim() !== '';
+  if (hasPlaintextPin && hasPinHash) {
+    throw new Error('Conflicting credentials: pass either pin or pinHash, not both.');
+  }
+  if (hasPlaintextPin) {
     sanitizedUpdate.pinHash = await hashCredentialSecret(String(sanitizedUpdate.pin).trim());
     sanitizedUpdate.pin = '';
-  } else if (sanitizedUpdate.pinHash) {
+  } else if (hasPinHash) {
     sanitizedUpdate.pin = '';
   } else if (
     sanitizedUpdate.pin !== undefined &&
@@ -1109,21 +1137,106 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     delete sanitizedUpdate.pin;
   }
 
+  if (
+    sanitizedUpdate.passwordHash !== undefined &&
+    String(sanitizedUpdate.passwordHash).trim() === ''
+  ) {
+    delete sanitizedUpdate.passwordHash;
+  }
+  if (
+    sanitizedUpdate.pinHash !== undefined &&
+    String(sanitizedUpdate.pinHash).trim() === ''
+  ) {
+    delete sanitizedUpdate.pinHash;
+  }
+  if (
+    sanitizedUpdate.parentAccessPassword !== undefined &&
+    String(sanitizedUpdate.parentAccessPassword).trim() === ''
+  ) {
+    delete sanitizedUpdate.parentAccessPassword;
+  }
+
   if (sanitizedUpdate.passwordHash) {
     sanitizedUpdate.hasPassword = true;
+  } else if (sanitizedUpdate.hasPassword === false) {
+    delete sanitizedUpdate.hasPassword;
   }
   if (sanitizedUpdate.pinHash) {
     sanitizedUpdate.hasPin = true;
+  } else if (sanitizedUpdate.hasPin === false) {
+    delete sanitizedUpdate.hasPin;
   }
   if (
     sanitizedUpdate.parentAccessPassword !== undefined &&
     String(sanitizedUpdate.parentAccessPassword).trim() !== ''
   ) {
     sanitizedUpdate.hasParentPin = true;
+  } else if (sanitizedUpdate.hasParentPin === false) {
+    delete sanitizedUpdate.hasParentPin;
   }
 
   const updated = executeLocalWrite<User>('users', 'PATCH', sanitizedUpdate, id);
   return sanitizeUser(updated);
+};
+
+/**
+ * Self-service password change scoped strictly to the currently authenticated user's own ID.
+ * Allows non-admin roles (teacher, accountant, parent, etc.) to satisfy mandatory password
+ * rotation gates without relaxing admin-only `updateUser` RBAC checks.
+ */
+export const changeOwnPassword = async (
+  userId: string,
+  newPassword: string,
+  options?: { deferEvent?: boolean }
+): Promise<User> => {
+  const activeUser = getActiveAuthenticatedUser();
+  if (!activeUser) {
+    throw new Error('Authentication required: no valid active session found.');
+  }
+  if (activeUser.id !== userId) {
+    throw new Error('Permission denied: users may only change their own password.');
+  }
+  const strength = validatePasswordStrength(newPassword, 'password');
+  if (!strength.valid) {
+    throw new Error(strength.reason || 'Password does not meet security requirements.');
+  }
+
+  const trimmedNew = newPassword.trim();
+  const isSuper = activeUser.role === 'superadmin';
+  const targetTenantId = isSuper
+    ? SUPERADMIN_TENANT_ID
+    : normalizeTenantId(activeUser.tenantId || getActiveTenantId());
+  const usersInBucket = reactiveStore.getCollection<User>('users', targetTenantId);
+  const existing = usersInBucket.find((u) => u.id === userId);
+  if (!existing && !isSuper) {
+    throw new Error(`User "${userId}" not found in active campus.`);
+  }
+  if (existing && !isSuper && !assertTenantIsolation(existing.tenantId, targetTenantId)) {
+    throw new Error('Cross-tenant password change denied.');
+  }
+
+  const passwordHash = await hashCredentialSecret(trimmedNew);
+  const nowMs = Date.now();
+  const passwordUpdatedAt = new Date(nowMs).toISOString();
+  const mutated = reactiveStore.mutate<Partial<User>>(
+    'users',
+    'UPDATE',
+    {
+      ...(existing ?? {}),
+      id: userId,
+      passwordHash,
+      password: '',
+      hasPassword: true,
+      mustChangePassword: false,
+      passwordUpdatedAt,
+      sessionRevokedBefore: nowMs,
+      tenantId: targetTenantId,
+    } as Partial<User>,
+    isSuper
+      ? { superadminContext: true, silent: options?.deferEvent }
+      : { targetTenantId, silent: options?.deferEvent }
+  );
+  return sanitizeUser({ ...(existing ?? activeUser), ...mutated } as User);
 };
 
 export const deleteUser = async (id: string) => {
@@ -1471,21 +1584,40 @@ export const loginUser = async (
   const cleanUpperId = cleanId.toUpperCase();
   const cleanPhoneKey = normalizePhoneKey(cleanId);
   const isPhoneInput = looksLikePhoneInput(cleanId);
-  const rateLimitKey = normalizeRateLimitKey(
+  const isSuperAdminIdentifier =
+    cleanUpperId === 'SUP001' ||
+    cleanUpperId === 'SUPERADMIN@BLSSCHOOL.EDU.PK' ||
+    cleanUpperId === 'USER-SUPERADMIN';
+  const initialRateTenant = isSuperAdminIdentifier
+    ? SUPERADMIN_TENANT_ID
+    : optionalTenantCode && optionalTenantCode.trim()
+    ? normalizeTenantId(optionalTenantCode)
+    : normalizeTenantId(getActiveTenantId());
+  const baseRateLimitKey = normalizeRateLimitKey(
     isPhoneInput ? `PHONE:${cleanPhoneKey}` : cleanUpperId || cleanPhoneKey
   );
+  const rateLimitKey = `${initialRateTenant}:${baseRateLimitKey}`;
+  let resolvedRateLimitKey = rateLimitKey;
+  const recordAllRateLimits = () => {
+    recordFailedLoginAttempt(rateLimitKey);
+    if (resolvedRateLimitKey !== rateLimitKey) {
+      recordFailedLoginAttempt(resolvedRateLimitKey);
+    }
+  };
+  const resetAllRateLimits = () => {
+    resetLoginRateLimit(rateLimitKey);
+    if (resolvedRateLimitKey !== rateLimitKey) {
+      resetLoginRateLimit(resolvedRateLimitKey);
+    }
+  };
 
   checkLoginRateLimit(rateLimitKey);
 
   // 0A. PLATFORM SUPERADMIN AUTHENTICATION (SUP001 / superadmin@blsschool.edu.pk)
-  if (
-    cleanUpperId === 'SUP001' ||
-    cleanUpperId === 'SUPERADMIN@BLSSCHOOL.EDU.PK' ||
-    cleanUpperId === 'USER-SUPERADMIN'
-  ) {
+  if (isSuperAdminIdentifier) {
     const superAdmin = await findSuperAdminRecord();
     if (!superAdmin) {
-      recordFailedLoginAttempt(rateLimitKey);
+      recordAllRateLimits();
       throw new Error('Platform SuperAdmin account is not configured.');
     }
     const hasSuperAdminCreds = Boolean(
@@ -1496,23 +1628,49 @@ export const loginUser = async (
       Boolean(import.meta.env?.DEV || import.meta.env?.MODE === 'test');
     const expectedPass =
       superAdmin.password || (!hasSuperAdminCreds && isDevOrTestEnv ? 'superadmin123' : '');
-    const expectedPin = superAdmin.pin ? String(superAdmin.pin).trim() : '';
     const passCheck = await verifyCredentialSecret(cleanPass, superAdmin.passwordHash, expectedPass);
-    const pinCheck =
-      expectedPin !== '' || superAdmin.pinHash
-        ? await verifyCredentialSecret(cleanPass, superAdmin.pinHash, expectedPin)
-        : { matched: false, needsRehash: false };
 
-    if (passCheck.matched || pinCheck.matched) {
+    // Privileged superadmin accounts require full password authentication (4-digit PIN disabled).
+    if (passCheck.matched) {
       if (superAdmin.isArchived) {
+        recordAllRateLimits();
         throw new Error('Account has been archived by Administrator.');
       }
       if (superAdmin.status === 'inactive') {
+        recordAllRateLimits();
         throw new Error('Account has been deactivated by Administrator.');
       }
-      resetLoginRateLimit(rateLimitKey);
       const nowIso = new Date().toISOString();
       const device = detectCurrentDeviceInfo();
+      if (passCheck.needsRehash && cleanPass) {
+        try {
+          const rehashed = await hashCredentialSecret(cleanPass);
+          const localSuper = reactiveStore
+            .getCollection<User>('users', SUPERADMIN_TENANT_ID)
+            .find((u) => u.id === superAdmin.id || u.schoolId === 'SUP001');
+          if (localSuper) {
+            reactiveStore.mutate(
+              'users',
+              'UPDATE',
+              {
+                ...localSuper,
+                id: localSuper.id,
+                passwordHash: rehashed,
+                password: '',
+                hasPassword: true,
+                passwordUpdatedAt: nowIso,
+                lastLoginAt: nowIso,
+                lastLoginDevice: device.deviceLabel,
+                tenantId: SUPERADMIN_TENANT_ID,
+              } as any,
+              { superadminContext: true }
+            );
+          }
+        } catch {
+          /* Best-effort transparent rehash; never block valid SuperAdmin sign-in */
+        }
+      }
+      resetAllRateLimits();
       recordUserSessionLogin(superAdmin.id, Date.now(), SUPERADMIN_TENANT_ID);
       return sanitizeUser({
         ...superAdmin,
@@ -1521,8 +1679,8 @@ export const loginUser = async (
         tenantId: SUPERADMIN_TENANT_ID,
       });
     }
-    recordFailedLoginAttempt(rateLimitKey);
-    throw new Error('Invalid SuperAdmin credentials. Please verify password or PIN.');
+    recordAllRateLimits();
+    throw new Error('Invalid SuperAdmin credentials. Please verify your password.');
   }
 
   // 0B. TOKEN LOGIN REMOVED: Reject legacy token bundles clearly
@@ -1609,6 +1767,10 @@ export const loginUser = async (
   }
 
   const resolvedTenantId = normalizeTenantId(resolvedTenant.id);
+  resolvedRateLimitKey = `${resolvedTenantId}:${baseRateLimitKey}`;
+  if (resolvedRateLimitKey !== rateLimitKey) {
+    checkLoginRateLimit(resolvedRateLimitKey);
+  }
 
   // Sync latest users from Supabase Cloud DB for resolved campus (no-op in offline/unit tests)
   await reactiveStore.syncResource('users', resolvedTenantId).catch(() => {});
@@ -1640,22 +1802,20 @@ export const loginUser = async (
       );
       const rootPassword =
         storedRootAdmin?.password || (!hasStoredRootPassword ? 'welcome123' : '');
-      const rootPin = storedRootAdmin?.pin ? String(storedRootAdmin.pin).trim() : '';
       const rootPassCheck = await verifyCredentialSecret(
         cleanPass,
         storedRootAdmin?.passwordHash,
         rootPassword
       );
-      const rootPinCheck =
-        rootPin !== '' || storedRootAdmin?.pinHash
-          ? await verifyCredentialSecret(cleanPass, storedRootAdmin?.pinHash, rootPin)
-          : { matched: false, needsRehash: false };
 
-      if (rootPassCheck.matched || rootPinCheck.matched) {
+      // Privileged admin accounts require full password authentication (4-digit PIN disabled).
+      if (rootPassCheck.matched) {
         if (storedRootAdmin?.isArchived) {
+          recordAllRateLimits();
           throw new Error('Account has been archived by Administrator.');
         }
         if (storedRootAdmin?.status === 'inactive') {
+          recordAllRateLimits();
           throw new Error('Account has been deactivated by Administrator.');
         }
         const nowIso = new Date().toISOString();
@@ -1700,8 +1860,8 @@ export const loginUser = async (
             lastLoginAt: nowIso,
             lastLoginDevice: device.deviceLabel,
           };
-          if (rootPassCheck.needsRehash && storedRootAdmin.password) {
-            patch.passwordHash = await hashCredentialSecret(storedRootAdmin.password);
+          if (rootPassCheck.needsRehash && (storedRootAdmin.password || cleanPass)) {
+            patch.passwordHash = await hashCredentialSecret(storedRootAdmin.password || cleanPass);
             patch.password = '';
             patch.hasPassword = true;
           }
@@ -1719,7 +1879,7 @@ export const loginUser = async (
         }
 
         recordUserSessionLogin(masterAdmin.id, Date.now(), DEFAULT_TENANT_ID);
-        resetLoginRateLimit(rateLimitKey);
+        resetAllRateLimits();
         return sanitizeUser({
           ...masterAdmin,
           lastLoginAt: nowIso,
@@ -1800,9 +1960,7 @@ export const loginUser = async (
 
           verifiedFamilyMatches.push({
             student: studentCandidate,
-            activeLinkedParent:
-              activeLinkedParentForPhone ||
-              linkedParents.find((p) => !p.isArchived && p.status !== 'inactive'),
+            activeLinkedParent: activeLinkedParentForPhone,
           });
         }
 
@@ -1859,7 +2017,6 @@ export const loginUser = async (
               'users',
               'UPDATE',
               {
-                ...matchedLinkedParent,
                 id: matchedLinkedParent.id,
                 lastLoginAt: nowIso,
                 lastLoginDevice: device.deviceLabel,
@@ -1867,7 +2024,7 @@ export const loginUser = async (
               } as any,
               { targetTenantId: resolvedTenantId }
             );
-            resetLoginRateLimit(rateLimitKey);
+            resetAllRateLimits();
             return sanitizeUser({
               ...matchedLinkedParent,
               lastLoginAt: nowIso,
@@ -1890,7 +2047,7 @@ export const loginUser = async (
                 ...phoneMatchedSiblingIds,
               ])
             );
-            resetLoginRateLimit(rateLimitKey);
+            resetAllRateLimits();
             setActiveTenantId(resolvedTenantId);
             return sanitizeUser({
               ...parentSession,
@@ -1903,12 +2060,13 @@ export const loginUser = async (
         }
 
         if (familyBlockedError) {
-          recordFailedLoginAttempt(rateLimitKey);
+          recordAllRateLimits();
           throw new Error(familyBlockedError);
         }
 
+        // Generic error message prevents enumerating valid student Registration Nos.
         familyRegMismatchError =
-          'The mobile number does not match the registered guardian phone for this Child RegNo. Please verify both from your Fee Challan or contact the school office.';
+          'Invalid ID, Phone, Email, or Password/PIN. Please verify your credentials or contact the school office.';
       }
     }
   }
@@ -2020,7 +2178,6 @@ export const loginUser = async (
           'users',
           'UPDATE',
           {
-            ...matchedLinkedParent,
             id: matchedLinkedParent.id,
             lastLoginAt: nowIso,
             lastLoginDevice: device.deviceLabel,
@@ -2028,7 +2185,7 @@ export const loginUser = async (
           } as any,
           { targetTenantId: resolvedTenantId }
         );
-        resetLoginRateLimit(rateLimitKey);
+        resetAllRateLimits();
         return sanitizeUser({
           ...matchedLinkedParent,
           lastLoginAt: nowIso,
@@ -2050,7 +2207,7 @@ export const loginUser = async (
             ...verifiedSiblingIds,
           ])
         );
-        resetLoginRateLimit(rateLimitKey);
+        resetAllRateLimits();
         setActiveTenantId(resolvedTenantId);
         return sanitizeUser({
           ...parentSession,
@@ -2062,6 +2219,7 @@ export const loginUser = async (
     }
 
     if (blockedSiblingError) {
+      recordAllRateLimits();
       throw new Error(blockedSiblingError);
     }
   }
@@ -2080,8 +2238,12 @@ export const loginUser = async (
   let foundNeedsPasswordRehash = false;
   let foundNeedsPinRehash = false;
   for (const candidate of candidateUsers) {
+    const isPrivilegedRole = candidate.role === 'superadmin' || candidate.role === 'admin';
     const passCheck = await verifyCredentialSecret(cleanPass, candidate.passwordHash, candidate.password);
-    const pinCheck = await verifyCredentialSecret(cleanPass, candidate.pinHash, candidate.pin);
+    // Restrict 4-digit PIN login away from privileged superadmin/admin accounts.
+    const pinCheck = isPrivilegedRole
+      ? { matched: false, needsRehash: false }
+      : await verifyCredentialSecret(cleanPass, candidate.pinHash, candidate.pin);
     const parentAccessMatch =
       candidate.role === 'parent' &&
       Boolean(candidate.parentAccessPassword) &&
@@ -2096,12 +2258,15 @@ export const loginUser = async (
 
   if (found) {
     if (found.isArchived) {
+      recordAllRateLimits();
       throw new Error('Account has been archived by Administrator.');
     }
     if (found.status === 'inactive') {
+      recordAllRateLimits();
       throw new Error('Account has been deactivated by Administrator.');
     }
     if (found.role === 'student') {
+      recordAllRateLimits();
       throw new Error('Student portal is disabled. Please login with your Parent account (Child RegNo / Phone & PIN).');
     }
     let resolvedParentStudentIds: string[] | undefined;
@@ -2111,6 +2276,7 @@ export const loginUser = async (
         isActiveStudentRecord(rawUsers.find((u) => u.id === sid))
       );
       if (activeLinkedIds.length === 0) {
+        recordAllRateLimits();
         throw new Error(
           'Parent portal access is disabled because no active enrolled student remains linked to this account.'
         );
@@ -2123,13 +2289,13 @@ export const loginUser = async (
       lastLoginAt: nowIso,
       lastLoginDevice: device.deviceLabel,
     };
-    if (foundNeedsPasswordRehash && found.password) {
-      loginPatch.passwordHash = await hashCredentialSecret(found.password);
+    if (foundNeedsPasswordRehash && (found.password || cleanPass)) {
+      loginPatch.passwordHash = await hashCredentialSecret(found.password || cleanPass);
       loginPatch.password = '';
       loginPatch.hasPassword = true;
     }
-    if (foundNeedsPinRehash && found.pin) {
-      loginPatch.pinHash = await hashCredentialSecret(String(found.pin).trim());
+    if (foundNeedsPinRehash && (found.pin || cleanPass)) {
+      loginPatch.pinHash = await hashCredentialSecret(String(found.pin || cleanPass).trim());
       loginPatch.pin = '';
       loginPatch.hasPin = true;
     }
@@ -2138,7 +2304,6 @@ export const loginUser = async (
       'users',
       'UPDATE',
       {
-        ...found,
         ...loginPatch,
         id: found.id,
         tenantId: resolvedTenantId,
@@ -2146,7 +2311,7 @@ export const loginUser = async (
       { targetTenantId: resolvedTenantId }
     );
     recordUserSessionLogin(found.id, Date.now(), resolvedTenantId);
-    resetLoginRateLimit(rateLimitKey);
+    resetAllRateLimits();
     return sanitizeUser({
       ...found,
       ...(resolvedParentStudentIds ? { studentIds: resolvedParentStudentIds } : {}),
@@ -2156,7 +2321,7 @@ export const loginUser = async (
     });
   }
 
-  recordFailedLoginAttempt(rateLimitKey);
+  recordAllRateLimits();
   if (familyRegMismatchError) {
     throw new Error(familyRegMismatchError);
   }
@@ -3114,24 +3279,30 @@ export const bulkPromoteClassWithRollover = async (params: {
     }
 
     if (shouldBillAnnual && (params.annualChargeAmount || s.annualCharges || 0) > 0) {
-      const amt = params.annualChargeAmount || s.annualCharges || 0;
-      await createFeeRecord({
-        studentId: s.id,
-        studentName: s.name,
-        classId: params.targetClassId,
-        className: targetClassLabel,
-        feeType: 'annual',
-        totalFee: amt,
-        paid: 0,
-        balance: amt,
-        dueDate: todayLocalYmd(new Date(Date.now() + 15 * 86400000)),
-        status: 'pending',
-        month: new Date().toLocaleString('en-US', { month: 'long' }),
-        year: String(new Date().getFullYear()),
-        payments: [],
-        recordedBy: params.recordedBy,
-        createdAt: new Date().toISOString(),
-      });
+      const currentYear = String(new Date().getFullYear());
+      const existingStudentFees = allFeeRecords.filter((fee) => fee.studentId === s.id);
+      if (!hasAnnualChargeBilledForYear(existingStudentFees, currentYear)) {
+        const amt = params.annualChargeAmount || s.annualCharges || 0;
+        await createFeeRecord({
+          studentId: s.id,
+          studentName: s.name,
+          classId: params.targetClassId,
+          className: targetClassLabel,
+          feeType: 'annual',
+          baseFee: amt,
+          totalFee: amt,
+          paid: 0,
+          balance: amt,
+          dueDate: todayLocalYmd(new Date(Date.now() + 15 * 86400000)),
+          status: 'pending',
+          month: new Date().toLocaleString('en-US', { month: 'long' }),
+          year: currentYear,
+          payments: [],
+          recordedBy: params.recordedBy,
+          description: `Annual Session Charges (${currentYear})`,
+          createdAt: new Date().toISOString(),
+        });
+      }
     }
   }
 

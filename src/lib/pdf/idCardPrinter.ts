@@ -1076,7 +1076,6 @@ export async function downloadOrPrintA4IdCards(
   const fallbackHtmlName = filename.replace(/\.pdf$/i, '.html');
   const printResult = printHtmlContentSafely(html, {
     title: `${(options.schoolName || '').trim() || DEFAULT_SCHOOL_NAME} — A4 Photo ID Cards`,
-    preferPopup: true,
     downloadFallbackFilename: fallbackHtmlName,
   });
 

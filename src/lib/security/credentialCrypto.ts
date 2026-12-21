@@ -8,8 +8,9 @@
 
 const HASH_PREFIX = 'pbkdf2';
 const HASH_ALGO = 'sha256';
-const DEFAULT_PBKDF2_ITERATIONS = 10_000;
+const DEFAULT_PBKDF2_ITERATIONS = 100_000;
 const MIN_PBKDF2_ITERATIONS = 10_000;
+const MAX_PBKDF2_ITERATIONS = 2_000_000;
 const SALT_BYTES = 16;
 const DERIVED_BYTES = 32;
 
@@ -19,16 +20,26 @@ const WEAK_PIN_SEQUENCES = new Set([
   '1111',
   '1234',
   '2222',
+  '2345',
+  '3210',
   '3333',
+  '3456',
   '4321',
   '4444',
+  '4567',
+  '5432',
   '5555',
+  '5678',
+  '6543',
   '6666',
+  '6789',
+  '7654',
   '7777',
+  '8765',
   '8888',
+  '9876',
   '9999',
   '0123',
-  '9876',
   '12345',
   '123456',
   '00000',
@@ -81,10 +92,7 @@ function getRandomBytes(length: number): Uint8Array {
     globalThis.crypto.getRandomValues(bytes);
     return bytes;
   }
-  for (let i = 0; i < length; i++) {
-    bytes[i] = Math.floor(Math.random() * 256);
-  }
-  return bytes;
+  throw new Error('Cryptographically secure random number generator (crypto.getRandomValues) is unavailable.');
 }
 
 function rotr(value: number, bits: number): number {
@@ -311,7 +319,13 @@ export function isHashedCredential(stored?: string | null): boolean {
   const match = /^pbkdf2\$sha256\$(\d+)\$([0-9a-f]{16,})\$([0-9a-f]{32,})$/i.exec(stored.trim());
   if (!match) return false;
   const iterations = Number(match[1]);
-  return Number.isInteger(iterations) && iterations >= 1000 && match[2].length % 2 === 0 && match[3].length % 2 === 0;
+  return (
+    Number.isInteger(iterations) &&
+    iterations >= 1000 &&
+    iterations <= MAX_PBKDF2_ITERATIONS &&
+    match[2].length % 2 === 0 &&
+    match[3].length % 2 === 0
+  );
 }
 
 /**
@@ -405,7 +419,7 @@ export async function verifyCredentialSecret(
       expectedHex.length / 2
     );
     const matched = timingSafeEqual(derivedHex.toLowerCase(), expectedHex);
-    return { matched, needsRehash: false };
+    return { matched, needsRehash: matched && iterations < DEFAULT_PBKDF2_ITERATIONS };
   }
 
   if (typeof legacyPlaintext === 'string' && legacyPlaintext.length > 0) {

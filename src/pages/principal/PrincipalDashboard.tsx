@@ -30,6 +30,11 @@ import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import {
+  buildWhatsAppUrls,
+  getWhatsAppActionLabel,
+  handleWhatsAppLinkClick,
+} from '@/lib/whatsapp';
 import { todayLocalYmd } from '@/lib/teacher/teacherScope';
 
 function AcademicChartTooltip({
@@ -830,11 +835,19 @@ export function PrincipalDashboard() {
                         <div className="flex items-center gap-1.5 shrink-0">
                           {waDigits && (
                             <a
-                              href={`https://wa.me/${waDigits}?text=${encodeURIComponent(nudgeMsg)}`}
+                              href={buildWhatsAppUrls({ phone: waDigits, message: nudgeMsg }).primaryUrl}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={(e) =>
+                                handleWhatsAppLinkClick(e, {
+                                  phone: waDigits,
+                                  message: nudgeMsg,
+                                  recipientName: teacherName,
+                                  requirePhone: true,
+                                })
+                              }
                               className="min-h-[44px] px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1"
-                              title={`WhatsApp nudge to ${teacherName}`}
+                              title={getWhatsAppActionLabel(`Nudge ${teacherName} via`)}
                             >
                               <MessageCircle className="h-3.5 w-3.5 shrink-0" /> Nudge
                             </a>

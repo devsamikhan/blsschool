@@ -19,14 +19,13 @@ import {
 } from '@/lib/api';
 import { Class, FeeRecord, User } from '@/types';
 import { EVENTS, useEventListener } from '@/lib/events';
-import { calculateDiscountedFee, calculateMultiMonthArrears } from '@/lib/financeEngine';
+import { computeChallanChargeBreakdown } from '@/lib/financeEngine';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   BulkChallanPrintOptions,
   BulkChallanStudentInput,
-  buildBulk3PartChallanHtml,
   downloadSmartBulk3PartChallanPdf,
-  openBulk3PartChallanPrintWindow,
+  printBulk3PartChallanSafely,
 } from '@/lib/pdf/bulkChallanPrinter';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -64,7 +63,8 @@ export function AdminBulkOps() {
   const [year, setYear] = useState(() => String(new Date().getFullYear()));
   const [dueDayInput, setDueDayInput] = useState('8');
   const [lateFineInput, setLateFineInput] = useState('300');
-  const [includeAnnualAndOther, setIncludeAnnualAndOther] = useState(false);
+  const [includeAnnualCharges, setIncludeAnnualCharges] = useState(false);
+  const [includeOtherCharges, setIncludeOtherCharges] = useState(false);
   const [skipAlreadyPaid, setSkipAlreadyPaid] = useState(true);
 
   const dueDayOfMonth = useMemo(() => {
@@ -112,8 +112,12 @@ export function AdminBulkOps() {
   const monthYearLabel = `${month} ${resolvedYear}`;
 
   const classCards = useMemo(() => {
-    const targetMonthLower = month.trim().toLowerCase();
-    const targetYearStr = resolvedYear;
+    const monthIdx = Math.max(
+      0,
+      BILLING_MONTHS.findIndex((m) => m.toLowerCase() === month.trim().toLowerCase())
+    );
+    const parsedYear = parseInt(resolvedYear, 10) || new Date().getFullYear();
+    const billingRefDate = new Date(parsedYear, monthIdx, 1);
 
     const studentsByClass = new Map<string, User[]>();
     for (const s of students) {
@@ -135,47 +139,32 @@ export function AdminBulkOps() {
       const classStudents = studentsByClass.get(cls.id) || [];
       let estimatedTotal = 0;
       let skippedPaidCount = 0;
+      let annualSkippedCount = 0;
+      let otherSkippedCount = 0;
       const challanItems: BulkChallanStudentInput[] = [];
 
       for (const stu of classStudents) {
         const stuFees = feesByStudent.get(stu.id) || [];
-        const gross = Number(stu.monthlyFee ?? cls.defaultMonthlyFee ?? 2500) || 0;
-        const disc = calculateDiscountedFee(gross, stu.discountType);
-        const arrears = calculateMultiMonthArrears(
-          stu.admissionDate || stu.createdAt,
-          disc,
-          stuFees
-        ).arrearsAmount;
+        const breakdown = computeChallanChargeBreakdown({
+          student: stu,
+          cls,
+          studentFees: stuFees,
+          referenceDate: billingRefDate,
+          includeAnnualCharges,
+          includeOtherCharges,
+          defaultLateFine: cls.defaultLateFine ?? lateFine,
+          fallbackMonthlyFee: 2500,
+        });
 
-        // Avoid double-counting if the billing month's monthly challan already has an invoice/payment
-        const currentMonthInvoices = stuFees.filter(
-          (f) =>
-            (f.month || '').trim().toLowerCase().includes(targetMonthLower) &&
-            String(f.year || '').trim() === targetYearStr &&
-            (f.feeType === 'monthly' || !f.feeType)
-        );
-        const currentMonthDue =
-          currentMonthInvoices.length > 0
-            ? currentMonthInvoices.reduce(
-                (sum, inv) =>
-                  sum + Math.max(0, (Number(inv.totalFee) || 0) - (Number(inv.paid) || 0)),
-                0
-              )
-            : disc;
-
-        const isCurrentMonthPaid =
-          currentMonthInvoices.some((inv) => inv.status === 'paid') && currentMonthDue <= 0;
-
-        if (skipAlreadyPaid && isCurrentMonthPaid) {
+        if (skipAlreadyPaid && breakdown.alreadyPaidForCycle) {
           skippedPaidCount += 1;
           continue;
         }
 
-        const annualOther = includeAnnualAndOther
-          ? (Number(stu.annualCharges ?? cls.defaultAnnualCharges ?? 0) || 0) +
-            (Number(stu.otherCharges ?? cls.defaultOtherCharges ?? 0) || 0)
-          : 0;
-        estimatedTotal += currentMonthDue + arrears + annualOther;
+        if (breakdown.annualSkippedReason) annualSkippedCount += 1;
+        if (breakdown.otherSkippedReason) otherSkippedCount += 1;
+
+        estimatedTotal += breakdown.balanceDue;
 
         challanItems.push({
           student: stu,
@@ -189,11 +178,13 @@ export function AdminBulkOps() {
         totalActiveCount: classStudents.length,
         studentCount: challanItems.length,
         skippedPaidCount,
+        annualSkippedCount,
+        otherSkippedCount,
         estimatedTotal,
         challanItems,
       };
     });
-  }, [classes, students, fees, includeAnnualAndOther, skipAlreadyPaid, month, resolvedYear]);
+  }, [classes, students, fees, includeAnnualCharges, includeOtherCharges, skipAlreadyPaid, month, resolvedYear, lateFine]);
 
   const allSchoolItems = useMemo(
     () => classCards.flatMap((c) => c.challanItems),
@@ -202,6 +193,16 @@ export function AdminBulkOps() {
 
   const totalEstimatedPayable = useMemo(
     () => classCards.reduce((sum, c) => sum + c.estimatedTotal, 0),
+    [classCards]
+  );
+
+  const totalAnnualSkipped = useMemo(
+    () => classCards.reduce((sum, c) => sum + c.annualSkippedCount, 0),
+    [classCards]
+  );
+
+  const totalOtherSkipped = useMemo(
+    () => classCards.reduce((sum, c) => sum + c.otherSkippedCount, 0),
     [classCards]
   );
 
@@ -216,19 +217,28 @@ export function AdminBulkOps() {
       (activeTenant?.id ? localStorage.getItem(`bls_school_name_${activeTenant.id}`) : null) ||
       localStorage.getItem('bls_school_name') ||
       undefined;
-    return {
+    const opts: BulkChallanPrintOptions & {
+      includeAnnualCharges?: boolean;
+      includeOtherCharges?: boolean;
+    } = {
       monthYear: monthYearLabel,
       ...(singleCls
         ? {
             dueDayOfMonth: singleCls.dueDayOfMonth ?? dueDayOfMonth,
             lateFine: singleCls.defaultLateFine ?? lateFine,
           }
-        : {}),
-      includeAnnualAndOther,
+        : {
+            dueDayOfMonth,
+            lateFine,
+          }),
+      includeAnnualCharges,
+      includeOtherCharges,
+      includeAnnualAndOther: false,
       schoolName,
       printedByName: user?.name,
       printedByRole: user?.role,
     };
+    return opts;
   };
 
   const handlePrintClassChallans = (
@@ -241,31 +251,19 @@ export function AdminBulkOps() {
       return;
     }
     const printOpts = buildPrintOpts(singleCls);
-    const opened = openBulk3PartChallanPrintWindow(items, printOpts);
-    if (opened) {
+    const printRes = printBulk3PartChallanSafely(items, printOpts);
+    if (printRes.method === 'download') {
+      toast.info(
+        `Direct print is unavailable on this device — downloaded printable challan sheet (${items.length} students) instead.`
+      );
+    } else if (printRes.ok) {
       toast.success(
-        `Opened 3-Part Challan batch (${items.length} students) for ${classLabel}!`
+        `Opened 2-Part A5 Challan batch (${items.length} students) for ${classLabel}!`
       );
     } else {
-      // Android WebView / mobile popup-blocked fallback: download printable HTML challan sheet
-      try {
-        const html = buildBulk3PartChallanHtml(items, printOpts);
-        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        const safeSlug = classLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-        a.href = url;
-        a.download = `BLS_Challans_${safeSlug}_${month}_${resolvedYear}.html`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        toast.info(
-          `Print popup was blocked on this device — downloaded printable challan sheet (${items.length} students) instead.`
-        );
-      } catch {
-        toast.error('Unable to open print preview. Please allow popups in your browser settings.');
-      }
+      toast.error(
+        'Unable to start printing on this device. Please use Download A4 PDF instead.'
+      );
     }
   };
 
@@ -322,17 +320,17 @@ export function AdminBulkOps() {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                BLS Cash Record 3-Part Standard
+                BLS Cash Record 2×A5 Standard
               </span>
               <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                Landscape A4 • School | Accounts | Parent
+                Landscape A4 • School &amp; Parent (2 × A5)
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
               Bulk Operations Hub
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-0.5">
-              Print 3-Part Fee Challans across classes or dispatch parent WhatsApp broadcasts from one place.
+              Print 2-Part A5 Fee Challans (School &amp; Parent Copy on 1 A4 sheet) across classes or dispatch parent WhatsApp broadcasts from one place.
             </p>
           </div>
 
@@ -375,7 +373,7 @@ export function AdminBulkOps() {
               )}
             >
               <Printer className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>3-Part Fee Challans</span>
+              <span>2-Part A5 Fee Challans</span>
             </button>
             <button
               type="button"
@@ -412,7 +410,7 @@ export function AdminBulkOps() {
         <>
           {/* Challan Batch Settings Strip */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-end">
               <div>
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
                   <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" /> Billing Month
@@ -480,25 +478,57 @@ export function AdminBulkOps() {
                   className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
-              <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeAnnualAndOther}
-                  onChange={(e) => setIncludeAnnualAndOther(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
-                />
-                <span>Include Annual / Other</span>
-              </label>
-              <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={skipAlreadyPaid}
-                  onChange={(e) => setSkipAlreadyPaid(e.target.checked)}
-                  className="h-4 w-4 rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
-                />
-                <span>Skip Already-Paid ({month.slice(0, 3)})</span>
-              </label>
+              <div className="sm:col-span-2 lg:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeAnnualCharges}
+                    onChange={(e) => setIncludeAnnualCharges(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                  />
+                  <span>Include Annual Charges (once/year)</span>
+                </label>
+                <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeOtherCharges}
+                    onChange={(e) => setIncludeOtherCharges(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                  />
+                  <span>Include Other Charges (this cycle)</span>
+                </label>
+                <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={skipAlreadyPaid}
+                    onChange={(e) => setSkipAlreadyPaid(e.target.checked)}
+                    className="h-4 w-4 rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                  />
+                  <span>Skip Already-Paid ({month.slice(0, 3)})</span>
+                </label>
+              </div>
             </div>
+
+            {(totalAnnualSkipped > 0 || totalOtherSkipped > 0) && (
+              <div className="flex items-start gap-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                <p>
+                  Duplicate-charge guard active:{' '}
+                  {totalAnnualSkipped > 0 && (
+                    <strong>
+                      {totalAnnualSkipped} student(s) auto-skipped for Annual Charges (already billed in {resolvedYear})
+                    </strong>
+                  )}
+                  {totalAnnualSkipped > 0 && totalOtherSkipped > 0 ? ' • ' : ''}
+                  {totalOtherSkipped > 0 && (
+                    <strong>
+                      {totalOtherSkipped} student(s) auto-skipped for Other Charges (already billed for {monthYearLabel})
+                    </strong>
+                  )}
+                  .
+                </p>
+              </div>
+            )}
 
             {customDueDayClasses.length > 0 && (
               <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
@@ -518,7 +548,7 @@ export function AdminBulkOps() {
                 icon={Landmark}
                 topic="fees"
                 title="No Classes Created Yet"
-                description="Create classes and admit students to print class-wise 3-Part Fee Challans here."
+                description="Create classes and admit students to print class-wise 2-Part A5 Fee Challans here."
               />
             </div>
           ) : (

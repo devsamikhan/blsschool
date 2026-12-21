@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { ChatMessage, ChatChannel } from '@/types/messenger';
-import { messengerEngine, MESSENGER_EVENT } from '@/lib/messengerEngine';
-import { getAllClasses, getAllUsers } from '@/lib/api';
-import { Class, User } from '@/types';
+import { messengerEngine, MESSENGER_EVENT, isValidAudioDataUri } from '@/lib/messengerEngine';
+import { getAllClasses } from '@/lib/api';
+import { Class } from '@/types';
 import { 
   MessageSquare, X, Send, Mic, Square, Play, Pause, 
   Volume2, Users, Radio, ChevronLeft, ShieldCheck, 
@@ -22,7 +22,6 @@ export function InstitutionalMessenger() {
   const [mobileShowThread, setMobileShowThread] = useState(false);
   const [channels, setChannels] = useState<ChatChannel[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
-  const [allUsers, setAllUsers] = useState<User[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -44,9 +43,8 @@ export function InstitutionalMessenger() {
   const fetchMetadata = async () => {
     if (!user) return;
     try {
-      const [c, u] = await Promise.all([getAllClasses(), getAllUsers()]);
+      const c = await getAllClasses();
       setClasses(c);
-      setAllUsers(u);
       const userChannels = messengerEngine.getChannelsForUser(user, c);
       setChannels(userChannels);
     } catch {
@@ -56,7 +54,7 @@ export function InstitutionalMessenger() {
 
   const fetchMessages = () => {
     if (!activeChannelId) return;
-    const msgs = messengerEngine.getMessagesForChannel(activeChannelId);
+    const msgs = messengerEngine.getMessagesForChannel(activeChannelId, user?.tenantId, user?.role);
     setMessages(msgs);
   };
 
@@ -76,10 +74,8 @@ export function InstitutionalMessenger() {
       }
     };
     window.addEventListener(MESSENGER_EVENT, handleUpdate);
-    window.addEventListener('bls_reactive_store_mesh', handleUpdate);
     return () => {
       window.removeEventListener(MESSENGER_EVENT, handleUpdate);
-      window.removeEventListener('bls_reactive_store_mesh', handleUpdate);
     };
   }, [activeChannelId, user, classes]);
 
@@ -107,7 +103,10 @@ export function InstitutionalMessenger() {
 
   const handleStopAndSendVoice = async () => {
     if (!user) return;
-    if (recordingIntervalRef.current) clearInterval(recordingIntervalRef.current);
+    if (recordingIntervalRef.current) {
+      clearInterval(recordingIntervalRef.current);
+      recordingIntervalRef.current = null;
+    }
     setIsRecording(false);
     try {
       const { audioBase64, duration } = await messengerEngine.stopAudioRecording();
@@ -124,13 +123,21 @@ export function InstitutionalMessenger() {
   };
 
   const handleCancelRecording = () => {
-    if (recordingIntervalRef.current) clearInterval(recordingIntervalRef.current);
+    if (recordingIntervalRef.current) {
+      clearInterval(recordingIntervalRef.current);
+      recordingIntervalRef.current = null;
+    }
     setIsRecording(false);
     setRecordingSeconds(0);
     messengerEngine.cancelAudioRecording();
   };
 
   const handlePlayAudio = (msgId: string, audioBase64: string) => {
+    if (!isValidAudioDataUri(audioBase64)) {
+      toast.error('Blocked invalid or untrusted audio attachment.');
+      return;
+    }
+
     if (playingAudioId === msgId) {
       audioPlayerRef.current?.pause();
       setPlayingAudioId(null);
@@ -147,7 +154,7 @@ export function InstitutionalMessenger() {
 
     audio.onended = () => setPlayingAudioId(null);
     audio.onerror = () => setPlayingAudioId(null);
-    audio.play();
+    audio.play().catch(() => setPlayingAudioId(null));
   };
 
   // ─────────────────────────────────────────
@@ -157,13 +164,16 @@ export function InstitutionalMessenger() {
     if (e) e.preventDefault();
     if (!inputText.trim() || !user) return;
 
-    messengerEngine.sendTextMessage({
-      channelId: activeChannelId,
-      sender: user,
-      content: inputText,
-    });
-
-    setInputText('');
+    try {
+      messengerEngine.sendTextMessage({
+        channelId: activeChannelId,
+        sender: user,
+        content: inputText,
+      });
+      setInputText('');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to send message.');
+    }
   };
 
   const activeChannel = useMemo(() => {

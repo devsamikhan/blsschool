@@ -111,15 +111,6 @@ export const purgeAndBootstrapRootAdminOnly = async (
       }
 
       reactiveStore.setCollection(res, retainedItems, activeTenantId);
-
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem(`bls_device_${activeTenantId}_${res}`);
-        localStorage.removeItem(`bls_sb_seen_ids_v1_${activeTenantId}_${res}`);
-        if (activeTenantId === DEFAULT_TENANT_ID) {
-          localStorage.removeItem(`bls_device_${res}`);
-          localStorage.removeItem(`bls_sb_seen_ids_v1_${res}`);
-        }
-      }
     }
 
     if (typeof localStorage !== 'undefined') {

@@ -125,7 +125,10 @@ function computeAcademicSummaryFromStore(): AcademicSummaryReport {
 }
 
 function computeFinancialAuditFromStore(): FinancialAuditReport {
-  const allFees = reactiveStore.getCollection<FeeRecord>('feeRecords');
+  const activeTenantId = resolveActiveTenantIdFromStorage();
+  const allFees = reactiveStore
+    .getCollection<FeeRecord>('feeRecords', activeTenantId)
+    .filter((f) => assertTenantIsolation(f.tenantId, activeTenantId));
 
   let totalInvoicedRaw = 0;
   let totalCollectedRaw = 0;

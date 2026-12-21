@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { Homework } from '@/types';
-import { detectNativePdfPlatform, saveOrSharePdfNative } from './nativePdfShare';
+import { deliverPdfOnWeb, detectNativePdfPlatform, saveOrSharePdfNative } from './nativePdfShare';
 
 export interface DiaryPdfInput {
   schoolName?: string;
@@ -250,7 +250,7 @@ export function isAndroidWebViewEnvironment(): boolean {
 }
 
 /**
- * Triggers instant browser download of the generated subject-wise Daily Home Diary PDF.
+ * Triggers cross-platform download/save of the generated subject-wise Daily Home Diary PDF.
  */
 export function downloadSubjectWiseDiaryPdf(input: DiaryPdfInput): string {
   const bytes = buildSubjectWiseDiaryPdfBytes(input);
@@ -258,31 +258,37 @@ export function downloadSubjectWiseDiaryPdf(input: DiaryPdfInput): string {
   const safeDate = (input.diaryDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '');
   const filename = `BLS_Home_Diary_${safeReg}_${safeDate}.pdf`;
 
-  if (detectNativePdfPlatform() !== 'web') {
+  const platform = detectNativePdfPlatform();
+  if (platform === 'tauri') {
     void saveOrSharePdfNative(bytes, {
       filename,
       title: `BLS Home Diary - ${input.studentName}`,
       openAfterSave: true,
+      openInBrowser: true,
+      action: 'open',
+    });
+    return filename;
+  }
+  if (platform === 'android') {
+    void saveOrSharePdfNative(bytes, {
+      filename,
+      title: `BLS Home Diary - ${input.studentName}`,
+      openAfterSave: false,
       action: 'save',
     });
     return filename;
   }
 
-  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-  const url = URL.createObjectURL(blob);
-
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  deliverPdfOnWeb(bytes, filename, 'save');
   return filename;
 }
 
 /**
- * Exports subject-wise diary PDF with Android WebView/Capacitor native Share & Tauri desktop handling.
+ * Exports subject-wise diary PDF:
+ * - Android APK (Capacitor): direct download to Downloads/BLS School with toast confirmation.
+ * - Windows Desktop EXE (Tauri): saves and opens directly in external browser (NOT inside WebView).
+ * - Web Browser / PWA (including Android WebView): opens in a new `_blank` tab with 60s revoke delay,
+ *   falling back to direct download if popup blocked.
  */
 export function exportSubjectWiseDiaryPdf(input: DiaryPdfInput): {
   filename: string;
@@ -292,39 +298,39 @@ export function exportSubjectWiseDiaryPdf(input: DiaryPdfInput): {
   const safeDate = (input.diaryDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '');
   const filename = `BLS_Home_Diary_${safeReg}_${safeDate}.pdf`;
 
-  if (detectNativePdfPlatform() === 'android') {
+  const platform = detectNativePdfPlatform();
+  if (platform === 'android') {
     const bytes = buildSubjectWiseDiaryPdfBytes(input);
     void saveOrSharePdfNative(bytes, {
       filename,
       title: `BLS Home Diary - ${input.studentName}`,
       text: `Daily Home Diary for ${input.studentName} (${input.className}) — ${input.diaryDate}`,
       shareToWhatsApp: false,
+      openAfterSave: false,
+      action: 'save',
+    });
+    return { filename, outcome: 'downloaded' };
+  }
+
+  if (platform === 'tauri') {
+    const bytes = buildSubjectWiseDiaryPdfBytes(input);
+    void saveOrSharePdfNative(bytes, {
+      filename,
+      title: `BLS Home Diary - ${input.studentName}`,
+      openAfterSave: true,
+      openInBrowser: true,
       action: 'open',
     });
     return { filename, outcome: 'opened' };
   }
 
-  if (isAndroidWebViewEnvironment()) {
-    const bytes = buildSubjectWiseDiaryPdfBytes(input);
-    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-    const blobUrl = URL.createObjectURL(blob);
-    let popup: Window | null = null;
-    try {
-      popup = window.open(blobUrl, '_blank', 'noopener,noreferrer');
-    } catch {
-      popup = null;
-    }
-
-    if (popup) {
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-      return { filename, outcome: 'opened' };
-    }
-
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-    downloadSubjectWiseDiaryPdf(input);
+  const bytes = buildSubjectWiseDiaryPdfBytes(input);
+  const webRes = deliverPdfOnWeb(bytes, filename, 'open');
+  if (webRes.method === 'web_new_tab') {
+    return { filename, outcome: 'opened' };
+  }
+  if (webRes.method === 'web_download_fallback') {
     return { filename, outcome: 'blocked-fallback' };
   }
-
-  downloadSubjectWiseDiaryPdf(input);
   return { filename, outcome: 'downloaded' };
 }

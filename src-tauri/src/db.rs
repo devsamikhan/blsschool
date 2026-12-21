@@ -289,13 +289,31 @@ pub fn init_db() -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS idx_ledger_date ON ledger(date);
         CREATE INDEX IF NOT EXISTS idx_messenger_channel ON messenger(channel_id);
 
-        -- IMMUTABLE ROOT ADMIN GUARD TRIGGER
-        CREATE TRIGGER IF NOT EXISTS prevent_root_admin_delete
+        -- IMMUTABLE ROOT ADMIN GUARD TRIGGERS
+        DROP TRIGGER IF EXISTS prevent_root_admin_delete;
+        CREATE TRIGGER prevent_root_admin_delete
         BEFORE DELETE ON users
         FOR EACH ROW
-        WHEN OLD.school_id = 'ADM001' OR OLD.role = 'admin' OR OLD.id = 'user-root-admin'
+        WHEN OLD.school_id IN ('ADM001', 'SUP001')
+          OR OLD.role IN ('admin', 'superadmin')
+          OR OLD.id IN ('user-root-admin', 'user-superadmin')
         BEGIN
             SELECT RAISE(ABORT, 'CRITICAL SECURITY VIOLATION: Root Admin account is immutable and cannot be deleted.');
+        END;
+
+        DROP TRIGGER IF EXISTS prevent_root_admin_update;
+        CREATE TRIGGER prevent_root_admin_update
+        BEFORE UPDATE ON users
+        FOR EACH ROW
+        WHEN (OLD.id IN ('user-root-admin', 'user-superadmin') OR OLD.school_id IN ('ADM001', 'SUP001'))
+          AND (
+            NEW.role != OLD.role
+            OR LOWER(COALESCE(NEW.status, '')) IN ('inactive', 'archived')
+            OR LOWER(COALESCE(CAST(json_extract(CASE WHEN NEW.data_json IS NOT NULL AND json_valid(NEW.data_json) THEN NEW.data_json ELSE '{}' END, '$.is_archived') AS TEXT), '')) IN ('1', 'true')
+            OR LOWER(COALESCE(CAST(json_extract(CASE WHEN NEW.data_json IS NOT NULL AND json_valid(NEW.data_json) THEN NEW.data_json ELSE '{}' END, '$.isArchived') AS TEXT), '')) IN ('1', 'true')
+          )
+        BEGIN
+            SELECT RAISE(ABORT, 'CRITICAL SECURITY VIOLATION: Protected Root/Super Admin role or active status cannot be altered.');
         END;
         "
     )?;
@@ -322,7 +340,7 @@ pub fn init_db() -> Result<Connection> {
              ('user-root-admin', 'ADM001', 'Institutional Root Admin', 'admin', 'welcome123', 'admin@blsschool.edu', '0300-0000000', 'active', ?1)",
             params![now],
         );
-        println!("[Rust Core] Self-Healing: Restored Immutable Root Admin (ADM001 / welcome123).");
+        println!("[Rust Core] Self-Healing: Restored Immutable Root Admin (ADM001).");
     }
 
     Ok(conn)
@@ -348,6 +366,26 @@ fn non_empty_str_field<'a>(val: &'a serde_json::Value, key: &str) -> Option<&'a 
     val.get(key).and_then(|x| x.as_str()).filter(|s| !s.is_empty())
 }
 
+fn parse_ts_ms(raw: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(0)
+}
+
+fn is_newer_timestamp(incoming: &serde_json::Value, existing: &serde_json::Map<String, serde_json::Value>, key: &str) -> bool {
+    let incoming_raw = incoming.get(key).and_then(|x| x.as_str()).unwrap_or("");
+    let existing_raw = existing.get(key).and_then(|x| x.as_str()).unwrap_or("");
+    if incoming_raw.is_empty() {
+        return false;
+    }
+    let inc_ms = parse_ts_ms(incoming_raw);
+    let ext_ms = parse_ts_ms(existing_raw);
+    if inc_ms > 0 {
+        return inc_ms > ext_ms;
+    }
+    incoming_raw > existing_raw
+}
+
 fn merge_user_data_json(
     existing_json: Option<&str>,
     incoming: &serde_json::Value,
@@ -357,15 +395,13 @@ fn merge_user_data_json(
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
 
-    let incoming_pwd_at = incoming
-        .get("passwordUpdatedAt")
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    let existing_pwd_at = merged_obj
-        .get("passwordUpdatedAt")
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    let has_newer_pwd_ts = !incoming_pwd_at.is_empty() && incoming_pwd_at > existing_pwd_at;
+    let has_newer_pwd_ts = is_newer_timestamp(incoming, &merged_obj, "passwordUpdatedAt");
+    let has_newer_pin_ts = is_newer_timestamp(incoming, &merged_obj, "pinUpdatedAt");
+    let has_newer_parent_pwd_ts = is_newer_timestamp(incoming, &merged_obj, "parentAccessUpdatedAt");
+
+    let existing_has_password = merged_obj.get("hasPassword").and_then(|x| x.as_bool()).unwrap_or(false);
+    let existing_has_pin = merged_obj.get("hasPin").and_then(|x| x.as_bool()).unwrap_or(false);
+    let existing_has_parent_pin = merged_obj.get("hasParentPin").and_then(|x| x.as_bool()).unwrap_or(false);
 
     let preserved_password_hash = non_empty_str_field(&serde_json::Value::Object(merged_obj.clone()), "passwordHash")
         .map(str::to_string);
@@ -407,7 +443,7 @@ fn merge_user_data_json(
     if !has_inc_pin_hash {
         if let Some(prev_pin_hash) = preserved_pin_hash {
             if !incoming.as_object().map(|o| o.contains_key("pinHash")).unwrap_or(false)
-                || !has_newer_pwd_ts
+                || !has_newer_pin_ts
             {
                 merged_obj.insert(
                     "pinHash".to_string(),
@@ -415,7 +451,7 @@ fn merge_user_data_json(
                 );
             }
         }
-        if non_empty_str_field(incoming, "pin").is_none() && !has_newer_pwd_ts {
+        if non_empty_str_field(incoming, "pin").is_none() && !has_newer_pin_ts {
             if let Some(prev_pin) = preserved_plain_pin {
                 merged_obj.insert("pin".to_string(), serde_json::Value::String(prev_pin));
             }
@@ -428,7 +464,7 @@ fn merge_user_data_json(
                 .as_object()
                 .map(|o| o.contains_key("parentAccessPassword"))
                 .unwrap_or(false)
-                || !has_newer_pwd_ts
+                || !has_newer_parent_pwd_ts
             {
                 merged_obj.insert(
                     "parentAccessPassword".to_string(),
@@ -436,6 +472,23 @@ fn merge_user_data_json(
                 );
             }
         }
+    }
+
+    let merged_val = serde_json::Value::Object(merged_obj.clone());
+    if non_empty_str_field(&merged_val, "password").is_some()
+        || non_empty_str_field(&merged_val, "passwordHash").is_some()
+        || existing_has_password
+    {
+        merged_obj.insert("hasPassword".to_string(), serde_json::Value::Bool(true));
+    }
+    if non_empty_str_field(&merged_val, "pin").is_some()
+        || non_empty_str_field(&merged_val, "pinHash").is_some()
+        || existing_has_pin
+    {
+        merged_obj.insert("hasPin".to_string(), serde_json::Value::Bool(true));
+    }
+    if non_empty_str_field(&merged_val, "parentAccessPassword").is_some() || existing_has_parent_pin {
+        merged_obj.insert("hasParentPin".to_string(), serde_json::Value::Bool(true));
     }
 
     let resolved_col_password = if let Some(inc_pwd) = non_empty_str_field(incoming, "password") {
@@ -457,31 +510,107 @@ fn merge_user_data_json(
 
 pub fn sanitize_sync_payload(entity_type: &str, payload_json: &str) -> String {
     if entity_type == "users" || entity_type == "user" {
-        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(payload_json) {
-            if let Some(obj) = val.as_object_mut() {
-                let has_password_hash = obj
-                    .get("passwordHash")
-                    .and_then(|x| x.as_str())
-                    .map(|s| !s.is_empty())
-                    .unwrap_or(false);
-                if has_password_hash {
-                    obj.insert("password".to_string(), serde_json::Value::String(String::new()));
+        match serde_json::from_str::<serde_json::Value>(payload_json) {
+            Ok(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    for secret_key in [
+                        "password",
+                        "passwordHash",
+                        "pin",
+                        "pinHash",
+                        "parentAccessPassword",
+                    ] {
+                        obj.remove(secret_key);
+                    }
+                    return serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
                 }
-                let has_pin_hash = obj
-                    .get("pinHash")
-                    .and_then(|x| x.as_str())
-                    .map(|s| !s.is_empty())
-                    .unwrap_or(false);
-                if has_pin_hash {
-                    obj.insert("pin".to_string(), serde_json::Value::String(String::new()));
-                }
-                if let Ok(cleaned) = serde_json::to_string(&val) {
-                    return cleaned;
-                }
+                return "{}".to_string();
+            }
+            Err(_) => {
+                // Fail closed: never leak raw unparseable user payload over sync channels.
+                return "{}".to_string();
             }
         }
     }
     payload_json.to_string()
+}
+
+fn is_protected_admin_id_or_school(id: &str, school_id: &str) -> bool {
+    matches!(id, "user-root-admin" | "user-superadmin")
+        || matches!(school_id, "ADM001" | "SUP001")
+}
+
+fn is_archived_flag_true(v: &serde_json::Value) -> bool {
+    for key in ["is_archived", "isArchived"] {
+        if let Some(flag) = v.get(key) {
+            if flag.as_bool() == Some(true)
+                || flag.as_i64() == Some(1)
+                || flag
+                    .as_str()
+                    .map(|s| s.eq_ignore_ascii_case("true") || s == "1")
+                    .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn is_protected_admin_mutation(conn: &Connection, m: &SyncMutation) -> bool {
+    if m.entity_type != "users" && m.entity_type != "user" {
+        return false;
+    }
+
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT school_id, role FROM users WHERE id = ?1",
+            params![m.entity_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+
+    let existing_school_id = existing.as_ref().map(|r| r.0.as_str()).unwrap_or("");
+    let existing_role = existing.as_ref().map(|r| r.1.as_str()).unwrap_or("");
+    let is_protected = is_protected_admin_id_or_school(&m.entity_id, existing_school_id);
+
+    if !is_protected {
+        return false;
+    }
+
+    if m.mutation_type == "DELETE" {
+        return true;
+    }
+
+    let v = match serde_json::from_str::<serde_json::Value>(&m.payload_json) {
+        Ok(val) => val,
+        Err(_) => return true,
+    };
+
+    if let Some(new_role) = v.get("role").and_then(|x| x.as_str()) {
+        if !existing_role.is_empty() && new_role != existing_role {
+            return true;
+        }
+        if existing_role.is_empty()
+            && !matches!(new_role, "admin" | "superadmin")
+        {
+            return true;
+        }
+    }
+
+    if let Some(new_status) = v.get("status").and_then(|x| x.as_str()) {
+        if new_status.eq_ignore_ascii_case("inactive")
+            || new_status.eq_ignore_ascii_case("archived")
+        {
+            return true;
+        }
+    }
+
+    if is_archived_flag_true(&v) {
+        return true;
+    }
+
+    false
 }
 
 pub fn record_mutation(
@@ -574,6 +703,9 @@ pub fn apply_remote_delta(conn: &mut Connection, mutations: Vec<SyncMutation>) -
 
         match m.entity_type.as_str() {
             "users" | "user" => {
+                if is_protected_admin_mutation(&tx, &m) {
+                    continue;
+                }
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&m.payload_json) {
                     if m.mutation_type == "DELETE" {
                         let _ = tx.execute("DELETE FROM users WHERE id = ?1", params![m.entity_id]);
@@ -1170,9 +1302,25 @@ mod tests {
             CREATE TRIGGER IF NOT EXISTS prevent_root_admin_delete
             BEFORE DELETE ON users
             FOR EACH ROW
-            WHEN OLD.school_id = 'ADM001' OR OLD.role = 'admin' OR OLD.id = 'user-root-admin'
+            WHEN OLD.school_id IN ('ADM001', 'SUP001')
+              OR OLD.role IN ('admin', 'superadmin')
+              OR OLD.id IN ('user-root-admin', 'user-superadmin')
             BEGIN
                 SELECT RAISE(ABORT, 'CRITICAL SECURITY VIOLATION: Root Admin account is immutable and cannot be deleted.');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS prevent_root_admin_update
+            BEFORE UPDATE ON users
+            FOR EACH ROW
+            WHEN (OLD.id IN ('user-root-admin', 'user-superadmin') OR OLD.school_id IN ('ADM001', 'SUP001'))
+              AND (
+                NEW.role != OLD.role
+                OR LOWER(COALESCE(NEW.status, '')) IN ('inactive', 'archived')
+                OR LOWER(COALESCE(CAST(json_extract(CASE WHEN NEW.data_json IS NOT NULL AND json_valid(NEW.data_json) THEN NEW.data_json ELSE '{}' END, '$.is_archived') AS TEXT), '')) IN ('1', 'true')
+                OR LOWER(COALESCE(CAST(json_extract(CASE WHEN NEW.data_json IS NOT NULL AND json_valid(NEW.data_json) THEN NEW.data_json ELSE '{}' END, '$.isArchived') AS TEXT), '')) IN ('1', 'true')
+              )
+            BEGIN
+                SELECT RAISE(ABORT, 'CRITICAL SECURITY VIOLATION: Protected Root/Super Admin role or active status cannot be altered.');
             END;
             "
         ).unwrap();
@@ -1223,6 +1371,25 @@ mod tests {
         let conn = create_test_conn();
         let delete_res = conn.execute("DELETE FROM users WHERE school_id = 'ADM001'", []);
         assert!(delete_res.is_err(), "Deleting Root Admin ADM001 must trigger SQL ABORT");
+
+        let now = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT OR REPLACE INTO users (id, school_id, name, role, password, email, phone, status, updated_at) VALUES
+             ('user-superadmin', 'SUP001', 'Platform Super Admin', 'superadmin', 'hashed', 'sup@blsschool.edu', '0300-0000001', 'active', ?1)",
+            params![now],
+        ).unwrap();
+        let delete_sup = conn.execute("DELETE FROM users WHERE id = 'user-superadmin'", []);
+        assert!(delete_sup.is_err(), "Deleting Super Admin SUP001 must trigger SQL ABORT");
+
+        let role_chg = conn.execute("UPDATE users SET role = 'student' WHERE id = 'user-root-admin'", []);
+        assert!(role_chg.is_err(), "Changing Root Admin role must trigger SQL ABORT");
+        let status_chg = conn.execute("UPDATE users SET status = 'inactive' WHERE id = 'user-superadmin'", []);
+        assert!(status_chg.is_err(), "Deactivating Super Admin must trigger SQL ABORT");
+        let archive_chg = conn.execute(
+            "UPDATE users SET data_json = '{\"is_archived\":true}' WHERE id = 'user-root-admin'",
+            [],
+        );
+        assert!(archive_chg.is_err(), "Archiving Root Admin must trigger SQL ABORT");
     }
 
     #[test]
@@ -1289,18 +1456,23 @@ mod tests {
     #[test]
     fn test_user_data_json_migration_and_credential_preservation() {
         let mut conn = create_test_conn();
-        let payload = r#"{"id":"usr-tch-1","schoolId":"TCH001","name":"Teacher Ali","role":"teacher","password":"","passwordHash":"pbkdf2$sha256$10000$abcd$1234","pinHash":"pbkdf2$sha256$10000$efgh$5678","parentAccessPassword":"BLS-9988"}"#;
+        let payload = r#"{"id":"usr-tch-1","schoolId":"TCH001","name":"Teacher Ali","role":"teacher","password":"secret","pin":"1234","passwordHash":"pbkdf2$sha256$10000$abcd$1234","pinHash":"pbkdf2$sha256$10000$efgh$5678","parentAccessPassword":"BLS-9988"}"#;
         let sanitized = sanitize_sync_payload("users", payload);
         let parsed: serde_json::Value = serde_json::from_str(&sanitized).unwrap();
-        assert_eq!(parsed["passwordHash"], "pbkdf2$sha256$10000$abcd$1234");
-        assert_eq!(parsed["pinHash"], "pbkdf2$sha256$10000$efgh$5678");
+        assert!(parsed.get("password").is_none());
+        assert!(parsed.get("passwordHash").is_none());
+        assert!(parsed.get("pin").is_none());
+        assert!(parsed.get("pinHash").is_none());
+        assert!(parsed.get("parentAccessPassword").is_none());
+        assert_eq!(sanitize_sync_payload("users", "{not-json"), "{}");
 
+        let ingest_payload = r#"{"id":"usr-tch-1","schoolId":"TCH001","name":"Teacher Ali","role":"teacher","password":"","passwordHash":"pbkdf2$sha256$10000$abcd$1234","pinHash":"pbkdf2$sha256$10000$efgh$5678","parentAccessPassword":"BLS-9988"}"#;
         let m1 = SyncMutation {
             id: "mut-usr-1".to_string(),
             entity_type: "users".to_string(),
             entity_id: "usr-tch-1".to_string(),
             mutation_type: "INSERT".to_string(),
-            payload_json: sanitized,
+            payload_json: ingest_payload.to_string(),
             device_id: "node-remote-1".to_string(),
             lamport_clock: 20,
             timestamp: "2026-08-18T11:00:00Z".to_string(),

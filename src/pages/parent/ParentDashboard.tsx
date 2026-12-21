@@ -76,6 +76,11 @@ import { printHtmlContentSafely } from '../../lib/pdf/printBridge';
 import { downloadSmartA4Pdf } from '../../lib/pdf/pythonPrintClient';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import {
+  buildWhatsAppUrls,
+  getWhatsAppActionLabel,
+  handleWhatsAppLinkClick,
+} from '@/lib/whatsapp';
+import {
   extractHomeworkMedia,
   isActiveEnrolledStudent,
   todayLocalYmd,
@@ -940,10 +945,12 @@ export function ParentDashboard() {
       title: `Attendance Report - ${student.name}`,
       downloadFallbackFilename: `attendance_report_${regNo}_${attendanceStats.todayStr}.html`,
     });
-    if (res.ok) {
+    if (res.method === 'download') {
+      toast.info(`Direct print unavailable — downloaded printable attendance report for ${student.name}.`);
+    } else if (res.ok) {
       toast.success(`Prepared printable attendance report for ${student.name}.`);
     } else {
-      toast.error('Print was blocked. Please try Download A4 PDF.');
+      toast.error('Unable to start printing on this device. Please try Download A4 PDF.');
     }
   }, [
     student,
@@ -1307,9 +1314,16 @@ export function ParentDashboard() {
               <Phone className="h-3.5 w-3.5 text-indigo-600" /> Call Office ({helplineFormatted})
             </a>
             <a
-              href={`https://wa.me/${helplineWaDigits}`}
+              href={buildWhatsAppUrls({ phone: helplineWaDigits }).primaryUrl}
               target="_blank"
               rel="noopener noreferrer"
+              title={getWhatsAppActionLabel('Contact Support via')}
+              onClick={(e) =>
+                handleWhatsAppLinkClick(e, {
+                  phone: helplineWaDigits,
+                  recipientName: 'School Support',
+                })
+              }
               className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <MessageCircle className="h-3.5 w-3.5" /> WhatsApp Support
@@ -2566,7 +2580,7 @@ export function ParentDashboard() {
               </div>
               {isAndroidWebViewEnvironment() && (
                 <p className="text-[11px] text-indigo-700/90 dark:text-indigo-300/90">
-                  Android APK: PDF opens in viewer or saves to Downloads; allow popups if prompted.
+                  Android APK: PDF opens in viewer or saves directly to Downloads.
                 </p>
               )}
             </div>
@@ -2605,8 +2619,8 @@ export function ParentDashboard() {
                       if (result.outcome === 'opened') {
                         toast.success('Opened Subject-Wise Diary PDF');
                       } else if (result.outcome === 'blocked-fallback') {
-                        toast.warning(
-                          `Popup blocked on Android WebView. Attempted direct save (${result.filename}) — check Downloads or open in Chrome if needed.`
+                        toast.info(
+                          `Saved diary PDF directly to Downloads (${result.filename}).`
                         );
                       } else {
                         toast.success(`Downloaded PDF: ${result.filename}`);
@@ -3014,17 +3028,28 @@ export function ParentDashboard() {
             <Phone className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
             Call Office
           </a>
-          <a
-            href={`https://wa.me/${helplineWaDigits}?text=${encodeURIComponent(
-              `Assalam-o-Alaikum, I am the guardian of ${student?.name || 'a student'} (${childRegNo}, Class ${classLabel}).`
-            )}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs"
-          >
-            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-            WhatsApp Support
-          </a>
+          {(() => {
+            const supportMsg = `Assalam-o-Alaikum, I am the guardian of ${student?.name || 'a student'} (${childRegNo}, Class ${classLabel}).`;
+            return (
+              <a
+                href={buildWhatsAppUrls({ phone: helplineWaDigits, message: supportMsg }).primaryUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={getWhatsAppActionLabel('Contact Support via')}
+                onClick={(e) =>
+                  handleWhatsAppLinkClick(e, {
+                    phone: helplineWaDigits,
+                    message: supportMsg,
+                    recipientName: 'School Support',
+                  })
+                }
+                className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs"
+              >
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                WhatsApp Support
+              </a>
+            );
+          })()}
         </div>
       </div>
 

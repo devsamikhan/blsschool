@@ -41,6 +41,7 @@ import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { QrAttendanceScannerModal } from '../../components/attendance/QrAttendanceScannerModal';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { openWhatsApp } from '@/lib/whatsapp';
 import { toast } from 'sonner';
 import {
   Calendar as CalendarIcon,
@@ -367,11 +368,17 @@ export function PrincipalAttendance() {
   );
 
   const schoolDisplayName = useMemo(
-    () =>
-      activeTenant?.schoolName?.trim() ||
-      (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')?.trim()) ||
-      'Bismillah Logical School (BLS)',
-    [activeTenant?.schoolName]
+    () => {
+      const tenantKey = activeTenant?.id ? `bls_school_name_${activeTenant.id}` : 'bls_school_name';
+      return (
+        activeTenant?.schoolName?.trim() ||
+        (typeof localStorage !== 'undefined' &&
+          (localStorage.getItem(tenantKey)?.trim() ||
+            (!activeTenant?.id ? localStorage.getItem('bls_school_name')?.trim() : null))) ||
+        'Bismillah Logical School (BLS)'
+      );
+    },
+    [activeTenant?.id, activeTenant?.schoolName]
   );
 
   // Auto-stage unsubmitted / open morning registers once at/after 09:30 AM cutoff without sending parent reports prematurely
@@ -538,15 +545,12 @@ export function PrincipalAttendance() {
     }
     const classLabel = `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
     const reminderText = `Assalam-o-Alaikum ${teacherInfo.primaryName}, reminder from Principal Office: please submit the attendance register for ${classLabel} (${selectedDate}) at your earliest.`;
-    const opened = window.open(
-      `https://wa.me/${teacherInfo.waDigits}?text=${encodeURIComponent(reminderText)}`,
-      '_blank'
-    );
-    if (!opened) {
-      toast.error('Pop-up blocked by browser. Please allow pop-ups to open WhatsApp.');
-      return;
-    }
-    opened.opener = null;
+    void openWhatsApp({
+      phone: teacherInfo.waDigits,
+      message: reminderText,
+      recipientName: teacherInfo.primaryName,
+      requirePhone: true,
+    });
     toast.success(`WhatsApp reminder opened for ${teacherInfo.primaryName}.`);
   };
 
@@ -869,13 +873,12 @@ export function PrincipalAttendance() {
     }
 
     const msg = buildStudentNoticeText(student);
-    const url = `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
-    const opened = window.open(url, '_blank');
-    if (!opened) {
-      toast.error('Pop-up blocked by browser. Please allow pop-ups to open WhatsApp.');
-      return;
-    }
-    opened.opener = null;
+    void openWhatsApp({
+      phone: digits,
+      message: msg,
+      recipientName: student.studentName,
+      requirePhone: true,
+    });
 
     try {
       setSendingKey(`wa-${student.studentId}`);
@@ -1310,10 +1313,12 @@ export function PrincipalAttendance() {
       title: `${selectedClassLabel} Attendance Report (${selectedDate})`,
       downloadFallbackFilename: `attendance_${selectedClass.name}_${selectedDate}.html`,
     });
-    if (res.ok) {
+    if (res.method === 'download') {
+      toast.info(`Direct print unavailable — downloaded printable report for ${selectedClassLabel}.`);
+    } else if (res.ok) {
       toast.success(`Prepared printable report for ${selectedClassLabel}.`);
     } else {
-      toast.error('Print was blocked by the browser. Please use Download A4 PDF.');
+      toast.error('Unable to start printing on this device. Please use Download A4 PDF.');
     }
   };
 

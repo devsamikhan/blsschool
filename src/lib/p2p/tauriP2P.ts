@@ -115,8 +115,12 @@ class TauriP2PEngine {
       this.p2pChannel.onmessage = (e) => {
         const msg = e.data;
         if (!msg || !msg.entityType || !msg.payload) return;
-        if (msg.tenantId && normalizeTenantId(msg.tenantId) !== this.currentTenantId) {
-          console.warn('[TauriP2P] Rejected cross-tenant BroadcastChannel delta');
+        if (
+          typeof msg.tenantId !== 'string' ||
+          !msg.tenantId.trim() ||
+          normalizeTenantId(msg.tenantId) !== this.currentTenantId
+        ) {
+          console.warn('[TauriP2P] Rejected BroadcastChannel delta with missing or mismatched tenantId');
           return;
         }
         import('../api').then(({ applyRemoteDeltaToStorage }) => {
@@ -152,12 +156,16 @@ class TauriP2PEngine {
       return null;
     }
 
-    if (typeof parsed.tenantId === 'string' && normalizeTenantId(parsed.tenantId) !== this.currentTenantId) {
-      console.warn(`[TauriP2P] Rejected cross-tenant delta (${parsed.tenantId} !== ${this.currentTenantId})`);
+    if (
+      typeof parsed.tenantId !== 'string' ||
+      !parsed.tenantId.trim() ||
+      normalizeTenantId(parsed.tenantId) !== this.currentTenantId
+    ) {
+      console.warn(`[TauriP2P] Rejected delta with missing or cross-tenant tenantId (${String(parsed.tenantId)} !== ${this.currentTenantId})`);
       return null;
     }
 
-    const stamped = { ...parsed, tenantId: (typeof parsed.tenantId === 'string' && parsed.tenantId) || this.currentTenantId };
+    const stamped = { ...parsed, tenantId: normalizeTenantId(parsed.tenantId) };
     return { entityType, mutationType: normalizedMutation, stamped };
   }
 
@@ -381,7 +389,7 @@ class TauriP2PEngine {
         this.state.pendingMutationsCount = mutations.length;
 
         // Broadcast to discovered LAN peers
-        webrtcManager.broadcastPayload('SYNC_RESPONSE', { mutations });
+        webrtcManager.broadcastPayload('SYNC_RESPONSE', { tenantId: this.currentTenantId, mutations });
       }
 
       this.state.lastSyncedAt = new Date().toLocaleTimeString();
@@ -399,15 +407,23 @@ class TauriP2PEngine {
 
   private handleWebRTCPayload(payload: P2PPayload) {
     if (!payload) return;
-    if (payload.tenantId && normalizeTenantId(payload.tenantId) !== this.currentTenantId) {
-      console.warn(`[TauriP2P] Rejected cross-tenant WebRTC payload (${payload.tenantId})`);
+    if (
+      typeof payload.tenantId !== 'string' ||
+      !payload.tenantId.trim() ||
+      normalizeTenantId(payload.tenantId) !== this.currentTenantId
+    ) {
+      console.warn(`[TauriP2P] Rejected WebRTC payload with missing or mismatched tenantId (${String(payload.tenantId)})`);
       return;
     }
 
     if (payload.type === 'SYNC_RESPONSE' && payload.data && typeof payload.data === 'object') {
       const dataObj = payload.data as Record<string, unknown>;
-      if (typeof dataObj.tenantId === 'string' && normalizeTenantId(dataObj.tenantId) !== this.currentTenantId) {
-        console.warn(`[TauriP2P] Rejected cross-tenant SYNC_RESPONSE (${dataObj.tenantId})`);
+      if (
+        typeof dataObj.tenantId !== 'string' ||
+        !dataObj.tenantId.trim() ||
+        normalizeTenantId(dataObj.tenantId) !== this.currentTenantId
+      ) {
+        console.warn(`[TauriP2P] Rejected SYNC_RESPONSE with missing or mismatched tenantId (${String(dataObj.tenantId)})`);
         return;
       }
 
@@ -426,27 +442,37 @@ class TauriP2PEngine {
         });
       }
 
-      // Case B: Batch mutations array -> coalesce through applyIncomingDeltaBatch
+      // Case B: Batch mutations array -> validate/sanitize once, then apply to reactiveStore & SQLite
       if (Array.isArray(dataObj.mutations) && dataObj.mutations.length > 0) {
         const deltas = this.buildValidatedDeltaBatch(dataObj.mutations as SyncMutation[]);
         if (deltas.length > 0) {
           import('../reactiveStore').then(({ reactiveStore }) => {
             reactiveStore.applyIncomingDeltaBatch(deltas, false);
           });
-        }
-      }
 
-      if (Array.isArray(dataObj.mutations) && this.isTauri) {
-        import('@tauri-apps/api/core').then(({ invoke }) => {
-          invoke('apply_remote_delta', { mutations: dataObj.mutations }).then((count) => {
-            console.log(`[TauriP2P] Applied ${count} remote delta mutations to SQLite.`);
-            dispatchCustomEvent(EVENTS.USER_CHANGE);
-            dispatchCustomEvent(EVENTS.CLASS_CHANGE);
-            dispatchCustomEvent(EVENTS.HOMEWORK_CHANGE);
-            dispatchCustomEvent(EVENTS.ATTENDANCE_CHANGE);
-            dispatchCustomEvent(EVENTS.FEE_CHANGE);
-          });
-        });
+          if (this.isTauri) {
+            const sanitizedMutations: SyncMutation[] = deltas.map((d) => ({
+              id: d.id,
+              entity_type: d.resource,
+              entity_id: String((d.item as Record<string, unknown>)?.id || ''),
+              mutation_type: d.mutationType,
+              payload_json: JSON.stringify(d.item),
+              device_id: d.deviceId,
+              lamport_clock: d.lamportClock,
+              timestamp: d.timestamp,
+            }));
+            import('@tauri-apps/api/core').then(({ invoke }) => {
+              invoke('apply_remote_delta', { mutations: sanitizedMutations }).then((count) => {
+                console.log(`[TauriP2P] Applied ${count} validated remote delta mutations to SQLite.`);
+                dispatchCustomEvent(EVENTS.USER_CHANGE);
+                dispatchCustomEvent(EVENTS.CLASS_CHANGE);
+                dispatchCustomEvent(EVENTS.HOMEWORK_CHANGE);
+                dispatchCustomEvent(EVENTS.ATTENDANCE_CHANGE);
+                dispatchCustomEvent(EVENTS.FEE_CHANGE);
+              });
+            });
+          }
+        }
       }
     }
   }

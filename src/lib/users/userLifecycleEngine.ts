@@ -140,7 +140,8 @@ export function isProtectedRootAccount(user: Pick<User, 'id' | 'role' | 'schoolI
     user.role === 'superadmin' ||
     user.id === 'user-root-admin' ||
     user.id === 'user-superadmin' ||
-    normalizedSchoolId === 'ADM001'
+    normalizedSchoolId === 'ADM001' ||
+    normalizedSchoolId === 'SUP001'
   );
 }
 
@@ -395,13 +396,30 @@ export async function linkFamilyHousehold({
     return userMap.get(id) ?? (await getUserById(id).catch(() => undefined));
   };
 
+  const activeTenantId = getActiveTenantId();
   const studentRecords: User[] = [];
   for (const sid of uniqueStudentIds) {
     const rec = await resolveUser(sid);
-    if (rec) studentRecords.push(rec);
+    if (rec) {
+      if (!assertTenantIsolation(rec.tenantId, activeTenantId)) {
+        throw new Error(`Cross-tenant family link denied for student "${sid}".`);
+      }
+      if (rec.role !== 'student') {
+        throw new Error(`Invalid family link: user "${sid}" is not a student account.`);
+      }
+      studentRecords.push(rec);
+    }
   }
 
   const parentRecord = parentId ? await resolveUser(parentId) : undefined;
+  if (parentRecord) {
+    if (!assertTenantIsolation(parentRecord.tenantId, activeTenantId)) {
+      throw new Error(`Cross-tenant family link denied for parent "${parentId}".`);
+    }
+    if (parentRecord.role !== 'parent') {
+      throw new Error(`Invalid family link: user "${parentId}" is not a parent account.`);
+    }
+  }
 
   const existingHousehold =
     studentRecords.find((s) => s.householdId?.trim())?.householdId?.trim() ||

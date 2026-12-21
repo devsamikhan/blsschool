@@ -212,7 +212,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
                 toast.error('Supabase URL/Key not configured in .env.');
                 return;
               }
-              await reactiveStore.initSupabaseCloudSync();
+              await reactiveStore.initSupabaseCloudSync(true);
               toast.success('Synced live with Supabase Cloud Database!');
             }}
             className={cn(

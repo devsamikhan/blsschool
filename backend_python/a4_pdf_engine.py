@@ -8,9 +8,12 @@ Renders crisp 150 DPI A4 pages:
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import os
 import re
+import threading
+from collections import OrderedDict
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -39,9 +42,8 @@ SLATE_800 = "#1E293B"
 SLATE_900 = "#0F172A"
 
 CHALLAN_COPIES: Tuple[Tuple[str, str, str], ...] = (
-    ("SCHOOL COPY", "#1B5E20", "#E8F5E9"),
-    ("ACCOUNTS COPY", "#0D47A1", "#E3F2FD"),
-    ("STUDENT / PARENT COPY", "#B71C1C", "#FFEBEE"),
+    ("SCHOOL COPY (A5)", "#1B5E20", "#E8F5E9"),
+    ("STUDENT / PARENT COPY (A5)", "#B71C1C", "#FFEBEE"),
 )
 
 _FONT_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
@@ -397,14 +399,28 @@ def _paste_school_logo(
     draw.text((x + (size - tw) / 2, y + size * 0.24), text, fill=WHITE, font=crest_font)
 
 
-@lru_cache(maxsize=32)
+_COLOR_LOGO_CACHE: "OrderedDict[Tuple[str, int], Optional[Image.Image]]" = OrderedDict()
+_COLOR_LOGO_CACHE_MAX = 32
+_COLOR_LOGO_CACHE_LOCK = threading.Lock()
+
+
 def _get_cached_color_logo(logo_source_or_data_url: str, target_size: int) -> Optional[Image.Image]:
     """Pre-render and cache full-color school logo alpha-flattened onto #FFFFFF.
+
+    Keyed strictly by SHA-256 hex digest + target size so multi-MB base64 data URIs
+    are never retained as cache dictionary keys.
 
     Supports strict base64 image data URIs (`png`/`jpeg`/`jpg`/`webp`) or allowlisted
     local asset paths (never `http(s)://`, `file://`, or SVG).
     """
     src = _safe_str(logo_source_or_data_url, "")
+    cache_key = (hashlib.sha256(src.encode("utf-8")).hexdigest(), int(target_size))
+    with _COLOR_LOGO_CACHE_LOCK:
+        if cache_key in _COLOR_LOGO_CACHE:
+            _COLOR_LOGO_CACHE.move_to_end(cache_key)
+            return _COLOR_LOGO_CACHE[cache_key]
+
+    result: Optional[Image.Image] = None
     raw_img: Optional[Image.Image] = None
     try:
         if src.startswith("data:image/"):
@@ -451,9 +467,16 @@ def _get_cached_color_logo(logo_source_or_data_url: str, target_size: int) -> Op
 
         if raw_img is None:
             return None
-        return ImageOps.contain(raw_img, (target_size, target_size), method=Image.Resampling.LANCZOS)
+        result = ImageOps.contain(raw_img, (target_size, target_size), method=Image.Resampling.LANCZOS)
     except Exception:
-        return None
+        result = None
+
+    with _COLOR_LOGO_CACHE_LOCK:
+        _COLOR_LOGO_CACHE[cache_key] = result
+        _COLOR_LOGO_CACHE.move_to_end(cache_key)
+        while len(_COLOR_LOGO_CACHE) > _COLOR_LOGO_CACHE_MAX:
+            _COLOR_LOGO_CACHE.popitem(last=False)
+    return result
 
 
 def _paste_color_school_logo(
@@ -624,8 +647,11 @@ def _extract_audit_info(payload: Dict[str, Any]) -> Dict[str, str]:
 def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
     is_bulk_shape = (
         "totalWithinDue" in payload
+        or "totalPayable" in payload
         or "grossMonthly" in payload
         or "annualAndOther" in payload
+        or "annualCharges" in payload
+        or "otherCharges" in payload
         or "arrearsAmount" in payload
     )
 
@@ -634,92 +660,142 @@ def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
         concession_raw = payload.get("discountAmount")
     if concession_raw is None:
         concession_raw = payload.get("concession")
-    concession = _safe_num(concession_raw, 0.0)
+    concession = max(0.0, _safe_num(concession_raw, 0.0))
 
-    annual_and_other = _safe_num(payload.get("annualAndOther"), 0.0)
-    arrears_amount = _safe_num(payload.get("arrearsAmount"), 0.0)
+    has_explicit_annual = payload.get("annualCharges") is not None
+    has_explicit_other = payload.get("otherCharges") is not None
+    if has_explicit_annual or has_explicit_other:
+        annual_charges = max(0.0, _safe_num(payload.get("annualCharges"), 0.0)) if has_explicit_annual else 0.0
+        other_charges = max(0.0, _safe_num(payload.get("otherCharges"), 0.0)) if has_explicit_other else 0.0
+        annual_and_other = annual_charges + other_charges
+    else:
+        annual_and_other = max(0.0, _safe_num(payload.get("annualAndOther"), 0.0))
+        annual_charges = 0.0
+        other_charges = annual_and_other
+
+    arrears_amount = max(0.0, _safe_num(payload.get("arrearsAmount"), 0.0))
     unpaid_months_count = int(max(0.0, _safe_num(payload.get("unpaidMonthsCount"), 0.0)))
+
+    paid_raw = payload.get("receivedAmount")
+    if paid_raw is None:
+        paid_raw = payload.get("paid")
+    if paid_raw is None:
+        paid_raw = payload.get("paidAmount")
+    paid = max(0.0, _safe_num(paid_raw, 0.0))
 
     if is_bulk_shape and payload.get("totalFee") is None:
         base_raw = payload.get("baseFee")
         if base_raw is None:
             base_raw = payload.get("grossMonthly")
-        base_fee = _safe_num(base_raw, 0.0)
-
-        applied_late = _safe_num(payload.get("appliedLateFine"), 0.0)
-        standard_late = _safe_num(
-            payload.get("standardLateFine")
-            if payload.get("standardLateFine") is not None
-            else payload.get("lateFine"),
-            300.0,
+        base_fee = max(0.0, _safe_num(base_raw, 0.0))
+        tuition_fee = (
+            max(0.0, _safe_num(payload.get("tuitionFee"), 0.0))
+            if payload.get("tuitionFee") is not None
+            else max(0.0, base_fee - concession)
         )
-        computed_within_due = max(0.0, base_fee - concession) + annual_and_other + arrears_amount
-        total_within_due = _safe_num(payload.get("totalWithinDue"), computed_within_due)
+
+        applied_late = max(0.0, _safe_num(payload.get("appliedLateFine"), 0.0))
+        standard_late = max(
+            0.0,
+            _safe_num(
+                payload.get("standardLateFine")
+                if payload.get("standardLateFine") is not None
+                else payload.get("lateFine"),
+                300.0,
+            ),
+        )
+        computed_total = tuition_fee + annual_charges + other_charges + arrears_amount + applied_late
+        total_within_due = _safe_num(
+            payload.get("totalPayable")
+            if payload.get("totalPayable") is not None
+            else payload.get("totalWithinDue"),
+            computed_total,
+        )
         total_fee = total_within_due
-        paid = _safe_num(payload.get("paid") or payload.get("paidAmount"), 0.0)
         if "balance" in payload and payload.get("balance") is not None:
             balance = max(0.0, _safe_num(payload.get("balance"), 0.0))
         else:
             balance = max(0.0, total_fee - paid)
         payable_by_due = max(0.0, total_within_due - paid) if paid > 0 else total_within_due
         payable_after_due = _safe_num(
-            payload.get("totalAfterDue"), payable_by_due + standard_late
+            payload.get("totalAfterDue"),
+            total_fee + standard_late if (balance > 0 and applied_late == 0) else total_fee,
         )
         status = _safe_str(payload.get("status"), "pending").lower()
         is_overdue = status == "overdue" or applied_late > 0
         primary_payable = _safe_num(
             payload.get("primaryPayableAmount"),
-            balance if (balance > 0 and is_overdue) else payable_by_due,
+            total_fee,
         )
     else:
-        applied_late = _safe_num(
-            payload.get("appliedLateFine")
-            if payload.get("appliedLateFine") is not None
-            else payload.get("lateFine"),
+        applied_late = max(
             0.0,
+            _safe_num(
+                payload.get("appliedLateFine")
+                if payload.get("appliedLateFine") is not None
+                else payload.get("lateFine"),
+                0.0,
+            ),
         )
-        total_fee = _safe_num(payload.get("totalFee"), 0.0)
+        total_fee = max(0.0, _safe_num(payload.get("totalFee"), 0.0))
         base_fee_raw = payload.get("baseFee")
         if base_fee_raw is None:
             base_fee_raw = payload.get("grossMonthly")
         if base_fee_raw is not None:
-            base_fee = _safe_num(base_fee_raw, 0.0)
+            base_fee = max(0.0, _safe_num(base_fee_raw, 0.0))
         else:
             base_fee = max(0.0, total_fee + concession - applied_late)
 
-        paid = _safe_num(payload.get("paid") or payload.get("paidAmount"), 0.0)
+        tuition_fee = (
+            max(0.0, _safe_num(payload.get("tuitionFee"), 0.0))
+            if payload.get("tuitionFee") is not None
+            else max(0.0, base_fee - concession - annual_charges - other_charges)
+            if (has_explicit_annual or has_explicit_other)
+            and abs(max(0.0, base_fee - concession) + applied_late - total_fee) <= 1.0
+            else max(0.0, base_fee - concession)
+        )
+        if total_fee <= 0:
+            total_fee = tuition_fee + annual_charges + other_charges + arrears_amount + applied_late
+
         if "balance" in payload and payload.get("balance") is not None:
             balance = max(0.0, _safe_num(payload.get("balance"), 0.0))
         else:
             balance = max(0.0, total_fee - paid)
 
-        standard_late = _safe_num(
-            payload.get("standardLateFine"),
-            applied_late if applied_late > 0 else 300.0,
+        standard_late = max(
+            0.0,
+            _safe_num(
+                payload.get("standardLateFine"),
+                applied_late if applied_late > 0 else 300.0,
+            ),
         )
-        printable_amount = balance if balance > 0 else total_fee
-        payable_by_due = max(0.0, printable_amount - applied_late)
-        payable_after_due = payable_by_due + standard_late
+        payable_by_due = max(0.0, total_fee - applied_late)
+        payable_after_due = _safe_num(
+            payload.get("totalAfterDue") or payload.get("payableAfterDueDate"),
+            total_fee + standard_late if (balance > 0 and applied_late == 0) else total_fee,
+        )
 
         status = _safe_str(payload.get("status"), "pending").lower()
         is_overdue = status == "overdue" or applied_late > 0
-        if balance > 0:
-            primary_payable = printable_amount if is_overdue else payable_by_due
-        else:
-            primary_payable = printable_amount
+        primary_payable = total_fee
 
     return {
         "is_bulk_shape": is_bulk_shape,
         "base_fee": base_fee,
+        "tuition_fee": tuition_fee,
         "concession": concession,
+        "annual_charges": annual_charges,
+        "other_charges": other_charges,
         "annual_and_other": annual_and_other,
         "arrears_amount": arrears_amount,
         "unpaid_months_count": unpaid_months_count,
         "applied_late": applied_late,
         "standard_late": standard_late,
         "paid": paid,
+        "received_amount": paid,
         "balance": balance,
         "total_fee": total_fee,
+        "total_payable": primary_payable,
         "payable_by_due": payable_by_due,
         "payable_after_due": payable_after_due,
         "primary_payable": primary_payable,
@@ -747,21 +823,22 @@ def _resolve_challan_due_label(data: Dict[str, Any]) -> str:
 
 
 def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
-    """Render one Landscape A4 3-part institutional fee challan page."""
+    """Render one Landscape A4 2-part (2 × A5 Portrait) BLS Cash Record 11-field challan page."""
     data = item_data if isinstance(item_data, dict) else {}
     img = Image.new("RGB", A4_LANDSCAPE_SIZE, WHITE)
     draw = ImageDraw.Draw(img)
 
     w, h = A4_LANDSCAPE_SIZE
     outer_pad = 30
-    col_gap = 28
-    col_w = (w - outer_pad * 2 - col_gap * 2) // 3
+    col_gap = 40
+    col_w = (w - outer_pad * 2 - col_gap) // 2
     card_top = 26
     card_bottom = h - 26
 
     school_name = _safe_str(data.get("schoolName") or data.get("institutionName"), "BLS School System")
-    school_sub = _safe_str(data.get("schoolSubtitle"), "Esakhel Campus • Official Fee Challan")
+    school_sub = _safe_str(data.get("schoolSubtitle"), "BLS Cash Record • Official A5 Fee Challan")
     voucher_no = _safe_str(data.get("voucherNo") or data.get("challanNo"), "CH-0001")
+    issue_date = _safe_str(data.get("issueDate"), datetime.now().strftime("%d/%m/%Y"))
     student_name = _safe_str(data.get("studentName"), "Student Name")
     reg_no = _safe_str(data.get("regNo") or data.get("schoolId"), "N/A")
     father_name = _safe_str(data.get("fatherName"), "Guardian")
@@ -772,7 +849,6 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         data.get("billingCycle") or data.get("monthYear"),
         f"{cycle_month} {cycle_year}".strip() or "Current Cycle",
     )
-    fee_type = _safe_str(data.get("feeType"), "Tuition")
     concession_type = _safe_str(
         data.get("concessionType") or data.get("discountPolicy"), "Policy"
     )
@@ -785,82 +861,39 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
 
     nums = _resolve_challan_numbers(data)
     audit = _extract_audit_info(data)
-    is_paid_or_collected = nums["status"] == "paid" or nums["paid"] > 0 or bool(audit["receivedBy"])
+    is_paid = nums["received_amount"] > 0
+    has_receiver = bool(audit["receivedStamp"]) or (nums["status"] == "paid" and bool(audit["printedStamp"]))
+    received_by_display = (
+        audit["receivedStamp"]
+        if audit["receivedStamp"]
+        else (audit["printedStamp"] if nums["status"] == "paid" else "")
+    )
 
-    custom_heads = data.get("feeHeads") if isinstance(data.get("feeHeads"), list) else None
-    if custom_heads and len(custom_heads) >= 1:
-        heads: List[Tuple[str, str, str]] = []
-        for item in custom_heads[:4]:
-            if isinstance(item, dict):
-                lbl = _safe_str(item.get("label") or item.get("name"), "Fee Head")
-                amt = _safe_num(item.get("amount"), 0.0)
-                tone = _safe_str(item.get("color"), SLATE_800)
-                prefix = _safe_str(item.get("prefix"), "")
-                val_str = f"{prefix}{_fmt_money(amt, currency)}".strip()
-                heads.append((lbl, val_str, tone))
-    elif nums["is_bulk_shape"] or nums["annual_and_other"] > 0 or nums["arrears_amount"] > 0:
-        arrears_lbl = (
-            f"4. Previous Arrears ({nums['unpaid_months_count']}m)"
-            if nums["unpaid_months_count"] > 0
-            else "4. Previous Arrears"
-        )
-        disc_lbl = (
-            f"2. Discount ({concession_type})"
-            if concession_type.lower() != "none"
-            else "2. Discount / Concession"
-        )
-        heads = [
-            (f"1. Monthly {fee_type} Fee", _fmt_money(nums["base_fee"], currency), SLATE_900),
-            (
-                disc_lbl,
-                f"- {_fmt_money(nums['concession'], currency)}" if nums["concession"] > 0 else _fmt_money(0, currency),
-                "#047857" if nums["concession"] > 0 else SLATE_500,
-            ),
-            (
-                "3. Annual & Other Charges",
-                f"+ {_fmt_money(nums['annual_and_other'], currency)}" if nums["annual_and_other"] > 0 else _fmt_money(0, currency),
-                "#0D47A1" if nums["annual_and_other"] > 0 else SLATE_500,
-            ),
-            (
-                arrears_lbl,
-                f"+ {_fmt_money(nums['arrears_amount'], currency)}" if nums["arrears_amount"] > 0 else _fmt_money(0, currency),
-                "#B91C1C" if nums["arrears_amount"] > 0 else SLATE_500,
-            ),
-        ]
-    else:
-        heads = [
-            (f"1. Gross {fee_type} Fee", _fmt_money(nums["base_fee"], currency), SLATE_900),
-            (
-                f"2. Concession ({concession_type})",
-                f"- {_fmt_money(nums['concession'], currency)}" if nums["concession"] > 0 else _fmt_money(0, currency),
-                "#047857" if nums["concession"] > 0 else SLATE_500,
-            ),
-            (
-                "3. Late Fee / Arrears Fine",
-                f"+ {_fmt_money(nums['applied_late'], currency)}" if nums["applied_late"] > 0 else _fmt_money(0, currency),
-                "#B91C1C" if nums["applied_late"] > 0 else SLATE_500,
-            ),
-            (
-                "4. Paid Till Date",
-                f"- {_fmt_money(nums['paid'], currency)}" if nums["paid"] > 0 else _fmt_money(0, currency),
-                "#0D47A1" if nums["paid"] > 0 else SLATE_500,
-            ),
-        ]
+    has_discount = nums["concession"] > 0 and nums["tuition_fee"] > 0
+    total_helpers: List[str] = []
+    if nums["arrears_amount"] > 0:
+        cnt = nums["unpaid_months_count"] or 1
+        total_helpers.append(f"Incl. Arrears ({cnt}m): {_fmt_money(nums['arrears_amount'], currency)}")
+    if nums["applied_late"] > 0:
+        total_helpers.append(f"Incl. Late Fine: {_fmt_money(nums['applied_late'], currency)}")
+    total_helper_str = " • ".join(total_helpers)
 
-    amount_words = _safe_str(data.get("amountInWords"), number_to_words(nums["primary_payable"]))
+    amount_words = _safe_str(data.get("amountInWords"), number_to_words(nums["total_payable"]))
     payments = data.get("payments") if isinstance(data.get("payments"), list) else []
 
     # Fonts
     f_badge = _load_font(15, bold=True)
-    f_school = _load_font(21, bold=True)
-    f_sub = _load_font(12, bold=True)
+    f_school = _load_font(20, bold=True)
+    f_sub = _load_font(11, bold=True)
     f_label = _load_font(11, bold=True)
-    f_val = _load_font(14, bold=True)
-    f_val_sm = _load_font(13, bold=False)
+    f_idx = _load_font(13, bold=True)
+    f_fld_lbl = _load_font(15, bold=True)
+    f_fld_val = _load_font(15, bold=False)
+    f_fld_val_b = _load_font(16, bold=True)
     f_mono = _load_font(15, bold=True, mono=True)
-    f_head_title = _load_font(14, bold=True)
-    f_head_amt = _load_font(14, bold=True, mono=True)
-    f_total_lbl = _load_font(16, bold=True)
+    f_mono_b = _load_font(16, bold=True, mono=True)
+    f_note = _load_font(11, bold=True)
+    f_total_lbl = _load_font(17, bold=True)
     f_total_amt = _load_font(20, bold=True, mono=True)
     f_words = _load_font(12, italic=True)
     f_footer = _load_font(11, bold=False)
@@ -874,12 +907,12 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         ix1 = x1 - pad
         inner_w = ix1 - ix0
 
-        # Draw vertical cut separator before columns 2 and 3
+        # Vertical center cut separator between left A5 and right A5 copies
         if idx > 0:
             cut_x = x0 - col_gap // 2
             _draw_dashed_vline(draw, cut_x, card_top + 10, card_bottom - 10, color=SLATE_400, dash=12, gap=9, width=2)
-            cut_font = _load_font(10, bold=True)
-            draw.text((cut_x - 10, card_top + 14), "CUT", fill=SLATE_400, font=cut_font)
+            cut_font = _load_font(11, bold=True)
+            draw.text((cut_x - 24, card_top + 14), "CUT A5", fill=SLATE_500, font=cut_font)
 
         # Outer card frame
         draw.rounded_rectangle(
@@ -904,162 +937,263 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         vw = _text_width(draw, v_txt, f_mono)
         draw.text((ix1 - vw, card_top + 14), v_txt, fill=WHITE, font=f_mono)
 
-        y = card_top + banner_h + 18
+        y = card_top + banner_h + 14
 
         # School branding header
-        _paste_school_logo(img, draw, ix0, y, 54, accent_hex, logo_path=logo_path)
-        title_x = ix0 + 66
+        _paste_school_logo(img, draw, ix0, y, 50, accent_hex, logo_path=logo_path)
+        title_x = ix0 + 62
         title_max_w = ix1 - title_x
         draw.text(
-            (title_x, y + 4),
+            (title_x, y + 3),
             _truncate_text(draw, school_name, f_school, title_max_w),
             fill=SLATE_900,
             font=f_school,
         )
         draw.text(
-            (title_x, y + 31),
-            _truncate_text(draw, school_sub.upper(), f_sub, title_max_w),
+            (title_x, y + 29),
+            _truncate_text(draw, f"{school_sub} ({cycle_label})".upper(), f_sub, title_max_w),
             fill=SLATE_500,
             font=f_sub,
         )
-        y += 68
+        y += 62
 
-        # Status & Cycle strip
-        draw.rounded_rectangle([ix0, y, ix1, y + 44], radius=8, fill=tint_hex, outline=accent_hex, width=1)
+        # Status & Due strip
+        draw.rounded_rectangle([ix0, y, ix1, y + 38], radius=8, fill=tint_hex, outline=accent_hex, width=1)
         status_text = f"STATUS: {nums['status'].upper()}"
-        draw.text((ix0 + 12, y + 13), status_text, fill=accent_hex, font=f_badge)
-        cycle_disp = _truncate_text(draw, f"CYCLE: {cycle_label.upper()}", f_label, inner_w * 0.55)
-        cw = _text_width(draw, cycle_disp, f_label)
-        draw.text((ix1 - cw - 12, y + 14), cycle_disp, fill=SLATE_800, font=f_label)
-        y += 58
+        draw.text((ix0 + 12, y + 11), status_text, fill=accent_hex, font=f_label)
+        due_disp = _truncate_text(draw, f"DUE: {due_date}", f_label, inner_w * 0.55)
+        dw = _text_width(draw, due_disp, f_label)
+        draw.text((ix1 - dw - 12, y + 11), due_disp, fill="#B91C1C", font=f_label)
+        y += 50
 
-        # Student Details Box
-        box_h = 166
-        draw.rounded_rectangle([ix0, y, ix1, y + box_h], radius=10, fill=SLATE_50, outline=SLATE_200, width=2)
-        sy = y + 12
-        draw.text((ix0 + 14, sy), "STUDENT & GUARDIAN DETAILS", fill=accent_hex, font=f_label)
-        sy += 22
-        draw.text(
-            (ix0 + 14, sy),
-            _truncate_text(draw, student_name.upper(), _load_font(17, bold=True), inner_w - 28),
-            fill=SLATE_900,
-            font=_load_font(17, bold=True),
-        )
-        sy += 27
-
-        detail_rows = [
-            ("Reg / ID:", reg_no, "Class:", class_name),
-            ("Guardian:", father_name, "Due Date:", due_date),
+        # Exact 11-Field BLS Cash Record Table
+        rows_11: List[Dict[str, Any]] = [
+            {
+                "idx": "1.",
+                "label": "Reg No",
+                "value": reg_no,
+                "h": 54,
+                "bg": tint_hex,
+                "val_color": accent_hex,
+                "val_font": f_mono_b,
+                "align": "left",
+            },
+            {
+                "idx": "2.",
+                "label": "Date",
+                "value": issue_date,
+                "h": 48,
+                "val_color": SLATE_900,
+                "val_font": f_mono,
+                "align": "left",
+            },
+            {
+                "idx": "3.",
+                "label": "Name",
+                "value": student_name.upper(),
+                "h": 50,
+                "val_color": SLATE_900,
+                "val_font": f_fld_val_b,
+                "align": "left",
+            },
+            {
+                "idx": "4.",
+                "label": "Father Name",
+                "value": father_name,
+                "h": 48,
+                "val_color": SLATE_800,
+                "val_font": f_fld_val,
+                "align": "left",
+            },
+            {
+                "idx": "5.",
+                "label": "Class",
+                "value": class_name,
+                "h": 50,
+                "val_color": SLATE_900,
+                "val_font": f_fld_val_b,
+                "align": "left",
+                "sep_bottom": SLATE_400,
+            },
+            {
+                "idx": "6.",
+                "label": "Tuition Fee",
+                "sub": f"(- {_fmt_money(nums['concession'], currency)} Discount: {concession_type})" if has_discount else "",
+                "sub_color": "#1B5E20",
+                "value": _fmt_money(nums["tuition_fee"], currency),
+                "h": 62 if has_discount else 50,
+                "val_color": SLATE_900,
+                "val_font": f_mono,
+                "align": "right",
+            },
+            {
+                "idx": "7.",
+                "label": "Annual Charges",
+                "value": _fmt_money(nums["annual_charges"], currency),
+                "h": 48,
+                "val_color": SLATE_900,
+                "val_font": f_mono,
+                "align": "right",
+            },
+            {
+                "idx": "8.",
+                "label": "Other",
+                "value": _fmt_money(nums["other_charges"], currency),
+                "h": 48,
+                "val_color": SLATE_900,
+                "val_font": f_mono,
+                "align": "right",
+            },
+            {
+                "idx": "9.",
+                "label": "Total",
+                "sub": total_helper_str,
+                "sub_color": SLATE_700,
+                "value": _fmt_money(nums["total_payable"], currency),
+                "h": 68 if total_helper_str else 58,
+                "bg": tint_hex,
+                "border_top": accent_hex,
+                "border_bottom": accent_hex,
+                "lbl_color": accent_hex,
+                "lbl_font": f_total_lbl,
+                "val_color": accent_hex,
+                "val_font": f_total_amt,
+                "align": "right",
+            },
+            {
+                "idx": "10.",
+                "label": "Received",
+                "value": _fmt_money(nums["received_amount"], currency),
+                "h": 52,
+                "bg": "#E8F5E9" if is_paid else WHITE,
+                "val_color": "#1B5E20" if is_paid else SLATE_500,
+                "val_font": f_mono_b if is_paid else f_mono,
+                "align": "right",
+            },
+            {
+                "idx": "11.",
+                "label": "Received By",
+                "value": received_by_display if (is_paid or has_receiver) and received_by_display else "______________________ (Pending)",
+                "h": 54,
+                "val_color": "#1B5E20" if ((is_paid or has_receiver) and received_by_display) else SLATE_400,
+                "val_font": f_fld_val_b if ((is_paid or has_receiver) and received_by_display) else f_fld_val,
+                "align": "left",
+            },
         ]
-        mid_x = ix0 + int(inner_w * 0.54)
-        for lbl1, val1, lbl2, val2 in detail_rows:
-            draw.text((ix0 + 14, sy), lbl1, fill=SLATE_500, font=f_label)
-            draw.text(
-                (ix0 + 82, sy - 1),
-                _truncate_text(draw, val1, f_val, mid_x - (ix0 + 90)),
-                fill=SLATE_800,
-                font=f_val,
-            )
-            draw.text((mid_x, sy), lbl2, fill=SLATE_500, font=f_label)
-            draw.text(
-                (mid_x + 70, sy - 1),
-                _truncate_text(draw, val2, f_val, ix1 - (mid_x + 78)),
-                fill="#B91C1C" if "Due" in lbl2 else SLATE_800,
-                font=f_val,
-            )
-            sy += 26
 
-        # Fee Category + Contact row inside box
-        draw.text((ix0 + 14, sy + 2), "Category:", fill=SLATE_500, font=f_label)
-        draw.text(
-            (ix0 + 82, sy + 1),
-            _truncate_text(draw, f"{fee_type.upper()} FEE", f_val_sm, mid_x - (ix0 + 90)),
-            fill=SLATE_700,
-            font=f_val_sm,
-        )
-        draw.text((mid_x, sy + 2), "Contact:", fill=SLATE_500, font=f_label)
-        draw.text(
-            (mid_x + 70, sy + 1),
-            _truncate_text(draw, contact_str, f_val_sm, ix1 - (mid_x + 78)),
-            fill=SLATE_800,
-            font=f_val_sm,
-        )
-        y += box_h + 18
-
-        # 4-Head Breakdown Table
-        draw.text((ix0, y), "4-HEAD FEE BREAKDOWN", fill=SLATE_700, font=f_label)
-        y += 22
         table_top = y
-        row_h = 44
-        table_h = row_h * len(heads) + 36
-        draw.rounded_rectangle([ix0, table_top, ix1, table_top + table_h], radius=10, fill=WHITE, outline=SLATE_300, width=2)
-
-        # Table header
-        draw.rounded_rectangle([ix0, table_top, ix1, table_top + 36], radius=10, fill=SLATE_100)
-        draw.rectangle([ix0, table_top + 20, ix1, table_top + 36], fill=SLATE_100)
-        draw.line([(ix0, table_top + 36), (ix1, table_top + 36)], fill=SLATE_300, width=1)
-        draw.text((ix0 + 12, table_top + 10), "FEE HEAD / PARTICULARS", fill=SLATE_600, font=f_label)
-        amt_hdr = "AMOUNT"
-        draw.text((ix1 - _text_width(draw, amt_hdr, f_label) - 12, table_top + 10), amt_hdr, fill=SLATE_600, font=f_label)
-
-        ry = table_top + 36
-        for h_idx, (h_label, h_amount, h_color) in enumerate(heads):
-            if h_idx % 2 == 1:
-                draw.rectangle([ix0 + 2, ry, ix1 - 2, ry + row_h - 1], fill=SLATE_50)
-            draw.text(
-                (ix0 + 12, ry + 12),
-                _truncate_text(draw, h_label, f_head_title, inner_w - 150),
-                fill=SLATE_800,
-                font=f_head_title,
-            )
-            aw = _text_width(draw, h_amount, f_head_amt)
-            draw.text((ix1 - aw - 12, ry + 12), h_amount, fill=h_color, font=f_head_amt)
-            if h_idx < len(heads) - 1:
-                draw.line([(ix0 + 10, ry + row_h), (ix1 - 10, ry + row_h)], fill=SLATE_200, width=1)
-            ry += row_h
-
-        y = table_top + table_h + 18
-
-        # Payable Totals Card
-        totals_h = 132
-        draw.rounded_rectangle([ix0, y, ix1, y + totals_h], radius=10, fill=tint_hex, outline=accent_hex, width=2)
-        primary_label = (
-            "TOTAL SETTLED"
-            if nums["balance"] <= 0
-            else ("PAYABLE NOW (OVERDUE)" if nums["is_overdue"] else "PAYABLE BY DUE DATE")
+        total_table_h = sum(r["h"] for r in rows_11)
+        draw.rounded_rectangle(
+            [ix0, table_top, ix1, table_top + total_table_h],
+            radius=10,
+            fill=WHITE,
+            outline=SLATE_300,
+            width=2,
         )
-        draw.text((ix0 + 14, y + 14), primary_label, fill=accent_hex, font=f_total_lbl)
-        p_amt_str = _fmt_money(nums["primary_payable"], currency)
-        pw = _text_width(draw, p_amt_str, f_total_amt)
-        draw.text((ix1 - pw - 14, y + 10), p_amt_str, fill=SLATE_900, font=f_total_amt)
 
-        draw.line([(ix0 + 12, y + 48), (ix1 - 12, y + 48)], fill=SLATE_300, width=1)
+        idx_col_x = ix0 + 40
+        lbl_col_x = ix0 + 48
+        val_col_x = ix0 + int(inner_w * 0.48)
+        lbl_max_w = val_col_x - lbl_col_x - 8
+        val_max_w = ix1 - val_col_x - 14
 
-        if nums["balance"] > 0:
-            after_lbl = f"Payable After Due Date (+{_fmt_money(nums['standard_late'], currency)} Fine):"
-            after_val = _fmt_money(nums["payable_after_due"], currency)
-        else:
-            after_lbl = "Remaining Balance:"
-            after_val = _fmt_money(0, currency)
-        draw.text((ix0 + 14, y + 58), _truncate_text(draw, after_lbl, f_val_sm, inner_w - 140), fill="#B91C1C" if nums["balance"] > 0 else "#047857", font=f_val_sm)
-        avw = _text_width(draw, after_val, f_head_amt)
-        draw.text((ix1 - avw - 14, y + 57), after_val, fill="#B91C1C" if nums["balance"] > 0 else "#047857", font=f_head_amt)
+        ry = table_top
+        for r_idx, row in enumerate(rows_11):
+            rh = row["h"]
+            bg_fill = row.get("bg")
+            if bg_fill:
+                draw.rectangle([ix0 + 2, ry + 1, ix1 - 2, ry + rh - 1], fill=bg_fill)
+            if row.get("border_top"):
+                draw.line([(ix0, ry), (ix1, ry)], fill=row["border_top"], width=3)
 
+            sub_txt = row.get("sub") or ""
+            idx_font = f_idx
+            lbl_font = row.get("lbl_font", f_fld_lbl)
+            lbl_color = row.get("lbl_color", SLATE_700)
+            val_font = row.get("val_font", f_fld_val)
+            val_color = row.get("val_color", SLATE_900)
+
+            ly = ry + (10 if sub_txt else (rh - 18) // 2)
+            idx_w = _text_width(draw, row["idx"], idx_font)
+            draw.text((idx_col_x - idx_w, ly + 1), row["idx"], fill=lbl_color if row.get("lbl_color") else SLATE_500, font=idx_font)
+            draw.text(
+                (lbl_col_x, ly),
+                _truncate_text(draw, row["label"], lbl_font, lbl_max_w),
+                fill=lbl_color,
+                font=lbl_font,
+            )
+            if sub_txt:
+                draw.text(
+                    (lbl_col_x, ry + rh - 22),
+                    _truncate_text(draw, sub_txt, f_note, inner_w - 220),
+                    fill=row.get("sub_color", SLATE_600),
+                    font=f_note,
+                )
+
+            val_text = _truncate_text(draw, row["value"], val_font, val_max_w)
+            vy = ry + (rh - (24 if val_font is f_total_amt else 18)) // 2
+            if row.get("align") == "right":
+                vw_px = _text_width(draw, val_text, val_font)
+                draw.text((ix1 - vw_px - 14, vy), val_text, fill=val_color, font=val_font)
+            else:
+                draw.text((val_col_x, vy), val_text, fill=val_color, font=val_font)
+
+            ry += rh
+            if row.get("border_bottom"):
+                draw.line([(ix0, ry), (ix1, ry)], fill=row["border_bottom"], width=3)
+            elif r_idx < len(rows_11) - 1:
+                sep_col = row.get("sep_bottom", SLATE_200)
+                sep_w = 2 if row.get("sep_bottom") else 1
+                draw.line([(ix0 + 2, ry), (ix1 - 2, ry)], fill=sep_col, width=sep_w)
+
+        # Crisp outer border redraw
+        draw.rounded_rectangle(
+            [ix0, table_top, ix1, table_top + total_table_h],
+            radius=10,
+            outline=SLATE_300,
+            width=2,
+        )
+
+        y = table_top + total_table_h + 14
+
+        # Compact helper box (In Words, Balance Due if partial, After Due fine, Contact)
+        show_partial = nums["balance"] > 0 and nums["received_amount"] > 0
+        show_after_due = nums["balance"] > 0 and nums["applied_late"] == 0 and nums["standard_late"] > 0
         word_lines = _wrap_text(draw, f"In Words: {amount_words}", f_words, inner_w - 28, max_lines=2)
-        wy = y + 86
+        helper_h = (
+            18
+            + len(word_lines) * 18
+            + (22 if show_partial else 0)
+            + (22 if show_after_due else 0)
+            + 20
+        )
+        draw.rounded_rectangle([ix0, y, ix1, y + helper_h], radius=8, fill=SLATE_50, outline=SLATE_200, width=1)
+        hy = y + 10
         for wline in word_lines:
-            draw.text((ix0 + 14, wy), wline, fill=SLATE_700, font=f_words)
-            wy += 17
+            draw.text((ix0 + 14, hy), wline, fill=SLATE_700, font=f_words)
+            hy += 18
+        if show_partial:
+            draw.text((ix0 + 14, hy), "Balance Due:", fill=SLATE_800, font=f_footer_b)
+            b_str = _fmt_money(nums["balance"], currency)
+            draw.text((ix1 - _text_width(draw, b_str, f_footer_b) - 14, hy), b_str, fill=SLATE_900, font=f_footer_b)
+            hy += 22
+        if show_after_due:
+            after_lbl = f"After Due (+{_fmt_money(nums['standard_late'], currency)} Fine):"
+            after_val = _fmt_money(nums["payable_after_due"], currency)
+            draw.text((ix0 + 14, hy), after_lbl, fill="#B91C1C", font=f_footer_b)
+            draw.text((ix1 - _text_width(draw, after_val, f_footer_b) - 14, hy), after_val, fill="#B91C1C", font=f_footer_b)
+            hy += 22
+        draw.text((ix0 + 14, hy), f"Contact: {contact_str}", fill=SLATE_500, font=f_footer)
+        y += helper_h + 12
 
-        y += totals_h + 16
-
-        # Payment history mini-box (or payment instructions if unpaid)
-        hist_h = 104
-        draw.rounded_rectangle([ix0, y, ix1, y + hist_h], radius=8, fill=SLATE_50, outline=SLATE_200, width=1)
-        if payments:
-            draw.text((ix0 + 12, y + 10), f"PAYMENT INSTALLMENT LOG ({len(payments)})", fill=SLATE_600, font=f_label)
-            py = y + 30
-            for p_item in payments[-3:]:
+        # Optional compact payment installment log if room allows
+        audit_top = card_bottom - 122
+        if payments and (y + 72) <= audit_top:
+            hist_h = min(84, audit_top - y - 8)
+            draw.rounded_rectangle([ix0, y, ix1, y + hist_h], radius=8, fill=SLATE_50, outline=SLATE_200, width=1)
+            draw.text((ix0 + 12, y + 8), f"PAYMENT LOG ({len(payments)})", fill=SLATE_600, font=f_footer_b)
+            py_log = y + 26
+            for p_item in payments[-2:]:
                 if not isinstance(p_item, dict):
                     continue
                 rec_no = _safe_str(p_item.get("receiptNo"), "REC")
@@ -1067,68 +1201,41 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 p_mode = _safe_str(p_item.get("method"), "CASH").upper()
                 p_amt = _fmt_money(p_item.get("amount"), currency)
                 left_txt = _truncate_text(draw, f"{rec_no} | {p_date} | {p_mode}", f_footer, inner_w - 130)
-                draw.text((ix0 + 12, py), left_txt, fill=SLATE_700, font=f_footer)
-                draw.text((ix1 - _text_width(draw, p_amt, f_footer_b) - 12, py), p_amt, fill=SLATE_900, font=f_footer_b)
-                py += 21
-        else:
-            draw.text((ix0 + 12, y + 10), "PAYMENT INSTRUCTIONS & BANKING TERMS", fill=SLATE_600, font=f_label)
-            instr_lines = [
-                "1. Please pay fee on or before the due date to avoid late fee surcharge.",
-                "2. Retain the Student/Parent copy with official cashier stamp for records.",
-                "3. Cheque/Online payments are subject to bank clearance verification.",
-            ]
-            iy = y + 32
-            for line in instr_lines:
-                draw.text((ix0 + 12, iy), _truncate_text(draw, line, f_footer, inner_w - 24), fill=SLATE_600, font=f_footer)
-                iy += 20
+                draw.text((ix0 + 12, py_log), left_txt, fill=SLATE_700, font=f_footer)
+                draw.text((ix1 - _text_width(draw, p_amt, f_footer_b) - 12, py_log), p_amt, fill=SLATE_900, font=f_footer_b)
+                py_log += 19
 
-        # Signature & Audit Stamp Footer pinned neatly at bottom of column
-        audit_top = card_bottom - 190
-        _draw_dashed_hline(draw, ix0, ix1, audit_top - 12, color=SLATE_300)
-
-        # Signatures row
+        # Signatures & Tiny Printed By Audit Strip pinned at bottom
+        _draw_dashed_hline(draw, ix0, ix1, audit_top - 6, color=SLATE_300)
         sig_w = (inner_w - 24) // 2
-        sig_y = audit_top + 42
+        sig_y = audit_top + 38
         draw.line([(ix0, sig_y), (ix0 + sig_w, sig_y)], fill=SLATE_400, width=2)
         draw.line([(ix1 - sig_w, sig_y), (ix1, sig_y)], fill=SLATE_400, width=2)
-        s1 = "Accounts / Cashier Sign"
-        s2 = "Bank / Depositor Stamp"
+        s1 = "Accounts / Office Signature"
+        s2 = "Cashier Stamp"
         draw.text((ix0 + (sig_w - _text_width(draw, s1, f_footer_b)) / 2, sig_y + 6), s1, fill=SLATE_600, font=f_footer_b)
         draw.text((ix1 - sig_w + (sig_w - _text_width(draw, s2, f_footer_b)) / 2, sig_y + 6), s2, fill=SLATE_600, font=f_footer_b)
 
-        # Audit stamp card (Printed By + Received By when paid/collected)
-        stamp_y = sig_y + 34
-        stamp_h = card_bottom - 18 - stamp_y
-        draw.rounded_rectangle([ix0, stamp_y, ix1, stamp_y + stamp_h], radius=8, fill=SLATE_100, outline=SLATE_300, width=1)
-        ay = stamp_y + 10
+        stamp_y = sig_y + 32
+        stamp_h = card_bottom - 14 - stamp_y
+        draw.rounded_rectangle([ix0, stamp_y, ix1, stamp_y + stamp_h], radius=6, fill=SLATE_100, outline=SLATE_300, width=1)
         printed_line = f"Printed By: {audit['printedStamp']}"
-        draw.text((ix0 + 10, ay), _truncate_text(draw, printed_line, f_footer_b, inner_w - 20), fill=SLATE_800, font=f_footer_b)
-        ay += 19
-        draw.text((ix0 + 10, ay), f"Printed At: {audit['printedAt']}", fill=SLATE_600, font=f_footer)
-        ay += 21
-
-        if is_paid_or_collected:
-            recv_stamp = audit["receivedStamp"] or audit["printedStamp"]
-            recv_line = f"Received By: {recv_stamp}"
-            draw.text((ix0 + 10, ay), _truncate_text(draw, recv_line, f_footer_b, inner_w - 20), fill="#1B5E20", font=f_footer_b)
-            ay += 19
-            draw.text((ix0 + 10, ay), f"Received At: {audit['receivedAt']}", fill="#1B5E20", font=f_footer)
-        else:
-            draw.text((ix0 + 10, ay), "Received By: ___________________________ (Pending Collection)", fill=SLATE_500, font=f_footer)
+        draw.text((ix0 + 10, stamp_y + 9), _truncate_text(draw, printed_line, f_footer_b, inner_w * 0.62), fill=SLATE_800, font=f_footer_b)
+        at_str = f"Printed: {audit['printedAt']}"
+        draw.text((ix1 - _text_width(draw, at_str, f_footer) - 10, stamp_y + 10), at_str, fill=SLATE_500, font=f_footer)
 
     return img
 
 
 def generate_a4_3part_challan_pdf(payload: Dict[str, Any]) -> bytes:
-    """Generate Landscape A4 3-part institutional fee challan PDF.
+    """Generate Landscape A4 2-part (2 × A5 Portrait) institutional fee challan PDF.
+
+    Cutting the Landscape A4 sheet down the center yields two exact A5 Portrait slips:
+    1. SCHOOL COPY (A5) (#1B5E20)
+    2. STUDENT / PARENT COPY (A5) (#B71C1C)
 
     Supports both single-challan payloads and bulk `challans[]` batch payloads
-    (1 Landscape A4 3-part page per student).
-
-    Columns:
-    1. SCHOOL COPY (#1B5E20)
-    2. ACCOUNTS COPY (#0D47A1)
-    3. STUDENT / PARENT COPY (#B71C1C)
+    (1 Landscape A4 sheet = 2 × A5 copies per student).
     """
     data = payload if isinstance(payload, dict) else {}
     raw_challans = data.get("challans")

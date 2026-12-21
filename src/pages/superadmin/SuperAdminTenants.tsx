@@ -124,9 +124,11 @@ function generateSchoolCodeSuggestion(name: string): string {
 
 function generateTempPassword(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint32Array(8);
+  crypto.getRandomValues(bytes);
   let result = 'BLS@';
-  for (let i = 0; i < 6; i += 1) {
-    result += chars[Math.floor(Math.random() * chars.length)];
+  for (let i = 0; i < bytes.length; i += 1) {
+    result += chars[bytes[i] % chars.length];
   }
   return result;
 }

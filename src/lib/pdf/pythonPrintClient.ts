@@ -13,6 +13,7 @@ import {
   generateClientA4ReportPdfBytes,
 } from './clientA4PdfEngine';
 import {
+  deliverPdfOnWeb,
   detectNativePdfPlatform,
   saveOrSharePdfNative,
   type NativePdfSaveShareResult,
@@ -219,61 +220,40 @@ export function sanitizePdfFilename(filename: string): string {
 }
 
 /**
- * Triggers a cross-platform PDF file download (Desktop, Web PWA, Tauri WebView2,
- * and Android Capacitor WebView) with a safe 30s object URL revocation delay.
+ * Cross-platform PDF delivery bridge:
+ * - Windows Desktop EXE (Tauri): saves to Downloads/BLS-Reports and opens directly in external browser.
+ * - Android APK (Capacitor): directly downloads to Downloads/BLS School with toast confirmation.
+ * - Web Browser / PWA: opens cleanly in a new `_blank` tab (with 60s blob revoke delay) or falls back
+ *   to direct download when popup-blocked.
  */
 export function triggerPdfBlobDownload(
   blobOrBytes: Blob | Uint8Array,
-  filename: string
+  filename: string,
+  mode: 'open' | 'save' = 'open'
 ): boolean {
   const safeName = sanitizePdfFilename(filename);
-  if (detectNativePdfPlatform() !== 'web') {
+  const platform = detectNativePdfPlatform();
+  if (platform === 'tauri') {
     void saveOrSharePdfNative(blobOrBytes, {
       filename: safeName,
       title: safeName,
       openAfterSave: true,
+      openInBrowser: true,
+      action: 'open',
+    });
+    return true;
+  }
+  if (platform === 'android') {
+    void saveOrSharePdfNative(blobOrBytes, {
+      filename: safeName,
+      title: safeName,
+      openAfterSave: false,
       action: 'save',
     });
     return true;
   }
 
-  if (
-    typeof document === 'undefined' ||
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function'
-  ) {
-    return false;
-  }
-
-  try {
-    let pdfBlob: Blob;
-    if (blobOrBytes instanceof Uint8Array) {
-      const copy = new Uint8Array(blobOrBytes.byteLength);
-      copy.set(blobOrBytes);
-      pdfBlob = new Blob([copy.buffer], { type: 'application/pdf' });
-    } else {
-      pdfBlob =
-        blobOrBytes.type === 'application/pdf'
-          ? blobOrBytes
-          : new Blob([blobOrBytes], { type: 'application/pdf' });
-    }
-
-    const url = URL.createObjectURL(pdfBlob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = safeName;
-    link.rel = 'noopener';
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    if (typeof URL.revokeObjectURL === 'function') {
-      setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return deliverPdfOnWeb(blobOrBytes, safeName, mode).handled;
 }
 
 /**
@@ -521,7 +501,7 @@ export async function shareA4PdfViaWhatsApp(
   });
 
   if (!nativeResult.handled) {
-    triggerPdfBlobDownload(data, safeFilename);
+    triggerPdfBlobDownload(data, safeFilename, 'save');
   }
 
   return {

@@ -460,6 +460,14 @@ export function TeacherHomeworkCreate() {
       return;
     }
 
+    if (
+      (file.type || '').toLowerCase() === 'image/svg+xml' ||
+      /\.svgz?$/i.test(file.name || '')
+    ) {
+      toast.error('SVG files are not allowed for security reasons. Please upload PNG, JPEG, or WebP.');
+      return;
+    }
+
     if (file.type.startsWith('image/')) {
       try {
         let compressed = await compressImageFileToDataUrl(file, 1280, 0.72);
@@ -477,6 +485,32 @@ export function TeacherHomeworkCreate() {
       } catch {
         toast.error('Failed to process image attachment.');
       }
+      return;
+    }
+
+    const ALLOWED_DOC_MIMES = new Set([
+      'application/pdf',
+      'text/plain',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    ]);
+    const ALLOWED_DOC_EXT_RE = /\.(pdf|txt|doc|docx|xls|xlsx|ppt|pptx)$/i;
+    const BLOCKED_DOC_EXT_RE = /\.(html?|xhtml|mht|mhtml|js|mjs|cjs|svg|svgz|xml)$/i;
+    const lowerFileName = (file.name || '').toLowerCase();
+    const mimeLower = (file.type || '').toLowerCase();
+
+    if (
+      BLOCKED_DOC_EXT_RE.test(lowerFileName) ||
+      mimeLower.includes('html') ||
+      mimeLower.includes('javascript') ||
+      mimeLower.includes('svg') ||
+      (!ALLOWED_DOC_MIMES.has(mimeLower) && !ALLOWED_DOC_EXT_RE.test(lowerFileName))
+    ) {
+      toast.error('Unsupported file type. Allowed: PDF, TXT, Word, Excel, PowerPoint, or raster images.');
       return;
     }
 

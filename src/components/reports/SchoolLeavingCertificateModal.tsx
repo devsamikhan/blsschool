@@ -147,10 +147,10 @@ export function SchoolLeavingCertificateModal({
     });
 
     if (res.method === 'download') {
-      toast.info('Print popup unavailable on this device — downloaded printable SLC instead.');
+      toast.info('Direct print unavailable on this device — downloaded printable SLC instead.');
     } else if (!res.ok || res.method === 'blocked') {
       toast.error(
-        'Unable to open print preview on this device/WebView. Please allow popups or use Download A4 PDF.',
+        'Unable to start printing on this device. Please use Download A4 PDF instead.',
         { duration: 6000 }
       );
     }

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useCallback, useState, useMemo, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { User, Class, FeeRecord } from '../../types';
@@ -166,18 +166,22 @@ export function PrincipalStudents() {
   const isLoading = usersLoading || classesLoading;
   const reportDocRef = useMemo(() => `STU-ROSTER-${Date.now().toString().slice(-6)}`, []);
 
-  // Real-time Event Listeners
-  useEventListener(EVENTS.USER_CHANGE, () => {
+  // Real-time Event Listeners (stable callbacks prevent re-subscribe flicker)
+  const handleUsersSync = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['users'] });
-  });
+  }, [queryClient]);
 
-  useEventListener(EVENTS.CLASS_CHANGE, () => {
+  const handleClassesSync = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['classes'] });
-  });
+  }, [queryClient]);
 
-  useEventListener(EVENTS.FEE_CHANGE, () => {
+  const handleFeesSync = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['feeRecords'] });
-  });
+  }, [queryClient]);
+
+  useEventListener(EVENTS.USER_CHANGE, handleUsersSync);
+  useEventListener(EVENTS.CLASS_CHANGE, handleClassesSync);
+  useEventListener(EVENTS.FEE_CHANGE, handleFeesSync);
 
   const getStudentPendingBalance = (studentId: string): number => {
     return feeRecords
@@ -200,6 +204,15 @@ export function PrincipalStudents() {
     setParentData({ name: '', phone: '', email: '' });
     setIsModalOpen(true);
   };
+
+  const openStudentProfile = useCallback(
+    (student: User) => {
+      const next = new URLSearchParams(searchParams);
+      next.set('profile', student.id);
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
 
   const openEditModal = (student: User) => {
     setEditingStudent(student);
@@ -615,7 +628,10 @@ export function PrincipalStudents() {
       header: 'Actions',
       className: 'text-right',
       cell: (row) => (
-        <div className="flex items-center justify-end gap-1">
+        <div
+          className="flex items-center justify-end gap-1"
+          onClick={(e) => e.stopPropagation()}
+        >
           <Button
             size="sm"
             variant="ghost"
@@ -846,6 +862,7 @@ export function PrincipalStudents() {
         <DataTable
           data={tableData}
           columns={columns}
+          onRowClick={(row) => openStudentProfile(row.rawStudent)}
           searchPlaceholder="Search students by name, RegNo, school ID, guardian, CNIC, or +923 phone..."
           searchKeys={['name', 'regNo', 'schoolId', 'guardianName', 'className', 'guardianPhone', 'phone', 'whatsappPhone', 'fatherCnic', 'bFormNumber']}
           exportFilename="principal_students_registry"
@@ -867,7 +884,12 @@ export function PrincipalStudents() {
           ]}
           mobileCardRender={(row) => (
             <div className="space-y-3 min-w-0">
-              <div className="flex items-start justify-between gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => openStudentProfile(row.rawStudent)}
+                className="w-full text-left flex items-start justify-between gap-2 min-w-0 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                aria-label={`View profile of ${row.name}`}
+              >
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <div className="h-9 w-9 shrink-0 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800">
                     {(row.name || '?').charAt(0)}
@@ -887,7 +909,7 @@ export function PrincipalStudents() {
                 >
                   {row.status}
                 </span>
-              </div>
+              </button>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 min-w-0">
@@ -1193,6 +1215,8 @@ export function PrincipalStudents() {
                 </label>
                 <input
                   type="text"
+                  autoComplete="new-password"
+                  name="bls-student-new-password"
                   placeholder={editingStudent ? 'Leave blank to keep existing' : 'Default: welcome123'}
                   value={formData.password || ''}
                   onChange={(e) => setFormData({ ...formData, password: e.target.value })}
@@ -1212,6 +1236,7 @@ export function PrincipalStudents() {
                 <input
                   type="text"
                   inputMode="numeric"
+                  autoComplete="off"
                   maxLength={6}
                   placeholder={editingStudent ? 'Leave blank to keep existing' : 'e.g. 4829'}
                   value={formData.pin || ''}

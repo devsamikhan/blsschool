@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { updateUser } from '../../lib/api';
+import { sanitizeUrl, updateUser } from '../../lib/api';
 import { reactiveStore } from '../../lib/reactiveStore';
 import { dispatchCustomEvent, EVENTS } from '../../lib/events';
 import { SUPERADMIN_TENANT_ID } from '../../lib/saas/tenantManager';
@@ -186,12 +186,18 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
       const normalizedWhatsapp = formatPkPhone(profileWhatsappPhone) || normalizedPhone;
       setProfilePhone(normalizedPhone);
       setProfileWhatsappPhone(normalizedWhatsapp);
+      const safeProfilePic = sanitizeUrl(profilePic.trim());
+      if (profilePic.trim() && !safeProfilePic) {
+        toast.error('Invalid profile picture URL. Use an https:// link or raster image.');
+        setIsUpdatingProfile(false);
+        return;
+      }
       const profileUpdates: Partial<UserType> = {
         name: profileName.trim(),
         email: profileEmail.trim(),
         phone: normalizedPhone,
         whatsappPhone: normalizedWhatsapp,
-        profilePic: profilePic.trim(),
+        profilePic: safeProfilePic,
       };
       const targetUserId = persistedUser?.id || user.id;
       if (user.role === 'superadmin') {
@@ -275,9 +281,12 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
           toast.error('Current password or PIN is incorrect.');
           return;
         }
+      } else if (!user.mustChangePassword) {
+        toast.error('Cannot verify current password. Please contact the school administrator.');
+        return;
       }
-    } else if (user.schoolId === 'ADM001' && trimmedCurrent !== 'welcome123') {
-      toast.error('Current password or PIN is incorrect.');
+    } else if (!user.mustChangePassword) {
+      toast.error('Cannot verify current password. Please contact the school administrator.');
       return;
     }
 

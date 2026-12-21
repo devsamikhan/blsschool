@@ -32,6 +32,26 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
   $Version = $PkgJson.version
 }
 
+# Assert version parity across package.json, tauri.conf.json, Cargo.toml, and android/app/build.gradle
+$TauriConf = Get-Content (Join-Path $RepoRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
+$CargoToml = Get-Content (Join-Path $RepoRoot "src-tauri\Cargo.toml") -Raw
+$CargoVersion = if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "" }
+$GradleText = Get-Content (Join-Path $RepoRoot "android\app\build.gradle") -Raw
+$GradleVersion = if ($GradleText -match '(?m)^\s*versionName\s+"([^"]+)"') { $Matches[1] } else { "" }
+
+$VersionSources = [ordered]@{
+  "package.json"              = $PkgJson.version
+  "src-tauri/tauri.conf.json" = $TauriConf.version
+  "src-tauri/Cargo.toml"      = $CargoVersion
+  "android/app/build.gradle"  = $GradleVersion
+  "target (-Version)"         = $Version
+}
+$VersionMismatches = @($VersionSources.GetEnumerator() | Where-Object { [string]::IsNullOrWhiteSpace($_.Value) -or $_.Value -ne $Version })
+if ($VersionMismatches.Count -gt 0) {
+  $Summary = ($VersionSources.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ", "
+  throw "Version parity check failed: $Summary"
+}
+
 $OutDir = Join-Path $RepoRoot "release-artifacts"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
@@ -53,20 +73,25 @@ $AndroidArtifact = $null
 if (-not $SkipWindows) {
   Write-Host "`n[2/4] Building Tauri v2 Windows NSIS (.exe) & updater artifacts..." -ForegroundColor Yellow
   $KeyPath = Join-Path $RepoRoot "src-tauri\keys\tauri-updater.key"
-  if (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-    $env:CI = "1"
-    Write-Host "Using TAURI_SIGNING_PRIVATE_KEY from environment." -ForegroundColor DarkGray
-  } elseif (Test-Path $KeyPath) {
-    $env:CI = "1"
-    $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $KeyPath -Raw).Trim()
-    $env:TAURI_SIGNING_PRIVATE_KEY_PATH = $KeyPath
-    Write-Host "Using Tauri signing key: $KeyPath" -ForegroundColor DarkGray
-  } else {
-    throw "TAURI_SIGNING_PRIVATE_KEY environment variable is not set and fallback key file not found at $KeyPath."
-  }
+  try {
+    if (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+      $env:CI = "1"
+      Write-Host "Using TAURI_SIGNING_PRIVATE_KEY from environment." -ForegroundColor DarkGray
+    } elseif (Test-Path $KeyPath) {
+      $env:CI = "1"
+      $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $KeyPath -Raw).Trim()
+      $env:TAURI_SIGNING_PRIVATE_KEY_PATH = $KeyPath
+      Write-Host "Using Tauri signing key: $KeyPath" -ForegroundColor DarkGray
+    } else {
+      throw "TAURI_SIGNING_PRIVATE_KEY environment variable is not set and fallback key file not found at $KeyPath."
+    }
 
-  npx tauri build --ci
-  if ($LASTEXITCODE -ne 0) { throw "Tauri Windows build failed." }
+    npx tauri build --ci
+    if ($LASTEXITCODE -ne 0) { throw "Tauri Windows build failed." }
+  } finally {
+    Remove-Item Env:\TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:\TAURI_SIGNING_PRIVATE_KEY_PATH -ErrorAction SilentlyContinue
+  }
 
   $NsisDir = Join-Path $RepoRoot "src-tauri\target\release\bundle\nsis"
   $SetupExe = Get-ChildItem -Path $NsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -75,10 +100,11 @@ if (-not $SkipWindows) {
     $DestExePath = Join-Path $OutDir $DestExeName
     Copy-Item $SetupExe.FullName $DestExePath -Force
     $Hash = (Get-FileHash $DestExePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $SigFile = Get-ChildItem -Path $NsisDir -Filter "*.sig" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $SigFile) {
-      throw "Tauri updater signature (.sig) file not found under $NsisDir. Refusing to publish unsigned Windows release."
+    $ExpectedSigPath = "$($SetupExe.FullName).sig"
+    if (-not (Test-Path -LiteralPath $ExpectedSigPath -PathType Leaf)) {
+      throw "Tauri updater signature (.sig) file not found for $($SetupExe.Name) at $ExpectedSigPath. Refusing to publish unsigned Windows release."
     }
+    $SigFile = Get-Item -LiteralPath $ExpectedSigPath
     $WindowsSigContent = (Get-Content $SigFile.FullName -Raw).Trim()
     if ([string]::IsNullOrWhiteSpace($WindowsSigContent)) {
       throw "Tauri updater signature (.sig) file is empty: $($SigFile.FullName)"

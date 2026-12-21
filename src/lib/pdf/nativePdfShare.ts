@@ -1,12 +1,17 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { invoke } from '@tauri-apps/api/core';
+import { toast } from 'sonner';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { openWhatsApp } from '@/lib/whatsapp';
+
+export const WEB_BLOB_REVOKE_DELAY_MS = 60_000;
 
 export interface SavedPdfIpcResult {
   file_path: string;
   filename: string;
   bytes_written: number;
   opened: boolean;
+  opened_in_browser?: boolean;
 }
 
 export interface PdfSharePlugin {
@@ -23,6 +28,7 @@ export interface PdfSharePlugin {
     filename: string;
     method: string;
     filePath?: string;
+    displayPath?: string;
   }>;
   printHtml(options: {
     html: string;
@@ -44,8 +50,10 @@ export interface NativePdfSaveShareOptions {
   shareToWhatsApp?: boolean;
   phone?: string;
   openAfterSave?: boolean;
+  openInBrowser?: boolean;
   openFolder?: boolean;
   action?: 'save' | 'open' | 'share';
+  silent?: boolean;
 }
 
 export interface NativePdfSaveShareResult {
@@ -53,6 +61,8 @@ export interface NativePdfSaveShareResult {
   platform: NativePdfPlatform;
   method?: string;
   filePath?: string;
+  filename?: string;
+  displayPath?: string;
 }
 
 export function detectNativePdfPlatform(): NativePdfPlatform {
@@ -122,15 +132,7 @@ export async function pdfPayloadToBase64(blobOrBytes: Blob | Uint8Array): Promis
   throw new Error('Unable to serialize PDF payload to base64');
 }
 
-function triggerWebBlobDownload(blobOrBytes: Blob | Uint8Array, safeName: string): boolean {
-  if (
-    typeof document === 'undefined' ||
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function'
-  ) {
-    return false;
-  }
-  let pdfBlob: Blob;
+function toPdfBlob(blobOrBytes: Blob | Uint8Array): Blob {
   if (blobOrBytes instanceof Uint8Array || ArrayBuffer.isView(blobOrBytes)) {
     const view = blobOrBytes as ArrayBufferView;
     const src =
@@ -139,14 +141,17 @@ function triggerWebBlobDownload(blobOrBytes: Blob | Uint8Array, safeName: string
         : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
     const copy = new Uint8Array(src.byteLength);
     copy.set(src);
-    pdfBlob = new Blob([copy.buffer], { type: 'application/pdf' });
-  } else {
-    pdfBlob =
-      blobOrBytes.type === 'application/pdf'
-        ? blobOrBytes
-        : new Blob([blobOrBytes], { type: 'application/pdf' });
+    return new Blob([copy.buffer], { type: 'application/pdf' });
   }
-  const url = URL.createObjectURL(pdfBlob);
+  return blobOrBytes.type === 'application/pdf'
+    ? blobOrBytes
+    : new Blob([blobOrBytes], { type: 'application/pdf' });
+}
+
+function triggerAnchorDownloadForUrl(url: string, safeName: string): boolean {
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
   const link = document.createElement('a');
   link.href = url;
   link.download = safeName;
@@ -155,20 +160,85 @@ function triggerWebBlobDownload(blobOrBytes: Blob | Uint8Array, safeName: string
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  if (typeof URL.revokeObjectURL === 'function') {
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  }
   return true;
+}
+
+/**
+ * Delivers a PDF cleanly in a normal Web Browser / PWA without ever replacing the current app tab:
+ * - `mode === 'open'`: opens the PDF Blob URL in a new browser tab (`_blank`, `noopener,noreferrer`)
+ *   and delays `URL.revokeObjectURL` for 60s so rendering finishes cleanly; falls back immediately to
+ *   direct `<a download>` on the same Blob URL if a popup blocker intervenes.
+ * - `mode === 'save'`: triggers a direct `<a download>` with a 60s `URL.revokeObjectURL` delay.
+ */
+export function deliverPdfOnWeb(
+  blobOrBytes: Blob | Uint8Array,
+  filename: string,
+  mode: 'open' | 'save' = 'open'
+): { handled: boolean; method: 'web_new_tab' | 'web_download' | 'web_download_fallback' | 'failed' } {
+  const safeName = sanitizeNativePdfFilename(filename);
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return { handled: false, method: 'failed' };
+  }
+
+  let url = '';
+  try {
+    const pdfBlob = toPdfBlob(blobOrBytes);
+    url = URL.createObjectURL(pdfBlob);
+
+    if (mode === 'open' && typeof window !== 'undefined' && typeof window.open === 'function') {
+      let popup: Window | null = null;
+      try {
+        popup = window.open(url, '_blank', 'noopener,noreferrer');
+      } catch {
+        popup = null;
+      }
+      if (popup) {
+        if (typeof URL.revokeObjectURL === 'function') {
+          setTimeout(() => URL.revokeObjectURL(url), WEB_BLOB_REVOKE_DELAY_MS);
+        }
+        return { handled: true, method: 'web_new_tab' };
+      }
+
+      const downloadedFallback = triggerAnchorDownloadForUrl(url, safeName);
+      if (typeof URL.revokeObjectURL === 'function') {
+        setTimeout(() => URL.revokeObjectURL(url), WEB_BLOB_REVOKE_DELAY_MS);
+      }
+      return {
+        handled: downloadedFallback,
+        method: downloadedFallback ? 'web_download_fallback' : 'failed',
+      };
+    }
+
+    const downloaded = triggerAnchorDownloadForUrl(url, safeName);
+    if (typeof URL.revokeObjectURL === 'function') {
+      setTimeout(() => URL.revokeObjectURL(url), WEB_BLOB_REVOKE_DELAY_MS);
+    }
+    return {
+      handled: downloaded,
+      method: downloaded ? 'web_download' : 'failed',
+    };
+  } catch {
+    if (url && typeof URL.revokeObjectURL === 'function') {
+      setTimeout(() => URL.revokeObjectURL(url), WEB_BLOB_REVOKE_DELAY_MS);
+    }
+    return { handled: false, method: 'failed' };
+  }
+}
+
+function triggerWebBlobDownload(blobOrBytes: Blob | Uint8Array, safeName: string): boolean {
+  return deliverPdfOnWeb(blobOrBytes, safeName, 'save').handled;
 }
 
 /**
  * Unified One-Tap PDF Save / Open / WhatsApp Share bridge:
  * - Windows Desktop (.exe / Tauri): saves directly into `Downloads/BLS-Reports/` and opens
- *   automatically in the user's default PDF viewer (or selects in Explorer for drag-share).
- * - Android APK (Capacitor): writes FileProvider/Downloads PDF and opens native WhatsApp
- *   or Android Share Sheet / PDF viewer with zero popup blockers.
- * - Web Browser: supports Web Share Level 2 file sharing when `shareToWhatsApp` is requested,
- *   or downloads the PDF + opens WhatsApp Web with prefilled message when a target phone is given.
+ *   directly in the user's external browser (Edge/Chrome/Firefox/Brave) — NEVER inside WebView!
+ *   (Or reveals in Explorer + opens WhatsApp Web in browser when sharing.)
+ * - Android APK (Capacitor): directly downloads to `Downloads/BLS School/<filename>` via
+ *   `MediaStore.Downloads` (no storage permission prompt, no forced viewer popup!) with a toast.
+ *   Explicit WhatsApp share still opens native WhatsApp / Share Sheet.
+ * - Web Browser / PWA: opens PDF cleanly in a new `_blank` tab (with 60s blob revoke delay and
+ *   direct download fallback if popup blocked), never replacing the active app tab.
  */
 export async function saveOrSharePdfNative(
   blobOrBytes: Blob | Uint8Array,
@@ -179,40 +249,55 @@ export async function saveOrSharePdfNative(
   const formattedPhone = options.phone ? formatPkPhone(options.phone) : '';
   const waDigits = formattedPhone ? normalizeWaDigits(formattedPhone) : '';
   const caption = options.text || options.title || `BLS School Document (${safeName})`;
+  const isShare = options.action === 'share' || Boolean(options.shareToWhatsApp);
 
   if (platform === 'tauri') {
     try {
       const base64Data = await pdfPayloadToBase64(blobOrBytes);
-      const isShare = options.action === 'share' || Boolean(options.shareToWhatsApp);
+      const shouldOpenAfterSave = options.openAfterSave ?? !isShare;
+      const shouldOpenInBrowser = options.openInBrowser ?? (shouldOpenAfterSave && !isShare);
       const saved = await invoke<SavedPdfIpcResult>('save_and_open_pdf', {
         filename: safeName,
         base64Data,
-        openAfterSave: options.openAfterSave ?? !isShare,
+        openAfterSave: shouldOpenAfterSave,
+        openInBrowser: shouldOpenInBrowser,
         openFolder: options.openFolder ?? isShare,
       });
 
-      if (options.shareToWhatsApp && waDigits && typeof window !== 'undefined') {
-        const waUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(caption)}`;
-        try {
-          window.open(waUrl, '_blank', 'noopener,noreferrer');
-        } catch {
-          /* non-fatal if browser opener skipped */
-        }
+      if (options.shareToWhatsApp && waDigits) {
+        await openWhatsApp({
+          phone: waDigits,
+          message: caption,
+          platformOverride: 'desktop-tauri',
+          silent: true,
+        });
       }
+
+      const method = isShare
+        ? 'tauri_saved_folder_and_wa'
+        : shouldOpenInBrowser
+          ? saved.opened_in_browser === false
+            ? 'tauri_saved_and_opened'
+            : 'tauri_opened_in_browser'
+          : shouldOpenAfterSave
+            ? 'tauri_saved_and_opened'
+            : 'tauri_saved';
 
       return {
         handled: true,
         platform: 'tauri',
-        method: isShare ? 'tauri_saved_folder_and_wa' : 'tauri_saved_and_opened',
+        method,
         filePath: saved.file_path,
+        filename: saved.filename || safeName,
       };
     } catch (err) {
       console.warn('[NativePdfShare] Tauri save_and_open_pdf fallback:', err);
-      const webOk = triggerWebBlobDownload(blobOrBytes, safeName);
+      const webRes = deliverPdfOnWeb(blobOrBytes, safeName, isShare ? 'save' : 'open');
       return {
-        handled: webOk,
+        handled: webRes.handled,
         platform: 'tauri',
-        method: webOk ? 'web_blob_fallback' : 'failed',
+        method: webRes.handled ? 'web_blob_fallback' : 'failed',
+        filename: safeName,
       };
     }
   }
@@ -220,6 +305,7 @@ export async function saveOrSharePdfNative(
   if (platform === 'android') {
     try {
       const base64Data = await pdfPayloadToBase64(blobOrBytes);
+      const androidAction: 'save' | 'share' = isShare ? 'share' : 'save';
       const res = await PdfShare.saveAndSharePdf({
         filename: safeName,
         base64Data,
@@ -227,16 +313,20 @@ export async function saveOrSharePdfNative(
         text: caption,
         shareToWhatsApp: Boolean(options.shareToWhatsApp),
         targetPhone: waDigits || undefined,
-        action:
-          options.action ||
-          (options.shareToWhatsApp ? 'share' : options.openAfterSave === false ? 'save' : 'save'),
+        action: androidAction,
       });
       if (res?.ok) {
+        const displayPath = res.displayPath || `Downloads/BLS School/${res.filename || safeName}`;
+        if (!isShare && !options.silent && res.method === 'android_direct_download') {
+          toast.success(`PDF downloaded to ${displayPath}`);
+        }
         return {
           handled: true,
           platform: 'android',
           method: res.method,
           filePath: res.filePath,
+          filename: res.filename || safeName,
+          displayPath,
         };
       }
     } catch (err) {
@@ -247,11 +337,12 @@ export async function saveOrSharePdfNative(
       handled: webOk,
       platform: 'android',
       method: webOk ? 'web_blob_fallback' : 'failed',
+      filename: safeName,
     };
   }
 
-  // Web Browser path
-  if (options.shareToWhatsApp) {
+  // Web Browser / PWA path
+  if (isShare) {
     try {
       const bytes =
         blobOrBytes instanceof Uint8Array
@@ -285,32 +376,37 @@ export async function saveOrSharePdfNative(
           text: caption,
           files: [file],
         });
-        return { handled: true, platform: 'web', method: 'web_share_api' };
+        return { handled: true, platform: 'web', method: 'web_share_api', filename: safeName };
       }
     } catch {
       // User dismissed Web Share or unsupported; continue to download + wa.me
     }
 
     const downloaded = triggerWebBlobDownload(blobOrBytes, safeName);
-    if (waDigits && typeof window !== 'undefined' && typeof window.open === 'function') {
-      try {
-        window.open(
-          `https://wa.me/${waDigits}?text=${encodeURIComponent(caption)}`,
-          '_blank',
-          'noopener,noreferrer'
-        );
-      } catch {
-        /* ignore popup failure */
-      }
+    if (waDigits) {
+      await openWhatsApp({
+        phone: waDigits,
+        message: caption,
+        silent: true,
+      });
     }
     return {
       handled: downloaded,
       platform: 'web',
       method: waDigits ? 'download_and_wa_link' : 'download',
+      filename: safeName,
     };
   }
 
-  return { handled: false, platform: 'web' };
+  const webMode: 'open' | 'save' =
+    options.action === 'save' || options.openAfterSave === false ? 'save' : 'open';
+  const webRes = deliverPdfOnWeb(blobOrBytes, safeName, webMode);
+  return {
+    handled: webRes.handled,
+    platform: 'web',
+    method: webRes.method,
+    filename: safeName,
+  };
 }
 
 /**

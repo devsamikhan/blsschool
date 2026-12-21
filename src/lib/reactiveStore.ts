@@ -442,6 +442,20 @@ class ReactiveStore {
       incomingPwdAt > 0 &&
       incomingPwdAt > existingPwdAt;
 
+    const existingPinAt = parseTimestampMs(existing?.pinUpdatedAt);
+    const incomingPinAt = parseTimestampMs(incoming?.pinUpdatedAt);
+    const hasNewerPinTimestamp =
+      Boolean(options?.allowTimestampedClear) &&
+      incomingPinAt > 0 &&
+      incomingPinAt > existingPinAt;
+
+    const existingParentPwdAt = parseTimestampMs(existing?.parentAccessUpdatedAt);
+    const incomingParentPwdAt = parseTimestampMs(incoming?.parentAccessUpdatedAt);
+    const hasNewerParentPwdTimestamp =
+      Boolean(options?.allowTimestampedClear) &&
+      incomingParentPwdAt > 0 &&
+      incomingParentPwdAt > existingParentPwdAt;
+
     const hasIncomingPasswordHash =
       typeof incoming?.passwordHash === 'string' && incoming.passwordHash.length > 0;
     const hasIncomingPlainPassword =
@@ -463,10 +477,10 @@ class ReactiveStore {
     const hasIncomingPlainPin =
       typeof incoming?.pin === 'string' && incoming.pin.length > 0;
     if (!hasIncomingPinHash) {
-      if (existing?.pinHash && (incoming?.pinHash === undefined || !hasNewerPasswordTimestamp)) {
+      if (existing?.pinHash && (incoming?.pinHash === undefined || !hasNewerPinTimestamp)) {
         merged.pinHash = existing.pinHash;
       }
-      if (!hasIncomingPlainPin && existing?.pin && !hasNewerPasswordTimestamp) {
+      if (!hasIncomingPlainPin && existing?.pin && !hasNewerPinTimestamp) {
         merged.pin = existing.pin;
       }
     }
@@ -475,7 +489,7 @@ class ReactiveStore {
       typeof incoming?.parentAccessPassword === 'string' &&
       incoming.parentAccessPassword.length > 0;
     if (!hasIncomingParentAccess && existing?.parentAccessPassword) {
-      if (incoming?.parentAccessPassword === undefined || !hasNewerPasswordTimestamp) {
+      if (incoming?.parentAccessPassword === undefined || !hasNewerParentPwdTimestamp) {
         merged.parentAccessPassword = existing.parentAccessPassword;
       }
     }
@@ -653,13 +667,6 @@ class ReactiveStore {
       skipNotify: options?.silent,
     });
 
-    // 2. Dispatch UI change event if mutation applies to currently active tenant
-    if (!options?.silent && targetTenantId === activeTenantId) {
-      this.dispatchResourceEvent(resource);
-    }
-
-    const targetId = String(committedItem.id);
-
     // 3. Construct Delta Mutation using full merged entity
     const delta: DeltaMutation = {
       id: this.generateUniqueId('delta'),
@@ -672,12 +679,18 @@ class ReactiveStore {
       timestamp: nowIso,
     };
 
-    // 4. Broadcast across local tabs & background worker
+    // 4. Broadcast delta to sibling tabs BEFORE firing UI event so they never read stale state
     try {
       this.syncChannel?.postMessage({ type: 'REACTIVE_DELTA', delta });
     } catch { /* ignore */ }
 
+    // 5. Dispatch UI change event if mutation applies to currently active tenant
+    if (!options?.silent && targetTenantId === activeTenantId) {
+      this.dispatchResourceEvent(resource);
+    }
+
     // 5. Broadcast to Tauri Native Mesh & SQLite changelog
+    const targetId = String(committedItem.id);
     if (!options?.skipP2P) {
       try {
         import('./p2p/tauriP2P').then(({ tauriP2PEngine }) => {
@@ -834,10 +847,11 @@ class ReactiveStore {
 
   /**
    * Hydrate all LMS collections from Supabase Cloud Database and subscribe to Postgres Realtime for active tenant.
+   * Pass `forceRefresh = true` from Sync Now buttons or post-login hooks to pull live changes immediately.
    */
-  public initSupabaseCloudSync(): Promise<void> {
+  public initSupabaseCloudSync(forceRefresh = false): Promise<void> {
     const activeTenantId = this.getActiveTenantId();
-    if (this.supabaseBootPromise && this.supabaseBootTenantId === activeTenantId) {
+    if (!forceRefresh && this.supabaseBootPromise && this.supabaseBootTenantId === activeTenantId) {
       return this.supabaseBootPromise;
     }
 
@@ -1111,6 +1125,17 @@ class ReactiveStore {
 
     if (delta.mutationType === 'DELETE') {
       if (existingIdx === undefined) {
+        return false;
+      }
+      if (
+        resource === 'users' &&
+        (targetId === 'user-root-admin' ||
+          targetId === 'user-superadmin' ||
+          existing?.schoolId === 'ADM001' ||
+          existing?.schoolId === 'SUP001' ||
+          existing?.role === 'superadmin' ||
+          existing?.role === 'admin')
+      ) {
         return false;
       }
       const lastIdx = workingList.length - 1;

@@ -2,6 +2,7 @@ package com.bls.school.management;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.webkit.JavascriptInterface;
@@ -167,6 +168,13 @@ public class MainActivity extends BridgeActivity {
 
                 if (!wantsVideo) {
                     super.onPermissionRequest(request);
+                    return;
+                }
+
+                Uri origin = request.getOrigin();
+                String originHost = origin != null ? origin.getHost() : null;
+                if (originHost == null || !"localhost".equalsIgnoreCase(originHost)) {
+                    request.deny();
                     return;
                 }
 

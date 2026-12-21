@@ -185,27 +185,23 @@ export interface ApproveClassAttendanceResult {
 }
 
 const studentIndexCache = new WeakMap<User[], StudentQrIndex>();
+const classDateScanQueues = new Map<string, Promise<unknown>>();
+
+function runSerializedScan<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = classDateScanQueues.get(queueKey) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const tail = next.finally(() => {
+    if (classDateScanQueues.get(queueKey) === tail) {
+      classDateScanQueues.delete(queueKey);
+    }
+  });
+  classDateScanQueues.set(queueKey, tail);
+  return next;
+}
 
 function normalizeLookupKey(value?: string | null): string {
   if (!value) return '';
   return String(value).trim().replace(/\s+/g, ' ').toUpperCase();
-}
-
-function decodeBase64Utf8(b64: string): string {
-  const normalized = b64.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
-  if (typeof atob === 'function') {
-    const bin = atob(padded);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    return new TextDecoder().decode(bytes);
-  }
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(padded, 'base64').toString('utf8');
-  }
-  return '';
 }
 
 function formatClassLabel(cls?: Class | null): string {
@@ -248,23 +244,9 @@ export function extractQrCandidateCodes(rawText: string): string[] {
     }
   };
 
-  // 1. ED25519.<payloadB64>.<signature> from tokenGenerator.ts / UserWelcomeSlipModal
-  if (/^ED25519\.[A-Za-z0-9+/=_-]+\.[A-Za-z0-9+/=_-]+$/i.test(trimmed)) {
-    const parts = trimmed.split('.');
-    try {
-      const jsonStr = decodeBase64Utf8(parts[1] || '');
-      if (jsonStr) {
-        const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
-        push(parsed.regNo as string);
-        push(parsed.reg_no as string);
-        push(parsed.school_id as string);
-        push(parsed.schoolId as string);
-        push(parsed.user_id as string);
-        push(parsed.userId as string);
-      }
-    } catch {
-      /* ignore malformed token payload */
-    }
+  // 1. Reject unverified ED25519.<payloadB64>.<signature> tokens (no signature verification here)
+  if (/^ED25519\./i.test(trimmed)) {
+    return [];
   }
 
   // 2. JSON object payload
@@ -477,7 +459,9 @@ function findTodayClassRecord(
   if (fromStore) return fromStore;
 
   return (
-    existingAttendance.find((a) => a.classId === classId && a.date === date) || null
+    existingAttendance
+      .filter((a) => assertTenantIsolation(a?.tenantId, activeTenantId))
+      .find((a) => a.classId === classId && a.date === date) || null
   );
 }
 
@@ -548,172 +532,183 @@ export async function applyQrAttendanceScan(
     };
   }
 
-  const existingRecord = findTodayClassRecord(student.classId, date, existingAttendance);
+  const activeTenantId = getActiveTenantId();
+  const queueKey = `${activeTenantId}:${student.classId}:${date}`;
 
-  if (
-    existingRecord &&
-    (existingRecord.isLocked !== false || existingRecord.approvalStatus === 'approved')
-  ) {
-    return {
-      status: 'register_locked',
-      normalizedCode: resolution.normalizedCode,
-      student,
-      studentClass,
-      attendanceRecord: existingRecord,
-      studentEntry: null,
-      message: `${classLabel} register for ${date} is already locked.`,
-    };
-  }
+  return runSerializedScan(queueKey, async () => {
+    const existingRecord = findTodayClassRecord(student.classId, date, existingAttendance);
 
-  if (existingRecord) {
-    const existingEntry = existingRecord.records.find((r) => r.studentId === student.id);
     if (
-      existingEntry &&
-      (existingEntry.status === 'present' ||
-        existingEntry.status === 'late' ||
-        existingEntry.status === 'leave')
+      existingRecord &&
+      (existingRecord.isLocked !== false ||
+        existingRecord.approvalStatus === 'approved' ||
+        existingRecord.approvalStatus === 'pending_principal')
     ) {
-      const statusLabel =
-        existingEntry.status === 'late'
-          ? 'Late'
-          : existingEntry.status === 'leave'
-            ? 'On Leave'
-            : 'Present';
       return {
-        status: 'already_marked',
+        status: 'register_locked',
         normalizedCode: resolution.normalizedCode,
         student,
         studentClass,
         attendanceRecord: existingRecord,
-        studentEntry: existingEntry,
-        checkInTime: existingEntry.checkInTime,
-        message: `${student.name} is already marked ${statusLabel} today${existingEntry.checkInTime ? ` (${existingEntry.checkInTime})` : ''}.`,
+        studentEntry: null,
+        message:
+          existingRecord.approvalStatus === 'approved'
+            ? `${classLabel} register for ${date} is approved by Principal and locked.`
+            : existingRecord.approvalStatus === 'pending_principal'
+              ? `${classLabel} register for ${date} is pending Principal approval and locked.`
+              : `${classLabel} register for ${date} is already locked.`,
       };
     }
-  } else if (!autoCreateMissingRecord) {
+
+    if (existingRecord) {
+      const existingEntry = existingRecord.records.find((r) => r.studentId === student.id);
+      if (
+        existingEntry &&
+        (existingEntry.status === 'present' ||
+          existingEntry.status === 'late' ||
+          existingEntry.status === 'leave')
+      ) {
+        const statusLabel =
+          existingEntry.status === 'late'
+            ? 'Late'
+            : existingEntry.status === 'leave'
+              ? 'On Leave'
+              : 'Present';
+        return {
+          status: 'already_marked',
+          normalizedCode: resolution.normalizedCode,
+          student,
+          studentClass,
+          attendanceRecord: existingRecord,
+          studentEntry: existingEntry,
+          checkInTime: existingEntry.checkInTime,
+          message: `${student.name} is already marked ${statusLabel} today${existingEntry.checkInTime ? ` (${existingEntry.checkInTime})` : ''}.`,
+        };
+      }
+    } else if (!autoCreateMissingRecord) {
+      return {
+        status: 'not_found',
+        normalizedCode: resolution.normalizedCode,
+        student,
+        studentClass,
+        attendanceRecord: null,
+        studentEntry: null,
+        message: `No open attendance register found for ${classLabel} on ${date}.`,
+      };
+    }
+
+    const checkInTime = formatCheckInTime(markTime);
+    const regNo = student.regNo || student.schoolId || '';
+    const phone = formatPkPhone(student.phone) || student.phone || '';
+    const whatsappPhone =
+      formatPkPhone(student.whatsappPhone || student.phone) ||
+      student.whatsappPhone ||
+      student.phone ||
+      '';
+
+    const newEntry: StudentAttendance = {
+      studentId: student.id,
+      studentName: student.name,
+      regNo,
+      phone,
+      whatsappPhone,
+      status: 'present',
+      checkInTime,
+      scanMethod,
+    };
+
+    let savedRecord: AttendanceRecord;
+    const nowIso = new Date().toISOString();
+    // Keep live unlocked QR scans in 'open_window' so subsequent scans accumulate cleanly;
+    // 'pending_principal' is applied strictly by finalizeQrAttendanceRegisters / autoStageAttendanceAfterCutoff.
+    const draftApprovalStatus = 'open_window' as const;
+
+    if (existingRecord) {
+      const hasEntry = existingRecord.records.some((r) => r.studentId === student.id);
+      const nextRecords = hasEntry
+        ? existingRecord.records.map((r) => (r.studentId === student.id ? newEntry : r))
+        : [...existingRecord.records, newEntry];
+
+      // Omit isLocked so teachers can update an unlocked live QR record without triggering unlock-only RBAC
+      savedRecord = await updateAttendance(existingRecord.id, {
+        records: nextRecords,
+        markedBy: actor.id,
+        markedByName: actor.name,
+        approvalStatus: draftApprovalStatus,
+      });
+    } else {
+      savedRecord = await createAttendance({
+        classId: student.classId,
+        className: classLabel,
+        date,
+        records: [newEntry],
+        markedBy: actor.id,
+        markedByName: actor.name,
+        isLocked: false,
+        approvalStatus: draftApprovalStatus,
+        submittedAt: nowIso,
+        createdAt: nowIso,
+      });
+    }
+
+    let notifiedParent = false;
+    if (notifyParentOnArrival) {
+      try {
+        const notifId = `notif-arrival-${activeTenantId}-${student.id}-${date}`;
+        const existingNotifs = reactiveStore
+          .getCollection<ParentNotification & { targetDate?: string }>(
+            'parentNotifications',
+            activeTenantId
+          )
+          .filter((n) => assertTenantIsolation(n?.tenantId, activeTenantId));
+        const alreadySent = existingNotifs.some(
+          (n) =>
+            n.id === notifId ||
+            (n.studentId === student.id &&
+              n.type === 'general' &&
+              n.title === 'Arrival Check-In Confirmed' &&
+              (n.targetDate === date ||
+                (typeof n.message === 'string' && n.message.includes(date))))
+        );
+        if (!alreadySent) {
+          const methodLabel = scanMethod === 'usb' ? 'USB Scanner' : 'QR Scan';
+          const payload: Omit<ParentNotification, 'id'> & { id?: string; targetDate?: string } = {
+            id: notifId,
+            studentId: student.id,
+            studentName: student.name,
+            studentRegNo: regNo,
+            classId: student.classId,
+            className: classLabel,
+            title: 'Arrival Check-In Confirmed',
+            message: `${student.name} (${regNo || 'Student'}) checked in at school via ${methodLabel} at ${checkInTime} on ${date}.`,
+            type: 'general',
+            senderName: actor.name,
+            senderRole: actor.role || 'staff',
+            channel: 'push',
+            isRead: false,
+            targetDate: date,
+            createdAt: nowIso,
+          };
+          await createParentNotification(payload);
+          notifiedParent = true;
+        }
+      } catch {
+        notifiedParent = false;
+      }
+    }
+
     return {
-      status: 'not_found',
+      status: 'marked',
       normalizedCode: resolution.normalizedCode,
       student,
       studentClass,
-      attendanceRecord: null,
-      studentEntry: null,
-      message: `No open attendance register found for ${classLabel} on ${date}.`,
+      attendanceRecord: savedRecord,
+      studentEntry: newEntry,
+      checkInTime,
+      notifiedParent,
+      message: `${student.name} (${classLabel}) marked Present at ${checkInTime}.`,
     };
-  }
-
-  const checkInTime = formatCheckInTime(markTime);
-  const regNo = student.regNo || student.schoolId || '';
-  const phone = formatPkPhone(student.phone) || student.phone || '';
-  const whatsappPhone =
-    formatPkPhone(student.whatsappPhone || student.phone) ||
-    student.whatsappPhone ||
-    student.phone ||
-    '';
-
-  const newEntry: StudentAttendance = {
-    studentId: student.id,
-    studentName: student.name,
-    regNo,
-    phone,
-    whatsappPhone,
-    status: 'present',
-    checkInTime,
-    scanMethod,
-  };
-
-  let savedRecord: AttendanceRecord;
-  const nowIso = new Date().toISOString();
-  const draftApprovalStatus = getAttendanceWindowState().isAfterCutoff
-    ? ('pending_principal' as const)
-    : ('open_window' as const);
-
-  if (existingRecord) {
-    const hasEntry = existingRecord.records.some((r) => r.studentId === student.id);
-    const nextRecords = hasEntry
-      ? existingRecord.records.map((r) => (r.studentId === student.id ? newEntry : r))
-      : [...existingRecord.records, newEntry];
-
-    // Omit isLocked so teachers can update an unlocked live QR record without triggering unlock-only RBAC
-    savedRecord = await updateAttendance(existingRecord.id, {
-      records: nextRecords,
-      markedBy: actor.id,
-      markedByName: actor.name,
-      approvalStatus: draftApprovalStatus,
-    });
-  } else {
-    savedRecord = await createAttendance({
-      classId: student.classId,
-      className: classLabel,
-      date,
-      records: [newEntry],
-      markedBy: actor.id,
-      markedByName: actor.name,
-      isLocked: false,
-      approvalStatus: draftApprovalStatus,
-      submittedAt: nowIso,
-      createdAt: nowIso,
-    });
-  }
-
-  let notifiedParent = false;
-  if (notifyParentOnArrival) {
-    try {
-      const activeTenantId = getActiveTenantId();
-      const notifId = `notif-arrival-${activeTenantId}-${student.id}-${date}`;
-      const existingNotifs = reactiveStore
-        .getCollection<ParentNotification & { targetDate?: string }>(
-          'parentNotifications',
-          activeTenantId
-        )
-        .filter((n) => assertTenantIsolation(n?.tenantId, activeTenantId));
-      const alreadySent = existingNotifs.some(
-        (n) =>
-          n.id === notifId ||
-          (n.studentId === student.id &&
-            n.type === 'general' &&
-            n.title === 'Arrival Check-In Confirmed' &&
-            (n.targetDate === date ||
-              (typeof n.message === 'string' && n.message.includes(date))))
-      );
-      if (!alreadySent) {
-        const methodLabel = scanMethod === 'usb' ? 'USB Scanner' : 'QR Scan';
-        const payload: Omit<ParentNotification, 'id'> & { id?: string; targetDate?: string } = {
-          id: notifId,
-          studentId: student.id,
-          studentName: student.name,
-          studentRegNo: regNo,
-          classId: student.classId,
-          className: classLabel,
-          title: 'Arrival Check-In Confirmed',
-          message: `${student.name} (${regNo || 'Student'}) checked in at school via ${methodLabel} at ${checkInTime} on ${date}.`,
-          type: 'general',
-          senderName: actor.name,
-          senderRole: actor.role || 'staff',
-          channel: 'push',
-          isRead: false,
-          targetDate: date,
-          createdAt: nowIso,
-        };
-        await createParentNotification(payload);
-        notifiedParent = true;
-      }
-    } catch {
-      notifiedParent = false;
-    }
-  }
-
-  return {
-    status: 'marked',
-    normalizedCode: resolution.normalizedCode,
-    student,
-    studentClass,
-    attendanceRecord: savedRecord,
-    studentEntry: newEntry,
-    checkInTime,
-    notifiedParent,
-    message: `${student.name} (${classLabel}) marked Present at ${checkInTime}.`,
-  };
+  });
 }
 
 /**
@@ -744,34 +739,42 @@ export async function revertQrAttendanceScan(
     }
   }
 
-  const existingRecord = findTodayClassRecord(classId, date, existingAttendance);
-  if (!existingRecord) {
-    return {
-      ok: false,
-      attendanceRecord: null,
-      message: 'No attendance record found to undo.',
-    };
-  }
-  if (existingRecord.isLocked !== false) {
-    return {
-      ok: false,
-      attendanceRecord: existingRecord,
-      message: 'Register is already locked and cannot be reverted.',
-    };
-  }
+  const activeTenantId = getActiveTenantId();
+  const queueKey = `${activeTenantId}:${classId}:${date}`;
 
-  const nextRecords = existingRecord.records.filter((r) => r.studentId !== studentId);
-  const updated = await updateAttendance(existingRecord.id, {
-    records: nextRecords,
-    markedBy: actor.id,
-    markedByName: actor.name,
+  return runSerializedScan(queueKey, async () => {
+    const existingRecord = findTodayClassRecord(classId, date, existingAttendance);
+    if (!existingRecord) {
+      return {
+        ok: false,
+        attendanceRecord: null,
+        message: 'No attendance record found to undo.',
+      };
+    }
+    if (existingRecord.isLocked !== false || existingRecord.approvalStatus === 'approved') {
+      return {
+        ok: false,
+        attendanceRecord: existingRecord,
+        message:
+          existingRecord.approvalStatus === 'approved'
+            ? 'Register is approved by Principal and cannot be reverted.'
+            : 'Register is already locked and cannot be reverted.',
+      };
+    }
+
+    const nextRecords = existingRecord.records.filter((r) => r.studentId !== studentId);
+    const updated = await updateAttendance(existingRecord.id, {
+      records: nextRecords,
+      markedBy: actor.id,
+      markedByName: actor.name,
+    });
+
+    return {
+      ok: true,
+      attendanceRecord: updated,
+      message: 'Scan reverted. Student is now unmarked.',
+    };
   });
-
-  return {
-    ok: true,
-    attendanceRecord: updated,
-    message: 'Scan reverted. Student is now unmarked.',
-  };
 }
 
 /**

@@ -28,6 +28,7 @@ import {
 import { toast } from 'sonner';
 import { AppModal } from '@/components/common/AppModal';
 import { Button } from '@/components/ui/button';
+import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
 import { cn } from '@/lib/utils';
 import {
   Class,
@@ -39,6 +40,7 @@ import {
   DISCOUNT_POLICIES,
   calculateDiscountedFee,
   convertNumberToWords,
+  todayLocalYmd,
 } from '@/lib/financeEngine';
 import {
   generateNextRegNo,
@@ -50,6 +52,7 @@ import {
   linkFamilyHousehold,
 } from '@/lib/users/userLifecycleEngine';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { openWhatsApp } from '@/lib/whatsapp';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 
@@ -97,6 +100,7 @@ export function StudentAdmissionModal({
   const [step, setStep] = useState<WizardStep>(1);
   const [step1Touched, setStep1Touched] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [completedResult, setCompletedResult] = useState<AdmitStudentResult | null>(null);
   const [copiedParentAccess, setCopiedParentAccess] = useState(false);
 
@@ -112,7 +116,7 @@ export function StudentAdmissionModal({
   const [email, setEmail] = useState('');
   const [previousSchoolName, setPreviousSchoolName] = useState('');
   const [address, setAddress] = useState('');
-  const [admissionDate, setAdmissionDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [admissionDate, setAdmissionDate] = useState(() => todayLocalYmd());
   const [pin, setPin] = useState('');
   const [profilePic, setProfilePic] = useState('');
   const [createParentAccount, setCreateParentAccount] = useState(true);
@@ -173,7 +177,7 @@ export function StudentAdmissionModal({
     setEmail('');
     setPreviousSchoolName('');
     setAddress('');
-    setAdmissionDate(new Date().toISOString().split('T')[0]);
+    setAdmissionDate(todayLocalYmd());
     setPin('');
     setProfilePic('');
     setCreateParentAccount(true);
@@ -473,6 +477,8 @@ export function StudentAdmissionModal({
       return;
     }
 
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
     try {
       if (pin.trim()) {
@@ -481,6 +487,7 @@ export function StudentAdmissionModal({
           toast.error(pinCheck.reason || 'Please choose a stronger 4-digit PIN.');
           setStep(1);
           setIsSubmitting(false);
+          isSubmittingRef.current = false;
           return;
         }
       }
@@ -553,6 +560,7 @@ export function StudentAdmissionModal({
       const msg = err instanceof Error ? err.message : 'Failed to process student admission.';
       toast.error(msg);
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -578,14 +586,18 @@ export function StudentAdmissionModal({
   const handlePrintAdmissionForm = () => {
     const printEl = document.getElementById('bls-admission-form-print-area');
     if (!printEl || !completedResult) return;
-    const win = window.open('', '_blank');
-    if (!win) {
-      toast.error('Please allow pop-ups to print the Admission Form.');
-      return;
-    }
-    const safeTitleName = (completedResult.student.name || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const safeTitleId = (completedResult.student.regNo || completedResult.student.schoolId || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    win.document.write(`
+    const escapeHtml = (val: string) =>
+      val
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    const safeTitleName = escapeHtml(completedResult.student.name || '');
+    const safeTitleId = escapeHtml(
+      completedResult.student.regNo || completedResult.student.schoolId || ''
+    );
+    const html = `
       <!DOCTYPE html>
       <html>
         <head>
@@ -669,10 +681,18 @@ export function StudentAdmissionModal({
             }
           </style>
         </head>
-        <body>${printEl.innerHTML}<script>setTimeout(() => { window.print(); window.close(); }, 350);</script></body>
+        <body>${printEl.innerHTML}</body>
       </html>
-    `);
-    win.document.close();
+    `;
+    const result = printHtmlContentSafely(html, {
+      title: `Admission Form - ${completedResult.student.name || ''} (${completedResult.student.regNo || completedResult.student.schoolId || ''})`,
+      downloadFallbackFilename: `admission_form_${completedResult.student.regNo || completedResult.student.schoolId || 'student'}.html`,
+    });
+    if (result.method === 'download') {
+      toast.info('Direct print is unavailable on this device — downloaded printable Admission Form HTML.');
+    } else if (!result.ok) {
+      toast.error('Unable to start printing on this device. Please use Download A4 PDF instead.');
+    }
   };
 
   const handleShareWhatsApp = () => {
@@ -680,12 +700,6 @@ export function StudentAdmissionModal({
     const s = completedResult.student;
     const normalizedCall = formatPkPhone(s.phone || '');
     const normalizedWa = formatPkPhone(s.whatsappPhone || s.phone || '');
-    const digits = normalizedWa.replace(/\D/g, '');
-    const normalized = digits.startsWith('0')
-      ? `92${digits.slice(1)}`
-      : digits.startsWith('92')
-      ? digits
-      : `92${digits}`;
     const totalCollected = completedResult.feeRecords.reduce((sum, f) => sum + (f.paid || 0), 0);
     const paidLine =
       totalCollected > 0
@@ -718,11 +732,11 @@ We are pleased to confirm your child's admission at BLS School.
 ${paidLine}---------------------------------------
 Welcome to the BLS School Community!`;
 
-    const url =
-      digits.length >= 10
-        ? `https://wa.me/${normalized}?text=${encodeURIComponent(msg)}`
-        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
+    void openWhatsApp({
+      phone: normalizedWa || normalizedCall,
+      message: msg,
+      recipientName: s.name,
+    });
   };
 
   const steps: { id: WizardStep; label: string; shortLabel: string; sub: string; icon: React.ReactNode }[] = [
@@ -1817,7 +1831,7 @@ Welcome to the BLS School Community!`;
 
                 <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Annual Charges (Rs.)
+                    Annual Charges (Rs. • Once/Year)
                   </label>
                   <input
                     type="number"
@@ -1834,7 +1848,7 @@ Welcome to the BLS School Community!`;
 
                 <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Other Charges (Rs.)
+                    Other Charges (Rs. • One-Time)
                   </label>
                   <input
                     type="number"

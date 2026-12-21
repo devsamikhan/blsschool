@@ -22,6 +22,11 @@ import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, normalizeWaDigits } from '../../lib/phoneUtils';
+import {
+  buildWhatsAppUrls,
+  getWhatsAppActionLabel,
+  handleWhatsAppLinkClick,
+} from '../../lib/whatsapp';
 import { SaaSTenant } from '../../types';
 import {
   DEFAULT_SCHOOL_CODE,
@@ -34,7 +39,9 @@ function getSafeRedirectPath(target: string | null, role: string): string {
   const normalizedRole = String(role || '').toLowerCase();
   const fallback =
     normalizedRole === 'superadmin' ? '/superadmin/dashboard' : `/${normalizedRole}/dashboard`;
-  if (!target) return fallback;
+  if (!target || !target.startsWith('/') || target.startsWith('//') || target.includes('\\')) {
+    return fallback;
+  }
   if (target.startsWith('/student/') || target === '/admin/provisioning') return fallback;
   if (normalizedRole === 'superadmin') {
     if (target.startsWith('/superadmin/') || target === '/settings') return target;
@@ -699,9 +706,16 @@ export function Login() {
                     </a>
                     {officeWaDigits && (
                       <a
-                        href={`https://wa.me/${officeWaDigits}`}
+                        href={buildWhatsAppUrls({ phone: officeWaDigits }).primaryUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        title={getWhatsAppActionLabel('Contact Office via')}
+                        onClick={(e) =>
+                          handleWhatsAppLinkClick(e, {
+                            phone: officeWaDigits,
+                            recipientName: 'School Office',
+                          })
+                        }
                         className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold transition-colors"
                       >
                         <MessageCircle className="h-3.5 w-3.5 shrink-0" />

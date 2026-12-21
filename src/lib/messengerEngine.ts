@@ -18,7 +18,7 @@ const MAX_TEXT_LENGTH = 4000;
 const MAX_MEDIA_BASE64_LENGTH = 7 * 1024 * 1024; // ~5MB binary
 
 export const ALLOWED_IMAGE_DATA_URI_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-export const ALLOWED_AUDIO_DATA_URI_RE = /^data:audio\/(webm|ogg|mp4|mpeg|wav)(?:;codecs=[a-zA-Z0-9._-]+)?;base64,[A-Za-z0-9+/=]+$/i;
+export const ALLOWED_AUDIO_DATA_URI_RE = /^data:audio\/(webm|mp3|ogg|mp4|mpeg|wav|aac)(?:;codecs=[a-zA-Z0-9._-]+)?;base64,[A-Za-z0-9+/=]+$/i;
 
 export function sanitizeMessageText(raw: string): string {
   if (typeof raw !== 'string') return '';
@@ -62,15 +62,68 @@ function stripChannelScope(channelId: string): string {
   return idx >= 0 ? channelId.slice(idx + 2) : channelId;
 }
 
-function getAllowedRolesForChannel(channelId: string, channel?: ChatChannel): string[] {
-  if (channel?.allowedRoles?.length) {
-    return channel.allowedRoles;
-  }
+function assertSenderCanAccessChannel(
+  channelId: string,
+  sender: User,
+  teacherClasses?: Array<{ teacherId?: string; classId?: string }>
+): void {
   const baseId = stripChannelScope(channelId);
   if (baseId === 'chan-faculty-lounge') {
-    return ['admin', 'principal', 'teacher', 'accountant'];
+    if (!['admin', 'principal', 'teacher', 'accountant'].includes(sender.role)) {
+      throw new Error(`Unauthorized: role "${sender.role}" cannot access the Faculty Lounge.`);
+    }
+    return;
   }
-  return ['admin', 'principal', 'teacher', 'student', 'accountant', 'parent'];
+
+  if (baseId === 'chan-global-announcements') {
+    if (!['admin', 'principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
+      throw new Error(`Unauthorized: role "${sender.role}" cannot send to this channel.`);
+    }
+    return;
+  }
+
+  if (baseId.startsWith('chan-class-')) {
+    const targetClassId = baseId.slice('chan-class-'.length);
+    if (sender.role === 'admin' || sender.role === 'principal') {
+      return;
+    }
+    if (sender.role === 'student') {
+      if (sender.classId !== targetClassId) {
+        throw new Error('Unauthorized: students can only message their own classroom channel.');
+      }
+      return;
+    }
+    if (sender.role === 'teacher') {
+      if (teacherClasses && teacherClasses.length > 0) {
+        const isAssigned = teacherClasses.some(
+          (tc) =>
+            (tc.teacherId === sender.id || tc.teacherId === sender.schoolId) &&
+            tc.classId === targetClassId
+        );
+        if (!isAssigned && sender.classId !== targetClassId) {
+          throw new Error('Unauthorized: teacher is not assigned to this classroom channel.');
+        }
+      }
+      return;
+    }
+    if (sender.role === 'parent') {
+      const tenantId = resolveTenantId(sender.tenantId);
+      const childIds = Array.isArray(sender.studentIds) ? sender.studentIds : [];
+      if (childIds.length > 0) {
+        const users = reactiveStore.getCollection<User>('users', tenantId);
+        const hasChildInClass = users.some(
+          (u) => childIds.includes(u.id) && u.classId === targetClassId && !u.isArchived
+        );
+        if (hasChildInClass) return;
+      }
+      throw new Error('Unauthorized: parents can only access channels for their enrolled children.');
+    }
+    throw new Error(`Unauthorized: role "${sender.role}" cannot send to this classroom channel.`);
+  }
+
+  if (!['admin', 'principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
+    throw new Error(`Unauthorized: role "${sender.role}" cannot send to this channel.`);
+  }
 }
 
 class MessengerEngine {
@@ -134,10 +187,13 @@ class MessengerEngine {
   // ─────────────────────────────────────────
   // MESSAGE RETRIEVAL & FILTERING
   // ─────────────────────────────────────────
-  public getMessagesForChannel(channelId: string, tenantId?: string): ChatMessage[] {
+  public getMessagesForChannel(channelId: string, tenantId?: string, viewerRole?: string): ChatMessage[] {
+    const baseId = stripChannelScope(channelId);
+    if (baseId === 'chan-faculty-lounge' && viewerRole && !['admin', 'principal', 'teacher', 'accountant'].includes(viewerRole)) {
+      return [];
+    }
     const resolvedTenantId = resolveTenantId(tenantId);
     const scopedId = scopeChannelId(channelId, resolvedTenantId);
-    const baseId = stripChannelScope(channelId);
     const all = reactiveStore.getCollection<ChatMessage & { tenantId?: string }>('messages', resolvedTenantId);
     return all
       .filter((m) => {
@@ -169,12 +225,10 @@ class MessengerEngine {
     content: string;
     recipientId?: string;
     channel?: ChatChannel;
+    teacherClasses?: Array<{ teacherId?: string; classId?: string }>;
     tenantId?: string;
   }): ChatMessage {
-    const allowedRoles = getAllowedRolesForChannel(params.channelId, params.channel);
-    if (!allowedRoles.includes(params.sender.role)) {
-      throw new Error(`Unauthorized: role "${params.sender.role}" cannot send to this channel.`);
-    }
+    assertSenderCanAccessChannel(params.channelId, params.sender, params.teacherClasses);
 
     const sanitizedContent = sanitizeMessageText(params.content);
     if (!sanitizedContent) {
@@ -210,12 +264,10 @@ class MessengerEngine {
     durationSeconds: number;
     recipientId?: string;
     channel?: ChatChannel;
+    teacherClasses?: Array<{ teacherId?: string; classId?: string }>;
     tenantId?: string;
   }): ChatMessage {
-    const allowedRoles = getAllowedRolesForChannel(params.channelId, params.channel);
-    if (!allowedRoles.includes(params.sender.role)) {
-      throw new Error(`Unauthorized: role "${params.sender.role}" cannot send to this channel.`);
-    }
+    assertSenderCanAccessChannel(params.channelId, params.sender, params.teacherClasses);
 
     if (!isValidAudioDataUri(params.audioBase64)) {
       throw new Error('Invalid or oversized voice note audio payload.');

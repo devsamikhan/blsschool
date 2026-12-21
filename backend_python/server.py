@@ -10,6 +10,7 @@ import os
 import re
 import signal
 import sys
+import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -61,6 +62,17 @@ _LOCAL_ORIGIN_RE = re.compile(
 )
 
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_PDF_RENDER_SEMAPHORE = threading.Semaphore(8)
+
+
+def _is_auth_required_for_host(host: str) -> bool:
+    env_val = os.environ.get("BLS_PDF_AUTH_REQUIRED", "").strip().lower()
+    if env_val in ("1", "true", "yes"):
+        return True
+    if env_val in ("0", "false", "no"):
+        return False
+    return host.strip().lower() not in _LOOPBACK_HOSTS
 
 
 def _sanitize_filename(raw: str, fallback: str) -> str:
@@ -91,23 +103,44 @@ def _verify_hs256_jwt(token: str, secret: str) -> bool:
         if not isinstance(payload, dict):
             return False
         exp = payload.get("exp")
-        if exp is not None and float(exp) <= time.time():
+        if exp is None or isinstance(exp, bool):
+            return False
+        if float(exp) <= time.time():
             return False
         return bool(payload.get("id") or payload.get("sub"))
     except Exception:
         return False
 
 
-def _verify_hmac_headers(timestamp_raw: str, signature_hex: str, path: str, secret: str) -> bool:
+def _verify_hmac_headers(
+    timestamp_raw: str,
+    signature_hex: str,
+    path: str,
+    secret: str,
+    method: Optional[str] = None,
+    body_bytes: Optional[bytes] = None,
+    allow_legacy: bool = False,
+) -> bool:
     try:
         ts = float(timestamp_raw)
     except (TypeError, ValueError):
         return False
     if abs(time.time() - ts) > 300:
         return False
-    msg = f"{timestamp_raw}:{path}".encode("utf-8")
-    expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(signature_hex.strip().lower(), expected)
+    candidate = signature_hex.strip().lower()
+    if method is not None and body_bytes is not None:
+        body_sha256 = hashlib.sha256(body_bytes).hexdigest()
+        canonical_msg = f"{method.upper()}:{timestamp_raw}:{path}:{body_sha256}".encode("utf-8")
+        expected_canonical = hmac.new(secret.encode("utf-8"), canonical_msg, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(candidate, expected_canonical):
+            return True
+        if not allow_legacy:
+            return False
+    elif not allow_legacy:
+        return False
+    legacy_msg = f"{timestamp_raw}:{path}".encode("utf-8")
+    expected_legacy = hmac.new(secret.encode("utf-8"), legacy_msg, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(candidate, expected_legacy)
 
 
 class A4PdfRequestHandler(BaseHTTPRequestHandler):
@@ -124,8 +157,20 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             pass
         super().setup()
 
-    def _check_optional_auth(self, path: str) -> bool:
-        required = os.environ.get("BLS_PDF_AUTH_REQUIRED", "").strip().lower() in ("1", "true", "yes")
+    def _bound_host(self) -> str:
+        addr = getattr(self.server, "server_address", None)
+        if isinstance(addr, tuple) and addr:
+            return str(addr[0]).strip()
+        return os.environ.get("PYTHON_PRINT_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST
+
+    def _check_optional_auth(
+        self,
+        path: str,
+        method: str = "POST",
+        raw_body: Optional[bytes] = None,
+    ) -> bool:
+        host = self._bound_host()
+        required = _is_auth_required_for_host(host)
         if not required:
             return True
         secret = os.environ.get("BLS_PDF_HMAC_SECRET") or os.environ.get("JWT_SECRET") or ""
@@ -138,8 +183,22 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
                 return True
         ts_hdr = self.headers.get("X-BLS-Timestamp") or ""
         sig_hdr = self.headers.get("X-BLS-Signature") or ""
-        if ts_hdr and sig_hdr and _verify_hmac_headers(ts_hdr, sig_hdr, path, secret):
-            return True
+        if ts_hdr and sig_hdr:
+            # Strict canonical HMAC (method:timestamp:path:body_sha256) on all non-loopback hosts
+            # or when BLS_PDF_STRICT_HMAC=true; keep loopback fallback solely for legacy callers/unit tests.
+            strict_env = os.environ.get("BLS_PDF_STRICT_HMAC", "").strip().lower() in ("1", "true", "yes")
+            is_loopback = host.lower() in _LOOPBACK_HOSTS
+            allow_legacy = is_loopback and not strict_env
+            if _verify_hmac_headers(
+                ts_hdr,
+                sig_hdr,
+                path,
+                secret,
+                method=method,
+                body_bytes=raw_body,
+                allow_legacy=allow_legacy,
+            ):
+                return True
         return False
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -200,7 +259,7 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(pdf_bytes)
 
-    def _read_json_body(self) -> Dict[str, Any]:
+    def _read_raw_body(self) -> bytes:
         content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if content_type and content_type != "application/json":
             raise ValueError("UNSUPPORTED_MEDIA_TYPE")
@@ -221,7 +280,9 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
         raw_bytes = self.rfile.read(content_length) if content_length > 0 else b"{}"
         if len(raw_bytes) > MAX_BODY_BYTES:
             raise ValueError("PAYLOAD_TOO_LARGE")
+        return raw_bytes
 
+    def _parse_json_body(self, raw_bytes: bytes) -> Dict[str, Any]:
         try:
             parsed = json.loads(raw_bytes.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -304,7 +365,34 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if not self._check_optional_auth(path):
+        raw_body: Optional[bytes] = None
+        has_hmac_hdrs = bool(self.headers.get("X-BLS-Timestamp") and self.headers.get("X-BLS-Signature"))
+        if has_hmac_hdrs and not (self.headers.get("Authorization") or "").startswith("Bearer "):
+            try:
+                raw_body = self._read_raw_body()
+            except ValueError as err:
+                code = str(err)
+                if code == "PAYLOAD_TOO_LARGE":
+                    self._send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {"ok": False, "error": f"Request body exceeds {MAX_BODY_BYTES} bytes limit."},
+                        origin=origin,
+                    )
+                elif code == "UNSUPPORTED_MEDIA_TYPE":
+                    self._send_json(
+                        HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                        {"ok": False, "error": "Content-Type must be application/json."},
+                        origin=origin,
+                    )
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": f"Invalid JSON request body ({code})."},
+                        origin=origin,
+                    )
+                return
+
+        if not self._check_optional_auth(path, method="POST", raw_body=raw_body):
             self._send_json(
                 HTTPStatus.UNAUTHORIZED,
                 {"ok": False, "error": "Unauthorized: valid Bearer token or HMAC signature required."},
@@ -313,7 +401,9 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            payload = self._read_json_body()
+            if raw_body is None:
+                raw_body = self._read_raw_body()
+            payload = self._parse_json_body(raw_body)
         except ValueError as err:
             code = str(err)
             if code == "PAYLOAD_TOO_LARGE":
@@ -352,6 +442,13 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
                 return
 
         generator, default_name = routes[path]
+        if not _PDF_RENDER_SEMAPHORE.acquire(timeout=10.0):
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "PDF renderer is busy; please retry shortly."},
+                origin=origin,
+            )
+            return
         try:
             pdf_bytes = generator(payload)
         except ValueError as exc:
@@ -370,6 +467,8 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
                 origin=origin,
             )
             return
+        finally:
+            _PDF_RENDER_SEMAPHORE.release()
 
         custom_name = str(
             payload.get("filename")

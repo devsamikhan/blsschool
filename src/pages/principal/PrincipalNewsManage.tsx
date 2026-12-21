@@ -17,6 +17,17 @@ import { AppModal } from '@/components/common/AppModal';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 
+const ALLOWED_NEWS_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
+
+function isValidNewsImageUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (/^\/(?!\/)/.test(trimmed)) return true;
+  if (/^https:\/\//i.test(trimmed)) return true;
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(trimmed)) return true;
+  return false;
+}
+
 function SafeNewsImage({
   src,
   alt,
@@ -77,8 +88,16 @@ export function PrincipalNewsManage() {
   const handleLocalImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast.error('Please select a valid image file.');
+    const mimeLower = (file.type || '').toLowerCase();
+    const nameLower = (file.name || '').toLowerCase();
+    if (
+      mimeLower === 'image/svg+xml' ||
+      nameLower.endsWith('.svg') ||
+      nameLower.endsWith('.svgz') ||
+      !ALLOWED_NEWS_IMAGE_MIMES.has(mimeLower)
+    ) {
+      toast.error('Please select a valid raster image file (PNG, JPEG, WebP, or GIF). SVG is not allowed.');
+      e.target.value = '';
       return;
     }
     setIsCompressingImage(true);
@@ -183,6 +202,10 @@ export function PrincipalNewsManage() {
     e.preventDefault();
     if (!title.trim() || !content.trim()) {
       toast.error('Title and content are required.');
+      return;
+    }
+    if (!isValidNewsImageUrl(imageUrl)) {
+      toast.error('Featured image URL must start with https://, /, or be a raster data:image/ URI.');
       return;
     }
 
@@ -719,7 +742,7 @@ export function PrincipalNewsManage() {
                   <span>{isCompressingImage ? '...' : 'Upload'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
                     disabled={isCompressingImage}
                     onChange={handleLocalImageUpload}
                     className="hidden"

@@ -143,7 +143,24 @@ export function sanitizeCardAssetUri(uri?: string | null): string {
   if (/^https:\/\//i.test(cleaned)) {
     try {
       const parsed = new URL(cleaned);
-      return parsed.protocol === 'https:' ? cleaned : '';
+      if (parsed.protocol !== 'https:') return '';
+      if (parsed.username || parsed.password) return '';
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '0.0.0.0' ||
+        host === '::1' ||
+        host === '[::1]' ||
+        host.endsWith('.local') ||
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      ) {
+        return '';
+      }
+      return cleaned;
     } catch {
       return '';
     }
