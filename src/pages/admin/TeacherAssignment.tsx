@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { User, Class, TeacherClass } from '../../types';
 import { getAllUsers, getAllClasses, getAllTeacherClasses, assignTeacherToClass, removeTeacherFromClass, updateUser } from '../../lib/api';
 import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
@@ -42,8 +42,13 @@ export function TeacherAssignment() {
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
   const [classSearch, setClassSearch] = useState('');
 
-  const fetchData = async () => {
-    setIsLoading(true);
+  const hasLoadedRef = useRef(false);
+  const silentRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchData = useCallback(async (silent = false) => {
+    if (!silent && !hasLoadedRef.current) {
+      setIsLoading(true);
+    }
     try {
       const [u, c, a] = await Promise.all([getAllUsers(), getAllClasses(), getAllTeacherClasses()]);
       const activeUsers = u.filter((user) => !user.isArchived);
@@ -54,16 +59,35 @@ export function TeacherAssignment() {
     } catch {
       toast.error('Failed to load assignment records');
     } finally {
+      hasLoadedRef.current = true;
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchData();
+  }, [fetchData]);
+
+  const scheduleSilentRefresh = useCallback(() => {
+    if (silentRefreshTimerRef.current) {
+      clearTimeout(silentRefreshTimerRef.current);
+    }
+    silentRefreshTimerRef.current = setTimeout(() => {
+      silentRefreshTimerRef.current = null;
+      void fetchData(true);
+    }, 150);
+  }, [fetchData]);
+
+  useEffect(() => {
+    return () => {
+      if (silentRefreshTimerRef.current) {
+        clearTimeout(silentRefreshTimerRef.current);
+      }
+    };
   }, []);
 
-  useEventListener(EVENTS.USER_CHANGE, fetchData);
-  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
+  useEventListener(EVENTS.USER_CHANGE, scheduleSilentRefresh);
+  useEventListener(EVENTS.CLASS_CHANGE, scheduleSilentRefresh);
 
   const selectedTeacher = teachers.find((t) => t.id === selectedTeacherId);
   const filteredTeachers = useMemo(

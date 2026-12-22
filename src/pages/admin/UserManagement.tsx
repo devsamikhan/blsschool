@@ -28,7 +28,7 @@ import {
 } from '@/lib/whatsapp';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { escapeCsvCell } from '@/lib/rustReports';
-import { EVENTS, useEventListener } from '@/lib/events';
+import { EVENTS, useEventListener, useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '@/lib/events';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { useActivation } from '@/contexts/ActivationContext';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
@@ -86,9 +86,11 @@ import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { BLS_OFFICIAL_SUBJECTS } from '@/lib/constants';
 import {
   DEFAULT_TENANT_ID,
+  assertTenantIsolation,
   checkTenantQuota,
   getTenantUsageMetrics,
   hasModuleEnabled,
+  normalizeTenantId,
 } from '@/lib/saas/tenantManager';
 
 const ROLES: UserRole[] = ['admin', 'principal', 'teacher', 'accountant', 'student', 'parent'];
@@ -596,22 +598,72 @@ export function UserManagement() {
     }
   }, [activeTenant?.id, authUser?.tenantId]);
 
+  const targetTenantId = useMemo(
+    () => normalizeTenantId(activeTenant?.id || authUser?.tenantId),
+    [activeTenant?.id, authUser?.tenantId]
+  );
+  const approvalBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const refreshApprovalBadge = useCallback(() => {
-    const approvals = listApprovalRequests(activeTenant?.id ?? authUser?.tenantId);
-    setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
+    if (approvalBadgeTimerRef.current) {
+      clearTimeout(approvalBadgeTimerRef.current);
+    }
+    approvalBadgeTimerRef.current = setTimeout(() => {
+      approvalBadgeTimerRef.current = null;
+      const approvals = listApprovalRequests(activeTenant?.id ?? authUser?.tenantId);
+      setPendingApprovalCount(approvals.filter((a) => a.status === 'pending').length);
+    }, 150);
   }, [activeTenant?.id, authUser?.tenantId]);
 
-  const handleLiveUsersRefresh = useCallback(() => {
-    void fetchUsers(true);
-  }, [fetchUsers]);
+  useEffect(() => {
+    return () => {
+      if (approvalBadgeTimerRef.current) {
+        clearTimeout(approvalBadgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleUserDelta = useCallback(
+    (delta: ResourceDeltaPayload<User>) => {
+      if (delta.tenantId && !assertTenantIsolation(delta.tenantId, targetTenantId)) return;
+      if (delta.item?.tenantId && !assertTenantIsolation(delta.item.tenantId, targetTenantId)) return;
+      setUsers((prev) => applyDeltaToList(prev, delta));
+      if (delta.mutationType === 'DELETE') {
+        setProfileDrawerUser((prev) => (prev?.id === delta.id ? null : prev));
+      } else if (delta.item) {
+        const incoming = delta.item;
+        setProfileDrawerUser((prev) => (prev?.id === delta.id ? { ...prev, ...incoming } : prev));
+      }
+    },
+    [targetTenantId]
+  );
+
+  const handleClassDelta = useCallback(
+    (delta: ResourceDeltaPayload<Class>) => {
+      if (delta.tenantId && !assertTenantIsolation(delta.tenantId, targetTenantId)) return;
+      if (delta.item?.tenantId && !assertTenantIsolation(delta.item.tenantId, targetTenantId)) return;
+      setClasses((prev) => applyDeltaToList(prev, delta));
+    },
+    [targetTenantId]
+  );
 
   useEffect(() => {
     void fetchUsers(false);
   }, [fetchUsers]);
 
-  useEventListener(EVENTS.USER_CHANGE, handleLiveUsersRefresh);
-  useEventListener(EVENTS.CLASS_CHANGE, handleLiveUsersRefresh);
+  useResourceDelta<User>('users', handleUserDelta);
+  useResourceDelta<Class>('classes', handleClassDelta);
   useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, refreshApprovalBadge);
+
+  useEffect(() => {
+    const handleTenantReset = () => {
+      void fetchUsers(true);
+    };
+    window.addEventListener('bls-tenant-runtime-reset', handleTenantReset);
+    return () => {
+      window.removeEventListener('bls-tenant-runtime-reset', handleTenantReset);
+    };
+  }, [fetchUsers]);
 
   const toggleSelectGroup = (ids: string[], shouldSelect: boolean) => {
     setSelectedUserIds((prev) => {

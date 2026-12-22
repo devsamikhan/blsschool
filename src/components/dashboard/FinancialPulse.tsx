@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowUpRight, ArrowDownRight, Activity, Zap } from 'lucide-react';
 import { Card } from '../ui/card';
 import { fetchAPI } from '../../lib/api';
@@ -16,10 +16,14 @@ export function FinancialPulse() {
     collectionRate: 0
   });
   const [isLoading, setIsLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
+  const silentRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const fetchFinancials = useCallback(async () => {
+  const fetchFinancials = useCallback(async (silent = false) => {
     try {
-      setIsLoading(true);
+      if (!silent && !hasLoadedRef.current) {
+        setIsLoading(true);
+      }
       const [fees, expenses] = await Promise.all([
         fetchAPI<FeeRecord[]>('/feeRecords'),
         fetchAPI<Expense[]>('/expenses')
@@ -46,16 +50,36 @@ export function FinancialPulse() {
     } catch (error) {
       console.error('Financial Sync Error:', error);
     } finally {
+      hasLoadedRef.current = true;
       setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchFinancials();
+    void fetchFinancials(false);
   }, [fetchFinancials]);
 
-  useEventListener(EVENTS.FEE_CHANGE, fetchFinancials);
-  useEventListener(EVENTS.EXPENSE_CHANGE, fetchFinancials);
+  const scheduleSilentRefresh = useCallback(() => {
+    if (silentRefreshTimerRef.current) {
+      clearTimeout(silentRefreshTimerRef.current);
+    }
+    silentRefreshTimerRef.current = setTimeout(() => {
+      silentRefreshTimerRef.current = null;
+      void fetchFinancials(true);
+    }, 150);
+  }, [fetchFinancials]);
+
+  useEffect(() => {
+    return () => {
+      if (silentRefreshTimerRef.current) {
+        clearTimeout(silentRefreshTimerRef.current);
+        silentRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEventListener(EVENTS.FEE_CHANGE, scheduleSilentRefresh);
+  useEventListener(EVENTS.EXPENSE_CHANGE, scheduleSilentRefresh);
 
   if (isLoading) {
     return (

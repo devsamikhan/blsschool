@@ -1102,8 +1102,9 @@ export async function issueFeeInvoice(
         .order('invoice_no', { ascending: false })
         .limit(50),
     ]);
+    const cachedPrefix = readCachedBundle(tenantId)?.settings?.invoice_prefix;
     const invoiceNo = nextSequenceNo(
-      'INV',
+      cachedPrefix || 'INV',
       count ?? 0,
       (recentInvNos ?? []).map((r) => r.invoice_no as string | null)
     );
@@ -1286,7 +1287,14 @@ export async function collectFeePayment(
       p_idempotency_key: params.idempotencyKey ?? null,
     });
     if (error) throw new Error(error.message);
-    return data as CollectFeePaymentResult;
+    const rpcRes = (data ?? {}) as CollectFeePaymentResult & { unallocated_advance?: number };
+    return {
+      ...rpcRes,
+      allocated_amount: roundMoney(sanitizeMoney(rpcRes.allocated_amount ?? 0)),
+      unallocated_amount: roundMoney(
+        sanitizeMoney(rpcRes.unallocated_amount ?? rpcRes.unallocated_advance ?? 0)
+      ),
+    };
   }
 
   const bundle = getOrInitLocalBundle(tenantId);

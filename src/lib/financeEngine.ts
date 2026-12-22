@@ -12,6 +12,7 @@ import {
   DiscountPolicyType,
   Expense,
   FeeRecord,
+  Payment,
   User,
 } from '@/types';
 import { formatPkPhone } from '@/lib/phoneUtils';
@@ -68,6 +69,92 @@ export function roundMoney(val: number): number {
   if (!Number.isFinite(val)) return 0;
   const rounded = Math.round((val + Number.EPSILON) * 100) / 100;
   return rounded === 0 ? 0 : rounded;
+}
+
+/**
+ * Canonical Pakistani Rupee formatter (e.g. "Rs 1,250" or "-Rs 500").
+ * Safe against NaN, Infinity, null, undefined, and non-numeric strings.
+ */
+export function formatRs(amount: number | string | null | undefined): string {
+  if (amount === null || amount === undefined || amount === '') return 'Rs 0';
+  const raw = typeof amount === 'number' ? amount : Number(String(amount).replace(/,/g, '').trim());
+  if (!Number.isFinite(raw)) return 'Rs 0';
+  const isNegative = raw < 0;
+  const absRounded = roundMoney(Math.abs(raw));
+  const isWhole = Math.abs(absRounded - Math.round(absRounded)) < 0.005;
+  const formatted = absRounded.toLocaleString('en-US', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
+  });
+  return isNegative ? `-Rs ${formatted}` : `Rs ${formatted}`;
+}
+
+/**
+ * Checks whether an operational fee record (or specific payment row) has already
+ * been posted to the ERP General Ledger under any canonical or legacy idempotency key.
+ */
+export function isPaymentPostedToGl(
+  postedKeys: Set<string>,
+  fee: FeeRecord,
+  payment?: Payment
+): boolean {
+  if (!postedKeys || postedKeys.size === 0 || !fee?.id) return false;
+  const feeId = fee.id;
+  const feeVoucher = fee.voucherNo || feeId;
+
+  if (payment) {
+    const pId = payment.id;
+    const pRec = payment.receiptNo;
+    if (pId) {
+      if (
+        postedKeys.has(`op-fee-${pId}-${feeId}`) ||
+        postedKeys.has(`op-fee-apply-adv-${pId}-${feeId}`)
+      ) {
+        return true;
+      }
+      const restorePrefix = `op-fee-restore-${pId}-${feeId}-`;
+      for (const k of postedKeys) {
+        if (k.startsWith(restorePrefix)) return true;
+      }
+    }
+    if (pRec) {
+      if (
+        postedKeys.has(`op-fee-${pRec}-${feeId}`) ||
+        postedKeys.has(`op-fam-${pRec}-${feeId}`) ||
+        postedKeys.has(`op-fee-adv-${pRec}-${feeId}`) ||
+        postedKeys.has(`op-fam-adv-${pRec}-${feeId}`) ||
+        postedKeys.has(`op-fee-apply-adv-${pRec}-${feeId}`)
+      ) {
+        return true;
+      }
+    }
+    // Check voucher-based legacy key safely (avoid false-positive on multi-payment fees with distinct receipt numbers)
+    if (!pRec || pRec === feeVoucher || (fee.payments?.length ?? 0) <= 1) {
+      if (
+        postedKeys.has(`op-fee-${feeVoucher}-${feeId}`) ||
+        postedKeys.has(`op-fam-${feeVoucher}-${feeId}`) ||
+        postedKeys.has(`op-fee-adv-${feeVoucher}-${feeId}`) ||
+        postedKeys.has(`op-fam-adv-${feeVoucher}-${feeId}`)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (
+    postedKeys.has(`op-fee-${feeVoucher}-${feeId}`) ||
+    postedKeys.has(`op-fam-${feeVoucher}-${feeId}`) ||
+    postedKeys.has(`op-fee-adv-${feeVoucher}-${feeId}`) ||
+    postedKeys.has(`op-fam-adv-${feeVoucher}-${feeId}`)
+  ) {
+    return true;
+  }
+  const restoreFeePrefix = `op-fee-restore-${feeId}-`;
+  for (const k of postedKeys) {
+    if (k.startsWith(restoreFeePrefix)) return true;
+  }
+  return false;
 }
 
 /**

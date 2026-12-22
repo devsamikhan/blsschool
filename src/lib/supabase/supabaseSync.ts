@@ -1,6 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { getSupabaseClient, isSupabaseConfigured } from './client';
-import { dispatchCustomEvent, EVENTS } from '../events';
+import { dispatchCustomEvent, EVENTS, hasCollectionChanged } from '../events';
 import type { AppRelease } from '@/types';
 
 export const DEFAULT_TENANT_ID = 'bls-esakhel-main';
@@ -213,9 +213,10 @@ interface RealtimeHandlers {
 
 const RECONNECT_BACKOFF_MS = [2_000, 5_000, 15_000, 30_000] as const;
 const OUTBOX_FLUSH_INTERVAL_MS = 10_000;
-const REALTIME_CATCHUP_INTERVAL_MS = 12_000;
+const REALTIME_DISCONNECTED_CATCHUP_MS = 15_000;
+const REALTIME_HEALTHY_HEARTBEAT_MS = 300_000;
 const OUTBOX_RETRY_DEBOUNCE_MS = 2_000;
-const VISIBILITY_SYNC_COOLDOWN_MS = 3_000;
+const VISIBILITY_SYNC_COOLDOWN_MS = 30_000;
 const CURSOR_OVERLAP_MS = 300_000;
 const UPSERT_CHUNK_SIZE = 100;
 const SYNC_CONCURRENCY_LIMIT = 4;
@@ -242,6 +243,7 @@ let onlineListenerBound = false;
 let visibilityListenerBound = false;
 let focusListenerBound = false;
 let lastVisibilitySyncAt = 0;
+let lastHealthySyncAt = 0;
 let syncAllInFlight: { tenantId: string; promise: Promise<void> } | null = null;
 const inFlightFlushes = new Map<string, Promise<number>>();
 const pendingOutboxCountByTenant = new Map<string, number>();
@@ -1688,7 +1690,10 @@ export async function syncSingleResource<T extends object = SyncRecord>(
   }
 
   const mergedList = Array.from(mergedMap.values()) as T[];
-  if (allowReconcile || remote.length > 0) {
+  if (
+    (allowReconcile || remote.length > 0) &&
+    (Boolean(options?.forceFullSync) || hasCollectionChanged(local, mergedList))
+  ) {
     setLocal(mergedList);
   }
 
@@ -1883,6 +1888,7 @@ function triggerSyncAllResources(
       normalizedTenant,
       options
     );
+    lastHealthySyncAt = Date.now();
   })().finally(() => {
     if (syncAllInFlight?.promise === promise) {
       syncAllInFlight = null;
@@ -1935,6 +1941,11 @@ function ensureRealtimeCatchupLoop(): void {
     if (!handlers) return;
     const tenant = normalizeTenantId(handlers.tenantId || resolveActiveTenantIdFromStorage());
     if (tenant === SUPERADMIN_TENANT_ID) return;
+    if (realtimeChannelSubscribed) {
+      if (Date.now() - lastHealthySyncAt < REALTIME_HEALTHY_HEARTBEAT_MS) {
+        return;
+      }
+    }
     void triggerSyncAllResources(tenant);
     if (!realtimeChannelSubscribed && activeRealtimeTenantId === tenant) {
       const latestClient = getSupabaseClient();
@@ -1942,7 +1953,7 @@ function ensureRealtimeCatchupLoop(): void {
         subscribeLmsRealtimeChannel(latestClient, tenant, realtimeEpoch, true);
       }
     }
-  }, REALTIME_CATCHUP_INTERVAL_MS);
+  }, REALTIME_DISCONNECTED_CATCHUP_MS);
 }
 
 function bindLifecycleListeners(): void {
@@ -2111,6 +2122,9 @@ function subscribeLmsRealtimeChannel(
           reconnectTimer = null;
         }
         realtimeChannelSubscribed = true;
+        if (lastHealthySyncAt === 0) {
+          lastHealthySyncAt = Date.now();
+        }
         statusState.connected = true;
         statusState.lastSyncedAt = new Date().toISOString();
         statusState.lastError = null;
@@ -2149,6 +2163,7 @@ export async function stopSupabaseRealtimeEngine(): Promise<void> {
   realtimeEpoch += 1;
   reconnectAttempt = 0;
   realtimeChannelSubscribed = false;
+  lastHealthySyncAt = 0;
   resourceSyncCursors.clear();
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -2232,6 +2247,7 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
     (res, items) => handlers.setCollection(res, items),
     activeTenantId
   );
+  lastHealthySyncAt = Date.now();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

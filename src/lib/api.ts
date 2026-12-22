@@ -2642,7 +2642,7 @@ function toLocalYmd(rawDate?: string): string {
 
 export function resolveOperationalFeeIncomeCode(fee: FeeRecord): string {
   if (isAdvanceFeeRecord(fee)) return '2120';
-  if (fee.feeType === 'admission') return '4200';
+  if (fee.feeType === 'admission' || fee.feeType === 'annual') return '4200';
   if (fee.feeType === 'exam') return '4300';
   if (fee.feeType === 'other' || fee.feeType === 'transport') return '4400';
   return '4100';
@@ -2745,14 +2745,40 @@ export async function recordFeeCollectionToErp(params: {
 
     const candidateKeys = [
       idempotencyKey,
-      ...(params.paymentId ? [`op-fee-${params.paymentId}-${params.fee.id}`, `op-fee-apply-adv-${params.paymentId}-${params.fee.id}`] : []),
+      ...(params.paymentId
+        ? [
+            `op-fee-${params.paymentId}-${params.fee.id}`,
+            `op-fee-apply-adv-${params.paymentId}-${params.fee.id}`,
+          ]
+        : []),
       `op-fee-${receiptNo}-${params.fee.id}`,
       `op-fam-${receiptNo}-${params.fee.id}`,
-      ...(isAdvanceDeposit ? [`op-fee-adv-${receiptNo}-${params.fee.id}`, `op-fam-adv-${receiptNo}-${params.fee.id}`] : []),
+      `op-fam-adv-${receiptNo}-${params.fee.id}`,
+      ...(isAdvanceDeposit ? [`op-fee-adv-${receiptNo}-${params.fee.id}`] : []),
       ...(isAdvanceApplied ? [`op-fee-apply-adv-${receiptNo}-${params.fee.id}`] : []),
     ];
     if (candidateKeys.some((k) => seenKeys.has(k))) {
       return false;
+    }
+
+    // Prevent double-posting payments that were already restored via an active op-fee-restore-* JE
+    const isExplicitRestore = idempotencyKey.startsWith('op-fee-restore-');
+    if (!isExplicitRestore) {
+      const restorePrefixes = [
+        ...(params.paymentId ? [`op-fee-restore-${params.paymentId}-${params.fee.id}-`] : []),
+        ...(!params.paymentId ? [`op-fee-restore-${params.fee.id}-`] : []),
+      ];
+      if (restorePrefixes.length > 0) {
+        const hasActiveRestoreJe = bundle.journalEntries.some(
+          (je) =>
+            je.status !== 'reversed' &&
+            Boolean(je.idempotency_key) &&
+            restorePrefixes.some((prefix) => je.idempotency_key!.startsWith(prefix))
+        );
+        if (hasActiveRestoreJe) {
+          return false;
+        }
+      }
     }
 
     const debitCode = isAdvanceApplied ? '2120' : params.method === 'cash' ? '1110' : '1120';
@@ -2857,7 +2883,11 @@ export async function recordFeeCollectionToErp(params: {
       });
     }
     return true;
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[ERP] recordFeeCollectionToErp failed:',
+      err instanceof Error ? err.message : err
+    );
     return false;
   }
 }
@@ -2993,7 +3023,11 @@ export async function recordExpenseToErp(params: {
     });
     seenKeys.add(idempotencyKey);
     return true;
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[ERP] recordExpenseToErp failed:',
+      err instanceof Error ? err.message : err
+    );
     return false;
   }
 }

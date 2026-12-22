@@ -69,6 +69,7 @@ const AccountantFees = lazy(() => import('./pages/accountant/AccountantFees').th
 const AccountantExpenses = lazy(() => import('./pages/accountant/AccountantExpenses').then(m => ({ default: m.AccountantExpenses })));
 const AccountantReports = lazy(() => import('./pages/accountant/AccountantReports').then(m => ({ default: m.AccountantReports })));
 const AccountantErpHub = lazy(() => import('./pages/accountant/AccountantErpHub').then(m => ({ default: m.AccountantErpHub })));
+const AccountantStudentLedger = lazy(() => import('./pages/accountant/AccountantStudentLedger').then(m => ({ default: m.AccountantStudentLedger })));
 
 // Parent Modules
 const ParentDashboard = lazy(() => import('./pages/parent/ParentDashboard').then(m => ({ default: m.ParentDashboard })));
@@ -291,6 +292,7 @@ function AppContent() {
         <Route path="/accountant" element={<RequireAuth allowedRoles={['accountant']}><DashboardLayout /></RequireAuth>}>
           <Route path="dashboard" element={<AccountantDashboard />} />
           <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
+          <Route path="student-ledger/:studentId" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
           <Route path="expenses" element={<RequireModule module="fees"><AccountantExpenses /></RequireModule>} />
           <Route path="reports" element={<RequireModule module="fees"><AccountantReports /></RequireModule>} />
           <Route

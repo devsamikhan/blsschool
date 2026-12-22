@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { Class, TeacherClass, User } from '../../types';
 import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, getAllTeacherClasses, removeTeacherFromClass, bulkPromoteClassWithRollover } from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { EVENTS, useEventListener } from '../../lib/events';
+import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '../../lib/events';
+import { assertTenantIsolation, normalizeTenantId } from '../../lib/saas/tenantManager';
 import { Button } from '../../components/ui/button';
 import { AppModal } from '../../components/common/AppModal';
 import { SearchBar } from '../../components/common/SearchBar';
@@ -30,7 +31,11 @@ interface ClassFormState {
 }
 
 export function ClassManagement() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
+  const targetTenantId = useMemo(
+    () => normalizeTenantId(activeTenant?.id || user?.tenantId),
+    [activeTenant?.id, user?.tenantId]
+  );
   const [classes, setClasses] = useState<Class[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [teacherClasses, setTeacherClasses] = useState<TeacherClass[]>([]);
@@ -85,16 +90,52 @@ export function ClassManagement() {
     }
   }, []);
 
-  const handleLiveRefresh = useCallback(() => {
-    void fetchData(true);
-  }, [fetchData]);
+  const handleClassDelta = useCallback(
+    (delta: ResourceDeltaPayload<Class>) => {
+      if (delta.tenantId && !assertTenantIsolation(delta.tenantId, targetTenantId)) return;
+      if (delta.item?.tenantId && !assertTenantIsolation(delta.item.tenantId, targetTenantId)) return;
+      setClasses((prev) => applyDeltaToList(prev, delta));
+    },
+    [targetTenantId]
+  );
+
+  const handleUserDelta = useCallback(
+    (delta: ResourceDeltaPayload<User>) => {
+      if (delta.tenantId && !assertTenantIsolation(delta.tenantId, targetTenantId)) return;
+      if (delta.item?.tenantId && !assertTenantIsolation(delta.item.tenantId, targetTenantId)) return;
+      if (delta.mutationType === 'DELETE') {
+        setUsers((prev) => applyDeltaToList(prev, delta));
+        return;
+      }
+      const incoming = delta.item;
+      if (!incoming) return;
+      if (incoming.role !== 'student' && incoming.role !== 'teacher') {
+        setUsers((prev) =>
+          applyDeltaToList(prev, { ...delta, mutationType: 'DELETE' })
+        );
+        return;
+      }
+      setUsers((prev) => applyDeltaToList(prev, delta));
+    },
+    [targetTenantId]
+  );
 
   useEffect(() => {
     void fetchData(false);
   }, [fetchData]);
 
-  useEventListener(EVENTS.CLASS_CHANGE, handleLiveRefresh);
-  useEventListener(EVENTS.USER_CHANGE, handleLiveRefresh);
+  useResourceDelta<Class>('classes', handleClassDelta);
+  useResourceDelta<User>('users', handleUserDelta);
+
+  useEffect(() => {
+    const handleTenantReset = () => {
+      void fetchData(true);
+    };
+    window.addEventListener('bls-tenant-runtime-reset', handleTenantReset);
+    return () => {
+      window.removeEventListener('bls-tenant-runtime-reset', handleTenantReset);
+    };
+  }, [fetchData]);
 
   const handleOpenModal = (cls?: Class) => {
     if (cls) {

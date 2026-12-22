@@ -3,6 +3,7 @@ import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { FeeRecord, User } from '@/types';
 import { getFeeRecordsByStudent } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
+import { isAdvanceFeeRecord } from '@/lib/financeEngine';
 import { 
   Receipt, Printer, Calendar, CheckCircle2, 
   Clock, AlertTriangle, LayoutGrid, Table as TableIcon, 
@@ -60,11 +61,12 @@ export function StudentFees() {
     setVoucherModalOpen(true);
   };
 
-  // Metrics
-  const totalAssessed = useMemo(() => feeRecords.reduce((sum, f) => sum + (f.totalFee || 0), 0), [feeRecords]);
-  const totalPaid = useMemo(() => feeRecords.reduce((sum, f) => sum + (f.paid || 0), 0), [feeRecords]);
-  const totalPending = useMemo(() => feeRecords.reduce((sum, f) => sum + (f.balance || 0), 0), [feeRecords]);
-  const paidCount = useMemo(() => feeRecords.filter((f) => f.status === 'paid').length, [feeRecords]);
+  // Metrics (exclude synthetic Advance Wallet holding records so totals aren't double-counted)
+  const billableFeeRecords = useMemo(() => feeRecords.filter((f) => !isAdvanceFeeRecord(f)), [feeRecords]);
+  const totalAssessed = useMemo(() => billableFeeRecords.reduce((sum, f) => sum + (f.totalFee || 0), 0), [billableFeeRecords]);
+  const totalPaid = useMemo(() => billableFeeRecords.reduce((sum, f) => sum + (f.paid || 0), 0), [billableFeeRecords]);
+  const totalPending = useMemo(() => billableFeeRecords.reduce((sum, f) => sum + (f.balance || 0), 0), [billableFeeRecords]);
+  const paidCount = useMemo(() => billableFeeRecords.filter((f) => f.status === 'paid').length, [billableFeeRecords]);
 
   // Table Data Mapping
   const tableData: FeeTableRow[] = useMemo(() => {
@@ -265,7 +267,7 @@ export function StudentFees() {
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">Voucher Status</p>
           <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 font-mono">
-            {paidCount} / {feeRecords.length}
+            {paidCount} / {billableFeeRecords.length}
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Paid installments</p>
         </div>

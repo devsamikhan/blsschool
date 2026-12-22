@@ -6,7 +6,7 @@ import { getAllUsers, getAllClasses, getAllFeeRecords } from '../../lib/api';
 import { createUserWithRelations, updateUserWithRelations } from '../../lib/DataManager';
 import { archiveUserRecord } from '@/lib/users/userLifecycleEngine';
 import { hasUserPermission, submitApprovalRequest } from '@/lib/security/rbacEngine';
-import { hasModuleEnabled } from '@/lib/saas/tenantManager';
+import { assertTenantIsolation, hasModuleEnabled, normalizeTenantId } from '@/lib/saas/tenantManager';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   Users, GraduationCap, Printer, Plus, Edit2, Trash2,
@@ -16,7 +16,7 @@ import { Button } from '../../components/ui/button';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import { SchoolLeavingCertificateModal } from '@/components/reports/SchoolLeavingCertificateModal';
 import { toast } from 'sonner';
-import { useEventListener, EVENTS } from '../../lib/events';
+import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '../../lib/events';
 import { cn } from '../../lib/utils';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { SearchBar } from '@/components/common/SearchBar';
@@ -166,22 +166,96 @@ export function PrincipalStudents() {
   const isLoading = usersLoading || classesLoading;
   const reportDocRef = useMemo(() => `STU-ROSTER-${Date.now().toString().slice(-6)}`, []);
 
-  // Real-time Event Listeners (stable callbacks prevent re-subscribe flicker)
-  const handleUsersSync = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['users'] });
-  }, [queryClient]);
+  const targetTenantId = useMemo(
+    () => normalizeTenantId(activeTenant?.id || currentUser?.tenantId),
+    [activeTenant?.id, currentUser?.tenantId]
+  );
 
-  const handleClassesSync = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['classes'] });
-  }, [queryClient]);
+  // Surgical O(N) row-level real-time patching (zero full-list refetch on single edits)
+  const handleUserDelta = useCallback(
+    (delta: ResourceDeltaPayload<User>) => {
+      if (delta.tenantId && !assertTenantIsolation(delta.tenantId, targetTenantId)) return;
+      if (delta.item?.tenantId && !assertTenantIsolation(delta.item.tenantId, targetTenantId)) return;
+      if (delta.mutationType === 'DELETE') {
+        queryClient.setQueryData<User[]>(['users'], (prev) =>
+          prev ? applyDeltaToList(prev, delta) : prev
+        );
+        return;
+      }
+      const incoming = delta.item;
+      if (!incoming) return;
+      const isRelevantRole = incoming.role === 'student' || incoming.role === 'parent';
+      const isExcludedStudent =
+        incoming.role === 'student' &&
+        Boolean(
+          incoming.isArchived ||
+            incoming.studentLifecycleStatus === 'Left' ||
+            incoming.studentLifecycleStatus === 'Struck Off'
+        );
+      queryClient.setQueryData<User[]>(['users'], (prev) => {
+        if (!prev) return prev;
+        if (!isRelevantRole || isExcludedStudent) {
+          return prev.some((u) => u.id === delta.id)
+            ? applyDeltaToList(prev, delta)
+            : prev;
+        }
+        return applyDeltaToList(prev, delta);
+      });
+    },
+    [queryClient, targetTenantId]
+  );
 
-  const handleFeesSync = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['feeRecords'] });
-  }, [queryClient]);
+  const handleClassDelta = useCallback(
+    (delta: ResourceDeltaPayload<Class>) => {
+      if (delta.tenantId && !assertTenantIsolation(delta.tenantId, targetTenantId)) return;
+      if (delta.item?.tenantId && !assertTenantIsolation(delta.item.tenantId, targetTenantId)) return;
+      queryClient.setQueryData<Class[]>(['classes'], (prev) =>
+        prev ? applyDeltaToList(prev, delta) : prev
+      );
+    },
+    [queryClient, targetTenantId]
+  );
 
-  useEventListener(EVENTS.USER_CHANGE, handleUsersSync);
-  useEventListener(EVENTS.CLASS_CHANGE, handleClassesSync);
-  useEventListener(EVENTS.FEE_CHANGE, handleFeesSync);
+  const handleFeeDelta = useCallback(
+    (delta: ResourceDeltaPayload<FeeRecord>) => {
+      if (delta.tenantId && !assertTenantIsolation(delta.tenantId, targetTenantId)) return;
+      if (delta.item?.tenantId && !assertTenantIsolation(delta.item.tenantId, targetTenantId)) return;
+      if (delta.mutationType === 'DELETE') {
+        queryClient.setQueryData<FeeRecord[]>(['feeRecords'], (prev) =>
+          prev ? applyDeltaToList(prev, delta) : prev
+        );
+        return;
+      }
+      const incoming = delta.item;
+      if (!incoming) return;
+      if (incoming.isDeleted) {
+        queryClient.setQueryData<FeeRecord[]>(['feeRecords'], (prev) =>
+          prev ? applyDeltaToList(prev, { ...delta, mutationType: 'DELETE' }) : prev
+        );
+        return;
+      }
+      queryClient.setQueryData<FeeRecord[]>(['feeRecords'], (prev) =>
+        prev ? applyDeltaToList(prev, delta) : prev
+      );
+    },
+    [queryClient, targetTenantId]
+  );
+
+  useResourceDelta<User>('users', handleUserDelta);
+  useResourceDelta<Class>('classes', handleClassDelta);
+  useResourceDelta<FeeRecord>('feeRecords', handleFeeDelta);
+
+  useEffect(() => {
+    const handleTenantReset = () => {
+      void queryClient.invalidateQueries({ queryKey: ['users'] });
+      void queryClient.invalidateQueries({ queryKey: ['classes'] });
+      void queryClient.invalidateQueries({ queryKey: ['feeRecords'] });
+    };
+    window.addEventListener('bls-tenant-runtime-reset', handleTenantReset);
+    return () => {
+      window.removeEventListener('bls-tenant-runtime-reset', handleTenantReset);
+    };
+  }, [queryClient]);
 
   const getStudentPendingBalance = (studentId: string): number => {
     return feeRecords

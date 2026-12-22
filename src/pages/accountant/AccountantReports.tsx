@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   fetchFinancialReportFromRust,
   FinancialAuditReport,
@@ -82,8 +82,13 @@ export function AccountantReports() {
   const printActor = useMemo(() => resolveCurrentPrintActor(), []);
   const printedTimestamp = new Date().toLocaleString('en-GB');
 
-  const loadReport = useCallback(async () => {
-    setIsLoading(true);
+  const hasLoadedRef = useRef(false);
+  const silentRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const loadReport = useCallback(async (silent = false) => {
+    if (!silent && !hasLoadedRef.current) {
+      setIsLoading(true);
+    }
     try {
       const [data, allCls, allFees, allUsers, allExp] = await Promise.all([
         fetchFinancialReportFromRust(),
@@ -100,6 +105,7 @@ export function AccountantReports() {
     } catch {
       toast.error('Failed to compute financial audit report.');
     } finally {
+      hasLoadedRef.current = true;
       setIsLoading(false);
       setIsRefreshing(false);
     }
@@ -109,24 +115,93 @@ export function AccountantReports() {
     loadReport();
   }, [loadReport]);
 
-  useEventListener(EVENTS.FEE_CHANGE, loadReport);
-  useEventListener(EVENTS.EXPENSE_CHANGE, loadReport);
-  useEventListener(EVENTS.USER_CHANGE, loadReport);
-  useEventListener(EVENTS.CLASS_CHANGE, loadReport);
+  const scheduleSilentRefresh = useCallback(() => {
+    if (silentRefreshTimerRef.current) {
+      clearTimeout(silentRefreshTimerRef.current);
+    }
+    silentRefreshTimerRef.current = setTimeout(() => {
+      silentRefreshTimerRef.current = null;
+      void loadReport(true);
+    }, 150);
+  }, [loadReport]);
+
+  useEffect(() => {
+    return () => {
+      if (silentRefreshTimerRef.current) {
+        clearTimeout(silentRefreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEventListener(EVENTS.FEE_CHANGE, scheduleSilentRefresh);
+  useEventListener(EVENTS.EXPENSE_CHANGE, scheduleSilentRefresh);
+  useEventListener(EVENTS.USER_CHANGE, scheduleSilentRefresh);
+  useEventListener(EVENTS.CLASS_CHANGE, scheduleSilentRefresh);
 
   const dualWallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
   const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
+  const scopedBillableFees = useMemo(() => {
+    if (selectedClassId === '__ALL__') return billableFees;
+    return billableFees.filter((f) => f.classId === selectedClassId);
+  }, [billableFees, selectedClassId]);
+  const scopedWallet = useMemo(() => {
+    if (selectedClassId === '__ALL__') return dualWallet;
+    return computeDualWalletStats(scopedBillableFees, []);
+  }, [selectedClassId, dualWallet, scopedBillableFees]);
+
+  const scopedStatusBreakdown = useMemo(() => {
+    let paidCount = 0;
+    let paidTotal = 0;
+    let partialCount = 0;
+    let partialBalance = 0;
+    let pendingCount = 0;
+    let pendingBalance = 0;
+
+    for (const f of scopedBillableFees) {
+      if (f.isDeleted) continue;
+      const paid = sanitizeMoney(f.paid);
+      const balance = sanitizeMoney(f.balance);
+      if (f.status === 'paid') {
+        paidCount += 1;
+        paidTotal += paid;
+      } else if (f.status === 'partial') {
+        partialCount += 1;
+        partialBalance += balance;
+      } else if (f.status === 'pending' || f.status === 'overdue') {
+        pendingCount += 1;
+        pendingBalance += balance;
+      }
+    }
+
+    return [
+      {
+        status: 'Fully Paid',
+        count: paidCount,
+        total_amount: roundMoney(paidTotal),
+      },
+      {
+        status: 'Partial Payment (Balance Due)',
+        count: partialCount,
+        total_amount: roundMoney(partialBalance),
+      },
+      {
+        status: 'Pending / Overdue',
+        count: pendingCount,
+        total_amount: roundMoney(pendingBalance),
+      },
+    ];
+  }, [scopedBillableFees]);
 
   const revenueSummary = useMemo(() => {
     const totalInvoiced = roundMoney(
-      billableFees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0)
+      scopedBillableFees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0)
     );
     const totalPending = roundMoney(
-      billableFees.reduce((s, f) => s + sanitizeMoney(f.balance), 0)
+      scopedBillableFees.reduce((s, f) => s + sanitizeMoney(f.balance), 0)
     );
-    const cashBankCollected = computeDualWalletStats(billableFees, []).totalIncome;
+    const cashBankCollected = computeDualWalletStats(scopedBillableFees, []).totalIncome;
     let advanceSettled = 0;
-    for (const f of billableFees) {
+    for (const f of scopedBillableFees) {
       if (f.payments && f.payments.length > 0) {
         for (const p of f.payments) {
           if (p.method === 'advance') {
@@ -149,7 +224,7 @@ export function AccountantReports() {
       totalSettled,
       cashBankRatePct,
     };
-  }, [billableFees]);
+  }, [scopedBillableFees]);
 
   const classRecoveryRows = useMemo(() => {
     return classes.map((cls) => {
@@ -213,11 +288,13 @@ export function AccountantReports() {
     return Array.from(byStudent.values()).sort((a, b) => b.dueAmount - a.dueAmount);
   }, [billableFees, students]);
 
+  const classFilteredDefaulters = useMemo(() => {
+    if (selectedClassId === '__ALL__') return defaultersList;
+    return defaultersList.filter((d) => d.classId === selectedClassId);
+  }, [defaultersList, selectedClassId]);
+
   const filteredDefaulters = useMemo(() => {
-    return defaultersList.filter((d) => {
-      if (selectedClassId !== '__ALL__' && d.classId !== selectedClassId) {
-        return false;
-      }
+    return classFilteredDefaulters.filter((d) => {
       if (!defaulterSearch.trim()) return true;
       return matchesSmartSearch(
         [
@@ -230,7 +307,7 @@ export function AccountantReports() {
         defaulterSearch
       );
     });
-  }, [defaultersList, defaulterSearch, selectedClassId]);
+  }, [classFilteredDefaulters, defaulterSearch]);
 
   const mobileDefaulterPageSize = 15;
   const mobileDefaulterTotalPages = Math.max(1, Math.ceil(filteredDefaulters.length / mobileDefaulterPageSize));
@@ -351,7 +428,10 @@ export function AccountantReports() {
               ? [{ label: 'Advance-Settled', value: `Rs. ${revenueSummary.advanceSettled.toLocaleString()}` }]
               : []),
             { label: 'Outstanding Dues', value: `Rs. ${revenueSummary.totalPending.toLocaleString()}` },
-            { label: 'Cash + Bank Net', value: `Rs. ${dualWallet.netBalance.toLocaleString()}` },
+            {
+              label: selectedClassId === '__ALL__' ? 'Cash + Bank Net' : 'Class Cash + Bank',
+              value: `Rs. ${scopedWallet.netBalance.toLocaleString()}`,
+            },
           ],
           sections: [
             {
@@ -381,7 +461,7 @@ export function AccountantReports() {
             {
               heading: 'Fee Collection Breakdown',
               headers: ['Status Category', 'Records Count', 'Aggregated Amount (Rs)'],
-              rows: (report?.fee_status_breakdown || []).map((row) => [
+              rows: scopedStatusBreakdown.map((row) => [
                 row.status,
                 row.count,
                 row.total_amount.toLocaleString(),
@@ -404,18 +484,35 @@ export function AccountantReports() {
   };
 
   const handleExportCSV = () => {
-    if (!report) return;
+    const selectedCls = classes.find((c) => c.id === selectedClassId);
+    const scopeLabel = selectedCls
+      ? `${selectedCls.name}${selectedCls.section ? ` (${selectedCls.section})` : ''}`
+      : 'All Classes';
     const headers = ['Financial Metric', 'Value'];
     const rows = [
+      ['Report Scope', scopeLabel],
       ['Total Invoiced Revenue', `Rs. ${revenueSummary.totalInvoiced.toLocaleString()}`],
       ['Cash/Bank Collected (Billable)', `Rs. ${revenueSummary.cashBankCollected.toLocaleString()}`],
       ['Advance-Settled Revenue', `Rs. ${revenueSummary.advanceSettled.toLocaleString()}`],
       ['Total Settled (Cash/Bank + Advance)', `Rs. ${revenueSummary.totalSettled.toLocaleString()}`],
       ['Total Outstanding Dues', `Rs. ${revenueSummary.totalPending.toLocaleString()}`],
+      ['Pending Students Count', String(classFilteredDefaulters.length)],
       ['Cash/Bank Recovery Rate', `${revenueSummary.cashBankRatePct}%`],
-      ['Cash Box Balance (Net)', `Rs. ${dualWallet.cashBalance.toLocaleString()}`],
-      ['Bank Balance (Net)', `Rs. ${dualWallet.bankBalance.toLocaleString()}`],
-      ['Pure Expenses (Excl. Contra)', `Rs. ${dualWallet.totalExpense.toLocaleString()}`],
+      [
+        selectedClassId === '__ALL__' ? 'Cash Box Balance (Net)' : 'Class Cash Collected',
+        `Rs. ${scopedWallet.cashBalance.toLocaleString()}`,
+      ],
+      [
+        selectedClassId === '__ALL__' ? 'Bank Balance (Net)' : 'Class Bank Collected',
+        `Rs. ${scopedWallet.bankBalance.toLocaleString()}`,
+      ],
+      ...(selectedClassId === '__ALL__'
+        ? [['Pure Expenses (Excl. Contra)', `Rs. ${dualWallet.totalExpense.toLocaleString()}`]]
+        : []),
+      ...scopedStatusBreakdown.map((row) => [
+        `${row.status} (${row.count} Invoices)`,
+        `Rs. ${row.total_amount.toLocaleString()}`,
+      ]),
     ];
     exportToCSV(`financial_audit_${todayLocalYmd()}.csv`, headers, rows);
     toast.success('Financial Audit CSV Exported');
@@ -492,7 +589,7 @@ export function AccountantReports() {
             variant="outline"
             onClick={() => {
               setIsRefreshing(true);
-              loadReport();
+              void loadReport(true);
             }}
             disabled={isRefreshing}
             className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
@@ -605,21 +702,23 @@ export function AccountantReports() {
           <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 mt-2 tabular-nums">
             Rs. {revenueSummary.totalPending.toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 tabular-nums">{defaultersList.length} Pending Students</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 tabular-nums">{classFilteredDefaulters.length} Pending Students</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
-            <span className="text-xs font-bold uppercase tracking-wider">Cash + Bank Net</span>
+            <span className="text-xs font-bold uppercase tracking-wider">
+              {selectedClassId === '__ALL__' ? 'Cash + Bank Net' : 'Class Cash + Bank'}
+            </span>
             <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400 print:text-blue-700 shrink-0" />
           </div>
           <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2 tabular-nums">
-            Rs. {dualWallet.netBalance.toLocaleString()}
+            Rs. {scopedWallet.netBalance.toLocaleString()}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-            <span className="whitespace-nowrap">Cash: {dualWallet.cashBalance.toLocaleString()}</span>
+            <span className="whitespace-nowrap">Cash: {scopedWallet.cashBalance.toLocaleString()}</span>
             <span className="text-slate-300 dark:text-slate-600 print:text-slate-400" aria-hidden="true">|</span>
-            <span className="whitespace-nowrap">Bank: {dualWallet.bankBalance.toLocaleString()}</span>
+            <span className="whitespace-nowrap">Bank: {scopedWallet.bankBalance.toLocaleString()}</span>
           </p>
         </div>
       </div>
@@ -723,9 +822,9 @@ export function AccountantReports() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 print:text-slate-800 flex items-center gap-2 tabular-nums">
             <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700 shrink-0" /> Defaulters Master List (
-            {defaulterSearch.trim() || selectedClassId !== '__ALL__'
-              ? `${filteredDefaulters.length} / ${defaultersList.length}`
-              : defaultersList.length})
+            {defaulterSearch.trim()
+              ? `${filteredDefaulters.length} / ${classFilteredDefaulters.length}`
+              : classFilteredDefaulters.length})
           </h2>
 
           <SearchBar
@@ -739,7 +838,7 @@ export function AccountantReports() {
             accentColor="emerald"
             showResultCount
             resultCount={filteredDefaulters.length}
-            totalCount={defaultersList.length}
+            totalCount={classFilteredDefaulters.length}
             className="w-full sm:w-80 print:hidden"
           />
         </div>
@@ -756,8 +855,9 @@ export function AccountantReports() {
               </span>
               <button
                 type="button"
+                aria-label="Clear selected defaulters"
                 onClick={() => setSelectedDefaulterIds([])}
-                className="text-[11px] text-slate-300 hover:text-white underline ml-1"
+                className="text-[11px] font-semibold text-slate-300 hover:text-white underline px-2 py-1 min-h-[32px] rounded-md ml-1"
               >
                 Clear
               </button>
@@ -807,15 +907,16 @@ export function AccountantReports() {
               {selectedDefaulters.length > 0 && (
                 <button
                   type="button"
+                  aria-label="Clear selected defaulters"
                   onClick={() => setSelectedDefaulterIds([])}
-                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 underline"
+                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 underline px-2 py-1 min-h-[36px] rounded-md"
                 >
                   Clear ({selectedDefaulters.length})
                 </button>
               )}
             </div>
           )}
-          {defaultersList.length === 0 ? (
+          {classFilteredDefaulters.length === 0 ? (
             <div className="p-6 text-center text-emerald-600 dark:text-emerald-400 font-semibold text-xs rounded-xl border border-dashed border-emerald-200 dark:border-emerald-800 flex flex-col items-center justify-center gap-1.5">
               <CheckCircle2 className="h-6 w-6" />
               <span>Zero defaulters — 100% fee clearance!</span>
@@ -880,6 +981,7 @@ export function AccountantReports() {
                         type="button"
                         size="sm"
                         variant="outline"
+                        aria-label={`Send WhatsApp fee reminder to ${d.studentName}`}
                         title={getWhatsAppActionLabel('Send fee reminder via')}
                         onClick={() =>
                           void openWhatsApp({
@@ -978,7 +1080,7 @@ export function AccountantReports() {
                   <td className="p-3.5 font-mono text-slate-500 dark:text-slate-400 print:text-slate-600">{d.regNo}</td>
                   <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900">{d.studentName}</td>
                   <td className="p-3.5 text-slate-700 dark:text-slate-200 print:text-slate-700">{d.className}</td>
-                  <td className="p-3.5 font-mono text-slate-500 dark:text-slate-400 print:text-slate-600">{d.phone}</td>
+                  <td className="p-3.5 font-mono text-slate-500 dark:text-slate-400 print:text-slate-600 whitespace-nowrap">{d.phone}</td>
                   <td className="p-3.5 text-right text-slate-700 dark:text-slate-200 print:text-slate-800 font-semibold tabular-nums">
                     {d.unpaidCount}
                   </td>
@@ -1001,6 +1103,7 @@ export function AccountantReports() {
                           type="button"
                           size="sm"
                           variant="ghost"
+                          aria-label={`Send WhatsApp fee reminder to ${d.studentName}`}
                           title={getWhatsAppActionLabel('Send fee reminder via')}
                           onClick={() =>
                             void openWhatsApp({
@@ -1025,7 +1128,7 @@ export function AccountantReports() {
                 </tr>
                 );
               })}
-              {defaultersList.length === 0 ? (
+              {classFilteredDefaulters.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-8 text-center text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold">
                     <div className="flex flex-col items-center justify-center gap-1.5">
@@ -1058,22 +1161,22 @@ export function AccountantReports() {
         </div>
 
         {/* Cash/Bank vs Advance Reconciliation Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-          <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 flex items-center justify-between gap-2">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 text-xs">
+          <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 flex flex-col items-start gap-0.5 min-w-0">
             <span className="font-semibold text-emerald-800 dark:text-emerald-300">Cash/Bank Collected</span>
-            <span className="font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
+            <span className="font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums text-sm">
               Rs. {revenueSummary.cashBankCollected.toLocaleString()}
             </span>
           </div>
-          <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-900/50 flex items-center justify-between gap-2">
+          <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-900/50 flex flex-col items-start gap-0.5 min-w-0">
             <span className="font-semibold text-indigo-800 dark:text-indigo-300">Advance-Settled Revenue</span>
-            <span className="font-extrabold text-indigo-700 dark:text-indigo-300 tabular-nums whitespace-nowrap">
+            <span className="font-extrabold text-indigo-700 dark:text-indigo-300 tabular-nums text-sm">
               Rs. {revenueSummary.advanceSettled.toLocaleString()}
             </span>
           </div>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col items-start gap-0.5 min-w-0">
             <span className="font-semibold text-slate-700 dark:text-slate-200">Total Settled (Cash/Bank + Adv.)</span>
-            <span className="font-extrabold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
+            <span className="font-extrabold text-slate-900 dark:text-white tabular-nums text-sm">
               Rs. {revenueSummary.totalSettled.toLocaleString()}
             </span>
           </div>
@@ -1081,8 +1184,8 @@ export function AccountantReports() {
 
         {/* Mobile Stacked Cards */}
         <div className="md:hidden print:hidden space-y-2.5">
-          {report?.fee_status_breakdown && report.fee_status_breakdown.length > 0 ? (
-            report.fee_status_breakdown.map((row) => (
+          {scopedBillableFees.length > 0 ? (
+            scopedStatusBreakdown.map((row) => (
               <div
                 key={row.status}
                 className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 flex items-center justify-between gap-3 text-xs"
@@ -1108,7 +1211,7 @@ export function AccountantReports() {
             ))
           ) : (
             <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
-              No fee records in database.
+              No fee records match this scope.
             </div>
           )}
         </div>
@@ -1124,17 +1227,19 @@ export function AccountantReports() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-slate-200 font-medium">
-              {report?.fee_status_breakdown && report.fee_status_breakdown.length > 0 ? (
-                report.fee_status_breakdown.map((row) => (
+              {scopedBillableFees.length > 0 ? (
+                scopedStatusBreakdown.map((row) => (
                   <tr key={row.status} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors print:break-inside-avoid">
-                    <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900 flex items-center gap-2">
-                      <span
-                        className={cn(
-                          'w-2 h-2 rounded-full shrink-0',
-                          row.status.includes('Paid') ? 'bg-emerald-500' : 'bg-rose-500'
-                        )}
-                      />
-                      {row.status}
+                    <td className="p-3.5 font-bold text-slate-900 dark:text-white print:text-slate-900">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'w-2 h-2 rounded-full shrink-0',
+                            row.status.includes('Paid') ? 'bg-emerald-500' : 'bg-rose-500'
+                          )}
+                        />
+                        <span>{row.status}</span>
+                      </div>
                     </td>
                     <td className="p-3.5 font-semibold text-slate-700 dark:text-slate-200 print:text-slate-800 tabular-nums">
                       {row.count} Invoices
@@ -1147,7 +1252,7 @@ export function AccountantReports() {
               ) : (
                 <tr>
                   <td colSpan={3} className="p-8 text-center text-slate-500 dark:text-slate-400 print:text-slate-600">
-                    No fee records in database.
+                    No fee records match this scope.
                   </td>
                 </tr>
               )}
@@ -1156,13 +1261,13 @@ export function AccountantReports() {
         </div>
       </div>
 
-      {/* Official Audit Security Footer */}
-      <div className="p-4 bg-slate-50 dark:bg-slate-800/40 print:bg-slate-50 border border-slate-200 dark:border-slate-800 print:border-slate-300 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 print:text-slate-700 print:break-inside-avoid">
+      {/* Official Audit Security Footer (Print-only metadata) */}
+      <div className="hidden print:flex p-4 bg-slate-50 border border-slate-300 rounded-xl flex-wrap items-center justify-between gap-2 text-xs text-slate-700 print:break-inside-avoid">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 print:text-emerald-700 shrink-0" />
+          <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" />
           <span>BLS Institutional Finance Auditor &bull; Supabase Cloud + Local Cache Reconciled</span>
         </div>
-        <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300 print:text-slate-800">
+        <span className="font-mono text-[11px] font-semibold text-slate-800">
           Printed By: {printActor.label} &bull; {printedTimestamp} &bull; Ledger Reconciled
         </span>
       </div>

@@ -64,7 +64,6 @@ const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
     { label: 'Fees', href: '/accountant/fees', icon: CreditCard, moduleKey: 'fees' },
     { label: 'Expenses', href: '/accountant/expenses', icon: DollarSign, moduleKey: 'fees' },
     { label: 'ERP Hub', href: '/accountant/erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
-    { label: 'Reports', href: '/accountant/reports', icon: PieChart, moduleKey: 'fees' },
   ],
   parent: [
     { label: 'Home', href: '/parent/dashboard', icon: LayoutDashboard },

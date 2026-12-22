@@ -8,7 +8,7 @@
  * ============================================================
  */
 
-import { dispatchCustomEvent, EVENTS } from './events';
+import { dispatchCustomEvent, dispatchResourceDelta, EVENTS, hasCollectionChanged } from './events';
 import { dummyUsers } from '../data/users';
 import {
   ALL_SYNCED_RESOURCES,
@@ -401,10 +401,13 @@ class ReactiveStore {
     }
   }
 
-  public setCollection<T>(rawResource: string, items: T[], tenantIdOverride?: string) {
+  public setCollection<T>(rawResource: string, items: T[], tenantIdOverride?: string): boolean {
     const resource = normalizeResource(rawResource);
     const tenantId = this.resolveBucketTenantId(tenantIdOverride);
-    this.commitCollection(resource, tenantId, items);
+    const prevItems = this.getCollection<T>(resource, tenantId);
+    const changed = hasCollectionChanged(prevItems, items);
+    this.commitCollection(resource, tenantId, items, { skipNotify: !changed });
+    return changed;
   }
 
   private isSuperAdminSession(options?: { superadminContext?: boolean }): boolean {
@@ -686,6 +689,13 @@ class ReactiveStore {
 
     // 5. Dispatch UI change event if mutation applies to currently active tenant
     if (!options?.silent && targetTenantId === activeTenantId) {
+      this.emitResourceDelta(
+        resource,
+        mutationType,
+        String(committedItem.id),
+        targetTenantId,
+        mutationType === 'DELETE' ? undefined : committedItem
+      );
       this.dispatchResourceEvent(resource);
     }
 
@@ -765,6 +775,8 @@ class ReactiveStore {
       const metaMap = this.getOrCreateMetaMap(cacheKey);
       const workingList = currentList.slice();
 
+      const tenantDeltas: DeltaMutation[] = [];
+
       for (const { mutationType, item } of tenantOps) {
         const { committedItem, blocked } = this.applySingleOpToWorkingList(
           workingList,
@@ -780,7 +792,7 @@ class ReactiveStore {
         committedAll.push(committedItem as T);
         if (blocked) continue;
 
-        allDeltas.push({
+        const batchDelta: DeltaMutation = {
           id: this.generateUniqueId('delta'),
           resource,
           mutationType,
@@ -789,7 +801,9 @@ class ReactiveStore {
           lamportClock: this.lamportClock,
           deviceId: this.deviceId,
           timestamp: nowIso,
-        });
+        };
+        allDeltas.push(batchDelta);
+        tenantDeltas.push(batchDelta);
 
         if (shouldPushCloud) {
           void pushMutationToSupabase(resource, mutationType, committedItem).catch(() => {});
@@ -802,6 +816,17 @@ class ReactiveStore {
       });
 
       if (targetTenantId === activeTenantId) {
+        if (tenantDeltas.length <= 50) {
+          for (const d of tenantDeltas) {
+            this.emitResourceDelta(
+              resource,
+              d.mutationType,
+              String(d.item?.id ?? ''),
+              targetTenantId,
+              d.mutationType === 'DELETE' ? undefined : d.item
+            );
+          }
+        }
         this.dispatchResourceEvent(resource);
       }
     }
@@ -871,8 +896,8 @@ class ReactiveStore {
         tenantId: activeTenantId,
         getCollection: (res) => this.getCollection(res, activeTenantId),
         setCollection: (res, items) => {
-          this.setCollection(res, items, activeTenantId);
-          if (activeTenantId === this.getActiveTenantId()) {
+          const changed = this.setCollection(res, items, activeTenantId);
+          if (changed && activeTenantId === this.getActiveTenantId()) {
             this.dispatchResourceEvent(res);
           }
         },
@@ -917,8 +942,8 @@ class ReactiveStore {
       resource,
       () => this.getCollection<T>(resource, tenantId),
       (items) => {
-        this.setCollection(resource, items, tenantId);
-        if (tenantId === this.getActiveTenantId()) {
+        const changed = this.setCollection(resource, items, tenantId);
+        if (changed && tenantId === this.getActiveTenantId()) {
           this.dispatchResourceEvent(resource);
         }
       },
@@ -1010,13 +1035,13 @@ class ReactiveStore {
     cacheKey: string,
     activeTenantId: string,
     delta: DeltaMutation
-  ): boolean {
+  ): { applied: boolean; committedItem?: any } {
     const rawTargetId = delta.item?.id;
-    if (rawTargetId === undefined || rawTargetId === null) return false;
+    if (rawTargetId === undefined || rawTargetId === null) return { applied: false };
     const targetId = String(rawTargetId);
 
     if (this.isRedundantLocalEcho(cacheKey, targetId, delta)) {
-      return false;
+      return { applied: false };
     }
 
     const resource = normalizeResource(delta.resource);
@@ -1035,6 +1060,7 @@ class ReactiveStore {
         : { ...delta.item, id: targetId, tenantId: delta.item.tenantId || activeTenantId };
 
     if (delta.mutationType === 'INSERT') {
+      let committedItem: any = stampedItem;
       if (existingIdx === undefined || !existing) {
         indexMap.set(targetId, workingList.length);
         workingList.push(stampedItem);
@@ -1047,29 +1073,32 @@ class ReactiveStore {
           existingClock,
           incomingClock
         );
-        if (!merged) return false;
+        if (!merged) return { applied: false };
+        committedItem = merged;
         workingList[existingIdx] = merged;
       } else {
         // LWW check on upsert-style INSERT collision
         if (existingTs > 0 && incomingTs > 0 && incomingTs < existingTs) {
-          return false;
+          return { applied: false };
         }
-        workingList[existingIdx] =
+        committedItem =
           resource === 'users'
             ? this.mergeUserRecordsNonDestructively(existing, stampedItem, {
                 allowTimestampedClear: true,
               })
             : { ...existing, ...stampedItem };
+        workingList[existingIdx] = committedItem;
       }
       metaMap.set(targetId, {
         lamportClock: Math.max(existingClock, incomingClock),
         updatedAtMs: Math.max(existingTs, incomingTs),
         deviceId: delta.deviceId || '',
       });
-      return true;
+      return { applied: true, committedItem };
     }
 
     if (delta.mutationType === 'UPDATE') {
+      let committedItem: any = stampedItem;
       if (existingIdx !== undefined && existing) {
         if (resource === 'attendance') {
           const merged = this.mergeAttendanceIncomingItem(
@@ -1080,13 +1109,14 @@ class ReactiveStore {
             existingClock,
             incomingClock
           );
-          if (!merged) return false;
+          if (!merged) return { applied: false };
+          committedItem = merged;
           workingList[existingIdx] = merged;
         } else {
           // LWW conflict guard: reject stale updates by updatedAt or Lamport clock
           if (existingTs > 0 && incomingTs > 0) {
             if (incomingTs < existingTs) {
-              return false;
+              return { applied: false };
             }
             if (
               incomingTs === existingTs &&
@@ -1094,22 +1124,23 @@ class ReactiveStore {
               incomingClock > 0 &&
               incomingClock <= existingClock
             ) {
-              return false;
+              return { applied: false };
             }
           } else if (
             existingClock > 0 &&
             incomingClock > 0 &&
             incomingClock < existingClock
           ) {
-            return false;
+            return { applied: false };
           }
 
-          workingList[existingIdx] =
+          committedItem =
             resource === 'users'
               ? this.mergeUserRecordsNonDestructively(existing, stampedItem, {
                   allowTimestampedClear: true,
                 })
               : { ...existing, ...stampedItem };
+          workingList[existingIdx] = committedItem;
         }
       } else {
         indexMap.set(targetId, workingList.length);
@@ -1120,12 +1151,12 @@ class ReactiveStore {
         updatedAtMs: Math.max(existingTs, incomingTs),
         deviceId: delta.deviceId || '',
       });
-      return true;
+      return { applied: true, committedItem };
     }
 
     if (delta.mutationType === 'DELETE') {
       if (existingIdx === undefined) {
-        return false;
+        return { applied: false };
       }
       if (
         resource === 'users' &&
@@ -1136,7 +1167,7 @@ class ReactiveStore {
           existing?.role === 'superadmin' ||
           existing?.role === 'admin')
       ) {
-        return false;
+        return { applied: false };
       }
       const lastIdx = workingList.length - 1;
       if (existingIdx !== lastIdx) {
@@ -1149,10 +1180,10 @@ class ReactiveStore {
       workingList.pop();
       indexMap.delete(targetId);
       metaMap.delete(targetId);
-      return true;
+      return { applied: true, committedItem: existing };
     }
 
-    return false;
+    return { applied: false };
   }
 
   private validateAndNormalizeDelta(
@@ -1203,7 +1234,7 @@ class ReactiveStore {
     const metaMap = this.getOrCreateMetaMap(cacheKey);
     const workingList = currentList.slice();
 
-    const applied = this.applyIncomingDeltaToWorkingList(
+    const { applied, committedItem } = this.applyIncomingDeltaToWorkingList(
       workingList,
       indexMap,
       metaMap,
@@ -1214,6 +1245,13 @@ class ReactiveStore {
     if (!applied) return;
 
     this.commitCollection(resource, activeTenantId, workingList, { skipIndexRebuild: true });
+    this.emitResourceDelta(
+      resource,
+      delta.mutationType,
+      String(delta.item?.id ?? committedItem?.id ?? ''),
+      activeTenantId,
+      delta.mutationType === 'DELETE' ? undefined : committedItem
+    );
     this.dispatchResourceEvent(resource);
 
     if (broadcastLocally) {
@@ -1250,10 +1288,10 @@ class ReactiveStore {
       const indexMap = this.getOrCreateIndex(cacheKey, currentList);
       const metaMap = this.getOrCreateMetaMap(cacheKey);
       const workingList = currentList.slice();
-      let changed = false;
+      const appliedPayloads: Array<{ mutationType: 'INSERT' | 'UPDATE' | 'DELETE'; id: string; item?: any }> = [];
 
       for (const delta of resourceDeltas) {
-        const applied = this.applyIncomingDeltaToWorkingList(
+        const { applied, committedItem } = this.applyIncomingDeltaToWorkingList(
           workingList,
           indexMap,
           metaMap,
@@ -1262,18 +1300,27 @@ class ReactiveStore {
           delta
         );
         if (applied) {
-          changed = true;
+          appliedPayloads.push({
+            mutationType: delta.mutationType,
+            id: String(delta.item?.id ?? committedItem?.id ?? ''),
+            item: delta.mutationType === 'DELETE' ? undefined : committedItem,
+          });
           if (broadcastLocally) {
             broadcastDeltas.push({ ...delta, resource, tenantId: activeTenantId });
           }
         }
       }
 
-      if (changed) {
+      if (appliedPayloads.length > 0) {
         this.commitCollection(resource, activeTenantId, workingList, {
           skipIndexRebuild: true,
           deferPersist: true,
         });
+        if (appliedPayloads.length <= 50) {
+          for (const p of appliedPayloads) {
+            this.emitResourceDelta(resource, p.mutationType, p.id, activeTenantId, p.item);
+          }
+        }
         this.dispatchResourceEvent(resource);
       }
     }
@@ -1305,6 +1352,21 @@ class ReactiveStore {
         console.error('[ReactiveStore] Subscriber callback error:', e);
       }
     });
+  }
+
+  private emitResourceDelta(
+    resource: string,
+    mutationType: 'INSERT' | 'UPDATE' | 'DELETE',
+    id: string,
+    tenantId: string,
+    item?: any
+  ): void {
+    if (typeof window === 'undefined' || !id) return;
+    if (mutationType === 'DELETE') {
+      dispatchResourceDelta({ resource, mutationType: 'DELETE', id, tenantId });
+    } else {
+      dispatchResourceDelta({ resource, mutationType, id, item, tenantId });
+    }
   }
 
   private dispatchResourceEvent(rawResource: string) {

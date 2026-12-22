@@ -1,5 +1,40 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { Link } from 'react-router-dom';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from 'recharts';
+import {
+  TrendingDown,
+  TrendingUp,
+  AlertCircle,
+  ArrowRight,
+  ShieldCheck,
+  CheckCircle2,
+  CreditCard,
+  Receipt,
+  FileText,
+  Landmark,
+  Wallet,
+  ArrowLeftRight,
+  Lock,
+  Unlock,
+  Bot,
+  Download,
+  MessageCircle,
+  History,
+  Activity,
+  Clock,
+  RefreshCw,
+  Calendar,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { DailyClosing, FeeRecord, Expense, User } from '../../types';
 import {
@@ -22,6 +57,7 @@ import { hasAccountingPermission } from '../../lib/accounting/erpTypes';
 import {
   computeDualWalletStats,
   calculateDailyClosingState,
+  formatRs,
   isAdvanceFeeRecord,
   sanitizeMoney,
   todayLocalYmd,
@@ -29,38 +65,74 @@ import {
 } from '../../lib/financeEngine';
 import { getWhatsAppActionLabel, openWhatsApp } from '@/lib/whatsapp';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
-import { EVENTS, useEventListener } from '../../lib/events';
-import {
-  TrendingDown,
-  AlertCircle,
-  ArrowRight,
-  ShieldCheck,
-  CheckCircle2,
-  CreditCard,
-  Receipt,
-  FileText,
-  Landmark,
-  Wallet,
-  ArrowLeftRight,
-  Lock,
-  Unlock,
-  Bot,
-  Download,
-  MessageCircle,
-  History,
-  Activity,
-  Clock,
-  RefreshCw,
-} from 'lucide-react';
+import { applyDeltaToList, useResourceDelta } from '../../lib/events';
+import { assertTenantIsolation, normalizeTenantId } from '../../lib/saas/tenantManager';
 import { Button } from '../../components/ui/button';
-import { Link } from 'react-router-dom';
 import { cn } from '../../lib/utils';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
 import { AppModal } from '../../components/common/AppModal';
-import { toast } from 'sonner';
+
+function isFeePaymentPostedToGl(
+  fee: FeeRecord,
+  payment: NonNullable<FeeRecord['payments']>[number],
+  postedKeys: ReadonlySet<string>,
+  restoreKeys: readonly string[]
+): boolean {
+  const candidates = [
+    `op-fee-${payment.id}-${fee.id}`,
+    ...(payment.receiptNo
+      ? [
+          `op-fee-${payment.receiptNo}-${fee.id}`,
+          `op-fam-${payment.receiptNo}-${fee.id}`,
+          `op-fam-adv-${payment.receiptNo}-${fee.id}`,
+          `op-fee-adv-${payment.receiptNo}-${fee.id}`,
+        ]
+      : []),
+  ];
+  if (candidates.some((key) => postedKeys.has(key))) {
+    return true;
+  }
+  const restorePrefix = `op-fee-restore-${payment.id}-${fee.id}-`;
+  return restoreKeys.some((key) => key.startsWith(restorePrefix));
+}
+
+function isLegacyFeePostedToGl(
+  fee: FeeRecord,
+  postedKeys: ReadonlySet<string>,
+  restoreKeys: readonly string[]
+): boolean {
+  const primaryRef = fee.voucherNo || fee.id;
+  const candidates = [
+    `op-fee-${primaryRef}-${fee.id}`,
+    `op-fam-${primaryRef}-${fee.id}`,
+    `op-fam-adv-${primaryRef}-${fee.id}`,
+  ];
+  if (candidates.some((key) => postedKeys.has(key))) {
+    return true;
+  }
+  const restorePrefix = `op-fee-restore-${primaryRef}-${fee.id}-`;
+  return restoreKeys.some((key) => key.startsWith(restorePrefix));
+}
+
+function toLocalYmd(raw?: string): string {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatCompactAxis(val: number): string {
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+  if (val >= 1_000) return `${Math.round(val / 1_000)}k`;
+  return String(val);
+}
 
 export function AccountantDashboard() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [closings, setClosings] = useState<DailyClosing[]>([]);
@@ -85,17 +157,37 @@ export function AccountantDashboard() {
   const [auditReport, setAuditReport] = useState<string | null>(null);
 
   const todayStr = todayLocalYmd();
+  const targetTenantId = useMemo(
+    () => normalizeTenantId(activeTenant?.id || user?.tenantId),
+    [activeTenant?.id, user?.tenantId]
+  );
+  const hasLoadedRef = useRef(false);
+  const erpRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const fetchData = useCallback(async () => {
+  const todayPretty = useMemo(() => {
     try {
-      setIsLoading(true);
-      const tenantId = user?.tenantId || 'bls-esakhel-main';
+      return new Date().toLocaleDateString('en-US', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    } catch {
+      return todayStr;
+    }
+  }, [todayStr]);
+
+  const fetchData = useCallback(async (silent = false) => {
+    try {
+      if (!silent && !hasLoadedRef.current) {
+        setIsLoading(true);
+      }
       const [f, e, c, u, bundle] = await Promise.all([
         getAllFeeRecords(),
         getAllExpenses(),
         getAllDailyClosings(),
         getAllUsers(),
-        fetchAccountingBundle(tenantId).catch(() => null),
+        fetchAccountingBundle(targetTenantId).catch(() => null),
       ]);
       setFees(f);
       setExpenses(e);
@@ -105,19 +197,92 @@ export function AccountantDashboard() {
     } catch {
       toast.error('Failed to sync financial ledger.');
     } finally {
+      hasLoadedRef.current = true;
       setIsLoading(false);
     }
-  }, [user?.tenantId]);
+  }, [targetTenantId]);
+
+  const scheduleErpBundleRefresh = useCallback(() => {
+    if (erpRefreshTimerRef.current) {
+      clearTimeout(erpRefreshTimerRef.current);
+    }
+    erpRefreshTimerRef.current = setTimeout(() => {
+      erpRefreshTimerRef.current = null;
+      void fetchAccountingBundle(targetTenantId)
+        .then((bundle) => setErpBundle(bundle))
+        .catch(() => {});
+    }, 350);
+  }, [targetTenantId]);
 
   useEffect(() => {
-    fetchData();
+    void fetchData(false);
   }, [fetchData]);
 
-  useEventListener(EVENTS.FEE_CHANGE, fetchData);
-  useEventListener(EVENTS.EXPENSE_CHANGE, fetchData);
-  useEventListener(EVENTS.DAILY_CLOSING_CHANGE, fetchData);
+  useEffect(() => {
+    return () => {
+      if (erpRefreshTimerRef.current) {
+        clearTimeout(erpRefreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Surgical row-level real-time patching (zero full-page reloads or skeleton flashes)
+  useResourceDelta<FeeRecord>('feeRecords', (delta) => {
+    const incomingTenant = delta.tenantId || delta.item?.tenantId;
+    if (incomingTenant && !assertTenantIsolation(incomingTenant, targetTenantId)) return;
+    setFees((prev) => {
+      if (delta.mutationType !== 'DELETE' && delta.item?.isDeleted) {
+        return applyDeltaToList(prev, { ...delta, mutationType: 'DELETE' });
+      }
+      return applyDeltaToList(prev, delta);
+    });
+    scheduleErpBundleRefresh();
+  });
+
+  useResourceDelta<Expense>('expenses', (delta) => {
+    const incomingTenant = delta.tenantId || delta.item?.tenantId;
+    if (incomingTenant && !assertTenantIsolation(incomingTenant, targetTenantId)) return;
+    setExpenses((prev) => {
+      if (delta.mutationType !== 'DELETE' && delta.item?.isDeleted) {
+        return applyDeltaToList(prev, { ...delta, mutationType: 'DELETE' });
+      }
+      return applyDeltaToList(prev, delta);
+    });
+    scheduleErpBundleRefresh();
+  });
+
+  useResourceDelta<DailyClosing>('dailyClosings', (delta) => {
+    const incomingTenant = delta.tenantId || delta.item?.tenantId;
+    if (incomingTenant && !assertTenantIsolation(incomingTenant, targetTenantId)) return;
+    setClosings((prev) => applyDeltaToList(prev, delta));
+  });
+
+  useResourceDelta<User>('users', (delta) => {
+    const incomingTenant = delta.tenantId || delta.item?.tenantId;
+    if (incomingTenant && !assertTenantIsolation(incomingTenant, targetTenantId)) return;
+    if (delta.mutationType !== 'DELETE' && delta.item && delta.item.role !== 'student') {
+      setStudents((prev) => applyDeltaToList(prev, { ...delta, mutationType: 'DELETE' }));
+      return;
+    }
+    setStudents((prev) => applyDeltaToList(prev, delta));
+  });
+
+  useEffect(() => {
+    const handleTenantReset = () => {
+      void fetchData(true);
+    };
+    window.addEventListener('bls-tenant-runtime-reset', handleTenantReset);
+    return () => window.removeEventListener('bls-tenant-runtime-reset', handleTenantReset);
+  }, [fetchData]);
 
   const wallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
+  const totalLiquidity = wallet.cashBalance + wallet.bankBalance;
+  const cashPositive = Math.max(0, wallet.cashBalance);
+  const bankPositive = Math.max(0, wallet.bankBalance);
+  const positiveSum = cashPositive + bankPositive;
+  const cashSharePct = positiveSum > 0 ? Math.round((cashPositive / positiveSum) * 100) : 50;
+  const bankSharePct = positiveSum > 0 ? 100 - cashSharePct : 50;
+
   const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
   const totalProjected = useMemo(
     () => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.totalFee), 0),
@@ -146,6 +311,54 @@ export function AccountantDashboard() {
     () => overdueAlerts.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0),
     [overdueAlerts]
   );
+
+  // 7-Day Inflow vs Outflow Trend Data (Recharts)
+  const cashflowTrend = useMemo(() => {
+    const days: Array<{ key: string; label: string; inflow: number; outflow: number }> = [];
+    const dayMap = new Map<string, { inflow: number; outflow: number }>();
+    const now = new Date();
+    for (let i = 6; i >= 0; i -= 1) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      const key = `${y}-${m}-${day}`;
+      const label = d.toLocaleDateString('en-US', { weekday: 'short' });
+      days.push({ key, label, inflow: 0, outflow: 0 });
+      dayMap.set(key, { inflow: 0, outflow: 0 });
+    }
+
+    for (const f of fees) {
+      if (f.isDeleted) continue;
+      for (const p of f.payments || []) {
+        if (p.method === 'advance') continue;
+        const k = toLocalYmd(p.date);
+        const bucket = dayMap.get(k);
+        if (bucket) {
+          bucket.inflow += sanitizeMoney(p.amount);
+        }
+      }
+    }
+    for (const exp of expenses) {
+      if (exp.isDeleted || exp.approvedBy === 'Rejected' || exp.isContra) continue;
+      const k = toLocalYmd(exp.date || exp.createdAt);
+      const bucket = dayMap.get(k);
+      if (bucket) {
+        bucket.outflow += sanitizeMoney(exp.amount);
+      }
+    }
+
+    let totalIn = 0;
+    let totalOut = 0;
+    const rows = days.map((d) => {
+      const b = dayMap.get(d.key)!;
+      totalIn += b.inflow;
+      totalOut += b.outflow;
+      return { day: d.label, fullDate: d.key, inflow: b.inflow, outflow: b.outflow };
+    });
+    return { rows, totalIn, totalOut, net: totalIn - totalOut };
+  }, [fees, expenses]);
 
   const sortedClosings = useMemo(
     () =>
@@ -188,6 +401,7 @@ export function AccountantDashboard() {
         .map((je) => je.idempotency_key)
         .filter((k): k is string => Boolean(k))
     );
+    const restoreKeys = Array.from(postedKeys).filter((k) => k.startsWith('op-fee-restore-'));
     const syncedOpExpenseIds = new Set<string>();
     for (const ee of erpBundle.expenseEntries || []) {
       const match = (ee.description || '').match(/\[op:([^\]]+)\]/);
@@ -200,15 +414,14 @@ export function AccountantDashboard() {
       if (fee.payments && fee.payments.length > 0) {
         for (const p of fee.payments) {
           if (p.method === 'advance' || sanitizeMoney(p.amount) <= 0) continue;
-          const byPaymentId = `op-fee-${p.id}-${fee.id}`;
-          const byReceiptNo = p.receiptNo ? `op-fee-${p.receiptNo}-${fee.id}` : '';
-          if (!postedKeys.has(byPaymentId) && (!byReceiptNo || !postedKeys.has(byReceiptNo))) {
+          if (!isFeePaymentPostedToGl(fee, p, postedKeys, restoreKeys)) {
             unposted += 1;
           }
         }
       } else if (sanitizeMoney(fee.paid) > 0) {
-        const key = `op-fee-${fee.voucherNo || fee.id}-${fee.id}`;
-        if (!postedKeys.has(key)) unposted += 1;
+        if (!isLegacyFeePostedToGl(fee, postedKeys, restoreKeys)) {
+          unposted += 1;
+        }
       }
     }
 
@@ -225,9 +438,8 @@ export function AccountantDashboard() {
   const handleSyncToGl = async () => {
     try {
       setIsSyncingGl(true);
-      const tenantId = user?.tenantId || 'bls-esakhel-main';
-      const res = await syncOperationsToErpGl(tenantId, user?.name || 'Accountant');
-      await fetchData();
+      const res = await syncOperationsToErpGl(targetTenantId, user?.name || 'Accountant');
+      await fetchData(true);
       if (res.syncedFees + res.syncedExpenses === 0) {
         toast.info('All operational fees & expenses are already synced to the General Ledger.');
       } else {
@@ -248,13 +460,14 @@ export function AccountantDashboard() {
       .flatMap((f) =>
         (f.payments || []).map((p) => ({
           ...p,
+          studentId: f.studentId,
           studentName: f.studentName,
           feeType: f.feeType,
           className: f.className,
         }))
       )
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-      .slice(0, 5);
+      .slice(0, 6);
   }, [fees]);
 
   const handleContraSubmit = async (e: React.FormEvent) => {
@@ -265,11 +478,11 @@ export function AccountantDashboard() {
       return;
     }
     if (contraDirection === 'cash_to_bank' && amt > wallet.cashBalance) {
-      toast.error(`Insufficient Cash Box balance (Available: Rs. ${wallet.cashBalance.toLocaleString()}).`);
+      toast.error(`Insufficient Cash Box balance (Available: ${formatRs(wallet.cashBalance)}).`);
       return;
     }
     if (contraDirection === 'bank_to_cash' && amt > wallet.bankBalance) {
-      toast.error(`Insufficient Bank balance (Available: Rs. ${wallet.bankBalance.toLocaleString()}).`);
+      toast.error(`Insufficient Bank balance (Available: ${formatRs(wallet.bankBalance)}).`);
       return;
     }
     try {
@@ -281,12 +494,12 @@ export function AccountantDashboard() {
         recordedBy: user?.name || 'Accountant',
       });
       await recordActivityLog({
-        action: `Recorded Contra Transfer (${contraDirection === 'cash_to_bank' ? 'Cash -> Bank' : 'Bank -> Cash'}): Rs. ${amt.toLocaleString()}`,
+        action: `Recorded Contra Transfer (${contraDirection === 'cash_to_bank' ? 'Cash → Bank' : 'Bank → Cash'}): ${formatRs(amt)}`,
         user: user?.name || 'Accountant',
         role: user?.role || 'accountant',
         type: 'finance',
       });
-      toast.success('Contra wallet transfer recorded & synced across LAN.');
+      toast.success('Contra wallet transfer recorded & synced.');
       setContraAmount('');
       setContraRemarks('');
       setIsContraOpen(false);
@@ -385,7 +598,7 @@ export function AccountantDashboard() {
       };
       await saveDailyClosing(closedRecord);
       await recordActivityLog({
-        action: `Closed Daily Business Ledger for ${todayStr} (Cash: Rs. ${closedRecord.closingCash}, Bank: Rs. ${closedRecord.closingBank})`,
+        action: `Closed Daily Business Ledger for ${todayStr} (Cash: ${formatRs(closedRecord.closingCash)}, Bank: ${formatRs(closedRecord.closingBank)})`,
         user: user.name,
         role: user.role,
         type: 'finance',
@@ -443,7 +656,7 @@ export function AccountantDashboard() {
     });
     if (res.ok && resWallet.ok) {
       setAuditReport(`${res.summary} • ${resWallet.summary}`);
-      toast.success('FIN-03 & FIN-04 Audit Complete');
+      toast.success('Pre-Closing Audit Complete');
     } else {
       toast.error(res.summary || resWallet.summary);
     }
@@ -451,25 +664,15 @@ export function AccountantDashboard() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
-        <Skeleton className="h-32 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[1, 2].map((i) => (
+      <div className="space-y-5 animate-pulse pb-16">
+        <Skeleton className="h-24 w-full rounded-2xl" />
+        <Skeleton className="h-44 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-28 rounded-2xl" />
           ))}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {[1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-24 rounded-2xl" />
-          ))}
-        </div>
-        <Skeleton className="h-44 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-          {[1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-32 rounded-2xl" />
-          ))}
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <Skeleton className="lg:col-span-2 h-80 rounded-2xl" />
           <Skeleton className="h-80 rounded-2xl" />
         </div>
@@ -477,19 +680,22 @@ export function AccountantDashboard() {
     );
   }
 
+  const controlsClear = unpostedGlCount === 0 && pendingApprovalStats.count === 0;
+
   return (
-    <div className="space-y-6 pb-16">
-      {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
-        <div className="flex flex-col gap-4">
-          <div className="space-y-1 min-w-0 w-full">
+    <div className="space-y-5 pb-16">
+      {/* Tier 1: Clean Executive Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                Dual-Wallet Finance &amp; Accounts
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <Calendar className="h-3.5 w-3.5 shrink-0" />
+                {todayPretty}
               </span>
               <span
                 className={cn(
-                  'px-2.5 py-0.5 text-xs font-semibold rounded-md border',
+                  'px-2 py-0.5 text-[11px] font-bold rounded-full border',
                   wallet.netBalance >= 0
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-800'
                     : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-800'
@@ -497,515 +703,532 @@ export function AccountantDashboard() {
               >
                 {wallet.netBalance >= 0 ? 'Ledger Balanced' : 'Deficit Alert'}
               </span>
-              {unpostedGlCount === 0 ? (
-                <Link
-                  to="/accountant/erp"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md border bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/20 transition-colors"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>GL Synced</span>
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleSyncToGl()}
-                  disabled={isSyncingGl}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md border bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-500/25 transition-colors disabled:opacity-60"
-                >
-                  <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', isSyncingGl && 'animate-spin')} />
-                  <span>
-                    {isSyncingGl
-                      ? 'Syncing to GL...'
-                      : `${unpostedGlCount} Unposted Item${unpostedGlCount === 1 ? '' : 's'} — Sync Now`}
-                  </span>
-                </button>
-              )}
+              <span
+                className={cn(
+                  'px-2 py-0.5 text-[11px] font-bold rounded-full border',
+                  dailyClosing.isClosed
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+                    : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                )}
+              >
+                {dailyClosing.isClosed ? 'Day Closed' : 'Day Open'}
+              </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Finance &amp; Accounts Executive Center
+              Finance Command Center
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
-              Welcome, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Dual Cash/Bank ledger, daily closing, and fee recovery.
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+              Welcome back, <strong className="text-slate-700 dark:text-slate-200">{user?.name}</strong> — live treasury, cashflow &amp; fee recovery.
             </p>
           </div>
 
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full lg:w-auto shrink-0">
             <Button
               asChild
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+              className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm whitespace-nowrap"
             >
               <Link to="/accountant/fees">
-                <CreditCard className="h-4 w-4 shrink-0" /> <span>Collect Fee</span>
+                <CreditCard className="h-4 w-4 shrink-0" /> Collect Fee
               </Link>
             </Button>
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsContraOpen(true)}
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 whitespace-nowrap"
             >
-              <ArrowLeftRight className="h-4 w-4 shrink-0" /> <span>Cash &harr; Bank</span>
+              <ArrowLeftRight className="h-4 w-4 shrink-0" /> Cash &harr; Bank
             </Button>
             <Button
               asChild
               variant="outline"
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+              className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 whitespace-nowrap"
             >
               <Link to="/accountant/expenses">
-                <Receipt className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> <span>Expenses &amp; Payroll</span>
+                <Receipt className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> Expenses
               </Link>
             </Button>
             <Button
               asChild
               variant="outline"
-              className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+              className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 whitespace-nowrap"
             >
               <Link to="/accountant/reports">
-                <FileText className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> <span>Fiscal Reports</span>
+                <FileText className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" /> Reports
               </Link>
             </Button>
           </div>
         </div>
       </div>
 
-      {/* 2-Card Dual Wallet Hero */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="p-4 sm:p-5 lg:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/60 shadow-sm flex items-center justify-between gap-3 sm:gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
-              Cash Box Balance
+      {/* Tier 2: Executive Total Liquidity & Dual-Wallet Command Hero */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 text-white border border-slate-800 p-5 sm:p-6 shadow-md">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+          <div className="lg:col-span-5 space-y-2 min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-emerald-300">
+              Total Liquid Balance (Cash + Bank)
             </p>
-            <h3 className="text-lg min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
-              Rs {wallet.cashBalance.toLocaleString()}
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words tabular-nums">
-              Physical cash-in-hand &bull; Inflow Rs {wallet.totalCashIncome.toLocaleString()}
-            </p>
+            <h2
+              title={formatRs(totalLiquidity)}
+              className="text-3xl sm:text-4xl font-black tracking-tight tabular-nums truncate"
+            >
+              {formatRs(totalLiquidity)}
+            </h2>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums border',
+                  todayNetCashFlow >= 0
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                )}
+              >
+                {todayNetCashFlow >= 0 ? (
+                  <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+                )}
+                Today {todayNetCashFlow >= 0 ? '+' : ''}
+                {formatRs(todayNetCashFlow)}
+              </span>
+              <span className="text-[11px] text-slate-400 tabular-nums">
+                In {formatRs(todayInflow)} &bull; Out {formatRs(todayOutflow)}
+              </span>
+            </div>
           </div>
-          <div className="h-11 w-11 sm:h-12 sm:w-12 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800 flex items-center justify-center shrink-0">
-            <Wallet className="h-5 w-5 sm:h-6 sm:w-6" />
-          </div>
-        </div>
 
-        <div className="p-4 sm:p-5 lg:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200/80 dark:border-blue-900/60 shadow-sm flex items-center justify-between gap-3 sm:gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-blue-700 dark:text-blue-400 uppercase tracking-wider">
-              Bank Account Balance
-            </p>
-            <h3 className="text-lg min-[380px]:text-2xl lg:text-[26px] xl:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 tabular-nums whitespace-nowrap">
-              Rs {wallet.bankBalance.toLocaleString()}
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words tabular-nums">
-              Bank / online deposits &bull; Inflow Rs {wallet.totalBankIncome.toLocaleString()}
-            </p>
-          </div>
-          <div className="h-11 w-11 sm:h-12 sm:w-12 rounded-2xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-800 flex items-center justify-center shrink-0">
-            <Landmark className="h-5 w-5 sm:h-6 sm:w-6" />
+          <div className="lg:col-span-7 space-y-3 min-w-0">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-xl bg-white/5 border border-white/10 p-3.5 flex items-center justify-between gap-3 min-w-0">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                    <Wallet className="h-3.5 w-3.5 shrink-0" /> Cash Box ({cashSharePct}%)
+                  </p>
+                  <p
+                    title={formatRs(wallet.cashBalance)}
+                    className="text-lg sm:text-xl font-extrabold tabular-nums truncate mt-1"
+                  >
+                    {formatRs(wallet.cashBalance)}
+                  </p>
+                  <p className="text-[11px] text-slate-400 tabular-nums truncate mt-0.5">
+                    Total inflow: {formatRs(wallet.totalCashIncome)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-white/5 border border-white/10 p-3.5 flex items-center justify-between gap-3 min-w-0">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                    <Landmark className="h-3.5 w-3.5 shrink-0" /> Bank Account ({bankSharePct}%)
+                  </p>
+                  <p
+                    title={formatRs(wallet.bankBalance)}
+                    className="text-lg sm:text-xl font-extrabold tabular-nums truncate mt-1"
+                  >
+                    {formatRs(wallet.bankBalance)}
+                  </p>
+                  <p className="text-[11px] text-slate-400 tabular-nums truncate mt-0.5">
+                    Total inflow: {formatRs(wallet.totalBankIncome)}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Sleek Cash vs Bank Allocation Bar */}
+            <div className="space-y-1">
+              <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden flex">
+                <div
+                  className="h-full bg-emerald-400 transition-all duration-700"
+                  style={{ width: `${cashSharePct}%` }}
+                />
+                <div
+                  className="h-full bg-sky-400 transition-all duration-700"
+                  style={{ width: `${bankSharePct}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                <span>Physical Cash {cashSharePct}%</span>
+                <span>Bank / Digital {bankSharePct}%</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Operational Pulse & GL Visibility Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-              Today&apos;s Net Cash Flow (In &minus; Out)
-            </p>
-            <p
-              className={cn(
-                'text-base sm:text-lg font-extrabold mt-0.5 tabular-nums whitespace-nowrap',
-                todayNetCashFlow >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-              )}
-            >
-              {todayNetCashFlow >= 0 ? '+' : '-'}Rs. {Math.abs(todayNetCashFlow).toLocaleString()}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              In: Rs. {todayInflow.toLocaleString()} &bull; Out: Rs. {todayOutflow.toLocaleString()}
-            </p>
+      {/* Tier 3: 4 Focused Executive KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5 min-w-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+              Fee Collection
+            </span>
+            <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
+              {collectionRate.toFixed(0)}%
+            </span>
           </div>
-          <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <Activity className="h-4 w-4" />
+          <p
+            title={formatRs(totalCollectedBillable)}
+            className="text-xl font-extrabold text-slate-900 dark:text-white tabular-nums truncate"
+          >
+            {formatRs(totalCollectedBillable)}
+          </p>
+          <div className="h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-emerald-500 rounded-full transition-all duration-700"
+              style={{ width: `${Math.min(100, Math.max(0, collectionRate))}%` }}
+            />
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+            of {formatRs(totalProjected)} projected
+          </p>
         </div>
 
         <Link
-          to="/accountant/expenses?filter=pending"
-          className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-700 shadow-sm flex items-center justify-between gap-3 transition-colors"
+          to="/accountant/expenses"
+          className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-800 shadow-sm flex flex-col justify-between gap-2 min-w-0 overflow-hidden transition-colors"
         >
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-              Pending Approval Expenses
-            </p>
-            <p
-              className={cn(
-                'text-base sm:text-lg font-extrabold mt-0.5 tabular-nums whitespace-nowrap',
-                pendingApprovalStats.count > 0
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-slate-900 dark:text-white'
-              )}
-            >
-              {pendingApprovalStats.count} Voucher{pendingApprovalStats.count === 1 ? '' : 's'} &bull; Rs. {pendingApprovalStats.amount.toLocaleString()}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1">
-              <span>{pendingApprovalStats.count > 0 ? 'Review > threshold vouchers' : 'All expense vouchers approved'}</span>
-              <ArrowRight className="h-3 w-3 shrink-0" />
-            </p>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+              Gross Expenses
+            </span>
+            <div className="h-8 w-8 rounded-lg bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <TrendingDown className="h-4 w-4" />
+            </div>
           </div>
-          <div
-            className={cn(
-              'h-9 w-9 rounded-xl flex items-center justify-center shrink-0',
-              pendingApprovalStats.count > 0
-                ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-            )}
+          <p
+            title={formatRs(wallet.totalExpense)}
+            className="text-xl font-extrabold text-rose-600 dark:text-rose-400 tabular-nums truncate"
           >
-            <Clock className="h-4 w-4" />
-          </div>
+            {formatRs(wallet.totalExpense)}
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
+            <span className="truncate">Payroll &amp; campus bills</span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+          </p>
         </Link>
 
-        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-              Operational &harr; GL Sync
-            </p>
-            <p
-              className={cn(
-                'text-base sm:text-lg font-extrabold mt-0.5 tabular-nums truncate',
-                unpostedGlCount === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
-              )}
-            >
-              {unpostedGlCount === 0 ? 'Synced' : `${unpostedGlCount} Unposted Item${unpostedGlCount === 1 ? '' : 's'}`}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              <Link to="/accountant/erp" className="hover:underline text-indigo-600 dark:text-indigo-400 font-medium">
-                Open ERP Hub &rarr;
-              </Link>
-            </p>
-          </div>
-          {unpostedGlCount > 0 ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => void handleSyncToGl()}
-              disabled={isSyncingGl}
-              className="min-h-[44px] md:min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold shrink-0"
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5 mr-1', isSyncingGl && 'animate-spin')} />
-              {isSyncingGl ? 'Syncing' : 'Sync Now'}
-            </Button>
-          ) : (
-            <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="h-4 w-4" />
+        <Link
+          to="/accountant/reports"
+          className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-900/60 hover:border-amber-400 dark:hover:border-amber-700 shadow-sm flex flex-col justify-between gap-2 min-w-0 overflow-hidden transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 truncate">
+              Overdue Arrears
+            </span>
+            <div className="h-8 w-8 rounded-lg bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <AlertCircle className="h-4 w-4" />
             </div>
+          </div>
+          <p
+            title={formatRs(overdueArrearsTotal)}
+            className="text-xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums truncate"
+          >
+            {formatRs(overdueArrearsTotal)}
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+            {overdueAlerts.length} past-due &bull; All pending {formatRs(totalPending)}
+          </p>
+        </Link>
+
+        <div
+          className={cn(
+            'p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border shadow-sm flex flex-col justify-between gap-2 min-w-0 overflow-hidden',
+            controlsClear
+              ? 'border-emerald-200/80 dark:border-emerald-900/60'
+              : 'border-amber-200 dark:border-amber-800'
           )}
-        </div>
-      </div>
-
-      {/* Unified CEO Financial KPI Row (Deduplicated) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Projected Fees</p>
-            <h3 className="text-lg min-[380px]:text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums whitespace-nowrap">
-              Rs {totalProjected.toLocaleString()}
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              Net Liquidity: Rs {wallet.netBalance.toLocaleString()}
-            </p>
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+              Controls &amp; Sync
+            </span>
+            {controlsClear ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            ) : (
+              <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            )}
           </div>
-          <div className="h-10 w-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-            <Activity className="h-5 w-5" />
-          </div>
-        </div>
-
-        <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 dark:bg-slate-800/90 text-white border border-slate-800 dark:border-slate-700 shadow-sm space-y-2.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-indigo-300 uppercase tracking-wider">Collected Fees</p>
-              <h3 className="text-lg min-[380px]:text-xl font-bold text-white mt-1 tabular-nums whitespace-nowrap">
-                Rs {totalCollectedBillable.toLocaleString()}
-              </h3>
+          <div className="space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500 dark:text-slate-400">GL Sync</span>
+              {unpostedGlCount === 0 ? (
+                <Link
+                  to="/accountant/erp"
+                  className="font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  All Synced
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSyncToGl()}
+                  disabled={isSyncingGl}
+                  className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-400 hover:underline"
+                >
+                  <RefreshCw className={cn('h-3 w-3', isSyncingGl && 'animate-spin')} />
+                  {isSyncingGl ? 'Syncing...' : `Sync ${unpostedGlCount}`}
+                </button>
+              )}
             </div>
-            <div className="h-10 w-10 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center shrink-0">
-              <CreditCard className="h-5 w-5" />
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <span className="text-slate-500 dark:text-slate-400">Approvals</span>
+              <Link
+                to="/accountant/expenses?filter=pending"
+                className={cn(
+                  'font-bold hover:underline tabular-nums',
+                  pendingApprovalStats.count > 0
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                )}
+              >
+                {pendingApprovalStats.count === 0
+                  ? 'Clear (0)'
+                  : `${pendingApprovalStats.count} Pending`}
+              </Link>
             </div>
-          </div>
-          <div className="space-y-1">
-            <div className="flex justify-between items-center text-[11px] font-medium">
-              <span className="text-indigo-200">Collection Rate</span>
-              <span className="text-white font-bold tabular-nums">{collectionRate.toFixed(0)}%</span>
-            </div>
-            <div className="h-1.5 bg-slate-800 dark:bg-slate-950 rounded-full overflow-hidden">
-              <div className="h-full bg-emerald-400 transition-all duration-700" style={{ width: `${Math.min(100, Math.max(0, collectionRate))}%` }} />
-            </div>
-          </div>
-        </div>
-
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenses</p>
-            <h3 className="text-lg min-[380px]:text-xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums whitespace-nowrap">
-              Rs {wallet.totalExpense.toLocaleString()}
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Payroll &amp; institutional bills</p>
-          </div>
-          <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-            <TrendingDown className="h-5 w-5" />
-          </div>
-        </div>
-
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-900/60 shadow-sm flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wider">True Overdue Arrears</p>
-            <h3 className="text-lg min-[380px]:text-xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums whitespace-nowrap">
-              Rs {overdueArrearsTotal.toLocaleString()}
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              {overdueAlerts.length} past-due &bull; All pending Rs {totalPending.toLocaleString()}
-            </p>
-          </div>
-          <div className="h-10 w-10 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-            <AlertCircle className="h-5 w-5" />
           </div>
         </div>
       </div>
 
-      {/* Daily Business Closing Card (Ported from BLS Cash Record) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Daily Business Closing ({todayStr})
+      {/* Tier 4: 7-Day Cashflow Chart & Daily Closing Console */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-4 min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                7-Day Cashflow Trend
               </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Daily fee collections vs. campus expenses (excluding contra transfers)
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                In: {formatRs(cashflowTrend.totalIn)}
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700 dark:text-rose-400">
+                <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
+                Out: {formatRs(cashflowTrend.totalOut)}
+              </span>
+            </div>
+          </div>
+
+          <div className="h-56 sm:h-64 w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={cashflowTrend.rows} margin={{ top: 6, right: 6, left: -12, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#94a3b8" strokeOpacity={0.18} />
+                <XAxis
+                  dataKey="day"
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fill: '#64748b', fontSize: 11, fontWeight: 600 }}
+                />
+                <YAxis
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={formatCompactAxis}
+                  tick={{ fill: '#64748b', fontSize: 11 }}
+                />
+                <Tooltip
+                  cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
+                  contentStyle={{
+                    borderRadius: '12px',
+                    border: '1px solid rgba(148, 163, 184, 0.25)',
+                    backgroundColor: '#0f172a',
+                    color: '#f8fafc',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                  }}
+                  formatter={(value: number, name: string) => [
+                    formatRs(value),
+                    name === 'inflow' ? 'Inflow' : 'Outflow',
+                  ]}
+                  labelFormatter={(label, payload) => {
+                    const row = payload?.[0]?.payload as { fullDate?: string } | undefined;
+                    return row?.fullDate ? `${label} (${row.fullDate})` : String(label);
+                  }}
+                />
+                <Bar dataKey="inflow" name="inflow" fill="#10b981" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                <Bar dataKey="outflow" name="outflow" fill="#f43f5e" radius={[6, 6, 0, 0]} maxBarSize={26} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Compact Daily Closing Control Console */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-4 min-w-0">
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                  Daily Closing
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                  {todayStr}
+                </p>
+              </div>
               <span
                 className={cn(
-                  'px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border max-w-full truncate',
+                  'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border shrink-0',
                   dailyClosing.isClosed
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                     : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
                 )}
               >
-                {dailyClosing.isClosed ? `Closed by ${dailyClosing.closedBy}` : 'Active Business Hours'}
+                {dailyClosing.isClosed ? 'Locked' : 'Live'}
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Opening + Day Inflows &minus; Day Outflows = Verified Closing Balance
-            </p>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-700/60 text-xs tabular-nums">
+              <div className="grid grid-cols-3 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <span>Ledger</span>
+                <span className="text-right">Cash</span>
+                <span className="text-right">Bank</span>
+              </div>
+              <div className="grid grid-cols-3 px-3 py-2.5 items-center">
+                <span className="text-slate-600 dark:text-slate-300 font-medium">Opening</span>
+                <span className="text-right font-semibold text-slate-900 dark:text-white truncate">
+                  {formatRs(dailyClosing.openingCash)}
+                </span>
+                <span className="text-right font-semibold text-slate-900 dark:text-white truncate">
+                  {formatRs(dailyClosing.openingBank)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 px-3 py-2.5 items-center">
+                <span className="text-emerald-700 dark:text-emerald-400 font-medium">+ Inflow</span>
+                <span className="text-right font-semibold text-emerald-700 dark:text-emerald-400 truncate">
+                  {formatRs(dailyClosing.totalIncomeCash)}
+                </span>
+                <span className="text-right font-semibold text-emerald-700 dark:text-emerald-400 truncate">
+                  {formatRs(dailyClosing.totalIncomeBank)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 px-3 py-2.5 items-center">
+                <span className="text-rose-700 dark:text-rose-400 font-medium">&minus; Outflow</span>
+                <span className="text-right font-semibold text-rose-700 dark:text-rose-400 truncate">
+                  {formatRs(dailyClosing.totalExpenseCash)}
+                </span>
+                <span className="text-right font-semibold text-rose-700 dark:text-rose-400 truncate">
+                  {formatRs(dailyClosing.totalExpenseBank)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 px-3 py-2.5 items-center bg-indigo-50/70 dark:bg-indigo-950/30 rounded-b-xl">
+                <span className="text-indigo-800 dark:text-indigo-300 font-bold">Closing</span>
+                <span className="text-right font-extrabold text-indigo-950 dark:text-white truncate">
+                  {formatRs(dailyClosing.closingCash)}
+                </span>
+                <span className="text-right font-extrabold text-indigo-950 dark:text-white truncate">
+                  {formatRs(dailyClosing.closingBank)}
+                </span>
+              </div>
+            </div>
+
+            {auditReport && (
+              <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-[11px] text-indigo-800 dark:text-indigo-200 font-medium">
+                {auditReport}
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2 w-full xl:w-auto">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsClosingHistoryOpen(true)}
-              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
-            >
-              <History className="h-4 w-4 text-slate-500 shrink-0" /> <span>Closing Logs ({closings.length})</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleRunPreClosingAudit}
-              className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
-            >
-              <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>FIN-04 Audit Check</span>
-            </Button>
+          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             {!dailyClosing.isClosed ? (
               <Button
                 type="button"
                 onClick={() => setIsCloseConfirmOpen(true)}
-                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
+                className="w-full min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold"
               >
-                <Lock className="h-4 w-4 shrink-0" /> <span>Sign &amp; Close Day + Backup</span>
+                <Lock className="h-4 w-4 shrink-0" /> Close Day &amp; Backup
               </Button>
             ) : canReopenDailyClosing ? (
               <Button
                 type="button"
                 variant="outline"
                 onClick={handleReopenDay}
-                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug min-w-0"
+                className="w-full min-h-[44px] rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold"
               >
-                <Unlock className="h-4 w-4 shrink-0" /> <span>Admin Reopen Day</span>
+                <Unlock className="h-4 w-4 shrink-0" /> Admin Reopen Day
               </Button>
             ) : null}
-          </div>
-        </div>
 
-        {auditReport && (
-          <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-800 dark:text-indigo-200 font-medium">
-            {auditReport}
-          </div>
-        )}
-
-        {/* Pre-Closing Readiness Checklist */}
-        <div className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-            Pre-Closing Readiness Checklist
-          </p>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
-            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
-              <div className="flex items-center gap-2 min-w-0">
-                {pendingApprovalStats.count === 0 ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                )}
-                <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                  {pendingApprovalStats.count === 0
-                    ? 'No pending expense approvals'
-                    : `${pendingApprovalStats.count} pending approval(s) (Rs. ${pendingApprovalStats.amount.toLocaleString()})`}
-                </span>
-              </div>
-              {pendingApprovalStats.count > 0 && (
-                <Link
-                  to="/accountant/expenses?filter=pending"
-                  className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
-                >
-                  Review
-                </Link>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="truncate font-medium text-slate-700 dark:text-slate-200 tabular-nums">
-                  Logged: +Rs. {todayInflow.toLocaleString()} / -Rs. {todayOutflow.toLocaleString()}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
-              <div className="flex items-center gap-2 min-w-0">
-                {unpostedGlCount === 0 ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                )}
-                <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                  {unpostedGlCount === 0
-                    ? 'GL Sync: All items posted'
-                    : `GL Sync: ${unpostedGlCount} unposted item(s)`}
-                </span>
-              </div>
-              {unpostedGlCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleSyncToGl()}
-                  disabled={isSyncingGl}
-                  className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
-                >
-                  {isSyncingGl ? 'Syncing...' : 'Sync Now'}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 space-y-1.5">
-            <span className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold block">
-              Opening Balance
-            </span>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Cash:</span>
-              <span className="font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.openingCash.toLocaleString()}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Bank:</span>
-              <span className="font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.openingBank.toLocaleString()}</span>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/40 space-y-1.5">
-            <span className="text-[11px] uppercase tracking-wider text-emerald-700 dark:text-emerald-400 font-semibold block">
-              Today Inflow
-            </span>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-emerald-700/80 dark:text-emerald-400">Cash:</span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">+Rs {dailyClosing.totalIncomeCash.toLocaleString()}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-emerald-700/80 dark:text-emerald-400">Bank:</span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">+Rs {dailyClosing.totalIncomeBank.toLocaleString()}</span>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/40 space-y-1.5">
-            <span className="text-[11px] uppercase tracking-wider text-rose-700 dark:text-rose-400 font-semibold block">
-              Today Outflow
-            </span>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-rose-700/80 dark:text-rose-400">Cash:</span>
-              <span className="font-bold text-rose-700 dark:text-rose-300 tabular-nums whitespace-nowrap">-Rs {dailyClosing.totalExpenseCash.toLocaleString()}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-rose-700/80 dark:text-rose-400">Bank:</span>
-              <span className="font-bold text-rose-700 dark:text-rose-300 tabular-nums whitespace-nowrap">-Rs {dailyClosing.totalExpenseBank.toLocaleString()}</span>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 space-y-1.5">
-            <span className="text-[11px] uppercase tracking-wider text-indigo-700 dark:text-indigo-300 font-semibold block">
-              Closing Balance
-            </span>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-indigo-700/80 dark:text-indigo-300">Cash:</span>
-              <span className="font-extrabold text-indigo-950 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.closingCash.toLocaleString()}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-indigo-700/80 dark:text-indigo-300">Bank:</span>
-              <span className="font-extrabold text-indigo-950 dark:text-white tabular-nums whitespace-nowrap">Rs {dailyClosing.closingBank.toLocaleString()}</span>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsClosingHistoryOpen(true)}
+                className="min-h-[40px] rounded-xl text-xs font-semibold"
+              >
+                <History className="h-3.5 w-3.5 shrink-0" /> Logs ({closings.length})
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleRunPreClosingAudit}
+                className="min-h-[40px] rounded-xl text-xs font-semibold"
+              >
+                <Bot className="h-3.5 w-3.5 text-indigo-500 shrink-0" /> Audit
+              </Button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Transactions Feed & Overdue Arrears Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      {/* Tier 5: Actionable Worklists (Recent Receipts & Priority Overdue) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Payment Receipts</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Real-time student fee collection vouchers</p>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                Recent Payment Receipts
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Click any student to open their isolated Fee &amp; History Ledger
+              </p>
             </div>
-            <Button asChild variant="ghost" className="min-h-[44px] px-3 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
-              <Link to="/accountant/fees">View All Fees</Link>
+            <Button asChild variant="ghost" className="min-h-[40px] px-3 text-xs text-emerald-600 dark:text-emerald-400 font-bold">
+              <Link to="/accountant/fees">View All &rarr;</Link>
             </Button>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {recentPayments.length === 0 ? (
-              <div className="py-12 flex flex-col items-center justify-center text-center gap-2 text-slate-500 dark:text-slate-400">
+              <div className="py-10 flex flex-col items-center justify-center text-center gap-2 text-slate-500 dark:text-slate-400">
                 <Receipt className="h-8 w-8 text-slate-300 dark:text-slate-600" />
-                <p className="text-xs font-medium">No recent transactions recorded yet.</p>
+                <p className="text-xs font-medium">No recent fee receipts recorded yet.</p>
               </div>
             ) : (
               recentPayments.map((p, idx) => (
                 <div
-                  key={idx}
-                  className="flex flex-wrap min-[380px]:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 p-3 sm:p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 hover:border-emerald-200 dark:hover:border-emerald-900/40 transition-all"
+                  key={p.id || idx}
+                  className="py-3 flex flex-wrap min-[380px]:flex-nowrap items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 px-2 -mx-2 rounded-xl transition-colors"
                 >
-                  <div className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1">
-                    <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
                       Rs
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{p.studentName}</div>
+                      <Link
+                        to={`/accountant/student-ledger/${encodeURIComponent(p.studentId)}`}
+                        className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white hover:text-emerald-600 dark:hover:text-emerald-400 truncate block"
+                      >
+                        {p.studentName}
+                      </Link>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                        {p.feeType || 'Tuition'} Fee &bull; {p.className}
+                        {p.receiptNo ? `${p.receiptNo} • ` : ''}
+                        {p.feeType || 'Tuition'} &bull; {p.className}
                       </div>
                     </div>
                   </div>
 
                   <div className="text-right shrink-0 ml-auto">
-                    <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                      +Rs {Number(p.amount || 0).toLocaleString()}
+                    <div className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                      +{formatRs(p.amount)}
                     </div>
                     <div className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-mono mt-0.5">
-                      {p.method || 'Cash'} &bull; {new Date(p.date).toLocaleDateString()}
+                      {p.method || 'Cash'} &bull; {new Date(p.date).toLocaleDateString('en-GB')}
                     </div>
                   </div>
                 </div>
@@ -1014,54 +1237,63 @@ export function AccountantDashboard() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 flex flex-col justify-between">
-          <div>
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5 flex flex-col justify-between min-w-0">
+          <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Overdue Arrears</h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Pending fee balance collection notices</p>
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                  Priority Overdue
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Highest pending balances first
+                </p>
               </div>
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800 shrink-0">
-                {overdueAlerts.length} Alerts
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800 shrink-0 tabular-nums">
+                {overdueAlerts.length}
               </span>
             </div>
 
-            <div className="space-y-2 max-h-80 overflow-y-auto custom-scrollbar pr-1 mt-4">
+            <div className="space-y-2 max-h-80 overflow-y-auto custom-scrollbar pr-0.5">
               {overdueAlerts.length === 0 ? (
-                <div className="py-12 text-center text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex flex-col items-center justify-center gap-2">
+                <div className="py-10 text-center text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex flex-col items-center justify-center gap-2">
                   <CheckCircle2 className="h-7 w-7" />
                   <span>All past-due fee accounts settled!</span>
                 </div>
               ) : (
-                overdueAlerts.slice(0, 6).map((record) => {
+                overdueAlerts.slice(0, 5).map((record) => {
                   const stu = students.find((s) => s.id === record.studentId);
                   const phone = stu?.whatsappPhone || stu?.phone || '';
                   return (
                     <div
                       key={record.id}
-                      className="p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2"
+                      className="p-3 rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{record.studentName}</p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          <Link
+                            to={`/accountant/student-ledger/${encodeURIComponent(record.studentId)}`}
+                            className="text-xs font-bold text-slate-900 dark:text-white hover:text-emerald-600 dark:hover:text-emerald-400 truncate block"
+                          >
+                            {record.studentName}
+                          </Link>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                             {record.className} &bull; Due {record.dueDate}
                           </p>
                         </div>
-                        <div className="text-right shrink-0">
-                          <p className="text-xs font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
-                            Rs {record.balance.toLocaleString()}
-                          </p>
-                          <span className="text-[9px] font-semibold uppercase text-rose-500 dark:text-rose-400">Overdue</span>
-                        </div>
+                        <p className="text-xs font-extrabold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap shrink-0">
+                          {formatRs(record.balance)}
+                        </p>
                       </div>
                       <div className="flex items-center gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
                         <Button
                           asChild
                           size="sm"
-                          className="flex-1 min-h-[44px] md:min-h-[32px] h-auto py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                          className="flex-1 min-h-[38px] rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
                         >
-                          <Link to={`/accountant/fees?collect=${encodeURIComponent(record.id)}`}>
+                          <Link
+                            to={`/accountant/fees?collect=${encodeURIComponent(record.id)}`}
+                            aria-label={`Collect overdue fee for ${record.studentName}`}
+                          >
                             <CreditCard className="h-3.5 w-3.5 shrink-0" /> Collect
                           </Link>
                         </Button>
@@ -1070,6 +1302,7 @@ export function AccountantDashboard() {
                             type="button"
                             size="sm"
                             variant="outline"
+                            aria-label={`Send WhatsApp fee reminder to ${record.studentName}`}
                             title={getWhatsAppActionLabel('Send fee reminder via')}
                             onClick={() =>
                               void openWhatsApp({
@@ -1084,7 +1317,7 @@ export function AccountantDashboard() {
                                 requirePhone: true,
                               })
                             }
-                            className="flex-1 min-h-[44px] md:min-h-[32px] h-auto py-1.5 px-2.5 rounded-lg border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1"
+                            className="flex-1 min-h-[38px] rounded-lg border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold"
                           >
                             <MessageCircle className="h-3.5 w-3.5 shrink-0" /> Remind
                           </Button>
@@ -1097,16 +1330,15 @@ export function AccountantDashboard() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-            <Button
-              asChild
-              className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5"
-            >
-              <Link to="/accountant/fees">
-                Manage Fee Ledger <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
-            </Button>
-          </div>
+          <Button
+            asChild
+            variant="outline"
+            className="w-full min-h-[40px] rounded-xl text-xs font-bold"
+          >
+            <Link to="/accountant/fees">
+              Manage Full Fee Ledger <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </Button>
         </div>
       </div>
 
@@ -1123,24 +1355,23 @@ export function AccountantDashboard() {
             <div className="flex flex-wrap justify-between items-center gap-2">
               <span className="text-slate-500 dark:text-slate-400 font-medium">Closing Cash Box:</span>
               <span className="font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                Rs {dailyClosing.closingCash.toLocaleString()}
+                {formatRs(dailyClosing.closingCash)}
               </span>
             </div>
             <div className="flex flex-wrap justify-between items-center gap-2">
               <span className="text-slate-500 dark:text-slate-400 font-medium">Closing Bank Account:</span>
               <span className="font-extrabold text-blue-600 dark:text-blue-400 tabular-nums whitespace-nowrap">
-                Rs {dailyClosing.closingBank.toLocaleString()}
+                {formatRs(dailyClosing.closingBank)}
               </span>
             </div>
             <div className="flex flex-wrap justify-between items-center gap-2 pt-1.5 border-t border-slate-200 dark:border-slate-700">
               <span className="text-slate-700 dark:text-slate-200 font-bold">Total Verified Balance:</span>
               <span className="font-extrabold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
-                Rs {(dailyClosing.closingCash + dailyClosing.closingBank).toLocaleString()}
+                {formatRs(dailyClosing.closingCash + dailyClosing.closingBank)}
               </span>
             </div>
           </div>
 
-          {/* Pre-Closing Readiness Checklist */}
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Pre-Closing Readiness Checklist
@@ -1164,7 +1395,7 @@ export function AccountantDashboard() {
               >
                 {pendingApprovalStats.count === 0
                   ? 'Clear (0)'
-                  : `${pendingApprovalStats.count} (Rs. ${pendingApprovalStats.amount.toLocaleString()})`}
+                  : `${pendingApprovalStats.count} (${formatRs(pendingApprovalStats.amount)})`}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -1173,7 +1404,8 @@ export function AccountantDashboard() {
                 Today Net Flow (In &minus; Out)
               </span>
               <span className="font-semibold tabular-nums text-slate-900 dark:text-white">
-                {todayNetCashFlow >= 0 ? '+' : '-'}Rs. {Math.abs(todayNetCashFlow).toLocaleString()}
+                {todayNetCashFlow >= 0 ? '+' : ''}
+                {formatRs(todayNetCashFlow)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -1212,7 +1444,7 @@ export function AccountantDashboard() {
               type="button"
               variant="outline"
               onClick={() => setIsCloseConfirmOpen(false)}
-              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -1220,7 +1452,7 @@ export function AccountantDashboard() {
               type="button"
               disabled={isClosingDay}
               onClick={handleConfirmCloseDay}
-              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold"
             >
               <Download className="h-4 w-4" />
               {isClosingDay ? 'Closing...' : 'Confirm & Backup'}
@@ -1272,7 +1504,7 @@ export function AccountantDashboard() {
                           {closing.isClosed ? 'Closed' : 'Reopened'}
                         </span>
                         {liveState.tamperDetected && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border bg-rose-50 text-rose-700 border-rose-200">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800">
                             Ledger Modified Post-Close
                           </span>
                         )}
@@ -1282,7 +1514,7 @@ export function AccountantDashboard() {
                         size="sm"
                         variant="outline"
                         onClick={() => void exportClosingSnapshotNativeSafe(closing)}
-                        className="min-h-[44px] md:min-h-[32px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                        className="min-h-[40px] px-3 rounded-xl text-xs font-semibold"
                       >
                         <Download className="h-3.5 w-3.5 shrink-0" /> Backup JSON
                       </Button>
@@ -1291,13 +1523,13 @@ export function AccountantDashboard() {
                       <div className="flex justify-between gap-2">
                         <span className="text-slate-500 dark:text-slate-400">Closing Cash:</span>
                         <span className="font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
-                          Rs {Number(closing.closingCash || 0).toLocaleString()}
+                          {formatRs(closing.closingCash)}
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
                         <span className="text-slate-500 dark:text-slate-400">Closing Bank:</span>
                         <span className="font-bold text-blue-700 dark:text-blue-300 whitespace-nowrap">
-                          Rs {Number(closing.closingBank || 0).toLocaleString()}
+                          {formatRs(closing.closingBank)}
                         </span>
                       </div>
                     </div>
@@ -1326,10 +1558,10 @@ export function AccountantDashboard() {
         <form onSubmit={handleContraSubmit} className="space-y-4">
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-500 dark:text-slate-400">
-              Cash: <strong className="text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">Rs {wallet.cashBalance.toLocaleString()}</strong>
+              Cash: <strong className="text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">{formatRs(wallet.cashBalance)}</strong>
             </span>
             <span className="text-slate-500 dark:text-slate-400">
-              Bank: <strong className="text-blue-600 dark:text-blue-400 tabular-nums whitespace-nowrap">Rs {wallet.bankBalance.toLocaleString()}</strong>
+              Bank: <strong className="text-blue-600 dark:text-blue-400 tabular-nums whitespace-nowrap">{formatRs(wallet.bankBalance)}</strong>
             </span>
           </div>
 
@@ -1342,7 +1574,7 @@ export function AccountantDashboard() {
                 type="button"
                 onClick={() => setContraDirection('cash_to_bank')}
                 className={cn(
-                  'min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all whitespace-normal leading-tight text-center',
+                  'min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all text-center',
                   contraDirection === 'cash_to_bank'
                     ? 'bg-blue-50 border-blue-400 text-blue-700 dark:bg-blue-950/50 dark:border-blue-600 dark:text-blue-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -1354,7 +1586,7 @@ export function AccountantDashboard() {
                 type="button"
                 onClick={() => setContraDirection('bank_to_cash')}
                 className={cn(
-                  'min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all whitespace-normal leading-tight text-center',
+                  'min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold transition-all text-center',
                   contraDirection === 'bank_to_cash'
                     ? 'bg-emerald-50 border-emerald-400 text-emerald-700 dark:bg-emerald-950/50 dark:border-emerald-600 dark:text-emerald-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -1366,10 +1598,11 @@ export function AccountantDashboard() {
           </div>
 
           <div>
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-              Amount (PKR)
+            <label htmlFor="contra-amount" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              Amount (Rs)
             </label>
             <input
+              id="contra-amount"
               type="number"
               required
               min={1}
@@ -1381,10 +1614,11 @@ export function AccountantDashboard() {
           </div>
 
           <div>
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+            <label htmlFor="contra-remarks" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
               Deposit Slip / Cheque Reference
             </label>
             <input
+              id="contra-remarks"
               type="text"
               value={contraRemarks}
               onChange={(e) => setContraRemarks(e.target.value)}
@@ -1398,11 +1632,15 @@ export function AccountantDashboard() {
               type="button"
               variant="outline"
               onClick={() => setIsContraOpen(false)}
-              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={isSavingContra} className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">
+            <Button
+              type="submit"
+              disabled={isSavingContra}
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            >
               {isSavingContra ? 'Recording...' : 'Confirm Transfer'}
             </Button>
           </div>

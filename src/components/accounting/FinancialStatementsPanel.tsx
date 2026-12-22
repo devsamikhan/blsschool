@@ -1261,22 +1261,22 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                               {row.account_type}
                             </Badge>
                           </div>
-                          <div className="grid grid-cols-3 gap-2 text-[11px] pt-1 border-t border-border/50 tabular-nums">
-                            <div>
-                              <span className="text-muted-foreground block">Debit</span>
-                              <span className="font-mono font-medium whitespace-nowrap">
+                          <div className="grid grid-cols-1 min-[440px]:grid-cols-3 gap-1.5 min-[440px]:gap-2 text-[11px] pt-1 border-t border-border/50 tabular-nums">
+                            <div className="flex items-center justify-between gap-2 min-[440px]:block">
+                              <span className="text-muted-foreground">Debit</span>
+                              <span className="font-mono font-medium">
                                 {formatMoney(row.cum_debit, currency)}
                               </span>
                             </div>
-                            <div className="text-center">
-                              <span className="text-muted-foreground block">Credit</span>
-                              <span className="font-mono font-medium whitespace-nowrap">
+                            <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-center">
+                              <span className="text-muted-foreground">Credit</span>
+                              <span className="font-mono font-medium">
                                 {formatMoney(row.cum_credit, currency)}
                               </span>
                             </div>
-                            <div className="text-right">
-                              <span className="text-muted-foreground block">Net</span>
-                              <span className="font-mono font-bold whitespace-nowrap">
+                            <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-right">
+                              <span className="text-muted-foreground">Net</span>
+                              <span className="font-mono font-bold">
                                 {formatMoney(row.net_balance, currency)}
                               </span>
                             </div>
@@ -1284,12 +1284,13 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                         </div>
                       ))
                     )}
-                    <div className="p-3 bg-muted/50 flex items-center justify-between gap-2 text-xs font-bold tabular-nums">
+                    <div className="p-3 bg-muted/50 flex flex-col min-[440px]:flex-row min-[440px]:items-center justify-between gap-1 text-xs font-bold tabular-nums">
                       <span>Totals</span>
-                      <span className="font-mono whitespace-nowrap">
-                        Dr {formatMoney(effectiveStatements.trial_balance?.total_debit ?? 0, currency)} / Cr{' '}
-                        {formatMoney(effectiveStatements.trial_balance?.total_credit ?? 0, currency)}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+                        <span>Dr {formatMoney(effectiveStatements.trial_balance?.total_debit ?? 0, currency)}</span>
+                        <span className="text-muted-foreground font-normal">/</span>
+                        <span>Cr {formatMoney(effectiveStatements.trial_balance?.total_credit ?? 0, currency)}</span>
+                      </div>
                     </div>
                   </div>
                   <div className="hidden md:block print:block overflow-x-auto">
@@ -1404,22 +1405,22 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   ].map((act) => (
                     <div key={act.label} className="p-3 space-y-1.5">
                       <div className="font-semibold">{act.label}</div>
-                      <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
-                        <div>
-                          <span className="text-muted-foreground block">Inflows</span>
-                          <span className="font-mono text-emerald-700 whitespace-nowrap">
+                      <div className="grid grid-cols-1 min-[440px]:grid-cols-3 gap-1.5 min-[440px]:gap-2 text-[11px] tabular-nums">
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block">
+                          <span className="text-muted-foreground">Inflows</span>
+                          <span className="font-mono text-emerald-700 dark:text-emerald-400">
                             {formatMoney(act.inflow, currency)}
                           </span>
                         </div>
-                        <div className="text-center">
-                          <span className="text-muted-foreground block">Outflows</span>
-                          <span className="font-mono text-rose-700 whitespace-nowrap">
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-center">
+                          <span className="text-muted-foreground">Outflows</span>
+                          <span className="font-mono text-rose-700 dark:text-rose-400">
                             {formatMoney(act.outflow, currency)}
                           </span>
                         </div>
-                        <div className="text-right">
-                          <span className="text-muted-foreground block">Net</span>
-                          <span className="font-mono font-semibold whitespace-nowrap">
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-right">
+                          <span className="text-muted-foreground">Net</span>
+                          <span className="font-mono font-semibold">
                             {formatMoney(act.net, currency)}
                           </span>
                         </div>
@@ -1458,10 +1459,10 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   <TableBody>
                     <TableRow>
                       <TableCell className="font-medium">Operating Activities</TableCell>
-                      <TableCell className="text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
+                      <TableCell className="text-right font-mono text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.operating_inflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
+                      <TableCell className="text-right font-mono text-rose-700 dark:text-rose-400 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.operating_outflows, currency)}
                       </TableCell>
                       <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">
@@ -1472,10 +1473,10 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       <TableCell className="font-medium">
                         Investing Activities (Fixed Assets)
                       </TableCell>
-                      <TableCell className="text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
+                      <TableCell className="text-right font-mono text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.investing_inflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
+                      <TableCell className="text-right font-mono text-rose-700 dark:text-rose-400 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.investing_outflows, currency)}
                       </TableCell>
                       <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">
@@ -1486,10 +1487,10 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                       <TableCell className="font-medium">
                         Financing Activities (Equity / Capital)
                       </TableCell>
-                      <TableCell className="text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
+                      <TableCell className="text-right font-mono text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.financing_inflows, currency)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
+                      <TableCell className="text-right font-mono text-rose-700 dark:text-rose-400 tabular-nums whitespace-nowrap">
                         {formatMoney(cashFlow.financing_outflows, currency)}
                       </TableCell>
                       <TableCell className="text-right font-mono font-semibold tabular-nums whitespace-nowrap">

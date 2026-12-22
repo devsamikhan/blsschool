@@ -1,8 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTheme } from 'next-themes';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { getAllUsers, getAllClasses, getAllFeeRecords, getAllTeacherClasses } from '../../lib/api';
+import { getAllUsers, getAllClasses, getAllFeeRecords, getAllTeacherClasses, sanitizeUser } from '../../lib/api';
+import { reactiveStore } from '../../lib/reactiveStore';
+import { assertTenantIsolation, getActiveTenantId } from '../../lib/saas/tenantManager';
+import type { User, Class, FeeRecord, TeacherClass } from '../../types';
 import {
   Users, BookOpen, Plus, TrendingUp, Settings,
   GraduationCap, Download, Package, ReceiptText,
@@ -101,16 +104,54 @@ export function AdminDashboard() {
 
   const isLoading = usersLoading || classesLoading || feesLoading || tcLoading;
 
-  // Real-time Event Listeners
+  // Real-time in-place React Query cache patching (zero full-cache refetch flicker)
+  const resolvedTenantId = activeTenant?.id || user?.tenantId || getActiveTenantId();
+  const lastTenantIdRef = useRef(resolvedTenantId);
+
+  useEffect(() => {
+    if (lastTenantIdRef.current !== resolvedTenantId) {
+      lastTenantIdRef.current = resolvedTenantId;
+      void queryClient.invalidateQueries({ queryKey: ['users'] });
+      void queryClient.invalidateQueries({ queryKey: ['classes'] });
+      void queryClient.invalidateQueries({ queryKey: ['feeRecords'] });
+      void queryClient.invalidateQueries({ queryKey: ['teacherClasses'] });
+    }
+  }, [resolvedTenantId, queryClient]);
+
+  const patchQueryFromStore = useCallback(
+    <T,>(
+      queryKey: readonly string[],
+      resource: string,
+      transform: (items: T[]) => T[]
+    ) => {
+      const existing = queryClient.getQueryData<T[]>(queryKey);
+      if (!existing || existing.length === 0) {
+        void queryClient.invalidateQueries({ queryKey });
+        return;
+      }
+      const tenantId = getActiveTenantId();
+      const raw = reactiveStore.getCollection<T>(resource, tenantId);
+      const scoped = raw.filter((item: any) =>
+        assertTenantIsolation(item?.tenantId, tenantId)
+      );
+      queryClient.setQueryData<T[]>(queryKey, transform(scoped));
+    },
+    [queryClient]
+  );
+
   useEventListener(EVENTS.USER_CHANGE, () => {
-    queryClient.invalidateQueries({ queryKey: ['users'] });
-    queryClient.invalidateQueries({ queryKey: ['teacherClasses'] });
+    patchQueryFromStore<User>(['users'], 'users', (items) => items.map(sanitizeUser));
+    patchQueryFromStore<TeacherClass>(['teacherClasses'], 'teacherClasses', (items) => [...items]);
   });
   useEventListener(EVENTS.CLASS_CHANGE, () => {
-    queryClient.invalidateQueries({ queryKey: ['classes'] });
-    queryClient.invalidateQueries({ queryKey: ['teacherClasses'] });
+    patchQueryFromStore<Class>(['classes'], 'classes', (items) => [...items]);
+    patchQueryFromStore<TeacherClass>(['teacherClasses'], 'teacherClasses', (items) => [...items]);
   });
-  useEventListener(EVENTS.FEE_CHANGE, () => queryClient.invalidateQueries({ queryKey: ['feeRecords'] }));
+  useEventListener(EVENTS.FEE_CHANGE, () => {
+    patchQueryFromStore<FeeRecord>(['feeRecords'], 'feeRecords', (items) =>
+      items.filter((f) => !f.isDeleted)
+    );
+  });
 
   const activeUsers = users.filter((u) => !u.isArchived);
   const students = activeUsers.filter((u) => u.role === 'student');

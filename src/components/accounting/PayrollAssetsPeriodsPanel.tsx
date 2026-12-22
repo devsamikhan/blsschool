@@ -626,8 +626,12 @@ export function PayrollAssetsPeriodsPanel({
 
   return (
     <div className="space-y-6">
-      {/* Sub-tab Navigation */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 print:hidden">
+      {/* Sub-tab Navigation (distinct secondary segmented control) */}
+      <div
+        role="tablist"
+        aria-label="Payroll, assets, budgets and periods sections"
+        className="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 w-full sm:w-auto print:hidden"
+      >
         {subTabs.map((tab) => {
           const Icon = tab.icon;
           const active = subTab === tab.key;
@@ -635,15 +639,17 @@ export function PayrollAssetsPeriodsPanel({
             <button
               key={tab.key}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setSubTab(tab.key)}
               className={cn(
-                'inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] md:min-h-[34px] rounded-xl text-xs font-semibold transition-all',
+                'inline-flex flex-1 sm:flex-initial items-center justify-center gap-2 px-3.5 py-2 min-h-[44px] md:min-h-[34px] rounded-lg text-xs font-semibold transition-all whitespace-nowrap',
                 active
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm ring-1 ring-slate-200/80 dark:ring-slate-700'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/60 dark:hover:bg-slate-700/50'
               )}
             >
-              <Icon className="h-4 w-4" />
+              <Icon className="h-4 w-4 shrink-0" />
               <span>{tab.label}</span>
             </button>
           );
@@ -735,10 +741,10 @@ export function PayrollAssetsPeriodsPanel({
                         className={cn('rounded-xl border p-3 space-y-2.5 text-xs', !row.selected && 'opacity-50')}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 font-semibold cursor-pointer min-w-0">
+                          <label className="flex items-center gap-2.5 min-h-[44px] font-semibold cursor-pointer min-w-0">
                             <input
                               type="checkbox"
-                              className="h-4 w-4"
+                              className="h-4 w-4 shrink-0"
                               checked={row.selected}
                               onChange={(e) =>
                                 updateStaffRow(row.employeeId, { selected: e.target.checked })
@@ -746,14 +752,14 @@ export function PayrollAssetsPeriodsPanel({
                             />
                             <span className="truncate">{row.employeeName}</span>
                           </label>
-                          <span className="font-mono font-bold text-emerald-600 tabular-nums whitespace-nowrap shrink-0">
+                          <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
                             {formatAmount(net, currency)}
                           </span>
                         </div>
                         <p className="text-[11px] text-muted-foreground capitalize">{row.employeeRole}</p>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
-                            <span className="text-[10px] text-muted-foreground block">Basic</span>
+                            <span className="text-xs font-medium text-muted-foreground block">Basic</span>
                             <Input
                               type="number"
                               min={0}
@@ -767,7 +773,7 @@ export function PayrollAssetsPeriodsPanel({
                             />
                           </div>
                           <div className="space-y-1">
-                            <span className="text-[10px] text-muted-foreground block">Allowances</span>
+                            <span className="text-xs font-medium text-muted-foreground block">Allowances</span>
                             <Input
                               type="number"
                               min={0}
@@ -781,7 +787,7 @@ export function PayrollAssetsPeriodsPanel({
                             />
                           </div>
                           <div className="space-y-1">
-                            <span className="text-[10px] text-muted-foreground block">Deductions</span>
+                            <span className="text-xs font-medium text-muted-foreground block">Deductions</span>
                             <Input
                               type="number"
                               min={0}
@@ -795,7 +801,7 @@ export function PayrollAssetsPeriodsPanel({
                             />
                           </div>
                           <div className="space-y-1">
-                            <span className="text-[10px] text-muted-foreground block">Adv. Recovery</span>
+                            <span className="text-xs font-medium text-muted-foreground block">Adv. Recovery</span>
                             <Input
                               type="number"
                               min={0}
@@ -922,7 +928,7 @@ export function PayrollAssetsPeriodsPanel({
                   <span>Staff Included: <strong className="text-foreground">{payrollTotals.count}</strong></span>
                   <span>Gross: <strong className="text-foreground">{formatAmount(payrollTotals.gross, currency)}</strong></span>
                   <span>Deductions: <strong className="text-foreground">{formatAmount(payrollTotals.deductions, currency)}</strong></span>
-                  <span>Net Payable: <strong className="text-emerald-600">{formatAmount(payrollTotals.net, currency)}</strong></span>
+                  <span>Net Payable: <strong className="text-emerald-600 dark:text-emerald-400">{formatAmount(payrollTotals.net, currency)}</strong></span>
                 </div>
                 <Button
                   onClick={handleRunPayroll}
@@ -1235,13 +1241,13 @@ export function PayrollAssetsPeriodsPanel({
                             <p className="text-[11px] text-muted-foreground">{asset.category}</p>
                           </div>
                           <div className="text-right shrink-0">
-                            <span className="text-[10px] text-muted-foreground block">NBV</span>
+                            <span className="text-xs text-muted-foreground block">NBV</span>
                             <span className="font-bold tabular-nums whitespace-nowrap">{formatAmount(nbv, currency)}</span>
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-1.5 border-t text-[11px] tabular-nums">
                           <span>Cost: {formatAmount(asset.purchase_cost, currency)}</span>
-                          <span className="text-emerald-600 font-semibold">Dep/mo: {formatAmount(monthlyDep, currency)}</span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Dep/mo: {formatAmount(monthlyDep, currency)}</span>
                         </div>
                         <Button
                           size="sm"
@@ -1290,7 +1296,7 @@ export function PayrollAssetsPeriodsPanel({
                             <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(asset.purchase_cost, currency)}</td>
                             <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(asset.accumulated_depreciation, currency)}</td>
                             <td className="p-2.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatAmount(nbv, currency)}</td>
-                            <td className="p-2.5 text-right text-emerald-600 font-semibold tabular-nums whitespace-nowrap">
+                            <td className="p-2.5 text-right text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums whitespace-nowrap">
                               {formatAmount(monthlyDep, currency)}
                             </td>
                             <td className="p-2.5 text-right">
@@ -1608,18 +1614,18 @@ export function PayrollAssetsPeriodsPanel({
                           {(row.status ?? '').replace(/_/g, ' ')}
                         </Badge>
                       </div>
-                      <div className="grid grid-cols-3 gap-2 pt-1.5 border-t text-[11px] tabular-nums">
-                        <div>
-                          <span className="text-muted-foreground block">Planned</span>
-                          <span className="whitespace-nowrap">{formatAmount(row.planned_amount, currency)}</span>
+                      <div className="grid grid-cols-1 min-[440px]:grid-cols-3 gap-1.5 min-[440px]:gap-2 pt-1.5 border-t text-[11px] tabular-nums">
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block">
+                          <span className="text-muted-foreground">Planned</span>
+                          <span className="font-mono">{formatAmount(row.planned_amount, currency)}</span>
                         </div>
-                        <div className="text-center">
-                          <span className="text-muted-foreground block">Actual</span>
-                          <span className="whitespace-nowrap">{formatAmount(row.actual_amount, currency)}</span>
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-center">
+                          <span className="text-muted-foreground">Actual</span>
+                          <span className="font-mono">{formatAmount(row.actual_amount, currency)}</span>
                         </div>
-                        <div className="text-right">
-                          <span className="text-muted-foreground block">Var ({row.variance_pct.toFixed(1)}%)</span>
-                          <span className="font-semibold whitespace-nowrap">{formatAmount(row.variance, currency)}</span>
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-right">
+                          <span className="text-muted-foreground">Var ({row.variance_pct.toFixed(1)}%)</span>
+                          <span className="font-mono font-semibold">{formatAmount(row.variance, currency)}</span>
                         </div>
                       </div>
                     </div>
@@ -2109,7 +2115,7 @@ export function PayrollAssetsPeriodsPanel({
                   </div>
                   <div className="flex items-center justify-between border-t pt-2 text-xs">
                     <span className="text-muted-foreground">Run Date: {slipRun?.run_date}</span>
-                    <span className="text-sm font-bold text-emerald-600">
+                    <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
                       Net Salary: {formatAmount(item.net_salary, currency)}
                     </span>
                   </div>
@@ -2117,13 +2123,13 @@ export function PayrollAssetsPeriodsPanel({
               ))
             )}
           </div>
-          <DialogFooter className="print:hidden">
-            <Button variant="outline" onClick={() => setSlipRun(null)}>
+          <DialogFooter className="print:hidden gap-2">
+            <Button variant="outline" className="min-h-[44px] md:min-h-[36px]" onClick={() => setSlipRun(null)}>
               Close
             </Button>
             <Button
               onClick={() => window.print()}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              className="min-h-[44px] md:min-h-[36px] bg-emerald-600 hover:bg-emerald-700 text-white"
             >
               <Printer className="h-4 w-4 mr-1.5" />
               Print Slips
@@ -2147,14 +2153,14 @@ export function PayrollAssetsPeriodsPanel({
               <strong>{payrollMonth}</strong>. Posting again will create a separate supplementary payroll run.
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDuplicatePayrollOpen(false)} disabled={isSubmitting}>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" className="min-h-[44px] md:min-h-[36px]" onClick={() => setDuplicatePayrollOpen(false)} disabled={isSubmitting}>
               Cancel
             </Button>
             <Button
               onClick={() => void executeRunPayroll(true)}
               disabled={isSubmitting}
-              className="bg-amber-600 hover:bg-amber-700 text-white"
+              className="min-h-[44px] md:min-h-[36px] bg-amber-600 hover:bg-amber-700 text-white"
             >
               {isSubmitting ? 'Posting...' : 'Confirm Supplementary Run'}
             </Button>

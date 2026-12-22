@@ -341,7 +341,6 @@ describe('<CommandPalette /> direct profile navigation & photo thumbnails', () =
   it.each([
     { role: 'admin', actor: adminUser, expectedPath: '/admin/users', expectedProfile: 'stu-ayesha' },
     { role: 'principal', actor: principalUser, expectedPath: '/principal/students', expectedProfile: 'stu-ayesha' },
-    { role: 'accountant', actor: accountantUser, expectedPath: '/accountant/erp', expectedProfile: 'stu-ayesha' },
     { role: 'teacher', actor: teacherUser, expectedPath: '/teacher/attendance', expectedProfile: 'stu-ayesha' },
     { role: 'parent', actor: parentUser, expectedPath: '/parent/dashboard', expectedProfile: 'stu-ayesha' },
   ])(
@@ -374,6 +373,31 @@ describe('<CommandPalette /> direct profile navigation & photo thumbnails', () =
       expect(onClose).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('routes Accountant student search strictly to isolated /accountant/student-ledger/:id (no profile drawer or ERP profit screen)', () => {
+    mockAuthState = { user: accountantUser, activeTenant: alphaTenant, impersonatedTenantId: null };
+    const onClose = vi.fn();
+
+    render(
+      <MemoryRouter>
+        <CommandPalette isOpen={true} onClose={onClose} />
+      </MemoryRouter>
+    );
+
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'Ayesha' } });
+
+    const group = screen.getByRole('group', { name: 'People & Students' });
+    const option = within(group).getByRole('option', { name: /Ayesha Siddiqui/i });
+    fireEvent.click(option);
+
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    const navigatedHref = String(mockNavigate.mock.calls[0][0]);
+    expect(navigatedHref).toBe('/accountant/student-ledger/stu-ayesha');
+    expect(navigatedHref).not.toContain('profile=');
+    expect(navigatedHref).not.toContain('/accountant/erp');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it('upgrades stale cached recent user entries missing profile= to open profile directly', () => {
     mockAuthState = { user: adminUser, activeTenant: alphaTenant, impersonatedTenantId: null };

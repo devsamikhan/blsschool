@@ -149,9 +149,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     ],
     accountant: [
       { name: 'Dashboard', href: '/accountant/dashboard', icon: LayoutDashboard },
-      { name: 'Accounting & Inventory', href: '/accountant/erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
       { name: 'Fee Collection', href: '/accountant/fees', icon: CreditCard, moduleKey: 'fees' },
       { name: 'Expense Registry', href: '/accountant/expenses', icon: DollarSign, moduleKey: 'fees' },
+      { name: 'Accounting & Inventory', href: '/accountant/erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
       { name: 'Financial Reports', href: '/accountant/reports', icon: PieChart, moduleKey: 'fees' },
       { name: 'Settings', href: '/settings', icon: Settings },
     ],

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  ArrowRight,
   Calendar,
   Check,
   CheckCircle2,
@@ -8,6 +10,7 @@ import {
   CreditCard,
   FileDown,
   FileText,
+  Info,
   Plus,
   Printer,
   RefreshCw,
@@ -19,9 +22,13 @@ import {
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { fetchAPI, getFeeRecordsByStudent, updateFeeRecord } from '@/lib/api';
+import { EVENTS, useEventListener } from '@/lib/events';
+import { reactiveStore } from '@/lib/reactiveStore';
 import {
+  calculateStudentAdvanceWallet,
   convertNumberToWords,
   isAdvanceFeeRecord,
+  resolveReceivedAmount,
   roundMoney,
   sanitizeMoney,
   todayLocalYmd,
@@ -51,7 +58,7 @@ import {
   type StudentFeeHistoryPayment,
   type StudentFeeHistoryResponse,
 } from '@/lib/accounting/erpTypes';
-import type { FeeRecord, User, UserRole } from '@/types';
+import type { Class, FeeRecord, User, UserRole } from '@/types';
 import type { UseAccountingErpResult } from './useAccountingErp';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -152,15 +159,15 @@ async function syncRefundToOperationalFeeRecords(params: {
   reason: string;
   linkedReceiptNo?: string | null;
   linkedPaymentId?: string | null;
-}): Promise<void> {
+}): Promise<{ matched: boolean; updatedCount: number }> {
   const opFees = (await getFeeRecordsByStudent(params.studentId).catch(() => []))
     .filter((f) => !f.isDeleted);
-  if (opFees.length === 0) return;
+  if (opFees.length === 0) return { matched: false, updatedCount: 0 };
 
   const candidates: FeeRecord[] = [];
   const seen = new Set<string>();
   const addCandidate = (f: FeeRecord | undefined) => {
-    if (f && !seen.has(f.id) && sanitizeMoney(f.paid) > 0) {
+    if (f && !seen.has(f.id) && resolveReceivedAmount(f) > 0) {
       seen.add(f.id);
       candidates.push(f);
     }
@@ -168,7 +175,7 @@ async function syncRefundToOperationalFeeRecords(params: {
 
   if (params.linkedPaymentId || params.linkedReceiptNo) {
     for (const f of opFees) {
-      const matchesVoucher = params.linkedReceiptNo && f.voucherNo === params.linkedReceiptNo;
+      const matchesVoucher = Boolean(params.linkedReceiptNo && f.voucherNo === params.linkedReceiptNo);
       const matchesPayment = (f.payments || []).some(
         (p) =>
           (params.linkedPaymentId && p.id === params.linkedPaymentId) ||
@@ -178,7 +185,8 @@ async function syncRefundToOperationalFeeRecords(params: {
     }
   }
 
-  if (params.refundFromAdvance) {
+  // Only fall back to unapplied Advance Wallet holding records when explicitly refunding from advance
+  if (candidates.length === 0 && params.refundFromAdvance) {
     for (const f of opFees) {
       if (
         isAdvanceFeeRecord(f) &&
@@ -189,16 +197,16 @@ async function syncRefundToOperationalFeeRecords(params: {
     }
   }
 
-  for (const f of opFees) {
-    if (!isAdvanceFeeRecord(f)) {
-      addCandidate(f);
-    }
+  // Safety: never deduct refunds from unrelated regular paid monthly tuition records
+  if (candidates.length === 0) {
+    return { matched: false, updatedCount: 0 };
   }
 
   let remaining = roundMoney(sanitizeMoney(params.refundAmount));
+  let updatedCount = 0;
   for (const target of candidates) {
     if (remaining <= 0.005) break;
-    const currentPaid = roundMoney(sanitizeMoney(target.paid));
+    const currentPaid = roundMoney(resolveReceivedAmount(target));
     if (currentPaid <= 0) continue;
 
     const deduct = roundMoney(Math.min(remaining, currentPaid));
@@ -246,7 +254,9 @@ async function syncRefundToOperationalFeeRecords(params: {
         description: nextDesc,
       });
     }
+    updatedCount += 1;
   }
+  return { matched: true, updatedCount };
 }
 
 function invoiceStatusBadge(status: FeeInvoiceStatus): React.ReactNode {
@@ -322,9 +332,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     return 'BLS School System';
   }, []);
 
-  // Students directory state
+  // Students directory & classes state
   const [allUsersDirectory, setAllUsersDirectory] = useState<User[]>([]);
   const [students, setStudents] = useState<User[]>([]);
+  const [classesList, setClassesList] = useState<Class[]>([]);
+  const [feeRecordsTick, setFeeRecordsTick] = useState<number>(0);
   const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
   const [studentSearch, setStudentSearch] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudentId || '');
@@ -390,11 +402,16 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     [resolvedBundle?.bankAccounts]
   );
 
-  // Load students list
+  // Load students list and class labels
   const loadStudents = useCallback(async () => {
     setLoadingStudents(true);
     try {
-      const users = await fetchAPI<User[]>('/users');
+      const [users, fetchedClasses] = await Promise.all([
+        fetchAPI<User[]>('/users'),
+        fetchAPI<Class[]>('/classes').catch(() => [] as Class[]),
+      ]);
+      const storeClasses = reactiveStore.getCollection<Class>('classes', resolvedTenantId);
+      setClassesList(fetchedClasses && fetchedClasses.length > 0 ? fetchedClasses : storeClasses);
       setAllUsersDirectory(users ?? []);
       const filtered = (users ?? []).filter(
         (u) => Boolean(u?.id) && u.role === 'student' && (!u.tenantId || u.tenantId === resolvedTenantId)
@@ -411,6 +428,28 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       setLoadingStudents(false);
     }
   }, [resolvedTenantId, selectedStudentId, initialStudentId]);
+
+  const classNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    const source =
+      classesList.length > 0
+        ? classesList
+        : reactiveStore.getCollection<Class>('classes', resolvedTenantId);
+    for (const c of source) {
+      if (!c?.id) continue;
+      const label = [c.name, c.section].filter(Boolean).join(' ').trim();
+      if (label) map.set(c.id, label);
+    }
+    return map;
+  }, [classesList, resolvedTenantId]);
+
+  const resolveClassLabel = useCallback(
+    (classId?: string | null): string => {
+      if (!classId) return 'N/A';
+      return classNameById.get(classId) || classId;
+    },
+    [classNameById]
+  );
 
   useEffect(() => {
     void loadStudents();
@@ -435,15 +474,39 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const filteredStudents = useMemo(
     () =>
       smartSearchFilter(students, studentSearch, (s) =>
-        buildUserSearchFields(s, s.classId ? `Class ${s.classId}` : '')
+        buildUserSearchFields(s, s.classId ? resolveClassLabel(s.classId) : '')
       ),
-    [students, studentSearch]
+    [students, studentSearch, resolveClassLabel]
   );
 
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === selectedStudentId) ?? null,
     [students, selectedStudentId]
   );
+
+  const operationalStudentFees = useMemo(() => {
+    if (!selectedStudentId) return [];
+    const allOps = reactiveStore.getCollection<FeeRecord>('feeRecords', resolvedTenantId);
+    return allOps
+      .filter((f) => f && !f.isDeleted && f.studentId === selectedStudentId)
+      .sort((a, b) => new Date(b.createdAt || b.dueDate || 0).getTime() - new Date(a.createdAt || a.dueDate || 0).getTime());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedStudentId, resolvedTenantId, feeRecordsTick]);
+
+  const operationalSummary = useMemo(() => {
+    const billable = operationalStudentFees.filter((f) => !isAdvanceFeeRecord(f));
+    const totalBilled = roundMoney(billable.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0));
+    const totalCollected = roundMoney(billable.reduce((s, f) => s + resolveReceivedAmount(f), 0));
+    const totalPending = roundMoney(billable.reduce((s, f) => s + sanitizeMoney(f.balance), 0));
+    const advanceBalance = calculateStudentAdvanceWallet(operationalStudentFees).advanceBalance;
+    return {
+      count: billable.length,
+      totalBilled,
+      totalCollected,
+      totalPending,
+      advanceBalance,
+    };
+  }, [operationalStudentFees]);
 
   const effectiveDates = useMemo<{ fromDate?: string; toDate?: string }>(() => {
     const toDate = todayIso();
@@ -494,6 +557,13 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     void loadHistory();
   }, [loadHistory]);
 
+  const handleFeeCollectionChanged = useCallback(() => {
+    setFeeRecordsTick((t) => t + 1);
+    void loadHistory();
+  }, [loadHistory]);
+
+  useEventListener(EVENTS.FEE_CHANGE, handleFeeCollectionChanged);
+
   // Chronological sorting
   const sortedInvoices = useMemo(() => {
     const list = history?.invoices ?? [];
@@ -543,7 +613,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       const generated = await downloadA4ReportViaPythonOrPrint(
         {
           title: 'Student Financial Statement',
-          subtitle: `${selectedStudent.name} (${regOrId}) • Class ${selectedStudent.classId || 'N/A'}`,
+          subtitle: `${selectedStudent.name} (${regOrId}) • Class ${resolveClassLabel(selectedStudent.classId)}`,
           docRef: `STU-${regOrId}`,
           schoolName,
           filename: `student_fee_statement_${regOrId}.pdf`,
@@ -625,7 +695,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         fatherName: selectedStudent.fatherName || 'Guardian',
         regNo: regOrId,
         contact: formattedContact || 'N/A',
-        className: selectedStudent.classId || 'N/A',
+        className: resolveClassLabel(selectedStudent.classId),
         amount: pmt.amount,
         allocatedAmount: pmt.allocated_amount,
         unallocatedAmount: pmt.unallocated_amount,
@@ -706,7 +776,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
               <div>
                 <div><strong>Reg / School ID:</strong> <span class="mono">${escapeHtml(regOrId)}</span></div>
-                <div><strong>Class:</strong> ${escapeHtml(selectedStudent.classId || 'N/A')}</div>
+                <div><strong>Class:</strong> ${escapeHtml(resolveClassLabel(selectedStudent.classId))}</div>
               </div>
             </div>
             <table>
@@ -754,9 +824,15 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const openInvoicesForSelected = useMemo(() => {
     const source =
       history?.invoices ?? (resolvedBundle?.feeInvoices ?? []).filter((i) => i.student_id === selectedStudentId);
-    return source.filter(
-      (i) => (i.status === 'issued' || i.status === 'partial') && (i.balance_amount ?? 0) > 0
-    );
+    // Sort ascending by due_date (oldest arrears first) for true FIFO allocation
+    return source
+      .filter((i) => (i.status === 'issued' || i.status === 'partial') && (i.balance_amount ?? 0) > 0)
+      .sort((a, b) => {
+        const da = (a.due_date || a.issue_date || '').trim();
+        const db = (b.due_date || b.issue_date || '').trim();
+        if (da !== db) return da.localeCompare(db);
+        return (a.invoice_no || '').localeCompare(b.invoice_no || '');
+      });
   }, [history, resolvedBundle?.feeInvoices, selectedStudentId]);
 
   // Open Issue Invoice Modal
@@ -931,10 +1007,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         receivedBy: resolvedCurrentUserId,
         idempotencyKey,
       });
+      const unallocAmt = roundMoney(sanitizeMoney(res.unallocated_amount ?? 0));
       toast.success(
-        `Receipt ${res.receipt_no} saved. Allocated: ${formatCurrency(res.allocated_amount, activeCurrency)}` +
-          (res.unallocated_amount > 0
-            ? `, Advance: ${formatCurrency(res.unallocated_amount, activeCurrency)}`
+        `Receipt ${res.receipt_no} saved. Allocated: ${formatCurrency(res.allocated_amount ?? 0, activeCurrency)}` +
+          (unallocAmt > 0
+            ? `, Advance: ${formatCurrency(unallocAmt, activeCurrency)}`
             : '')
       );
       setPaymentModalOpen(false);
@@ -966,7 +1043,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           ? String(defaultAdvance)
           : ''
     );
-    setRefMethod(payment?.payment_method === 'bank' ? 'bank' : 'cash');
+    setRefMethod(payment ? (payment.payment_method === 'cash' ? 'cash' : 'bank') : 'cash');
     setRefBankAccountId(activeBankAccounts.find((b) => b.is_default)?.id || activeBankAccounts[0]?.id || '');
     setRefFromAdvance(payment ? payment.unallocated_amount > 0 : defaultAdvance > 0);
     setRefReason('');
@@ -1031,7 +1108,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         approvedBy: resolvedCurrentUserId,
         createdBy: resolvedCurrentUserId,
       });
-      await syncRefundToOperationalFeeRecords({
+      const syncResult = await syncRefundToOperationalFeeRecords({
         studentId: selectedStudent.id,
         refundNo: rfd.refund_no,
         refundAmount: amount,
@@ -1046,7 +1123,13 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
             ? `Refund ${rfd.refund_no} posted to GL, but operational fee sync failed: ${err.message}`
             : `Refund ${rfd.refund_no} posted to GL, but operational fee sync failed.`
         );
+        return { matched: true, updatedCount: 0 };
       });
+      if (!syncResult.matched) {
+        toast.warning(
+          `Refund ${rfd.refund_no} posted to GL. No exact matching Fee Collection receipt was found, so operational fee records were left untouched.`
+        );
+      }
       toast.success(`Refund ${rfd.refund_no} issued.`);
       setRefundModalOpen(false);
       await Promise.all([loadHistory(), Promise.resolve(resolvedOnRefresh())]);
@@ -1097,7 +1180,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <h1 className="text-xl font-bold uppercase mt-0.5">Student Financial Statement</h1>
               <p className="text-xs text-slate-700 mt-1">
                 Student: <strong>{selectedStudent.name}</strong> ({selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) | Class:{' '}
-                {selectedStudent.classId || 'N/A'} | Father: {selectedStudent.fatherName || 'N/A'}
+                {resolveClassLabel(selectedStudent.classId)} | Father: {selectedStudent.fatherName || 'N/A'}
                 {(selectedStudent.whatsappPhone || selectedStudent.phone) ? ` | Contact: ${formatPkPhone(selectedStudent.whatsappPhone || selectedStudent.phone)}` : ''}
               </p>
               <p className="text-[11px] text-slate-600 mt-0.5">
@@ -1113,6 +1196,27 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Unified Fee Counter Clarity Banner */}
+      <div className="print:hidden rounded-2xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed min-w-0">
+          <Info className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+          <p className="min-w-0">
+            Fee collection &amp; 2&times;A5 challans are managed in <strong>Fee Collection</strong> (<code>/accountant/fees</code>) &mdash; your single counter for Cash/Bank, discounts, family bundles &amp; advance wallets. This view shows your <strong>GL Ledger &amp; Payment Audit History</strong> (including legacy ERP invoices/payments).
+          </p>
+        </div>
+        <Link
+          to={
+            selectedStudentId
+              ? `/accountant/fees?student=${encodeURIComponent(selectedStudentId)}`
+              : '/accountant/fees'
+          }
+          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] md:min-h-[34px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors shrink-0"
+        >
+          <span>Open Fee Collection</span>
+          <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+        </Link>
+      </div>
 
       {/* Top Bar: Student Search/Select & Actions */}
       <Card className="print:hidden">
@@ -1295,7 +1399,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                               </span>
                             </div>
                             <div className="text-[11px] text-muted-foreground truncate">
-                              Class {st.classId || 'N/A'}
+                              Class {resolveClassLabel(st.classId)}
                               {st.fatherName ? ` • S/D of ${st.fatherName}` : ''}
                             </div>
                           </div>
@@ -1378,6 +1482,57 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         </div>
       )}
 
+      {selectedStudent && operationalStudentFees.length > 0 && (
+        <Card className="border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20">
+          <CardHeader className="p-4 sm:p-5 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <CardTitle className="text-sm sm:text-base flex items-center gap-2 text-emerald-950 dark:text-emerald-100">
+                <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Fee Collection Counter Summary ({operationalSummary.count} Active Challan{operationalSummary.count === 1 ? '' : 's'})</span>
+              </CardTitle>
+              <CardDescription className="text-xs text-emerald-900/75 dark:text-emerald-200/75 mt-0.5">
+                Live operational totals from Fee Collection for {selectedStudent.name} ({resolveClassLabel(selectedStudent.classId)})
+              </CardDescription>
+            </div>
+            <Link
+              to={`/accountant/fees?student=${encodeURIComponent(selectedStudent.id)}`}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold shrink-0 print:hidden"
+            >
+              <span>Collect / Print Challan</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </Link>
+          </CardHeader>
+          <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
+                <span className="text-[11px] text-muted-foreground block">Operational Billed</span>
+                <span className="font-bold text-sm sm:text-base tabular-nums text-slate-900 dark:text-white">
+                  {formatCurrency(operationalSummary.totalBilled, activeCurrency)}
+                </span>
+              </div>
+              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
+                <span className="text-[11px] text-muted-foreground block">Operational Collected</span>
+                <span className="font-bold text-sm sm:text-base tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {formatCurrency(operationalSummary.totalCollected, activeCurrency)}
+                </span>
+              </div>
+              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
+                <span className="text-[11px] text-muted-foreground block">Operational Due</span>
+                <span className="font-bold text-sm sm:text-base tabular-nums text-amber-600 dark:text-amber-400">
+                  {formatCurrency(operationalSummary.totalPending, activeCurrency)}
+                </span>
+              </div>
+              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
+                <span className="text-[11px] text-muted-foreground block">Advance Wallet</span>
+                <span className="font-bold text-sm sm:text-base tabular-nums text-blue-600 dark:text-blue-400">
+                  {formatCurrency(operationalSummary.advanceBalance, activeCurrency)}
+                </span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
         <Card>
@@ -1399,9 +1554,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
             <CardDescription className="flex items-center justify-between text-xs">
               <span>Total Paid</span>
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             </CardDescription>
-            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-emerald-600 tabular-nums whitespace-nowrap">
+            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
               {formatCurrency(history?.summary?.total_paid ?? 0, activeCurrency)}
             </CardTitle>
           </CardHeader>
@@ -1414,9 +1569,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
             <CardDescription className="flex items-center justify-between text-xs">
               <span>Balance Due</span>
-              <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
+              <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
             </CardDescription>
-            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-amber-600 tabular-nums whitespace-nowrap">
+            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-amber-600 dark:text-amber-400 tabular-nums whitespace-nowrap">
               {formatCurrency(history?.summary?.outstanding_balance ?? 0, activeCurrency)}
             </CardTitle>
           </CardHeader>
@@ -1429,9 +1584,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
             <CardDescription className="flex items-center justify-between text-xs">
               <span>Advance Credit</span>
-              <Wallet className="h-4 w-4 text-blue-600 shrink-0" />
+              <Wallet className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
             </CardDescription>
-            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-blue-600 tabular-nums whitespace-nowrap">
+            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-blue-600 dark:text-blue-400 tabular-nums whitespace-nowrap">
               {formatCurrency(history?.summary?.advance_credit ?? 0, activeCurrency)}
             </CardTitle>
           </CardHeader>
@@ -1480,7 +1635,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     </div>
                     <div className="text-center">
                       <span className="text-muted-foreground block">Paid</span>
-                      <span className="text-emerald-600 font-medium whitespace-nowrap">{formatCurrency(inv.paid_amount, activeCurrency)}</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap">{formatCurrency(inv.paid_amount, activeCurrency)}</span>
                     </div>
                     <div className="text-right">
                       <span className="text-muted-foreground block">Balance</span>
@@ -1531,7 +1686,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
                         {formatCurrency(inv.total_amount, activeCurrency)}
                       </TableCell>
-                      <TableCell className="text-right text-emerald-600 tabular-nums whitespace-nowrap">
+                      <TableCell className="text-right text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                         {formatCurrency(inv.paid_amount, activeCurrency)}
                       </TableCell>
                       <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
@@ -1579,14 +1734,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                         {pmt.payment_date} &bull; {pmt.payment_method}
                       </span>
                     </div>
-                    <span className="font-bold text-emerald-600 tabular-nums whitespace-nowrap">
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                       {formatCurrency(pmt.amount, activeCurrency)}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-2 border-t tabular-nums">
-                    <span className="text-emerald-700">Allocated: {formatCurrency(pmt.allocated_amount, activeCurrency)}</span>
+                    <span className="text-emerald-700 dark:text-emerald-400">Allocated: {formatCurrency(pmt.allocated_amount, activeCurrency)}</span>
                     {pmt.unallocated_amount > 0 && (
-                      <span className="text-blue-600 font-medium">Advance: {formatCurrency(pmt.unallocated_amount, activeCurrency)}</span>
+                      <span className="text-blue-600 dark:text-blue-400 font-medium">Advance: {formatCurrency(pmt.unallocated_amount, activeCurrency)}</span>
                     )}
                   </div>
                   <div className="text-[11px] text-muted-foreground">
@@ -1653,11 +1808,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       <TableCell className="capitalize">{pmt.payment_method}</TableCell>
                       <TableCell className="text-xs">
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-emerald-700 tabular-nums whitespace-nowrap">
+                          <span className="text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                             Allocated: {formatCurrency(pmt.allocated_amount, activeCurrency)}
                           </span>
                           {pmt.unallocated_amount > 0 && (
-                            <span className="text-blue-600 font-medium tabular-nums whitespace-nowrap">
+                            <span className="text-blue-600 dark:text-blue-400 font-medium tabular-nums whitespace-nowrap">
                               Advance: {formatCurrency(pmt.unallocated_amount, activeCurrency)}
                             </span>
                           )}
@@ -2009,14 +2164,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
             <div className="space-y-2">
               <Label>Multi-Invoice Allocation ({openInvoicesForSelected.length} open invoices)</Label>
-              <div className="rounded-md border max-h-56 overflow-y-auto">
+              <div className="rounded-md border max-h-56 overflow-y-auto overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Invoice</TableHead>
                       <TableHead>Month</TableHead>
                       <TableHead className="text-right">Balance Due</TableHead>
-                      <TableHead className="text-right w-36">Allocate</TableHead>
+                      <TableHead className="text-right w-24 sm:w-36">Allocate</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -2029,9 +2184,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     ) : (
                       openInvoicesForSelected.map((inv) => (
                         <TableRow key={inv.id}>
-                          <TableCell className="font-mono text-xs">{inv.invoice_no}</TableCell>
-                          <TableCell className="text-xs">{inv.billing_month}</TableCell>
-                          <TableCell className="text-right text-xs font-medium">
+                          <TableCell className="font-mono text-xs whitespace-nowrap">{inv.invoice_no}</TableCell>
+                          <TableCell className="text-xs whitespace-nowrap">{inv.billing_month}</TableCell>
+                          <TableCell className="text-right text-xs font-medium whitespace-nowrap tabular-nums">
                             {formatCurrency(inv.balance_amount, activeCurrency)}
                           </TableCell>
                           <TableCell className="text-right">
@@ -2040,7 +2195,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                               min="0"
                               max={inv.balance_amount}
                               step="0.01"
-                              className="h-7 text-right text-xs"
+                              className="h-7 w-24 sm:w-full ml-auto text-right text-xs tabular-nums"
                               value={payAllocations[inv.id] ?? '0'}
                               onChange={(e) =>
                                 setPayAllocations((prev) => ({ ...prev, [inv.id]: e.target.value }))
@@ -2057,10 +2212,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
             <div className="rounded-md bg-muted p-3 text-sm flex flex-wrap items-center justify-between gap-2">
               <span>Total Paid: {formatCurrency(paymentAllocationSummary.totalPay, activeCurrency)}</span>
-              <span className="text-emerald-700">
+              <span className="text-emerald-700 dark:text-emerald-400">
                 Allocated: {formatCurrency(paymentAllocationSummary.totalAllocated, activeCurrency)}
               </span>
-              <span className="text-blue-600 font-semibold">
+              <span className="text-blue-600 dark:text-blue-400 font-semibold">
                 Advance: {formatCurrency(paymentAllocationSummary.advanceAmount, activeCurrency)}
               </span>
             </div>

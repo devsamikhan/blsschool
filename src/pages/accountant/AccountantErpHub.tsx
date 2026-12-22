@@ -25,6 +25,7 @@ import type { Expense, FeeRecord } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { useAccountingErp } from '@/components/accounting/useAccountingErp';
 import {
   FinancialStatementsPanel,
@@ -102,6 +103,48 @@ function formatMoney(value: number, currency: string): string {
   })}`;
 }
 
+function isFeePaymentPostedToGl(
+  fee: FeeRecord,
+  payment: NonNullable<FeeRecord['payments']>[number],
+  postedKeys: ReadonlySet<string>,
+  restoreKeys: readonly string[]
+): boolean {
+  const candidates = [
+    `op-fee-${payment.id}-${fee.id}`,
+    ...(payment.receiptNo
+      ? [
+          `op-fee-${payment.receiptNo}-${fee.id}`,
+          `op-fam-${payment.receiptNo}-${fee.id}`,
+          `op-fam-adv-${payment.receiptNo}-${fee.id}`,
+          `op-fee-adv-${payment.receiptNo}-${fee.id}`,
+        ]
+      : []),
+  ];
+  if (candidates.some((key) => postedKeys.has(key))) {
+    return true;
+  }
+  const restorePrefix = `op-fee-restore-${payment.id}-${fee.id}-`;
+  return restoreKeys.some((key) => key.startsWith(restorePrefix));
+}
+
+function isLegacyFeePostedToGl(
+  fee: FeeRecord,
+  postedKeys: ReadonlySet<string>,
+  restoreKeys: readonly string[]
+): boolean {
+  const primaryRef = fee.voucherNo || fee.id;
+  const candidates = [
+    `op-fee-${primaryRef}-${fee.id}`,
+    `op-fam-${primaryRef}-${fee.id}`,
+    `op-fam-adv-${primaryRef}-${fee.id}`,
+  ];
+  if (candidates.some((key) => postedKeys.has(key))) {
+    return true;
+  }
+  const restorePrefix = `op-fee-restore-${primaryRef}-${fee.id}-`;
+  return restoreKeys.some((key) => key.startsWith(restorePrefix));
+}
+
 export function AccountantErpHub() {
   const erp = useAccountingErp();
   const { bundle, statements, isLoading, refresh, fromDate, toDate } = erp;
@@ -124,7 +167,12 @@ export function AccountantErpHub() {
     void loadOperationalCounts();
   }, [loadOperationalCounts]);
 
-  useEventListener(EVENTS.FEE_CHANGE, loadOperationalCounts);
+  const handleFeeChange = useCallback(() => {
+    void loadOperationalCounts();
+    void refresh();
+  }, [loadOperationalCounts, refresh]);
+
+  useEventListener(EVENTS.FEE_CHANGE, handleFeeChange);
   useEventListener(EVENTS.EXPENSE_CHANGE, loadOperationalCounts);
 
   const rawTab = searchParams.get('tab');
@@ -177,6 +225,7 @@ export function AccountantErpHub() {
         .map((je) => je.idempotency_key)
         .filter((k): k is string => Boolean(k))
     );
+    const restoreKeys = Array.from(postedKeys).filter((k) => k.startsWith('op-fee-restore-'));
     const syncedOpExpenseIds = new Set<string>();
     for (const ee of bundle?.expenseEntries ?? []) {
       const match = (ee.description || '').match(/\[op:([^\]]+)\]/);
@@ -191,15 +240,13 @@ export function AccountantErpHub() {
         for (const p of fee.payments) {
           if (p.method === 'advance' || sanitizeMoney(p.amount) <= 0) continue;
           totalFeeEvents += 1;
-          const byPid = `op-fee-${p.id}-${fee.id}`;
-          const byRec = p.receiptNo ? `op-fee-${p.receiptNo}-${fee.id}` : '';
-          if (!postedKeys.has(byPid) && (!byRec || !postedKeys.has(byRec))) {
+          if (!isFeePaymentPostedToGl(fee, p, postedKeys, restoreKeys)) {
             unpostedFees += 1;
           }
         }
       } else if (sanitizeMoney(fee.paid) > 0) {
         totalFeeEvents += 1;
-        if (!postedKeys.has(`op-fee-${fee.voucherNo || fee.id}-${fee.id}`)) {
+        if (!isLegacyFeePostedToGl(fee, postedKeys, restoreKeys)) {
           unpostedFees += 1;
         }
       }
@@ -208,7 +255,7 @@ export function AccountantErpHub() {
     let unpostedExpenses = 0;
     let totalExpenseEvents = 0;
     for (const exp of opExpenses) {
-      if (exp.isDeleted || sanitizeMoney(exp.amount) <= 0) continue;
+      if (exp.isDeleted || exp.approvedBy === 'Rejected' || sanitizeMoney(exp.amount) <= 0) continue;
       totalExpenseEvents += 1;
       const key = `op-exp-${exp.receiptNo || exp.id}`;
       if (!postedKeys.has(key) && !syncedOpExpenseIds.has(exp.id)) {
@@ -293,25 +340,25 @@ export function AccountantErpHub() {
     },
     {
       key: 'student_fees',
-      label: 'Student Fees',
+      label: 'Fees',
       subtitle: 'Invoices, payments & balance',
       icon: Users,
     },
     {
       key: 'ledger_coa',
-      label: 'Accounts & Ledger',
+      label: 'Ledger',
       subtitle: 'Accounts & manual entries',
       icon: BookOpen,
     },
     {
       key: 'cash_bank_ap',
-      label: 'Cash, Bank & Bills',
+      label: 'Cash & Bills',
       subtitle: 'Income, expenses, cash & banks',
       icon: CreditCard,
     },
     {
       key: 'payroll_assets_periods',
-      label: 'Payroll & Assets',
+      label: 'Payroll',
       subtitle: 'Salaries, assets & closing',
       icon: Building2,
     },
@@ -364,16 +411,18 @@ export function AccountantErpHub() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void handleSyncOpsToGl()}
-            disabled={isSyncingOps || isLoading}
-            className="min-h-[44px] sm:min-h-[38px] text-xs"
-          >
-            <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
-            {isSyncingOps ? 'Syncing...' : 'Sync Operations to GL'}
-          </Button>
+          {glReconStats.unpostedTotal === 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleSyncOpsToGl()}
+              disabled={isSyncingOps || isLoading}
+              className="min-h-[44px] sm:min-h-[38px] text-xs"
+            >
+              <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
+              {isSyncingOps ? 'Syncing...' : 'Sync Operations to GL'}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -415,101 +464,122 @@ export function AccountantErpHub() {
             )}
           </div>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant={glReconStats.unpostedTotal > 0 ? 'default' : 'outline'}
-          onClick={() => void handleSyncOpsToGl()}
-          disabled={isSyncingOps || isLoading}
-          className={cn(
-            'min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-lg text-xs font-semibold shrink-0',
-            glReconStats.unpostedTotal > 0
-              ? 'bg-amber-600 hover:bg-amber-500 text-white'
-              : 'border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
-          )}
-        >
-          <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
-          {isSyncingOps ? 'Syncing...' : 'Sync Operations to GL'}
-        </Button>
+        {glReconStats.unpostedTotal > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            onClick={() => void handleSyncOpsToGl()}
+            disabled={isSyncingOps || isLoading}
+            className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-lg text-xs font-semibold shrink-0 bg-amber-600 hover:bg-amber-500 text-white"
+          >
+            <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
+            {isSyncingOps ? 'Syncing...' : 'Sync Operations to GL'}
+          </Button>
+        )}
       </div>
 
       {/* Top KPI Bar (Strictly derived from `statements`) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
-        <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3 sm:p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">Total Income</span>
-              <TrendingUp className="h-4 w-4 text-emerald-600 shrink-0" />
-            </div>
-            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
-              {formatMoney(kpis.totalIncome, currency)}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">Fees &amp; revenue</p>
-          </CardContent>
-        </Card>
+      {isLoading ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <Skeleton
+              key={i}
+              className={cn('h-[96px] rounded-xl', i === 5 && 'col-span-2 sm:col-span-1')}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
+          <Card className="min-w-0 border-slate-200/80 dark:border-slate-800">
+            <CardContent className="p-3 sm:p-4 min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs font-medium text-muted-foreground truncate">Total Income</span>
+                <TrendingUp className="h-4 w-4 text-emerald-600 shrink-0" />
+              </div>
+              <p
+                title={formatMoney(kpis.totalIncome, currency)}
+                className="text-sm sm:text-base xl:text-lg font-bold tracking-tight tabular-nums truncate mt-1.5 text-slate-900 dark:text-white"
+              >
+                {formatMoney(kpis.totalIncome, currency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">Fees &amp; revenue</p>
+            </CardContent>
+          </Card>
 
-        <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3 sm:p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">Total Expenses</span>
-              <TrendingDown className="h-4 w-4 text-rose-600 shrink-0" />
-            </div>
-            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
-              {formatMoney(kpis.totalExpenses, currency)}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">Bills &amp; payroll</p>
-          </CardContent>
-        </Card>
+          <Card className="min-w-0 border-slate-200/80 dark:border-slate-800">
+            <CardContent className="p-3 sm:p-4 min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs font-medium text-muted-foreground truncate">Total Expenses</span>
+                <TrendingDown className="h-4 w-4 text-rose-600 shrink-0" />
+              </div>
+              <p
+                title={formatMoney(kpis.totalExpenses, currency)}
+                className="text-sm sm:text-base xl:text-lg font-bold tracking-tight tabular-nums truncate mt-1.5 text-slate-900 dark:text-white"
+              >
+                {formatMoney(kpis.totalExpenses, currency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">Bills &amp; payroll</p>
+            </CardContent>
+          </Card>
 
-        <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3 sm:p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">
-                {kpis.netSurplus >= 0 ? 'Net Surplus' : 'Net Deficit'}
-              </span>
-              <DollarSign
-                className={cn('h-4 w-4 shrink-0', kpis.netSurplus >= 0 ? 'text-emerald-600' : 'text-rose-600')}
-              />
-            </div>
-            <p
-              className={cn(
-                'text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5',
-                kpis.netSurplus >= 0 ? 'text-emerald-600' : 'text-rose-600'
-              )}
-            >
-              {kpis.netSurplus < 0 ? '-' : ''}
-              {formatMoney(Math.abs(kpis.netSurplus), currency)}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">Net result</p>
-          </CardContent>
-        </Card>
+          <Card className="min-w-0 border-slate-200/80 dark:border-slate-800">
+            <CardContent className="p-3 sm:p-4 min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs font-medium text-muted-foreground truncate">
+                  {kpis.netSurplus >= 0 ? 'Net Surplus' : 'Net Deficit'}
+                </span>
+                <DollarSign
+                  className={cn('h-4 w-4 shrink-0', kpis.netSurplus >= 0 ? 'text-emerald-600' : 'text-rose-600')}
+                />
+              </div>
+              <p
+                title={`${kpis.netSurplus < 0 ? '-' : ''}${formatMoney(Math.abs(kpis.netSurplus), currency)}`}
+                className={cn(
+                  'text-sm sm:text-base xl:text-lg font-bold tracking-tight tabular-nums truncate mt-1.5',
+                  kpis.netSurplus >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                )}
+              >
+                {kpis.netSurplus < 0 ? '-' : ''}
+                {formatMoney(Math.abs(kpis.netSurplus), currency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">Net result</p>
+            </CardContent>
+          </Card>
 
-        <Card className="border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3 sm:p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">Cash &amp; Bank</span>
-              <Landmark className="h-4 w-4 text-sky-600 shrink-0" />
-            </div>
-            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
-              {formatMoney(kpis.cashAndBank, currency)}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">Available funds</p>
-          </CardContent>
-        </Card>
+          <Card className="min-w-0 border-slate-200/80 dark:border-slate-800">
+            <CardContent className="p-3 sm:p-4 min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs font-medium text-muted-foreground truncate">Cash &amp; Bank</span>
+                <Landmark className="h-4 w-4 text-sky-600 shrink-0" />
+              </div>
+              <p
+                title={formatMoney(kpis.cashAndBank, currency)}
+                className="text-sm sm:text-base xl:text-lg font-bold tracking-tight tabular-nums truncate mt-1.5 text-slate-900 dark:text-white"
+              >
+                {formatMoney(kpis.cashAndBank, currency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">Available funds</p>
+            </CardContent>
+          </Card>
 
-        <Card className="col-span-2 sm:col-span-1 border-slate-200/80 dark:border-slate-800">
-          <CardContent className="p-3 sm:p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">Unpaid Fees</span>
-              <Users className="h-4 w-4 text-amber-600 shrink-0" />
-            </div>
-            <p className="text-sm min-[380px]:text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap mt-1.5 text-slate-900 dark:text-white">
-              {formatMoney(kpis.studentReceivables, currency)}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">Fee receivables</p>
-          </CardContent>
-        </Card>
-      </div>
+          <Card className="col-span-2 sm:col-span-1 min-w-0 border-slate-200/80 dark:border-slate-800">
+            <CardContent className="p-3 sm:p-4 min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs font-medium text-muted-foreground truncate">Unpaid Fees</span>
+                <Users className="h-4 w-4 text-amber-600 shrink-0" />
+              </div>
+              <p
+                title={formatMoney(kpis.studentReceivables, currency)}
+                className="text-sm sm:text-base xl:text-lg font-bold tracking-tight tabular-nums truncate mt-1.5 text-slate-900 dark:text-white"
+              >
+                {formatMoney(kpis.studentReceivables, currency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">Fee receivables</p>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* Responsive Touch-Friendly Tab Strip with subtle mobile scroll indicator */}
       <div className="relative print:hidden">
@@ -542,7 +612,7 @@ export function AccountantErpHub() {
         </nav>
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute right-0 top-0 bottom-2 w-8 bg-gradient-to-l from-slate-50/95 dark:from-slate-950/95 to-transparent lg:hidden"
+          className="pointer-events-none absolute right-0 top-0 bottom-2 w-8 bg-gradient-to-l from-slate-50/95 dark:from-slate-950/95 to-transparent xl:hidden"
         />
       </div>
 

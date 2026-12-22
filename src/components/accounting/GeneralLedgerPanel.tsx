@@ -529,15 +529,15 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
         className="w-full"
       >
         <TabsList className="grid w-full grid-cols-1 sm:grid-cols-3 h-auto max-w-2xl">
-          <TabsTrigger value="coa" className="flex items-center gap-1.5 py-2.5">
+          <TabsTrigger value="coa" className="flex items-center gap-1.5 py-2.5 min-h-[44px] md:min-h-[36px]">
             <Layers className="h-4 w-4" />
             Accounts
           </TabsTrigger>
-          <TabsTrigger value="ledger" className="flex items-center gap-1.5 py-2.5">
+          <TabsTrigger value="ledger" className="flex items-center gap-1.5 py-2.5 min-h-[44px] md:min-h-[36px]">
             <BookOpen className="h-4 w-4" />
             Account Ledger
           </TabsTrigger>
-          <TabsTrigger value="journals" className="flex items-center gap-1.5 py-2.5">
+          <TabsTrigger value="journals" className="flex items-center gap-1.5 py-2.5 min-h-[44px] md:min-h-[36px]">
             <FileText className="h-4 w-4" />
             Journal Entries
           </TabsTrigger>
@@ -868,7 +868,10 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                               {row.entry_no} &bull; {row.entry_date}
                             </span>
                             {row.status === 'reversed' && (
-                              <Badge variant="outline" className="text-[10px] text-rose-700">
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] bg-rose-50 text-rose-700 border-rose-200 dark:text-rose-300 dark:bg-rose-950/40 dark:border-rose-800"
+                              >
                                 Reversed
                               </Badge>
                             )}
@@ -939,7 +942,10 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                             <TableCell className="text-sm">
                               <div>{row.description}</div>
                               {row.status === 'reversed' && (
-                                <Badge variant="outline" className="mt-1 text-[10px] text-rose-700">
+                                <Badge
+                                  variant="outline"
+                                  className="mt-1 text-[10px] bg-rose-50 text-rose-700 border-rose-200 dark:text-rose-300 dark:bg-rose-950/40 dark:border-rose-800"
+                                >
                                   Reversed
                                 </Badge>
                               )}
@@ -1085,9 +1091,9 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                                   </div>
                                   <div className="font-mono text-right shrink-0 tabular-nums whitespace-nowrap">
                                     {line.debit > 0 ? (
-                                      <span className="text-sky-700">Dr {formatMoney(line.debit, currency)}</span>
+                                      <span className="text-sky-700 dark:text-sky-400">Dr {formatMoney(line.debit, currency)}</span>
                                     ) : (
-                                      <span className="text-emerald-700">Cr {formatMoney(line.credit, currency)}</span>
+                                      <span className="text-emerald-700 dark:text-emerald-400">Cr {formatMoney(line.credit, currency)}</span>
                                     )}
                                   </div>
                                 </div>
@@ -1197,8 +1203,8 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                           </TableRow>
                           {isExpanded && (
                             <TableRow className="bg-muted/20 hover:bg-muted/20">
-                              <TableCell colSpan={7} className="p-3 pl-10">
-                                <div className="rounded-md border bg-background">
+                              <TableCell colSpan={7} className="p-3 pl-3 sm:pl-8">
+                                <div className="rounded-md border bg-background overflow-x-auto">
                                   <Table>
                                     <TableHeader>
                                       <TableRow>
@@ -1504,6 +1510,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px]"
                           disabled={journalLinesDraft.length <= 2}
                           onClick={() => removeDraftLine(line.key)}
                           title="Remove line"
@@ -1518,7 +1525,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/30 p-3">
-              <Button type="button" variant="outline" size="sm" onClick={addDraftLine}>
+              <Button type="button" variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={addDraftLine}>
                 <Plus className="h-4 w-4 mr-1" />
                 Add Line
               </Button>
@@ -1553,7 +1560,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
             </div>
 
             {!journalValidation.valid && journalValidation.errors.length > 0 && (
-              <div className="text-xs text-rose-600 space-y-0.5">
+              <div className="text-xs text-rose-600 dark:text-rose-400 space-y-0.5">
                 {journalValidation.errors.slice(0, 3).map((err, idx) => (
                   <div key={idx}>• {err}</div>
                 ))}

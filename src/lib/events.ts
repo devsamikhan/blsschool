@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 export const EVENTS = {
   HOMEWORK_CHANGE: 'homework-storage-change',
@@ -100,4 +100,168 @@ export function useEventListener(eventName: string, callback: () => void) {
       activeChannel?.removeEventListener('message', handleBroadcast);
     };
   }, [eventName, callback]);
+}
+
+export const RESOURCE_DELTA_EVENT_PREFIX = 'bls-delta:';
+
+export interface ResourceDeltaPayload<T = any> {
+  resource: string;
+  mutationType: 'INSERT' | 'UPDATE' | 'DELETE';
+  id: string;
+  item?: T;
+  tenantId?: string;
+}
+
+/**
+ * Dispatch a surgical per-resource row-level delta (`bls-delta:${resource}`)
+ * to both the current tab and sibling tabs via BroadcastChannel.
+ */
+export function dispatchResourceDelta<T = any>(payload: ResourceDeltaPayload<T>): void {
+  if (typeof window === 'undefined' || !payload?.resource || !payload?.id) return;
+  const eventName = `${RESOURCE_DELTA_EVENT_PREFIX}${payload.resource}`;
+  window.dispatchEvent(new CustomEvent<ResourceDeltaPayload<T>>(eventName, { detail: payload }));
+  try {
+    getEventsChannel()?.postMessage({ deltaEventName: eventName, delta: payload });
+  } catch {
+    /* ignore closed/unsupported BroadcastChannel */
+  }
+}
+
+/**
+ * Subscribe to row-level deltas for a single resource.
+ * Listeners for one resource never wake up when unrelated resources mutate.
+ */
+export function useResourceDelta<T = any>(
+  resource: string,
+  callback: (delta: ResourceDeltaPayload<T>) => void
+): void {
+  const callbackRef = useRef(callback);
+  callbackRef.current = callback;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !resource) return;
+    const eventName = `${RESOURCE_DELTA_EVENT_PREFIX}${resource}`;
+
+    const handleLocal = (e: Event) => {
+      const detail = (e as CustomEvent<ResourceDeltaPayload<T>>).detail;
+      if (detail && detail.resource === resource) {
+        callbackRef.current(detail);
+      }
+    };
+
+    window.addEventListener(eventName, handleLocal);
+
+    const activeChannel = getEventsChannel();
+    const handleBroadcast = (e: MessageEvent) => {
+      if (e.data?.deltaEventName === eventName && e.data?.delta) {
+        callbackRef.current(e.data.delta as ResourceDeltaPayload<T>);
+      }
+    };
+    activeChannel?.addEventListener('message', handleBroadcast);
+
+    return () => {
+      window.removeEventListener(eventName, handleLocal);
+      activeChannel?.removeEventListener('message', handleBroadcast);
+    };
+  }, [resource]);
+}
+
+/**
+ * Apply a single row-level delta to a list without replacing unaffected row references.
+ */
+export function applyDeltaToList<T extends { id: string }>(
+  prev: T[],
+  delta: ResourceDeltaPayload<T>,
+  opts?: { prepend?: boolean }
+): T[] {
+  if (!delta?.id) return prev;
+  const targetId = String(delta.id);
+  const idx = prev.findIndex((row) => String(row?.id) === targetId);
+
+  if (delta.mutationType === 'DELETE') {
+    if (idx === -1) return prev;
+    const next = prev.slice();
+    next.splice(idx, 1);
+    return next;
+  }
+
+  if (!delta.item) return prev;
+
+  if (idx !== -1) {
+    if (prev[idx] === delta.item) return prev;
+    const next = prev.slice();
+    next[idx] = delta.item;
+    return next;
+  }
+
+  const prepend = opts?.prepend ?? true;
+  return prepend ? [delta.item, ...prev] : [...prev, delta.item];
+}
+
+function hasItemChanged(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return false;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return true;
+  }
+  const recA = a as Record<string, any>;
+  const recB = b as Record<string, any>;
+  const hasId = recA.id !== undefined && recB.id !== undefined;
+  const tsA = recA.updatedAt ?? recA.updated_at ?? recA.createdAt ?? recA.created_at;
+  const tsB = recB.updatedAt ?? recB.updated_at ?? recB.createdAt ?? recB.created_at;
+  const hasTs = tsA !== undefined || tsB !== undefined;
+
+  if (!hasId || !hasTs) {
+    const keysA = Object.keys(recA);
+    const keysB = Object.keys(recB);
+    if (keysA.length !== keysB.length) return true;
+    for (let i = 0; i < keysA.length; i++) {
+      const k = keysA[i];
+      if (!Object.prototype.hasOwnProperty.call(recB, k)) return true;
+      if (!Object.is(recA[k], recB[k])) return true;
+    }
+    return false;
+  }
+
+  if (String(recA.id) !== String(recB.id)) return true;
+  if (
+    recA.updatedAt !== recB.updatedAt ||
+    recA.updated_at !== recB.updated_at ||
+    recA.createdAt !== recB.createdAt ||
+    recA.created_at !== recB.created_at
+  ) {
+    return true;
+  }
+  if (
+    recA.status !== recB.status ||
+    recA.paid !== recB.paid ||
+    recA.balance !== recB.balance ||
+    recA.totalFee !== recB.totalFee ||
+    recA.name !== recB.name ||
+    recA.isArchived !== recB.isArchived ||
+    recA.isDeleted !== recB.isDeleted ||
+    recA.classId !== recB.classId ||
+    recA.role !== recB.role ||
+    recA.amount !== recB.amount ||
+    recA.approvedBy !== recB.approvedBy ||
+    recA.profilePic !== recB.profilePic ||
+    recA.records?.length !== recB.records?.length ||
+    recA.payments?.length !== recB.payments?.length ||
+    recA.isLocked !== recB.isLocked
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Fast O(N) diff check avoiding deep JSON.stringify on large payloads (e.g., base64 avatars).
+ */
+export function hasCollectionChanged(prev: unknown[], next: unknown[]): boolean {
+  if (prev === next) return false;
+  if (!Array.isArray(prev) || !Array.isArray(next)) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (hasItemChanged(prev[i], next[i])) return true;
+  }
+  return false;
 }

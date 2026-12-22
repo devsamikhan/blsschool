@@ -467,12 +467,19 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           continue;
         }
 
-        // Ensure cached user/student recent entries also deep-link straight to their profile
+        // Ensure cached user/student recent entries deep-link straight to their target view
         let resolvedHref = entry.href;
         if (entry.kind === 'user' && resolvedHref && entry.id.startsWith('entity-user-')) {
           const cachedUserId = entry.id.slice('entity-user-'.length);
-          if (cachedUserId && !resolvedHref.includes('profile=')) {
-            resolvedHref = buildProfileDeepLinkHref(resolvedHref, cachedUserId);
+          if (cachedUserId) {
+            if (effectiveRole === 'accountant' && resolvedHref.includes('/accountant/erp')) {
+              // Accountant student searches go straight to the isolated Student Fee Ledger (no school profit/surplus)
+              resolvedHref = `/accountant/student-ledger/${encodeURIComponent(cachedUserId)}`;
+            } else if (effectiveRole === 'accountant' && resolvedHref.includes('/accountant/student-ledger/')) {
+              // Already on isolated Student Fee Ledger route
+            } else if (!resolvedHref.includes('profile=')) {
+              resolvedHref = buildProfileDeepLinkHref(resolvedHref, cachedUserId);
+            }
           }
         }
 
@@ -793,14 +800,17 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           .map((u): CommandItem => {
             const cls = u.classId ? classById.get(u.classId) : undefined;
             const classLabel = cls ? formatClassLabel(cls) : undefined;
-            const href = buildProfileDeepLinkHref(
+            // Accountant ONLY: clicking a student opens their dedicated Fee & History Ledger (zero school profit/surplus).
+            // Parents (for accountant) and ALL other roles still open the standard User Profile Drawer.
+            const href =
               u.role === 'student'
-                ? `/accountant/erp?tab=student_fees&student=${encodeURIComponent(u.id)}`
-                : `/accountant/erp?tab=student_fees&search=${encodeURIComponent(
-                    u.regNo || u.phone || u.name
-                  )}`,
-              u.id
-            );
+                ? `/accountant/student-ledger/${encodeURIComponent(u.id)}`
+                : buildProfileDeepLinkHref(
+                    `/accountant/erp?tab=student_fees&search=${encodeURIComponent(
+                      u.regNo || u.phone || u.name
+                    )}`,
+                    u.id
+                  );
             return {
               id: `entity-user-${u.id}`,
               name: u.name,

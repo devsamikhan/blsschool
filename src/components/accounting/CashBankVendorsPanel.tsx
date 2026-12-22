@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { formatPkPhone } from '@/lib/phoneUtils';
 import {
   approveExpenseEntry,
   completeBankReconciliation,
@@ -644,7 +645,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       const v = await createVendor(resolvedTenantId, {
         name: vnName.trim(),
         category: vnCategory.trim() || 'General',
-        phone: vnPhone.trim(),
+        phone: vnPhone.trim() ? formatPkPhone(vnPhone.trim()) : '',
         email: vnEmail.trim(),
         address: vnAddress.trim(),
         ntnCnic: vnNtn.trim(),
@@ -754,15 +755,15 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
         className="space-y-4"
       >
         <TabsList className="grid w-full grid-cols-1 sm:grid-cols-3 h-auto">
-          <TabsTrigger value="income_expense" className="gap-2 py-2.5">
+          <TabsTrigger value="income_expense" className="gap-2 py-2.5 min-h-[44px] md:min-h-[36px]">
             <Receipt className="h-4 w-4" />
             Income &amp; Expenses
           </TabsTrigger>
-          <TabsTrigger value="cash_bank" className="gap-2 py-2.5">
+          <TabsTrigger value="cash_bank" className="gap-2 py-2.5 min-h-[44px] md:min-h-[36px]">
             <Landmark className="h-4 w-4" />
             Cash &amp; Banks
           </TabsTrigger>
-          <TabsTrigger value="vendors" className="gap-2 py-2.5">
+          <TabsTrigger value="vendors" className="gap-2 py-2.5 min-h-[44px] md:min-h-[36px]">
             <Building2 className="h-4 w-4" />
             Vendors &amp; Bills
           </TabsTrigger>
@@ -781,7 +782,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openIncomeModal}>
-                <TrendingUp className="mr-1.5 h-4 w-4 text-emerald-600" />
+                <TrendingUp className="mr-1.5 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 Record Income
               </Button>
               <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openExpenseModal}>
@@ -843,7 +844,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                           <Button
                             size="sm"
                             variant="outline"
-                            className="min-h-[44px] text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                            className="min-h-[44px] text-xs border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/40"
                             disabled={approvingId === exp.id || rejectingId === exp.id}
                             onClick={() => {
                               setRejectTarget(exp);
@@ -910,7 +911,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  className="min-h-[32px] h-8 text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                                  className="min-h-[32px] h-8 text-xs border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/40"
                                   disabled={approvingId === exp.id || rejectingId === exp.id}
                                   onClick={() => {
                                     setRejectTarget(exp);
@@ -953,7 +954,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                           <p className="font-medium truncate">{inc.payer_name}</p>
                           <p className="text-[11px] text-muted-foreground truncate">{accountMap.get(inc.income_account_id) || inc.income_account_id}</p>
                         </div>
-                        <span className="font-semibold text-emerald-600 tabular-nums whitespace-nowrap">
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                           {formatCurrency(inc.amount, activeCurrency)}
                         </span>
                       </div>
@@ -987,7 +988,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                               {accountMap.get(inc.income_account_id) || inc.income_account_id}
                             </TableCell>
                             <TableCell className="text-xs">{inc.payer_name}</TableCell>
-                            <TableCell className="text-right font-medium text-emerald-600 tabular-nums whitespace-nowrap">
+                            <TableCell className="text-right font-medium text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                               {formatCurrency(inc.amount, activeCurrency)}
                             </TableCell>
                           </TableRow>
@@ -1217,7 +1218,43 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <CardDescription>Deposits, withdrawals &amp; transfers</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="rounded-md border overflow-x-auto">
+                {/* Mobile Bank Transactions Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {safeBankTransactions.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-muted-foreground">
+                      No bank transactions recorded.
+                    </p>
+                  ) : (
+                    safeBankTransactions.slice(0, 20).map((tx) => (
+                      <div key={tx.id} className="rounded-xl border p-3 space-y-1.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-mono text-[11px] text-muted-foreground block">
+                              {tx.tx_date} &bull; <span className="capitalize">{(tx.tx_type ?? '').replace(/_/g, ' ')}</span>
+                            </span>
+                            <p className="font-medium break-words">{tx.description || '—'}</p>
+                          </div>
+                          <span className="font-semibold font-mono tabular-nums whitespace-nowrap shrink-0">
+                            {formatCurrency(tx.amount, activeCurrency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between pt-1">
+                          {tx.is_reconciled ? (
+                            <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]">
+                              Reconciled
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px]">
+                              Pending
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="hidden md:block rounded-md border overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1238,10 +1275,10 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                       ) : (
                         safeBankTransactions.slice(0, 20).map((tx) => (
                           <TableRow key={tx.id}>
-                            <TableCell className="text-xs">{tx.tx_date}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{tx.tx_date}</TableCell>
                             <TableCell className="capitalize text-xs">{(tx.tx_type ?? '').replace(/_/g, ' ')}</TableCell>
                             <TableCell className="text-xs">{tx.description}</TableCell>
-                            <TableCell className="text-right font-medium">
+                            <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
                               {formatCurrency(tx.amount, activeCurrency)}
                             </TableCell>
                             <TableCell>
@@ -1271,7 +1308,49 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <CardDescription>Matched bank statement records</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="rounded-md border overflow-x-auto">
+                {/* Mobile Reconciliation History Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {safeBankReconciliations.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-muted-foreground">
+                      No bank reconciliations completed yet.
+                    </p>
+                  ) : (
+                    safeBankReconciliations.map((rec) => (
+                      <div key={rec.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold">{rec.statement_date}</span>
+                          <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]">
+                            {rec.status}
+                          </Badge>
+                        </div>
+                        <div className="space-y-1 pt-1.5 border-t tabular-nums text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">Statement Balance</span>
+                            <span className="font-mono font-medium">{formatCurrency(rec.statement_ending_balance, activeCurrency)}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">Book Balance</span>
+                            <span className="font-mono font-medium">{formatCurrency(rec.book_balance, activeCurrency)}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">Difference</span>
+                            <span
+                              className={`font-mono font-semibold ${
+                                rec.difference === 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {formatCurrency(rec.difference, activeCurrency)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="hidden md:block rounded-md border overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1292,16 +1371,18 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                       ) : (
                         safeBankReconciliations.map((rec) => (
                           <TableRow key={rec.id}>
-                            <TableCell className="text-xs">{rec.statement_date}</TableCell>
-                            <TableCell className="text-right text-xs">
+                            <TableCell className="text-xs whitespace-nowrap">{rec.statement_date}</TableCell>
+                            <TableCell className="text-right text-xs tabular-nums whitespace-nowrap">
                               {formatCurrency(rec.statement_ending_balance, activeCurrency)}
                             </TableCell>
-                            <TableCell className="text-right text-xs">
+                            <TableCell className="text-right text-xs tabular-nums whitespace-nowrap">
                               {formatCurrency(rec.book_balance, activeCurrency)}
                             </TableCell>
                             <TableCell
-                              className={`text-right text-xs font-semibold ${
-                                rec.difference === 0 ? 'text-emerald-600' : 'text-amber-600'
+                              className={`text-right text-xs font-semibold tabular-nums whitespace-nowrap ${
+                                rec.difference === 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
                               }`}
                             >
                               {formatCurrency(rec.difference, activeCurrency)}
@@ -1373,7 +1454,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         <span className="text-muted-foreground">
                           Total: <strong className="text-foreground whitespace-nowrap">{formatCurrency(bill.total_amount, activeCurrency)}</strong>
                         </span>
-                        <span className="font-bold text-rose-600 whitespace-nowrap">
+                        <span className="font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
                           Bal: {formatCurrency(bill.balance_amount, activeCurrency)}
                         </span>
                       </div>
@@ -1464,7 +1545,35 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <CardDescription>Registered suppliers</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="rounded-md border overflow-x-auto">
+                {/* Mobile Vendors Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {safeVendors.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-muted-foreground">
+                      No vendors registered.
+                    </p>
+                  ) : (
+                    safeVendors.map((v) => (
+                      <div key={v.id} className="rounded-xl border p-3 space-y-1 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-mono text-[11px] text-muted-foreground block">
+                              {v.vendor_code}
+                            </span>
+                            <p className="font-semibold text-sm">{v.name}</p>
+                          </div>
+                          <Badge variant="outline" className="text-[10px] shrink-0">
+                            {v.category}
+                          </Badge>
+                        </div>
+                        <div className="font-mono text-[11px] text-muted-foreground pt-0.5">
+                          {v.phone ? formatPkPhone(v.phone) : '—'}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="hidden md:block rounded-md border overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1487,7 +1596,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             <TableCell className="font-mono text-xs">{v.vendor_code}</TableCell>
                             <TableCell className="font-medium">{v.name}</TableCell>
                             <TableCell className="text-xs">{v.category}</TableCell>
-                            <TableCell className="text-xs">{v.phone || '—'}</TableCell>
+                            <TableCell className="font-mono text-xs whitespace-nowrap">
+                              {v.phone ? formatPkPhone(v.phone) : '—'}
+                            </TableCell>
                           </TableRow>
                         ))
                       )}
@@ -1504,7 +1615,35 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 <CardDescription>Payments made to suppliers</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="rounded-md border overflow-x-auto">
+                {/* Mobile Vendor Payments Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {safeVendorPayments.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-muted-foreground">
+                      No vendor payments recorded.
+                    </p>
+                  ) : (
+                    safeVendorPayments.slice(0, 20).map((vp) => (
+                      <div key={vp.id} className="rounded-xl border p-3 flex items-start justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <span className="font-mono text-[11px] text-muted-foreground block">
+                            {vp.payment_no} &bull; {vp.payment_date}
+                          </span>
+                          <p className="font-medium truncate">
+                            {vendorMap.get(vp.vendor_id) || vp.vendor_id}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground capitalize">
+                            {vp.payment_method}
+                          </p>
+                        </div>
+                        <span className="font-semibold font-mono tabular-nums whitespace-nowrap shrink-0">
+                          {formatCurrency(vp.amount, activeCurrency)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="hidden md:block rounded-md border overflow-x-auto">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1526,12 +1665,12 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         safeVendorPayments.slice(0, 20).map((vp) => (
                           <TableRow key={vp.id}>
                             <TableCell className="font-mono text-xs">{vp.payment_no}</TableCell>
-                            <TableCell className="text-xs">{vp.payment_date}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{vp.payment_date}</TableCell>
                             <TableCell className="text-xs">
                               {vendorMap.get(vp.vendor_id) || vp.vendor_id}
                             </TableCell>
                             <TableCell className="capitalize text-xs">{vp.payment_method}</TableCell>
-                            <TableCell className="text-right font-semibold">
+                            <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                               {formatCurrency(vp.amount, activeCurrency)}
                             </TableCell>
                           </TableRow>
@@ -2024,21 +2163,21 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
             <div className="rounded-md bg-muted p-3 flex items-center justify-between text-sm">
               <span>Difference (Statement − Book):</span>
-              <span className={`font-bold ${reconDiff === 0 ? 'text-emerald-600' : 'text-amber-600'}`}>
+              <span className={`font-bold ${reconDiff === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
                 {formatCurrency(reconDiff, activeCurrency)}
               </span>
             </div>
 
             <div className="space-y-2">
               <Label>Unreconciled Bank Transactions ({unreconciledForReconBank.length})</Label>
-              <div className="rounded-md border max-h-48 overflow-y-auto">
+              <div className="rounded-md border max-h-48 overflow-x-auto overflow-y-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-10">Clear</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Description</TableHead>
-                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead className="w-12">Clear</TableHead>
+                      <TableHead className="whitespace-nowrap">Date</TableHead>
+                      <TableHead className="min-w-[160px]">Description</TableHead>
+                      <TableHead className="text-right whitespace-nowrap">Amount</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -2053,19 +2192,21 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         const checked = rcSelectedTxIds.includes(tx.id);
                         return (
                           <TableRow key={tx.id}>
-                            <TableCell>
-                              <Checkbox
-                                checked={checked}
-                                onCheckedChange={(c) =>
-                                  setRcSelectedTxIds((prev) =>
-                                    c ? [...prev, tx.id] : prev.filter((id) => id !== tx.id)
-                                  )
-                                }
-                              />
+                            <TableCell className="p-2">
+                              <div className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-[28px] md:min-w-[28px]">
+                                <Checkbox
+                                  checked={checked}
+                                  onCheckedChange={(c) =>
+                                    setRcSelectedTxIds((prev) =>
+                                      c ? [...prev, tx.id] : prev.filter((id) => id !== tx.id)
+                                    )
+                                  }
+                                />
+                              </div>
                             </TableCell>
-                            <TableCell className="text-xs">{tx.tx_date}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{tx.tx_date}</TableCell>
                             <TableCell className="text-xs">{tx.description}</TableCell>
-                            <TableCell className="text-right text-xs font-medium">
+                            <TableCell className="text-right text-xs font-medium tabular-nums whitespace-nowrap">
                               {formatCurrency(tx.amount, activeCurrency)}
                             </TableCell>
                           </TableRow>
@@ -2077,11 +2218,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </div>
             </div>
 
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setReconModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" onClick={() => setReconModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingRecon}>
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingRecon}>
                 {submittingRecon ? 'Completing...' : 'Complete Reconciliation'}
               </Button>
             </DialogFooter>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Expense, User } from '@/types';
 import {
@@ -66,8 +66,8 @@ const CATEGORY_MAP: Record<string, { label: string; color: string }> = {
   entertainment: { label: 'Entertainment', color: 'bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300 border-pink-200 dark:border-pink-800' },
   transport: { label: 'Transport & Fuel', color: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/40 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800' },
   events: { label: 'School Events', color: 'bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300 border-pink-200 dark:border-pink-800' },
-  bank_deposit: { label: 'Contra: Cash -> Bank', color: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800' },
-  cash_withdrawal: { label: 'Contra: Bank -> Cash', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800' },
+  bank_deposit: { label: 'Contra: Cash → Bank', color: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800' },
+  cash_withdrawal: { label: 'Contra: Bank → Cash', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800' },
   other: { label: 'General / Other', color: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700' },
 };
 
@@ -145,8 +145,13 @@ export function AccountantExpenses() {
     }
   }, [searchParams]);
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
+  const hasLoadedRef = useRef(false);
+  const silentRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchData = useCallback(async (silent = false) => {
+    if (!silent && !hasLoadedRef.current) {
+      setIsLoading(true);
+    }
     try {
       const tenantId = user?.tenantId || 'bls-esakhel-main';
       const [e, t, erpBundle] = await Promise.all([
@@ -162,6 +167,7 @@ export function AccountantExpenses() {
     } catch {
       toast.error('Failed to synchronize expense ledger.');
     } finally {
+      hasLoadedRef.current = true;
       setIsLoading(false);
     }
   }, [user?.tenantId]);
@@ -170,8 +176,26 @@ export function AccountantExpenses() {
     fetchData();
   }, [fetchData]);
 
-  useEventListener(EVENTS.EXPENSE_CHANGE, fetchData);
-  useEventListener(EVENTS.USER_CHANGE, fetchData);
+  const scheduleSilentRefresh = useCallback(() => {
+    if (silentRefreshTimerRef.current) {
+      clearTimeout(silentRefreshTimerRef.current);
+    }
+    silentRefreshTimerRef.current = setTimeout(() => {
+      silentRefreshTimerRef.current = null;
+      void fetchData(true);
+    }, 150);
+  }, [fetchData]);
+
+  useEffect(() => {
+    return () => {
+      if (silentRefreshTimerRef.current) {
+        clearTimeout(silentRefreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEventListener(EVENTS.EXPENSE_CHANGE, scheduleSilentRefresh);
+  useEventListener(EVENTS.USER_CHANGE, scheduleSilentRefresh);
 
   const handleTeacherSelect = (teacherId: string) => {
     const teacher = teachers.find((t) => t.id === teacherId);
@@ -318,7 +342,7 @@ export function AccountantExpenses() {
         teacherId: '',
         invoiceNo: '',
       });
-      fetchData();
+      fetchData(true);
     } catch {
       toast.error('Failed to commit expenditure to ledger.');
     } finally {
@@ -351,7 +375,7 @@ export function AccountantExpenses() {
         type: 'finance',
       });
       toast.success(`Expense ${row.receiptNo || ''} approved and posted to ERP.`);
-      fetchData();
+      fetchData(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to approve expense.');
     }
@@ -486,7 +510,7 @@ export function AccountantExpenses() {
       });
       toast.success('Expenditure moved to soft-deleted audit log.');
       setTrashTargetExpense(null);
-      fetchData();
+      fetchData(true);
     } catch {
       toast.error('Failed to soft-delete expenditure.');
     } finally {
@@ -519,7 +543,7 @@ export function AccountantExpenses() {
         type: 'finance',
       });
       toast.success(`Restored voucher ${row.receiptNo || row.description}.`);
-      fetchData();
+      fetchData(true);
     } catch {
       toast.error('Failed to restore expenditure.');
     }
@@ -540,17 +564,38 @@ export function AccountantExpenses() {
     }
   };
 
+  const hasDateFilter = Boolean(dateFrom || dateTo);
+
+  const dateFilteredExpenses = useMemo(() => {
+    if (!hasDateFilter) return expenses;
+    return expenses.filter((exp) => {
+      const ymd = (exp.date || '').slice(0, 10);
+      if (dateFrom && ymd < dateFrom) return false;
+      if (dateTo && ymd > dateTo) return false;
+      return true;
+    });
+  }, [expenses, dateFrom, dateTo, hasDateFilter]);
+
   const totalExpenditure = useMemo(
-    () => expenses.filter((e) => !e.isContra && !isContraTransfer(e.category)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
-    [expenses]
+    () =>
+      dateFilteredExpenses
+        .filter((e) => !e.isContra && !isContraTransfer(e.category))
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    [dateFilteredExpenses]
   );
   const salaryExpenditure = useMemo(
-    () => expenses.filter((e) => e.category === 'salary' || e.category === 'teachers_pay').reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
-    [expenses]
+    () =>
+      dateFilteredExpenses
+        .filter((e) => e.category === 'salary' || e.category === 'teachers_pay')
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    [dateFilteredExpenses]
   );
   const utilityExpenditure = useMemo(
-    () => expenses.filter((e) => ['electricity', 'water', 'maintenance', 'building_rent'].includes(e.category)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
-    [expenses]
+    () =>
+      dateFilteredExpenses
+        .filter((e) => ['electricity', 'water', 'maintenance', 'building_rent'].includes(e.category))
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    [dateFilteredExpenses]
   );
 
   const activeList = useMemo(() => {
@@ -740,6 +785,7 @@ export function AccountantExpenses() {
             <Button
               size="sm"
               variant="ghost"
+              aria-label={`Print payment voucher for ${row.description || row.receiptNo || row.id}`}
               onClick={() => handlePrintVoucher(row)}
               className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
               title="Print Payment Voucher"
@@ -750,6 +796,7 @@ export function AccountantExpenses() {
               <Button
                 size="sm"
                 variant="ghost"
+                aria-label={`Edit expense ${row.receiptNo || row.description || row.id}`}
                 onClick={() => openEditExpenseModal(row)}
                 className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
                 title="Edit Expense"
@@ -760,6 +807,7 @@ export function AccountantExpenses() {
             <Button
               size="sm"
               variant="ghost"
+              aria-label={`Delete expense ${row.receiptNo || row.description || row.id}`}
               onClick={() => setTrashTargetExpense(row)}
               className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
               title="Soft-Delete Record"
@@ -789,84 +837,88 @@ export function AccountantExpenses() {
 
   return (
     <div className="space-y-6 pb-16">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Expense Registry &amp; Teacher Payroll
-          </h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-            Track operational expenses, utility bills, building rent, and teacher salary disbursements.
-          </p>
-          <div className="flex flex-wrap items-center gap-2 mt-2.5">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Expense Registry &amp; Teacher Payroll
+            </h1>
+            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+              Track operational expenses, utility bills, building rent, and teacher salary disbursements.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Link
               to="/accountant/erp?tab=cash_bank"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
             >
               <span>Open ERP Cash/Vendors</span>
-              <ArrowRight className="h-3 w-3 shrink-0" />
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
             <Link
               to="/accountant/erp?tab=payroll"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/70 transition-colors"
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/70 transition-colors whitespace-nowrap"
             >
               <span>Monthly Batch Payroll</span>
-              <ArrowRight className="h-3 w-3 shrink-0" />
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full xl:w-auto">
-          <Button
-            onClick={() => {
-              const next = !pendingOnly;
-              setShowTrash(false);
-              setPendingOnly(next);
-              setMobilePage(1);
-              if (!next && searchParams.get('filter') === 'pending') {
-                const nextParams = new URLSearchParams(searchParams);
-                nextParams.delete('filter');
-                setSearchParams(nextParams, { replace: true });
-              }
-            }}
-            variant={pendingOnly && !showTrash ? 'default' : 'outline'}
-            className={cn(
-              'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0',
-              pendingOnly && !showTrash
-                ? 'bg-amber-600 hover:bg-amber-500 text-white'
-                : pendingApprovalExpenses.length > 0
-                  ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-            )}
-          >
-            <Clock className="h-4 w-4 shrink-0" />
-            <span>Pending Approval ({pendingApprovalExpenses.length})</span>
-          </Button>
-          <Button
-            onClick={() => {
-              setPendingOnly(false);
-              setShowTrash((v) => !v);
-              setMobilePage(1);
-            }}
-            variant={showTrash ? 'default' : 'outline'}
-            className={cn(
-              'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0',
-              !showTrash && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-            )}
-          >
-            <Trash2 className="h-4 w-4 shrink-0" /> <span>Trash ({deletedExpenses.length})</span>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={handleRunPayrollAudit}
-            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
-          >
-            <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>FIN-05 Payroll Preview</span>
-          </Button>
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
+            <Button
+              onClick={() => {
+                const next = !pendingOnly;
+                setShowTrash(false);
+                setPendingOnly(next);
+                setMobilePage(1);
+                if (!next && searchParams.get('filter') === 'pending') {
+                  const nextParams = new URLSearchParams(searchParams);
+                  nextParams.delete('filter');
+                  setSearchParams(nextParams, { replace: true });
+                }
+              }}
+              variant={pendingOnly && !showTrash ? 'default' : 'outline'}
+              className={cn(
+                'min-h-[44px] sm:min-h-[40px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap',
+                pendingOnly && !showTrash
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                  : pendingApprovalExpenses.length > 0
+                    ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              )}
+            >
+              <Clock className="h-4 w-4 shrink-0" />
+              <span>Pending Approval ({pendingApprovalExpenses.length})</span>
+            </Button>
+            <Button
+              onClick={() => {
+                setPendingOnly(false);
+                setShowTrash((v) => !v);
+                setMobilePage(1);
+              }}
+              variant={showTrash ? 'default' : 'outline'}
+              className={cn(
+                'min-h-[44px] sm:min-h-[40px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap',
+                !showTrash && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              )}
+            >
+              <Trash2 className="h-4 w-4 shrink-0" /> <span>Trash ({deletedExpenses.length})</span>
+            </Button>
+            <Button
+              variant="outline"
+              onClick={handleRunPayrollAudit}
+              className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[40px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>Payroll Check</span>
+            </Button>
+          </div>
           <Button
             onClick={openNewExpenseModal}
-            className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 whitespace-normal leading-tight text-center min-w-0"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
           >
-            <Plus className="h-4 w-4 shrink-0" /> <span>Record Expense / Salary</span>
+            <Plus className="h-4 w-4 shrink-0" /> <span>Single Salary Voucher / Expense</span>
           </Button>
         </div>
       </div>
@@ -877,35 +929,57 @@ export function AccountantExpenses() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenditures</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">
-            Rs {totalExpenditure.toLocaleString()}
-          </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Excludes contra transfers</p>
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Summary Totals
+          </span>
+          <span
+            className={cn(
+              'px-2.5 py-0.5 rounded-full text-[11px] font-semibold border',
+              hasDateFilter
+                ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+                : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+            )}
+          >
+            {hasDateFilter
+              ? `Filtered Period${dateFrom || dateTo ? `: ${dateFrom || 'Start'} → ${dateTo || 'Today'}` : ''}`
+              : 'All-Time'}
+          </span>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Payroll &amp; Salaries</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            Rs {salaryExpenditure.toLocaleString()}
-          </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Staff &amp; teacher disbursements</p>
-        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenditures</p>
+            <h3 className="text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">
+              Rs {totalExpenditure.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Excludes contra transfers</p>
+          </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Rent &amp; Utilities</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums">
-            Rs {utilityExpenditure.toLocaleString()}
-          </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Building &amp; facility bills</p>
-        </div>
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Payroll &amp; Salaries</p>
+            <h3 className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+              Rs {salaryExpenditure.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Staff &amp; teacher disbursements</p>
+          </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Vouchers Logged</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">{expenses.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active ledger entries</p>
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Rent &amp; Utilities</p>
+            <h3 className="text-xl xl:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums">
+              Rs {utilityExpenditure.toLocaleString()}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Building &amp; facility bills</p>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Vouchers Logged</p>
+            <h3 className="text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">{dateFilteredExpenses.length}</h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              {hasDateFilter ? 'Matching date range' : 'Active ledger entries'}
+            </p>
+          </div>
         </div>
       </div>
 
@@ -977,7 +1051,7 @@ export function AccountantExpenses() {
                 setDateFrom(e.target.value);
                 setMobilePage(1);
               }}
-              className="w-full sm:w-40 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+              className="w-full sm:w-40 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white dark:[color-scheme:dark]"
             />
           </div>
           <div className="space-y-1">
@@ -992,7 +1066,7 @@ export function AccountantExpenses() {
                 setDateTo(e.target.value);
                 setMobilePage(1);
               }}
-              className="w-full sm:w-40 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+              className="w-full sm:w-40 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white dark:[color-scheme:dark]"
             />
           </div>
         </div>
@@ -1048,8 +1122,8 @@ export function AccountantExpenses() {
                   {c.label}
                 </option>
               ))}
-              <option value="bank_deposit">Contra: Cash -&gt; Bank</option>
-              <option value="cash_withdrawal">Contra: Bank -&gt; Cash</option>
+              <option value="bank_deposit">Contra: Cash → Bank</option>
+              <option value="cash_withdrawal">Contra: Bank → Cash</option>
             </select>
 
             <select
@@ -1181,12 +1255,15 @@ export function AccountantExpenses() {
                       <RotateCcw className="h-4 w-4 shrink-0" /> Restore Voucher
                     </Button>
                   ) : (
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className={cn('grid gap-2', isContra ? 'grid-cols-2' : 'grid-cols-3')}>
                       {isPendingApprovalStatus(row) && isAdminOrPrincipal && !isCreatorOfExpense(row) && (
                         <Button
                           size="sm"
                           onClick={() => handleApproveOperationalExpense(row)}
-                          className="col-span-2 min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                          className={cn(
+                            'min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5',
+                            isContra ? 'col-span-2' : 'col-span-3'
+                          )}
                         >
                           <CheckCircle2 className="h-4 w-4 shrink-0" /> Approve Expense
                         </Button>
@@ -1194,8 +1271,9 @@ export function AccountantExpenses() {
                       <Button
                         size="sm"
                         variant="outline"
+                        aria-label={`Print payment voucher for ${row.description || row.receiptNo || row.id}`}
                         onClick={() => handlePrintVoucher(row)}
-                        className="min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                        className="min-h-[44px] px-2.5 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1"
                       >
                         <Printer className="h-4 w-4 shrink-0" /> Voucher
                       </Button>
@@ -1203,8 +1281,9 @@ export function AccountantExpenses() {
                         <Button
                           size="sm"
                           variant="outline"
+                          aria-label={`Edit expense ${row.receiptNo || row.description || row.id}`}
                           onClick={() => openEditExpenseModal(row)}
-                          className="min-h-[44px] px-3 rounded-xl border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+                          className="min-h-[44px] px-2.5 rounded-xl border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1"
                         >
                           <Edit2 className="h-4 w-4 shrink-0" /> Edit
                         </Button>
@@ -1212,11 +1291,9 @@ export function AccountantExpenses() {
                       <Button
                         size="sm"
                         variant="outline"
+                        aria-label={`Delete expense ${row.receiptNo || row.description || row.id}`}
                         onClick={() => setTrashTargetExpense(row)}
-                        className={cn(
-                          'min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5',
-                          !isContra && 'col-span-2'
-                        )}
+                        className="min-h-[44px] px-2.5 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1"
                       >
                         <Trash2 className="h-4 w-4 shrink-0" /> Delete
                       </Button>
@@ -1270,8 +1347,8 @@ export function AccountantExpenses() {
               label: 'Category',
               options: [
                 ...EXPENSE_CATEGORIES.map((c) => ({ label: c.label, value: c.value })),
-                { label: 'Contra: Cash -> Bank', value: 'bank_deposit' },
-                { label: 'Contra: Bank -> Cash', value: 'cash_withdrawal' },
+                { label: 'Contra: Cash → Bank', value: 'bank_deposit' },
+                { label: 'Contra: Bank → Cash', value: 'cash_withdrawal' },
               ],
             },
             {
@@ -1294,8 +1371,8 @@ export function AccountantExpenses() {
           setIsModalOpen(false);
           setEditingExpense(null);
         }}
-        title={editingExpense ? `Edit Expense (${editingExpense.receiptNo || editingExpense.id})` : 'Record Expense or Teacher Salary'}
-        subtitle={editingExpense ? 'Update expenditure details and audit trail.' : 'Log operational expenditure or link directly to a teacher payroll entry.'}
+        title={editingExpense ? `Edit Expense (${editingExpense.receiptNo || editingExpense.id})` : 'Single Salary Voucher / Expense'}
+        subtitle={editingExpense ? 'Update expenditure details and audit trail.' : 'Record one expense or a Single Salary Voucher. For all staff at once, use Monthly Batch Payroll in ERP.'}
         maxWidth="lg"
       >
         <form onSubmit={handleSaveExpense} className="space-y-4">
@@ -1309,23 +1386,25 @@ export function AccountantExpenses() {
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              <label htmlFor="exp-form-date" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Expense Date *
               </label>
               <input
+                id="exp-form-date"
                 required
                 type="date"
                 value={formData.date}
                 onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white font-medium"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white dark:[color-scheme:dark] font-medium"
               />
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              <label htmlFor="exp-form-category" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Expense Category *
               </label>
               <select
+                id="exp-form-category"
                 value={formData.category}
                 onChange={(e) => setFormData({ ...formData, category: e.target.value as Expense['category'] })}
                 className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
@@ -1339,10 +1418,11 @@ export function AccountantExpenses() {
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              <label htmlFor="exp-form-amount" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Amount (Rs) *
               </label>
               <input
+                id="exp-form-amount"
                 required
                 type="number"
                 min="1"
@@ -1354,10 +1434,11 @@ export function AccountantExpenses() {
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              <label htmlFor="exp-form-method" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Payment Wallet *
               </label>
               <select
+                id="exp-form-method"
                 value={formData.paymentMethod}
                 onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value as Expense['paymentMethod'] })}
                 className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
@@ -1371,10 +1452,11 @@ export function AccountantExpenses() {
 
             {(formData.category === 'salary' || formData.category === 'teachers_pay') && teachers.length > 0 && (
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block mb-1.5">
+                <label htmlFor="exp-form-teacher" className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block mb-1.5">
                   Link Teacher (Auto-fills Monthly Salary)
                 </label>
                 <select
+                  id="exp-form-teacher"
                   value={formData.teacherId}
                   onChange={(e) => handleTeacherSelect(e.target.value)}
                   className="w-full min-h-[44px] rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3 text-xs font-semibold text-slate-900 dark:text-white"
@@ -1390,10 +1472,11 @@ export function AccountantExpenses() {
             )}
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              <label htmlFor="exp-form-paid-to" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Paid To / Payee Name *
               </label>
               <input
+                id="exp-form-paid-to"
                 required
                 type="text"
                 placeholder="e.g. WAPDA, Landlord, or Teacher Name"
@@ -1404,10 +1487,11 @@ export function AccountantExpenses() {
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              <label htmlFor="exp-form-invoice" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Vendor Invoice / Bill #
               </label>
               <input
+                id="exp-form-invoice"
                 type="text"
                 placeholder="Optional bill reference"
                 value={formData.invoiceNo}
@@ -1417,10 +1501,11 @@ export function AccountantExpenses() {
             </div>
 
             <div className="sm:col-span-2">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
+              <label htmlFor="exp-form-description" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
                 Description &amp; Details *
               </label>
               <textarea
+                id="exp-form-description"
                 required
                 rows={2}
                 placeholder="Details of expense or salary month..."
