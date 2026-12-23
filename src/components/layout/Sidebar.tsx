@@ -6,6 +6,7 @@ import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
 import { hasModuleEnabled, SUPERADMIN_TENANT_ID } from '@/lib/saas/tenantManager';
 import { hasUserPermission } from '@/lib/security/rbacEngine';
 import { CURRENT_APP_VERSION } from '../../lib/updater/updateService';
+import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 import { cn } from '../../lib/utils';
 import type { SaaSModuleKey, UserPermissionKey } from '@/types';
 import {
@@ -16,6 +17,8 @@ import {
   Settings,
   Calendar,
   IdCard,
+  BadgeCheck,
+  ScanLine,
   QrCode,
   Megaphone,
   CreditCard,
@@ -135,17 +138,26 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     principal: [
       { name: 'Dashboard', href: '/principal/dashboard', icon: LayoutDashboard, section: 'Daily Operations' },
       { name: 'Attendance', href: '/principal/attendance', icon: Calendar, moduleKey: 'attendance', section: 'Daily Operations' },
+      { name: 'Teacher Attendance', href: '/principal/teacher-attendance', icon: ScanLine, moduleKey: 'attendance', section: 'Daily Operations' },
       { name: 'Academic Diaries', href: '/principal/diaries', icon: BookOpen, moduleKey: 'diaries', section: 'Daily Operations' },
       { name: 'Approvals', href: '/principal/approvals', icon: ShieldCheck, permission: 'approvals.review', section: 'Daily Operations' },
       { name: 'Classes', href: '/principal/classes', icon: BookOpen, section: 'Academics' },
       { name: 'Teachers', href: '/principal/teachers', icon: Users, section: 'Academics' },
       { name: 'Students', href: '/principal/students', icon: GraduationCap, section: 'Academics' },
       { name: 'Student ID Cards', href: '/principal/student-cards', icon: IdCard, moduleKey: 'pro_print', section: 'Academics' },
+      { name: 'Teacher ID Cards', href: '/principal/teacher-cards', icon: BadgeCheck, moduleKey: 'pro_print', section: 'Academics' },
       { name: 'Exam Results', href: '/principal/exam-results', icon: FileCheck, section: 'Academics' },
       { name: 'Reports', href: '/principal/reports', icon: PieChart, section: 'Reporting & Comms' },
       { name: 'Announcements', href: '/principal/announcements', icon: Megaphone, section: 'Reporting & Comms' },
       { name: 'News Feed', href: '/principal/news-manage', icon: Newspaper, section: 'Reporting & Comms' },
       { name: 'Settings', href: '/settings', icon: Settings, section: 'Reporting & Comms' },
+    ],
+    vice_principal: [
+      { name: 'Dashboard', href: '/vice_principal/dashboard', icon: LayoutDashboard },
+      { name: 'Teacher Attendance', href: '/vice_principal/teacher-attendance', icon: ScanLine, moduleKey: 'attendance' },
+      { name: 'Student Attendance', href: '/vice_principal/attendance', icon: Calendar, moduleKey: 'attendance' },
+      { name: 'Fee Collection', href: '/vice_principal/fees', icon: CreditCard, moduleKey: 'fees' },
+      { name: 'Settings', href: '/settings', icon: Settings },
     ],
     accountant: [
       { name: 'Dashboard', href: '/accountant/dashboard', icon: LayoutDashboard },
@@ -153,6 +165,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Expense Registry', href: '/accountant/expenses', icon: DollarSign, moduleKey: 'fees' },
       { name: 'Accounting & Inventory', href: '/accountant/erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'] },
       { name: 'Financial Reports', href: '/accountant/reports', icon: PieChart, moduleKey: 'fees' },
+      { name: 'Teacher Attendance', href: '/accountant/teacher-attendance', icon: ScanLine, moduleKey: 'attendance' },
+      { name: 'Teacher ID Cards', href: '/accountant/teacher-cards', icon: BadgeCheck, moduleKey: 'pro_print' },
       { name: 'Settings', href: '/settings', icon: Settings },
     ],
     parent: [
@@ -363,7 +377,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                 <span className={cn('text-xs font-semibold text-slate-300 uppercase tracking-wider truncate', isCollapsed && 'lg:hidden')}>
-                  {user.role}
+                  {formatRoleLabel(user.role)}
                 </span>
               </div>
               <span className="text-[10px] font-mono text-slate-300 shrink-0">v{CURRENT_APP_VERSION}</span>

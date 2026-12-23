@@ -153,12 +153,14 @@ const ALLOWED_IMPORT_ROLES: ReadonlySet<UserRole> = new Set([
   'student',
   'teacher',
   'principal',
+  'vice_principal',
   'accountant',
   'parent',
 ]);
 
 const PRIVILEGED_STAFF_IMPORT_ROLES: ReadonlySet<UserRole> = new Set([
   'principal',
+  'vice_principal',
   'accountant',
 ]);
 
@@ -568,13 +570,13 @@ export function validateBulkUserRows({
       if (defaultRole) {
         warnings.push(`Role was empty; defaulted to "${defaultRole}".`);
       } else {
-        errors.push('Role is required (student, teacher, principal, accountant, or parent).');
+        errors.push('Role is required (student, teacher, principal, vice_principal, accountant, or parent).');
       }
     } else if (rawRoleLower === 'superadmin' || rawRoleLower === 'admin') {
       errors.push(`Role "${rawRoleLower}" is restricted and cannot be bulk-imported.`);
     } else if (!ALLOWED_IMPORT_ROLES.has(rawRoleLower as UserRole)) {
       errors.push(
-        `Invalid role "${row.role}". Allowed: student, teacher, principal, accountant, parent.`
+        `Invalid role "${row.role}". Allowed: student, teacher, principal, vice_principal, accountant, parent.`
       );
     } else {
       resolvedRole = rawRoleLower as UserRole;

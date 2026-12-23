@@ -9,6 +9,7 @@ import {
   Package,
   Settings,
   Calendar,
+  ScanLine,
   CreditCard,
   DollarSign,
   PieChart,
@@ -54,6 +55,7 @@ import {
 import { reactiveStore } from '@/lib/reactiveStore';
 import { sanitizeUrl } from '@/lib/api';
 import { buildProfileDeepLinkHref } from '@/lib/users/profileAccess';
+import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 import { cn } from '../../lib/utils';
 import type {
   Class,
@@ -353,6 +355,12 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
       { id: 'acc-exp', name: 'Expense Registry', href: '/accountant/expenses', category: 'Accountant', group: 'Pages & Actions', kind: 'nav', icon: DollarSign, moduleKey: 'fees' },
       { id: 'acc-rep', name: 'Revenue Reports', href: '/accountant/reports', category: 'Accountant', group: 'Pages & Actions', kind: 'nav', icon: PieChart, moduleKey: 'fees' },
 
+      // Vice Principal (Teacher Attendance, Student Attendance & Fee Collection)
+      { id: 'vp-dash', name: 'Dashboard', href: '/vice_principal/dashboard', category: 'Vice Principal', group: 'Pages & Actions', kind: 'nav', icon: LayoutDashboard },
+      { id: 'vp-tatt', name: 'Teacher Attendance', href: '/vice_principal/teacher-attendance', category: 'Vice Principal', group: 'Pages & Actions', kind: 'nav', icon: ScanLine, moduleKey: 'attendance' },
+      { id: 'vp-att', name: 'Student Attendance', href: '/vice_principal/attendance', category: 'Vice Principal', group: 'Pages & Actions', kind: 'nav', icon: Calendar, moduleKey: 'attendance' },
+      { id: 'vp-fees', name: 'Fees', href: '/vice_principal/fees', category: 'Vice Principal', group: 'Pages & Actions', kind: 'nav', icon: CreditCard, moduleKey: 'fees' },
+
       // Parent
       { id: 'par-dash', name: 'Parent Dashboard', href: '/parent/dashboard', category: 'Parent', group: 'Pages & Actions', kind: 'nav', icon: LayoutDashboard },
       { id: 'par-chd', name: 'Children Status', href: '/parent/children', category: 'Parent', group: 'Pages & Actions', kind: 'nav', icon: GraduationCap },
@@ -381,7 +389,8 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
     (item: Pick<CommandItem, 'category' | 'permission' | 'moduleKey' | 'moduleKeys'>): boolean => {
       if (isSessionBlocked || !user || !effectiveRole) return false;
       const matchesRole =
-        item.category.toLowerCase() === effectiveRole.toLowerCase() || item.category === 'General';
+        item.category.toLowerCase().replace(/\s+/g, '_') === effectiveRole.toLowerCase() ||
+        item.category === 'General';
       if (!matchesRole) return false;
       if (item.permission && !hasUserPermission(user, item.permission)) {
         return false;
@@ -450,7 +459,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
 
         if (entry.kind === 'tenant' && effectiveRole !== 'superadmin') continue;
         if (entry.kind === 'fee') {
-          if (!feesEnabled || !['admin', 'principal', 'accountant'].includes(effectiveRole)) {
+          if (!feesEnabled || !['admin', 'principal', 'vice_principal', 'accountant'].includes(effectiveRole)) {
             continue;
           }
         }
@@ -458,7 +467,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           if ((effectiveRole === 'admin' || effectiveRole === 'principal') && !canViewUsers) {
             continue;
           }
-          if (effectiveRole === 'accountant' && !feesEnabled) {
+          if ((effectiveRole === 'accountant' || effectiveRole === 'vice_principal') && !feesEnabled) {
             continue;
           }
         }
@@ -477,6 +486,8 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
               resolvedHref = `/accountant/student-ledger/${encodeURIComponent(cachedUserId)}`;
             } else if (effectiveRole === 'accountant' && resolvedHref.includes('/accountant/student-ledger/')) {
               // Already on isolated Student Fee Ledger route
+            } else if (effectiveRole === 'vice_principal' && resolvedHref.includes('/vice_principal/student-ledger/')) {
+              // Already on isolated Student Fee Ledger route for Vice Principal
             } else if (!resolvedHref.includes('profile=')) {
               resolvedHref = buildProfileDeepLinkHref(resolvedHref, cachedUserId);
             }
@@ -827,6 +838,43 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
 
         matchedFees = searchFeesList(
           (fee) => `/accountant/fees?collect=${encodeURIComponent(fee.id)}`
+        );
+      }
+    } else if (effectiveRole === 'vice_principal') {
+      if (feesEnabled) {
+        const vpUsers = tenantUsers.filter(
+          (u) => (u.role === 'student' || u.role === 'parent') && isUserActiveVisible(u)
+        );
+        matchedUsers = smartSearchFilter(vpUsers, trimmed, (u) => {
+          const cls = u.classId ? classById.get(u.classId) : undefined;
+          return buildUserSearchFields(u, cls ? formatClassLabel(cls) : undefined);
+        })
+          .slice(0, 6)
+          .map((u): CommandItem => {
+            const cls = u.classId ? classById.get(u.classId) : undefined;
+            const classLabel = cls ? formatClassLabel(cls) : undefined;
+            const href =
+              u.role === 'student'
+                ? `/vice_principal/student-ledger/${encodeURIComponent(u.id)}`
+                : `/vice_principal/fees?search=${encodeURIComponent(
+                    u.regNo || u.phone || u.name
+                  )}`;
+            return {
+              id: `entity-user-${u.id}`,
+              name: u.name,
+              subtitle: buildUserSubtitle(u, classLabel),
+              href,
+              category: u.role === 'student' ? 'Student' : 'Parent',
+              group: 'People & Students',
+              kind: 'user',
+              moduleKey: 'fees',
+              icon: u.role === 'student' ? GraduationCap : Users,
+              avatarUrl: u.profilePic,
+            };
+          });
+
+        matchedFees = searchFeesList(
+          (fee) => `/vice_principal/fees?collect=${encodeURIComponent(fee.id)}`
         );
       }
     } else if (effectiveRole === 'teacher') {
@@ -1320,8 +1368,8 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           <span className="truncate">BLS School Navigation Palette</span>
           <span className="shrink-0">
             Role:{' '}
-            <strong className="text-indigo-600 dark:text-emerald-400 capitalize">
-              {isSuperAdminImpersonating ? 'SuperAdmin • Admin' : effectiveRole}
+            <strong className="text-indigo-600 dark:text-emerald-400">
+              {isSuperAdminImpersonating ? 'SuperAdmin • Admin' : formatRoleLabel(effectiveRole)}
             </strong>
           </span>
         </div>

@@ -11,6 +11,11 @@ import {
 } from '../financeEngine';
 import { printHtmlContentSafely, type PrintBridgeResult } from './printBridge';
 import {
+  resolveChallanReference,
+  resolveStudentFatherName,
+  resolveStudentRegNo,
+} from '@/lib/studentIdentity';
+import {
   downloadSmartA4Pdf,
   formatActorLabel,
   formatRoleLabel,
@@ -42,6 +47,8 @@ export interface BulkChallanPrintOptions {
   printedByRole?: string;
   receivedByName?: string;
   receivedByRole?: string;
+  /** Optional directory list used to look up linked parent accounts for missing fatherName. */
+  allUsers?: User[];
 }
 
 interface ChallanCopyConfig {
@@ -237,7 +244,18 @@ function resolveChallanData(
   const monthYear = options.monthYear;
   const dueDayOfMonth = options.dueDayOfMonth ?? 8;
   const dueDayOrdinal = formatOrdinalDay(dueDayOfMonth);
-  const regNo = student.regNo || student.schoolId || student.id;
+  const regNo = resolveStudentRegNo({
+    student,
+    fee: singleFee,
+    allUsers: options.allUsers,
+    fallback: student.id,
+  });
+  const fatherName = resolveStudentFatherName({
+    student,
+    fee: singleFee,
+    allUsers: options.allUsers,
+    fallback: '—',
+  });
   const className = cls
     ? `${cls.name}${cls.section ? ` (${cls.section})` : ''}`
     : singleFee?.className || 'Assigned Class';
@@ -382,7 +400,7 @@ function resolveChallanData(
       : totalWithinDue + lateFine;
 
   const challanNo = useSingle
-    ? singleFee!.voucherNo || `CHL-${regNo}`
+    ? resolveChallanReference(singleFee, regNo)
     : `CHL-${regNo}`;
   const displayDueLabel =
     useSingle && singleFee!.dueDate
@@ -405,7 +423,7 @@ function resolveChallanData(
     studentId: student.id,
     regNo,
     studentName: student.name,
-    fatherName: student.fatherName || 'Guardian',
+    fatherName,
     className,
     contact,
     feeType,

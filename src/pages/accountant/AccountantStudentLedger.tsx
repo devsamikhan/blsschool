@@ -32,6 +32,7 @@ import {
 import { downloadSmartA4Pdf, resolveCurrentPrintActor } from '@/lib/pdf/pythonPrintClient';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { reactiveStore } from '@/lib/reactiveStore';
+import { resolveStudentFatherName } from '@/lib/studentIdentity';
 import { assertTenantIsolation, normalizeTenantId } from '@/lib/saas/tenantManager';
 import { getWhatsAppActionLabel, openWhatsApp } from '@/lib/whatsapp';
 import { cn } from '@/lib/utils';
@@ -79,6 +80,10 @@ export function AccountantStudentLedger() {
   const { studentId = '' } = useParams<{ studentId: string }>();
   const navigate = useNavigate();
   const { user: authUser, activeTenant } = useAuth();
+  const roleBasePath =
+    (authUser?.role || '').toLowerCase() === 'vice_principal'
+      ? 'vice_principal'
+      : 'accountant';
 
   const targetTenantId = useMemo(
     () => normalizeTenantId(activeTenant?.id || authUser?.tenantId),
@@ -371,12 +376,14 @@ export function AccountantStudentLedger() {
         activeTenant?.schoolName?.trim() ||
         (typeof localStorage !== 'undefined' && localStorage.getItem('bls_school_name')?.trim()) ||
         'BLS School System';
+      const allUsers = reactiveStore.getCollection<User>('users', targetTenantId);
+      const resolvedFather = resolveStudentFatherName({ student, allUsers, fallback: '—' });
       const regOrId = student.regNo || student.schoolId || student.id;
       const safeSlug = student.name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
       const payload = {
         schoolName,
         title: `Student Fee Statement — ${student.name}`,
-        subtitle: `Reg #: ${regOrId} • Father: ${student.fatherName || 'Guardian'} • Class: ${classLabel} • Contact: ${contactPhone || 'N/A'}`,
+        subtitle: `Reg #: ${regOrId} • Father: ${resolvedFather} • Class: ${classLabel} • Contact: ${contactPhone || 'N/A'}`,
         printedBy: actor.label,
         printedByName: actor.name,
         printedByRole: actor.roleLabel,
@@ -467,7 +474,7 @@ export function AccountantStudentLedger() {
             <ArrowLeft className="h-4 w-4" /> Go Back
           </Button>
           <Button asChild className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white">
-            <Link to="/accountant/fees">Open Fee Collection</Link>
+            <Link to={`/${roleBasePath}/fees`}>Open Fee Collection</Link>
           </Button>
         </div>
       </div>
@@ -476,8 +483,8 @@ export function AccountantStudentLedger() {
 
   const regDisplay = student.regNo || student.schoolId || student.id;
   const collectTarget = firstUnpaidFee
-    ? `/accountant/fees?collect=${encodeURIComponent(firstUnpaidFee.id)}`
-    : `/accountant/fees?student=${encodeURIComponent(student.id)}`;
+    ? `/${roleBasePath}/fees?collect=${encodeURIComponent(firstUnpaidFee.id)}`
+    : `/${roleBasePath}/fees?student=${encodeURIComponent(student.id)}`;
 
   return (
     <div className="space-y-5 pb-16 min-w-0">
@@ -534,8 +541,15 @@ export function AccountantStudentLedger() {
                 </Badge>
               </div>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                S/D/O <strong>{student.fatherName || 'Guardian'}</strong> &bull;{' '}
-                <strong>{classLabel}</strong>
+                S/D/O{' '}
+                <strong>
+                  {resolveStudentFatherName({
+                    student,
+                    allUsers: reactiveStore.getCollection<User>('users', targetTenantId),
+                    fallback: '—',
+                  })}
+                </strong>{' '}
+                &bull; <strong>{classLabel}</strong>
               </p>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                 {contactPhone && (
@@ -776,7 +790,7 @@ export function AccountantStudentLedger() {
                           size="sm"
                           className="flex-1 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
                         >
-                          <Link to={`/accountant/fees?collect=${encodeURIComponent(f.id)}`}>
+                          <Link to={`/${roleBasePath}/fees?collect=${encodeURIComponent(f.id)}`}>
                             Collect
                           </Link>
                         </Button>
@@ -857,7 +871,7 @@ export function AccountantStudentLedger() {
                                 size="sm"
                                 className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
                               >
-                                <Link to={`/accountant/fees?collect=${encodeURIComponent(f.id)}`}>
+                                <Link to={`/${roleBasePath}/fees?collect=${encodeURIComponent(f.id)}`}>
                                   Collect
                                 </Link>
                               </Button>

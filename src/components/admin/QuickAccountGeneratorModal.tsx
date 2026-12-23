@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { openWhatsApp } from '@/lib/whatsapp';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
+import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -38,6 +39,7 @@ export interface QuickAccountGeneratorModalProps {
 
 const SYSTEM_ROLES: { value: UserRole; label: string; hint: string }[] = [
   { value: 'principal', label: 'Principal', hint: 'Campus Head' },
+  { value: 'vice_principal', label: 'Vice Principal', hint: 'Attendance & Fees' },
   { value: 'teacher', label: 'Teacher', hint: 'Attendance & Diary' },
   { value: 'accountant', label: 'Accountant', hint: 'Finance & Fees' },
 ];
@@ -310,7 +312,7 @@ export function QuickAccountGeneratorModal({
   const shareMessage = useMemo(() => {
     if (!createdUser) return '';
     const schoolName = (getActiveTenantRecord().schoolName || 'BLS School').trim();
-    const roleLabel = createdUser.role.charAt(0).toUpperCase() + createdUser.role.slice(1);
+    const roleLabel = formatRoleLabel(createdUser.role);
     const displayPin =
       createdUser.pin || (hasConfiguredPin ? 'Configured (Encrypted)' : 'Not Set');
 
@@ -683,7 +685,7 @@ export function QuickAccountGeneratorModal({
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase bg-emerald-600 text-white shrink-0">
-              {createdUser.role}
+              {formatRoleLabel(createdUser.role)}
             </span>
           </div>
 

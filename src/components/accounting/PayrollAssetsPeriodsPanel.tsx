@@ -20,8 +20,18 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
-import { getAllUsers } from '@/lib/api';
+import { getAllAttendance, getAllUsers } from '@/lib/api';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import {
+  FREE_LEAVES_PER_MONTH,
+  computeTeacherPaySlip,
+  type TeacherPaySlipBreakdown,
+} from '@/lib/accounting/teacherPayrollEngine';
+import {
+  isTeacherAttendanceRecord,
+  summarizeTeacherMonthAttendance,
+} from '@/lib/attendance/teacherAttendanceEngine';
+import { TeacherPaySlipModal } from '@/components/cards/TeacherPaySlipModal';
 import { hasUserPermission } from '@/lib/security/rbacEngine';
 import {
   computeBudgetVariance,
@@ -41,7 +51,7 @@ import type {
   BudgetLine,
   PayrollRun,
 } from '@/lib/accounting/erpTypes';
-import type { User } from '@/types';
+import type { AttendanceRecord, User } from '@/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -72,11 +82,85 @@ interface PayrollDraftRow {
   employeeId: string;
   employeeName: string;
   employeeRole: string;
+  rawRole: string;
+  schoolId?: string;
+  regNo?: string;
+  designation?: string;
+  qualification?: string;
+  phone?: string;
+  cnic?: string;
   selected: boolean;
   basicSalary: number;
+  bestTeacherAllowance: number;
   allowances: number;
+  insuranceDeduction: number;
   deductions: number;
   advanceRecovery: number;
+  totalLeaves: number;
+  freeLeaves: number;
+  chargeableLeaves: number;
+  leaveDeduction: number;
+  presentDays: number;
+  lateDays: number;
+  leaveDays: number;
+  absentDays: number;
+}
+
+function recomputeDraftRow(row: PayrollDraftRow, month: string): PayrollDraftRow {
+  const slip = computeTeacherPaySlip({
+    teacherId: row.employeeId,
+    teacherName: row.employeeName,
+    schoolId: row.schoolId,
+    regNo: row.regNo,
+    designation: row.designation || row.employeeRole,
+    qualification: row.qualification,
+    phone: row.phone,
+    cnic: row.cnic,
+    month,
+    grossPay: row.basicSalary,
+    bestTeacherAllowance: row.bestTeacherAllowance,
+    otherAllowance: row.allowances,
+    insuranceDeduction: row.insuranceDeduction,
+    advanceRecovery: row.advanceRecovery,
+    otherDeduction: row.deductions,
+    totalLeaves: row.totalLeaves,
+    freeLeaves: row.freeLeaves,
+    attendance: {
+      presentDays: row.presentDays,
+      lateDays: row.lateDays,
+      leaveDays: row.leaveDays,
+      absentDays: row.absentDays,
+      totalLeaves: row.totalLeaves,
+    },
+  });
+  return {
+    ...row,
+    chargeableLeaves: slip.chargeableLeaves,
+    leaveDeduction: slip.leaveDeduction,
+  };
+}
+
+function getPayrollRowTotals(row: PayrollDraftRow) {
+  const totalAllowances = roundMoney(
+    sanitizeMoney(row.bestTeacherAllowance) + sanitizeMoney(row.allowances)
+  );
+  const totalPolicyAndOtherDeductions = roundMoney(
+    sanitizeMoney(row.leaveDeduction) +
+      sanitizeMoney(row.insuranceDeduction) +
+      sanitizeMoney(row.deductions)
+  );
+  const gross = roundMoney(sanitizeMoney(row.basicSalary) + totalAllowances);
+  const totalDeductions = roundMoney(
+    totalPolicyAndOtherDeductions + sanitizeMoney(row.advanceRecovery)
+  );
+  const net = roundMoney(Math.max(0, gross - totalDeductions));
+  return {
+    totalAllowances,
+    totalPolicyAndOtherDeductions,
+    gross,
+    totalDeductions,
+    net,
+  };
 }
 
 interface BudgetDraftLine {
@@ -181,8 +265,12 @@ export function PayrollAssetsPeriodsPanel({
   // 1. Payroll Accounting State
   // -------------------------------------------------------------------------
   const [staffRows, setStaffRows] = useState<PayrollDraftRow[]>([]);
+  const [staffUserMap, setStaffUserMap] = useState<Record<string, User>>({});
+  const [teacherAttendanceRecords, setTeacherAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [loadingStaff, setLoadingStaff] = useState(false);
   const [payrollMonth, setPayrollMonth] = useState(() => todayLocalYmd().slice(0, 7));
+  const payrollMonthRef = React.useRef(payrollMonth);
+  payrollMonthRef.current = payrollMonth;
   const [payrollRunDate, setPayrollRunDate] = useState(() => todayLocalYmd());
   const [duplicatePayrollOpen, setDuplicatePayrollOpen] = useState(false);
 
@@ -190,28 +278,72 @@ export function PayrollAssetsPeriodsPanel({
   const [payMethod, setPayMethod] = useState<'cash' | 'bank'>('bank');
   const [payBankId, setPayBankId] = useState<string>('');
   const [slipRun, setSlipRun] = useState<PayrollRun | null>(null);
+  const [activePaySlip, setActivePaySlip] = useState<TeacherPaySlipBreakdown | null>(null);
 
   const loadStaff = useCallback(async () => {
     try {
       setLoadingStaff(true);
-      const allUsers = (await getAllUsers()) ?? [];
+      const [allUsersRaw, allAttendanceRaw] = await Promise.all([
+        getAllUsers(),
+        getAllAttendance().catch(() => [] as AttendanceRecord[]),
+      ]);
+      const allUsers = allUsersRaw ?? [];
+      const teacherAtt = (allAttendanceRaw ?? []).filter(
+        (rec: AttendanceRecord) =>
+          isTeacherAttendanceRecord(rec) && (!rec.tenantId || rec.tenantId === tenantId)
+      );
+      setTeacherAttendanceRecords(teacherAtt);
+
       const filtered = allUsers.filter(
         (u: User) =>
           STAFF_ROLES.has((u.role || '').toLowerCase()) &&
           u.status !== 'inactive' &&
           (!u.tenantId || u.tenantId === tenantId)
       );
+      const userMap: Record<string, User> = {};
+      for (const u of filtered) {
+        userMap[u.id] = u;
+      }
+      setStaffUserMap(userMap);
+
+      const activeMonth = payrollMonthRef.current;
       setStaffRows(
-        filtered.map((u) => ({
-          employeeId: u.id,
-          employeeName: u.name,
-          employeeRole: u.designation || u.role,
-          selected: true,
-          basicSalary: roundMoney(sanitizeMoney(u.monthlySalary ?? 0)),
-          allowances: 0,
-          deductions: 0,
-          advanceRecovery: 0,
-        }))
+        filtered.map((u) => {
+          const isTeacher = (u.role || '').toLowerCase() === 'teacher';
+          const summary = isTeacher
+            ? summarizeTeacherMonthAttendance(u.id, activeMonth, teacherAtt)
+            : { presentDays: 0, lateDays: 0, leaveDays: 0, absentDays: 0, totalLeaves: 0 };
+          return recomputeDraftRow(
+            {
+              employeeId: u.id,
+              employeeName: u.name,
+              employeeRole: u.designation || u.role,
+              rawRole: (u.role || '').toLowerCase(),
+              schoolId: u.schoolId,
+              regNo: u.regNo,
+              designation: u.designation,
+              qualification: u.qualification,
+              phone: u.phone,
+              cnic: u.cnic,
+              selected: true,
+              basicSalary: roundMoney(sanitizeMoney(u.monthlySalary ?? 0)),
+              bestTeacherAllowance: 0,
+              allowances: 0,
+              insuranceDeduction: 0,
+              deductions: 0,
+              advanceRecovery: 0,
+              totalLeaves: summary.totalLeaves,
+              freeLeaves: FREE_LEAVES_PER_MONTH,
+              chargeableLeaves: 0,
+              leaveDeduction: 0,
+              presentDays: summary.presentDays,
+              lateDays: summary.lateDays,
+              leaveDays: summary.leaveDays,
+              absentDays: summary.absentDays,
+            },
+            activeMonth
+          );
+        })
       );
     } catch {
       toast.error('Failed to load staff directory for payroll.');
@@ -225,6 +357,32 @@ export function PayrollAssetsPeriodsPanel({
   }, [loadStaff]);
 
   useEffect(() => {
+    setStaffRows((prev) =>
+      prev.map((row) => {
+        if (row.rawRole !== 'teacher') {
+          return recomputeDraftRow(row, payrollMonth);
+        }
+        const summary = summarizeTeacherMonthAttendance(
+          row.employeeId,
+          payrollMonth,
+          teacherAttendanceRecords
+        );
+        return recomputeDraftRow(
+          {
+            ...row,
+            presentDays: summary.presentDays,
+            lateDays: summary.lateDays,
+            leaveDays: summary.leaveDays,
+            absentDays: summary.absentDays,
+            totalLeaves: summary.totalLeaves,
+          },
+          payrollMonth
+        );
+      })
+    );
+  }, [payrollMonth, teacherAttendanceRecords]);
+
+  useEffect(() => {
     if (!payBankId && safeBankAccounts.length > 0) {
       const def = safeBankAccounts.find((b) => b.is_default) ?? safeBankAccounts[0];
       if (def) setPayBankId(def.id);
@@ -236,8 +394,108 @@ export function PayrollAssetsPeriodsPanel({
     patch: Partial<PayrollDraftRow>
   ) => {
     setStaffRows((prev) =>
-      prev.map((row) => (row.employeeId === employeeId ? { ...row, ...patch } : row))
+      prev.map((row) =>
+        row.employeeId === employeeId
+          ? recomputeDraftRow({ ...row, ...patch }, payrollMonth)
+          : row
+      )
     );
+  };
+
+  const handleOpenDraftPaySlip = (row: PayrollDraftRow) => {
+    const slip = computeTeacherPaySlip({
+      teacherId: row.employeeId,
+      teacherName: row.employeeName,
+      schoolId: row.schoolId,
+      regNo: row.regNo,
+      designation: row.designation || row.employeeRole,
+      qualification: row.qualification,
+      phone: row.phone,
+      cnic: row.cnic,
+      month: payrollMonth,
+      grossPay: row.basicSalary,
+      bestTeacherAllowance: row.bestTeacherAllowance,
+      otherAllowance: row.allowances,
+      insuranceDeduction: row.insuranceDeduction,
+      advanceRecovery: row.advanceRecovery,
+      otherDeduction: row.deductions,
+      totalLeaves: row.totalLeaves,
+      freeLeaves: row.freeLeaves,
+      attendance: {
+        presentDays: row.presentDays,
+        lateDays: row.lateDays,
+        leaveDays: row.leaveDays,
+        absentDays: row.absentDays,
+        totalLeaves: row.totalLeaves,
+      },
+      status: 'draft',
+    });
+    setActivePaySlip(slip);
+  };
+
+  const handleOpenPostedPaySlip = (item: {
+    employee_id: string;
+    employee_name: string;
+    employee_role: string;
+    basic_salary: number;
+    allowances: number;
+    deductions: number;
+    advance_recovery: number;
+    net_salary: number;
+  }) => {
+    if (!slipRun) return;
+    const userMeta = staffUserMap[item.employee_id];
+    const attSummary = summarizeTeacherMonthAttendance(
+      item.employee_id,
+      slipRun.payroll_month,
+      teacherAttendanceRecords
+    );
+    const slipNo = `${slipRun.run_no}-${item.employee_id.slice(-4).toUpperCase()}`;
+    const autoCheck = computeTeacherPaySlip({
+      teacherId: item.employee_id,
+      teacherName: item.employee_name,
+      schoolId: userMeta?.schoolId,
+      regNo: userMeta?.regNo,
+      designation: item.employee_role || userMeta?.designation,
+      qualification: userMeta?.qualification,
+      phone: userMeta?.phone,
+      cnic: userMeta?.cnic,
+      month: slipRun.payroll_month,
+      grossPay: item.basic_salary,
+      otherAllowance: item.allowances,
+      advanceRecovery: item.advance_recovery,
+      totalLeaves: attSummary.totalLeaves,
+      freeLeaves: FREE_LEAVES_PER_MONTH,
+      attendance: attSummary,
+      paymentMethod: slipRun.payment_method ?? undefined,
+      slipNo,
+      status: slipRun.status === 'paid' ? 'paid' : 'posted',
+    });
+    const reconciledLeaveDed =
+      autoCheck.leaveDeduction <= item.deductions ? autoCheck.leaveDeduction : 0;
+    const remainingOtherDed = roundMoney(Math.max(0, item.deductions - reconciledLeaveDed));
+    const reconciled = computeTeacherPaySlip({
+      teacherId: item.employee_id,
+      teacherName: item.employee_name,
+      schoolId: userMeta?.schoolId,
+      regNo: userMeta?.regNo,
+      designation: item.employee_role || userMeta?.designation,
+      qualification: userMeta?.qualification,
+      phone: userMeta?.phone,
+      cnic: userMeta?.cnic,
+      month: slipRun.payroll_month,
+      grossPay: item.basic_salary,
+      otherAllowance: item.allowances,
+      otherDeduction: remainingOtherDed,
+      advanceRecovery: item.advance_recovery,
+      totalLeaves: reconciledLeaveDed > 0 ? attSummary.totalLeaves : 0,
+      freeLeaves: FREE_LEAVES_PER_MONTH,
+      attendance: attSummary,
+      paymentMethod: slipRun.payment_method ?? undefined,
+      slipNo,
+      status: slipRun.status === 'paid' ? 'paid' : 'posted',
+    });
+    setActivePaySlip(reconciled);
   };
 
   const payrollTotals = useMemo(() => {
@@ -247,14 +505,12 @@ export function PayrollAssetsPeriodsPanel({
     let count = 0;
     for (const r of staffRows) {
       if (!r.selected) continue;
-      const g = roundMoney(sanitizeMoney(r.basicSalary) + sanitizeMoney(r.allowances));
-      const d = roundMoney(sanitizeMoney(r.deductions) + sanitizeMoney(r.advanceRecovery));
-      const n = roundMoney(Math.max(0, g - d));
-      if (n <= 0) continue;
+      const totals = getPayrollRowTotals(r);
+      if (totals.net <= 0) continue;
       count += 1;
-      gross = roundMoney(gross + g);
-      deductions = roundMoney(deductions + d);
-      net = roundMoney(net + n);
+      gross = roundMoney(gross + totals.gross);
+      deductions = roundMoney(deductions + totals.totalDeductions);
+      net = roundMoney(net + totals.net);
     }
     return { count, gross, deductions, net };
   }, [staffRows]);
@@ -271,15 +527,18 @@ export function PayrollAssetsPeriodsPanel({
     }
     const items = staffRows
       .filter((r) => r.selected)
-      .map((r) => ({
-        employeeId: r.employeeId,
-        employeeName: r.employeeName,
-        employeeRole: r.employeeRole,
-        basicSalary: sanitizeMoney(r.basicSalary),
-        allowances: sanitizeMoney(r.allowances),
-        deductions: sanitizeMoney(r.deductions),
-        advanceRecovery: sanitizeMoney(r.advanceRecovery),
-      }))
+      .map((r) => {
+        const totals = getPayrollRowTotals(r);
+        return {
+          employeeId: r.employeeId,
+          employeeName: r.employeeName,
+          employeeRole: r.employeeRole,
+          basicSalary: sanitizeMoney(r.basicSalary),
+          allowances: totals.totalAllowances,
+          deductions: totals.totalPolicyAndOtherDeductions,
+          advanceRecovery: sanitizeMoney(r.advanceRecovery),
+        };
+      })
       .filter((it) => it.basicSalary + it.allowances - it.deductions - it.advanceRecovery > 0);
 
     if (items.length === 0) {
@@ -726,15 +985,7 @@ export function PayrollAssetsPeriodsPanel({
                 {/* Mobile Staff Payroll Cards */}
                 <div className="md:hidden space-y-2.5">
                   {staffRows.map((row) => {
-                    const net = roundMoney(
-                      Math.max(
-                        0,
-                        sanitizeMoney(row.basicSalary) +
-                          sanitizeMoney(row.allowances) -
-                          sanitizeMoney(row.deductions) -
-                          sanitizeMoney(row.advanceRecovery)
-                      )
-                    );
+                    const { net } = getPayrollRowTotals(row);
                     return (
                       <div
                         key={row.employeeId}
@@ -756,10 +1007,17 @@ export function PayrollAssetsPeriodsPanel({
                             {formatAmount(net, currency)}
                           </span>
                         </div>
-                        <p className="text-[11px] text-muted-foreground capitalize">{row.employeeRole}</p>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="capitalize">{row.employeeRole}</span>
+                          {row.leaveDeduction > 0 && (
+                            <span className="text-rose-600 dark:text-rose-400 font-semibold tabular-nums">
+                              Leave Ded: -{formatAmount(row.leaveDeduction, currency)} ({row.chargeableLeaves}d)
+                            </span>
+                          )}
+                        </div>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
-                            <span className="text-xs font-medium text-muted-foreground block">Basic</span>
+                            <span className="text-xs font-medium text-muted-foreground block">Basic / Gross</span>
                             <Input
                               type="number"
                               min={0}
@@ -773,7 +1031,21 @@ export function PayrollAssetsPeriodsPanel({
                             />
                           </div>
                           <div className="space-y-1">
-                            <span className="text-xs font-medium text-muted-foreground block">Allowances</span>
+                            <span className="text-xs font-medium text-muted-foreground block">Best Tch. Allow.</span>
+                            <Input
+                              type="number"
+                              min={0}
+                              value={row.bestTeacherAllowance}
+                              onChange={(e) =>
+                                updateStaffRow(row.employeeId, {
+                                  bestTeacherAllowance: sanitizeMoney(Number(e.target.value)),
+                                })
+                              }
+                              className="min-h-[44px] text-right text-xs tabular-nums"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <span className="text-xs font-medium text-muted-foreground block">Other Allow.</span>
                             <Input
                               type="number"
                               min={0}
@@ -787,7 +1059,38 @@ export function PayrollAssetsPeriodsPanel({
                             />
                           </div>
                           <div className="space-y-1">
-                            <span className="text-xs font-medium text-muted-foreground block">Deductions</span>
+                            <span className="text-xs font-medium text-muted-foreground block">
+                              Leaves ({row.freeLeaves} free)
+                            </span>
+                            <Input
+                              type="number"
+                              min={0}
+                              step={1}
+                              value={row.totalLeaves}
+                              onChange={(e) =>
+                                updateStaffRow(row.employeeId, {
+                                  totalLeaves: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="min-h-[44px] text-right text-xs tabular-nums"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <span className="text-xs font-medium text-muted-foreground block">Insurance Ded.</span>
+                            <Input
+                              type="number"
+                              min={0}
+                              value={row.insuranceDeduction}
+                              onChange={(e) =>
+                                updateStaffRow(row.employeeId, {
+                                  insuranceDeduction: sanitizeMoney(Number(e.target.value)),
+                                })
+                              }
+                              className="min-h-[44px] text-right text-xs tabular-nums"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <span className="text-xs font-medium text-muted-foreground block">Other Ded.</span>
                             <Input
                               type="number"
                               min={0}
@@ -800,7 +1103,7 @@ export function PayrollAssetsPeriodsPanel({
                               className="min-h-[44px] text-right text-xs tabular-nums"
                             />
                           </div>
-                          <div className="space-y-1">
+                          <div className="space-y-1 col-span-2">
                             <span className="text-xs font-medium text-muted-foreground block">Adv. Recovery</span>
                             <Input
                               type="number"
@@ -815,6 +1118,16 @@ export function PayrollAssetsPeriodsPanel({
                             />
                           </div>
                         </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleOpenDraftPaySlip(row)}
+                          className="w-full min-h-[44px] text-xs font-semibold"
+                        >
+                          <FileText className="h-3.5 w-3.5 mr-1.5" />
+                          Pay Slip
+                        </Button>
                       </div>
                     );
                   })}
@@ -827,24 +1140,20 @@ export function PayrollAssetsPeriodsPanel({
                         <th className="p-2.5 w-10">Incl.</th>
                         <th className="p-2.5">Staff Member</th>
                         <th className="p-2.5">Role</th>
-                        <th className="p-2.5 text-right">Basic Salary</th>
+                        <th className="p-2.5 text-right">Basic / Gross</th>
+                        <th className="p-2.5 text-right">Best Tch.</th>
                         <th className="p-2.5 text-right">Allowances</th>
-                        <th className="p-2.5 text-right">Deductions</th>
-                        <th className="p-2.5 text-right">Adv. Recovery</th>
+                        <th className="p-2.5 text-right">Leaves ({FREE_LEAVES_PER_MONTH} free)</th>
+                        <th className="p-2.5 text-right">Insurance</th>
+                        <th className="p-2.5 text-right">Other Ded.</th>
+                        <th className="p-2.5 text-right">Adv. Rec.</th>
                         <th className="p-2.5 text-right">Net Pay</th>
+                        <th className="p-2.5 text-right">Slip</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
                       {staffRows.map((row) => {
-                        const net = roundMoney(
-                          Math.max(
-                            0,
-                            sanitizeMoney(row.basicSalary) +
-                              sanitizeMoney(row.allowances) -
-                              sanitizeMoney(row.deductions) -
-                              sanitizeMoney(row.advanceRecovery)
-                          )
-                        );
+                        const { net } = getPayrollRowTotals(row);
                         return (
                           <tr key={row.employeeId} className={cn(!row.selected && 'opacity-50')}>
                             <td className="p-2.5">
@@ -857,8 +1166,8 @@ export function PayrollAssetsPeriodsPanel({
                                 aria-label={`Include ${row.employeeName}`}
                               />
                             </td>
-                            <td className="p-2.5 font-medium">{row.employeeName}</td>
-                            <td className="p-2.5 capitalize text-muted-foreground">{row.employeeRole}</td>
+                            <td className="p-2.5 font-medium whitespace-nowrap">{row.employeeName}</td>
+                            <td className="p-2.5 capitalize text-muted-foreground whitespace-nowrap">{row.employeeRole}</td>
                             <td className="p-2.5">
                               <Input
                                 type="number"
@@ -869,7 +1178,20 @@ export function PayrollAssetsPeriodsPanel({
                                     basicSalary: sanitizeMoney(Number(e.target.value)),
                                   })
                                 }
-                                className="h-8 w-28 ml-auto text-right text-xs tabular-nums"
+                                className="h-8 w-24 ml-auto text-right text-xs tabular-nums"
+                              />
+                            </td>
+                            <td className="p-2.5">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={row.bestTeacherAllowance}
+                                onChange={(e) =>
+                                  updateStaffRow(row.employeeId, {
+                                    bestTeacherAllowance: sanitizeMoney(Number(e.target.value)),
+                                  })
+                                }
+                                className="h-8 w-20 ml-auto text-right text-xs tabular-nums"
                               />
                             </td>
                             <td className="p-2.5">
@@ -882,7 +1204,41 @@ export function PayrollAssetsPeriodsPanel({
                                     allowances: sanitizeMoney(Number(e.target.value)),
                                   })
                                 }
-                                className="h-8 w-24 ml-auto text-right text-xs tabular-nums"
+                                className="h-8 w-20 ml-auto text-right text-xs tabular-nums"
+                              />
+                            </td>
+                            <td className="p-2.5">
+                              <div className="flex flex-col items-end gap-0.5">
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  step={1}
+                                  value={row.totalLeaves}
+                                  onChange={(e) =>
+                                    updateStaffRow(row.employeeId, {
+                                      totalLeaves: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                    })
+                                  }
+                                  className="h-8 w-16 ml-auto text-right text-xs tabular-nums"
+                                />
+                                {row.leaveDeduction > 0 && (
+                                  <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
+                                    -{formatAmount(row.leaveDeduction, currency)}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="p-2.5">
+                              <Input
+                                type="number"
+                                min={0}
+                                value={row.insuranceDeduction}
+                                onChange={(e) =>
+                                  updateStaffRow(row.employeeId, {
+                                    insuranceDeduction: sanitizeMoney(Number(e.target.value)),
+                                  })
+                                }
+                                className="h-8 w-20 ml-auto text-right text-xs tabular-nums"
                               />
                             </td>
                             <td className="p-2.5">
@@ -895,7 +1251,7 @@ export function PayrollAssetsPeriodsPanel({
                                     deductions: sanitizeMoney(Number(e.target.value)),
                                   })
                                 }
-                                className="h-8 w-24 ml-auto text-right text-xs tabular-nums"
+                                className="h-8 w-20 ml-auto text-right text-xs tabular-nums"
                               />
                             </td>
                             <td className="p-2.5">
@@ -908,11 +1264,23 @@ export function PayrollAssetsPeriodsPanel({
                                     advanceRecovery: sanitizeMoney(Number(e.target.value)),
                                   })
                                 }
-                                className="h-8 w-24 ml-auto text-right text-xs tabular-nums"
+                                className="h-8 w-20 ml-auto text-right text-xs tabular-nums"
                               />
                             </td>
-                            <td className="p-2.5 text-right font-semibold tabular-nums whitespace-nowrap">
+                            <td className="p-2.5 text-right font-semibold tabular-nums whitespace-nowrap text-emerald-600 dark:text-emerald-400">
                               {formatAmount(net, currency)}
+                            </td>
+                            <td className="p-2.5 text-right">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleOpenDraftPaySlip(row)}
+                                className="h-8 px-2.5 text-[11px] font-semibold whitespace-nowrap"
+                              >
+                                <FileText className="h-3.5 w-3.5 mr-1" />
+                                Pay Slip
+                              </Button>
                             </td>
                           </tr>
                         );
@@ -2113,11 +2481,23 @@ export function PayrollAssetsPeriodsPanel({
                       <strong>{formatAmount(item.deductions + item.advance_recovery, currency)}</strong>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between border-t pt-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs">
                     <span className="text-muted-foreground">Run Date: {slipRun?.run_date}</span>
-                    <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                      Net Salary: {formatAmount(item.net_salary, currency)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                        Net Salary: {formatAmount(item.net_salary, currency)}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleOpenPostedPaySlip(item)}
+                        className="h-8 px-2.5 text-xs print:hidden"
+                      >
+                        <FileText className="h-3.5 w-3.5 mr-1" />
+                        Pay Slip
+                      </Button>
+                    </div>
                   </div>
                 </div>
               ))
@@ -2167,6 +2547,16 @@ export function PayrollAssetsPeriodsPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* BLS Teacher Leave-Deduction Pay Slip Modal */}
+      <TeacherPaySlipModal
+        isOpen={Boolean(activePaySlip)}
+        onClose={() => setActivePaySlip(null)}
+        slip={activePaySlip}
+        schoolName={activeTenant?.schoolName || undefined}
+        printedByName={user?.name}
+        printedByRole={user?.role}
+      />
     </div>
   );
 }

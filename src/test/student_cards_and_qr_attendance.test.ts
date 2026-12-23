@@ -236,6 +236,7 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     // Scan #1: Class 9-A student #1
     const res1 = await applyQrAttendanceScan({
       rawCode: 'BLS-202609A-0001',
+      now: new Date(2026, 11, 15, 7, 30, 0),
       classList: SAMPLE_CLASSES,
       students: SAMPLE_STUDENTS,
       existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
@@ -257,6 +258,7 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     // Duplicate scan of Student #1 -> already_marked
     const dupRes = await applyQrAttendanceScan({
       rawCode: 'BLS-202609A-0001',
+      now: new Date(2026, 11, 15, 7, 30, 0),
       classList: SAMPLE_CLASSES,
       students: SAMPLE_STUDENTS,
       existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
@@ -269,6 +271,7 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     // Scan #2: Class 9-A student #2 -> appends into same unlocked class register
     const res2 = await applyQrAttendanceScan({
       rawCode: 'BLS-202609A-0002',
+      now: new Date(2026, 11, 15, 7, 30, 0),
       classList: SAMPLE_CLASSES,
       students: SAMPLE_STUDENTS,
       existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
@@ -285,6 +288,7 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     // Unassigned class check for Teacher -> blocked
     const wrongClassRes = await applyQrAttendanceScan({
       rawCode: 'BLS-202610A-0001',
+      now: new Date(2026, 11, 15, 7, 30, 0),
       classList: SAMPLE_CLASSES,
       students: SAMPLE_STUDENTS,
       existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
@@ -326,6 +330,7 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     // Scanning after register is locked -> blocked
     const postLock = await applyQrAttendanceScan({
       rawCode: 'BLS-202609A-0002',
+      now: new Date(2026, 11, 15, 7, 30, 0),
       classList: SAMPLE_CLASSES,
       students: SAMPLE_STUDENTS,
       existingAttendance: reactiveStore.getCollection<AttendanceRecord>('attendance', 'bls-test-campus'),
@@ -422,6 +427,7 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     // Re-scanning an already-marked Late student preserves 'late' instead of overwriting to 'present'
     const lateScan = await applyQrAttendanceScan({
       rawCode: 'BLS-202609A-0001',
+      now: new Date(2026, 11, 15, 7, 30, 0),
       classList: SAMPLE_CLASSES,
       students: SAMPLE_STUDENTS,
       existingAttendance: all,
@@ -498,8 +504,8 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     expect(new TextDecoder('latin1').decode(pdfBytes.slice(0, 12))).toContain('%PDF-1.4');
   });
 
-  it('enforces 06:00 AM - 09:30 AM window, auto-stages after 09:30 AM, and sends class-wise Principal-approved reports to Parents', async () => {
-    const beforeOpen = new Date(2026, 11, 15, 5, 45, 0);
+  it('enforces 05:00 AM - 09:30 AM window, auto-stages after 09:30 AM, and sends class-wise Principal-approved reports to Parents', async () => {
+    const beforeOpen = new Date(2026, 11, 15, 4, 45, 0);
     const duringWindow = new Date(2026, 11, 15, 7, 30, 0);
     const afterCutoff = new Date(2026, 11, 15, 9, 45, 0);
     expect(getAttendanceWindowState(beforeOpen).phase).toBe('before_open');
@@ -529,6 +535,7 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     // Morning QR scan for Ahmed Raza only (Zainab still unscanned)
     await applyQrAttendanceScan({
       rawCode: 'BLS-202609A-0001',
+      now: duringWindow,
       classList: SAMPLE_CLASSES,
       students: SAMPLE_STUDENTS,
       existingAttendance: [],

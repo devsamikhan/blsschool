@@ -1,5 +1,6 @@
 import { convertNumberToWords } from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
+import { cleanFatherName } from '@/lib/studentIdentity';
 import { getQrBooleanMatrix } from '@/lib/pdf/qrMatrix';
 import {
   CARD_DIMENSIONS_MM,
@@ -1175,7 +1176,9 @@ function normalizeChallanEntry(
     dueLabel,
     status,
     studentName: safeStr(raw.studentName, 'Student'),
-    fatherName: safeStr(raw.fatherName, 'Guardian'),
+    fatherName:
+      cleanFatherName(raw.fatherName ?? raw.father_name ?? raw.guardianName ?? raw.parentName) ||
+      '-',
     regNo,
     className: safeStr(raw.className, 'Assigned Class'),
     contact,
@@ -1687,7 +1690,10 @@ export function generateClientA4ReceiptPdfBytes(payload: Record<string, unknown>
   const voucherNo = safeStr(payload.voucherNo || payload.receiptNo, 'REC-0001');
   const status = safeStr(payload.status, 'PAID').toUpperCase();
   const studentName = safeStr(payload.studentName, 'Student');
-  const fatherName = safeStr(payload.fatherName, 'Guardian');
+  const fatherName =
+    cleanFatherName(
+      payload.fatherName ?? payload.father_name ?? payload.guardianName ?? payload.parentName
+    ) || '-';
   const regNo = safeStr(payload.regNo || payload.studentId, 'N/A');
   const className = safeStr(payload.className, 'Assigned Class');
   const contact = normalizePhoneDisplay(payload.contact ?? payload.whatsappPhone ?? payload.phone);

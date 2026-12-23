@@ -64,6 +64,7 @@ import {
   FULL_PROFILE_ACCESS,
   type ProfileAccessDecision,
 } from '@/lib/users/profileAccess';
+import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 
 type UserWithCredentialFlags = User & {
   hasPassword?: boolean;
@@ -88,6 +89,7 @@ const ROLE_BADGE_CLASSES: Record<string, string> = {
   superadmin: 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200 dark:border-purple-800',
   admin: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
   principal: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+  vice_principal: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-200 dark:border-teal-800',
   accountant: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800',
   teacher: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
   student: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800',
@@ -432,6 +434,7 @@ export function UserProfileDrawer({
   const isStaffRole =
     activeUser.role === 'teacher' ||
     activeUser.role === 'principal' ||
+    activeUser.role === 'vice_principal' ||
     activeUser.role === 'accountant' ||
     activeUser.role === 'admin' ||
     activeUser.role === 'superadmin';
@@ -650,7 +653,7 @@ export function UserProfileDrawer({
                         'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                     )}
                   >
-                    {activeUser.role}
+                    {formatRoleLabel(activeUser.role)}
                   </span>
                   <span
                     className={cn(
@@ -919,7 +922,7 @@ export function UserProfileDrawer({
                     Designation
                   </span>
                   <span className="font-bold text-slate-900 dark:text-white break-words block">
-                    {activeUser.designation || activeUser.role}
+                    {activeUser.designation || formatRoleLabel(activeUser.role)}
                   </span>
                 </div>
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-2.5 border border-slate-200/70 dark:border-slate-800 min-w-0">

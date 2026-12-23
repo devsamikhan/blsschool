@@ -7,6 +7,7 @@ const ALLOWED_DASHBOARD_ROLES: readonly UserRole[] = [
   'superadmin',
   'admin',
   'principal',
+  'vice_principal',
   'teacher',
   'accountant',
   'parent',

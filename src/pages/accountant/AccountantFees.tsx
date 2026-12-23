@@ -14,6 +14,8 @@ import {
   createParentNotification,
   recordFeeCollectionToErp,
 } from '../../lib/api';
+import { reactiveStore } from '../../lib/reactiveStore';
+import { resolveStudentFatherName } from '../../lib/studentIdentity';
 import {
   downloadSmartBulk3PartChallanPdf,
   printBulk3PartChallanSafely,
@@ -91,13 +93,329 @@ const MONTH_OPTIONS = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
-interface FeeTableRow extends FeeRecord {
+export type CollectPaymentType = 'monthly' | 'annual' | 'admission' | 'other';
+
+export const FEE_HEAD_ORDER: readonly CollectPaymentType[] = [
+  'monthly',
+  'admission',
+  'annual',
+  'other',
+];
+
+export const FEE_HEAD_LABELS: Record<CollectPaymentType, string> = {
+  monthly: 'Tuition',
+  admission: 'Admission',
+  annual: 'Annual',
+  other: 'Other',
+};
+
+export const FEE_HEAD_FULL_LABELS: Record<CollectPaymentType, string> = {
+  monthly: 'Tuition Fee (Monthly)',
+  annual: 'Annual Fee (Once / Year)',
+  admission: 'Admission Fee (One-Time)',
+  other: 'Other Charges',
+};
+
+export function normalizeCollectFeeType(
+  feeType?: FeeRecord['feeType']
+): CollectPaymentType {
+  if (feeType === 'annual') return 'annual';
+  if (feeType === 'admission') return 'admission';
+  if (
+    feeType === 'other' ||
+    feeType === 'exam' ||
+    feeType === 'transport' ||
+    feeType === 'quarterly'
+  ) {
+    return 'other';
+  }
+  return 'monthly';
+}
+
+export interface FeeHeadSummary {
+  key: CollectPaymentType;
+  label: string;
+  records: FeeRecord[];
+  totalFee: number;
+  paid: number;
+  balance: number;
   isOverdue: boolean;
+  status: 'paid' | 'partial' | 'pending' | 'overdue';
+  primaryRecord: FeeRecord;
+}
+
+export interface FeeTableRow extends FeeRecord {
+  isOverdue: boolean;
+  isGrouped?: boolean;
+  recordCount: number;
+  records: FeeRecord[];
+  primaryRecord: FeeRecord;
+  headSummaries: FeeHeadSummary[];
+  advanceBalance: number;
+  isUnlinkedStudent: boolean;
+  cycleCount: number;
+  periodDisplay: string;
+  allMonths: string;
+  allYears: string;
+  allFeeTypes: string;
+  allFeeTypeLabels: string;
+  allVoucherNos: string;
   regNo?: string;
   schoolId?: string;
   fatherName?: string;
   fatherCnic?: string;
   phone?: string;
+}
+
+const MONTH_INDEX_MAP = new Map(
+  MONTH_OPTIONS.map((m, idx) => [m.toLowerCase(), idx])
+);
+
+function getFeeRecordTimestamp(f: FeeRecord): number {
+  const createdTs = f.createdAt ? Date.parse(f.createdAt) : NaN;
+  if (Number.isFinite(createdTs)) return createdTs;
+  const dueTs = f.dueDate ? Date.parse(f.dueDate) : NaN;
+  if (Number.isFinite(dueTs)) return dueTs;
+  return 0;
+}
+
+function getCycleSortKey(f: FeeRecord): number {
+  const y = parseInt(String(f.year || ''), 10) || 0;
+  const m = MONTH_INDEX_MAP.get((f.month || '').trim().toLowerCase()) ?? -1;
+  return y * 100 + Math.max(0, m);
+}
+
+/**
+ * Deterministically picks the primary FeeRecord to represent a student (or fee head):
+ *  1. Unpaid/overdue monthly (tuition) record (earliest due date first)
+ *  2. Earliest overdue record of any head
+ *  3. Earliest unpaid/partial record of any head
+ *  4. Latest paid monthly (tuition) record
+ *  5. Latest record overall
+ */
+export function pickPrimaryFeeRecord(
+  records: FeeRecord[],
+  todayYmd: string = todayLocalYmd()
+): FeeRecord {
+  if (records.length === 1) return records[0];
+
+  const getRank = (f: FeeRecord): number => {
+    const unpaid = sanitizeMoney(f.balance) > 0 && f.status !== 'paid';
+    const type = normalizeCollectFeeType(f.feeType);
+    const overdue = isFeeOverdue(f, todayYmd);
+    if (unpaid && type === 'monthly') return 0;
+    if (unpaid && overdue) return 1;
+    if (unpaid) return 2;
+    if (type === 'monthly') return 3;
+    return 4;
+  };
+
+  return [...records].sort((a, b) => {
+    const rankDiff = getRank(a) - getRank(b);
+    if (rankDiff !== 0) return rankDiff;
+
+    const aRank = getRank(a);
+    if (aRank <= 2) {
+      const aOverdue = isFeeOverdue(a, todayYmd) ? 0 : 1;
+      const bOverdue = isFeeOverdue(b, todayYmd) ? 0 : 1;
+      if (aOverdue !== bOverdue) return aOverdue - bOverdue;
+
+      const aDue = (a.dueDate || '9999-12-31').slice(0, 10);
+      const bDue = (b.dueDate || '9999-12-31').slice(0, 10);
+      if (aDue !== bDue) return aDue.localeCompare(bDue);
+
+      const headDiff =
+        FEE_HEAD_ORDER.indexOf(normalizeCollectFeeType(a.feeType)) -
+        FEE_HEAD_ORDER.indexOf(normalizeCollectFeeType(b.feeType));
+      if (headDiff !== 0) return headDiff;
+
+      const tsDiff = getFeeRecordTimestamp(b) - getFeeRecordTimestamp(a);
+      if (tsDiff !== 0) return tsDiff;
+      return a.id.localeCompare(b.id);
+    }
+
+    const cycleDiff = getCycleSortKey(b) - getCycleSortKey(a);
+    if (cycleDiff !== 0) return cycleDiff;
+    const tsDiff = getFeeRecordTimestamp(b) - getFeeRecordTimestamp(a);
+    if (tsDiff !== 0) return tsDiff;
+    const headDiff =
+      FEE_HEAD_ORDER.indexOf(normalizeCollectFeeType(a.feeType)) -
+      FEE_HEAD_ORDER.indexOf(normalizeCollectFeeType(b.feeType));
+    if (headDiff !== 0) return headDiff;
+    return a.id.localeCompare(b.id);
+  })[0];
+}
+
+function summarizeFeeHeads(
+  records: FeeRecord[],
+  todayYmd: string
+): FeeHeadSummary[] {
+  const byHead = new Map<CollectPaymentType, FeeRecord[]>();
+  for (const r of records) {
+    const key = normalizeCollectFeeType(r.feeType);
+    const list = byHead.get(key);
+    if (list) list.push(r);
+    else byHead.set(key, [r]);
+  }
+
+  const summaries: FeeHeadSummary[] = [];
+  for (const key of FEE_HEAD_ORDER) {
+    const list = byHead.get(key);
+    if (!list || list.length === 0) continue;
+    const totalFee = list.reduce((s, r) => s + sanitizeMoney(r.totalFee), 0);
+    const paid = list.reduce((s, r) => s + resolveReceivedAmount(r), 0);
+    const balance = list.reduce((s, r) => s + sanitizeMoney(r.balance), 0);
+    const isOverdue = list.some((r) => isFeeOverdue(r, todayYmd));
+    const status: FeeHeadSummary['status'] = isOverdue
+      ? 'overdue'
+      : balance > 0
+        ? paid > 0
+          ? 'partial'
+          : 'pending'
+        : 'paid';
+    summaries.push({
+      key,
+      label: FEE_HEAD_LABELS[key],
+      records: list,
+      totalFee,
+      paid,
+      balance,
+      isOverdue,
+      status,
+      primaryRecord: pickPrimaryFeeRecord(list, todayYmd),
+    });
+  }
+  return summaries;
+}
+
+/**
+ * Pure UI aggregation helper: groups active non-advance fee records by studentId
+ * so Fee Collection displays strictly ONE row per student without mutating DB records.
+ * Gracefully handles orphan records whose student user row no longer exists.
+ */
+export function groupFeeRecordsByStudent(params: {
+  allFees: FeeRecord[];
+  studentById: Map<string, User>;
+  todayYmd?: string;
+}): FeeTableRow[] {
+  const { allFees, studentById, todayYmd = todayLocalYmd() } = params;
+  const activeAll = allFees.filter((f) => !f.isDeleted);
+
+  const allActiveByStudent = new Map<string, FeeRecord[]>();
+  const billableByStudent = new Map<string, FeeRecord[]>();
+
+  for (const f of activeAll) {
+    const key =
+      (f.studentId || '').trim() ||
+      `__orphan__${(f.studentName || 'unknown').trim().toLowerCase()}__${(f.classId || '').trim()}`;
+
+    const allList = allActiveByStudent.get(key);
+    if (allList) allList.push(f);
+    else allActiveByStudent.set(key, [f]);
+
+    if (!isAdvanceFeeRecord(f)) {
+      const bList = billableByStudent.get(key);
+      if (bList) bList.push(f);
+      else billableByStudent.set(key, [f]);
+    }
+  }
+
+  const rows: FeeTableRow[] = [];
+  for (const [studentKey, groupRecords] of billableByStudent.entries()) {
+    const primaryRecord = pickPrimaryFeeRecord(groupRecords, todayYmd);
+    const totalFee = groupRecords.reduce((s, r) => s + sanitizeMoney(r.totalFee), 0);
+    const paid = groupRecords.reduce((s, r) => s + resolveReceivedAmount(r), 0);
+    const balance = groupRecords.reduce((s, r) => s + sanitizeMoney(r.balance), 0);
+    const isOverdue = groupRecords.some((r) => isFeeOverdue(r, todayYmd));
+    const status: FeeRecord['status'] = isOverdue
+      ? 'overdue'
+      : balance > 0
+        ? paid > 0
+          ? 'partial'
+          : 'pending'
+        : 'paid';
+
+    const headSummaries = summarizeFeeHeads(groupRecords, todayYmd);
+    const studentAllFees = allActiveByStudent.get(studentKey) || groupRecords;
+    const advanceBalance = calculateStudentAdvanceWallet(studentAllFees).advanceBalance;
+    const stu = studentById.get(primaryRecord.studentId);
+
+    // Build chronological unique cycle list
+    const cycleMap = new Map<string, { label: string; sortKey: number }>();
+    for (const r of groupRecords) {
+      const m = (r.month || '').trim();
+      const y = String(r.year || '').trim();
+      const label = `${m} ${y}`.trim() || 'Cycle';
+      const cKey = label.toLowerCase();
+      if (!cycleMap.has(cKey)) {
+        cycleMap.set(cKey, { label, sortKey: getCycleSortKey(r) });
+      }
+    }
+    const sortedCycles = [...cycleMap.values()].sort((a, b) => b.sortKey - a.sortKey);
+    const cycleCount = sortedCycles.length;
+    const periodDisplay =
+      cycleCount <= 1
+        ? sortedCycles[0]?.label || `${primaryRecord.month} ${primaryRecord.year}`.trim()
+        : `${sortedCycles[0].label} (+${cycleCount - 1} more)`;
+
+    const latestCreatedAt = groupRecords.reduce<string>((latest, r) => {
+      const rVal = r.createdAt || r.dueDate || '';
+      if (!latest) return rVal;
+      return Date.parse(rVal) > Date.parse(latest) ? rVal : latest;
+    }, '');
+
+    const allMonths = Array.from(
+      new Set(groupRecords.map((r) => (r.month || '').trim()).filter(Boolean))
+    ).join(' ');
+    const allYears = Array.from(
+      new Set(groupRecords.map((r) => String(r.year || '').trim()).filter(Boolean))
+    ).join(' ');
+    const allFeeTypes = Array.from(
+      new Set(groupRecords.map((r) => r.feeType).filter(Boolean))
+    ).join(' ');
+    const allFeeTypeLabels = headSummaries.map((h) => h.label).join(', ');
+    const allVoucherNos = Array.from(
+      new Set(groupRecords.map((r) => (r.voucherNo || '').trim()).filter(Boolean))
+    ).join(' ');
+
+    rows.push({
+      ...primaryRecord,
+      id: `grp-${studentKey}`,
+      studentName: stu?.name || primaryRecord.studentName,
+      totalFee,
+      paid,
+      balance,
+      status,
+      createdAt: latestCreatedAt || primaryRecord.createdAt,
+      isOverdue,
+      isGrouped: true,
+      recordCount: groupRecords.length,
+      records: groupRecords,
+      primaryRecord,
+      headSummaries,
+      advanceBalance,
+      isUnlinkedStudent: !stu,
+      cycleCount,
+      periodDisplay,
+      allMonths,
+      allYears,
+      allFeeTypes,
+      allFeeTypeLabels,
+      allVoucherNos,
+      regNo: stu?.regNo,
+      schoolId: stu?.schoolId,
+      fatherName: stu?.fatherName,
+      fatherCnic: stu?.fatherCnic,
+      phone: stu?.phone || stu?.whatsappPhone,
+    });
+  }
+
+  return rows.sort((a, b) => {
+    const aTs = Math.max(Date.parse(a.createdAt || '') || 0, Date.parse(a.dueDate || '') || 0);
+    const bTs = Math.max(Date.parse(b.createdAt || '') || 0, Date.parse(b.dueDate || '') || 0);
+    if (bTs !== aTs) return bTs - aTs;
+    return a.studentName.localeCompare(b.studentName);
+  });
 }
 
 interface ReceiptSuccessInfo {
@@ -117,6 +435,9 @@ interface FamilyDraftRow {
 
 export function AccountantFees() {
   const { user, activeTenant } = useAuth();
+  const normalizedRole = (user?.role || '').toLowerCase();
+  const isVicePrincipal = normalizedRole === 'vice_principal';
+  const roleBasePath = isVicePrincipal ? 'vice_principal' : 'accountant';
   const targetTenantId = useMemo(
     () => normalizeTenantId(activeTenant?.id || user?.tenantId),
     [activeTenant?.id, user?.tenantId]
@@ -174,6 +495,7 @@ export function AccountantFees() {
 
   // Soft-Delete Confirmation Modal State
   const [trashTargetFee, setTrashTargetFee] = useState<FeeRecord | null>(null);
+  const [trashGroupTarget, setTrashGroupTarget] = useState<FeeTableRow | null>(null);
   const [confirmPaidDelete, setConfirmPaidDelete] = useState(false);
   const [isDeletingFee, setIsDeletingFee] = useState(false);
 
@@ -591,14 +913,7 @@ export function AccountantFees() {
   );
 
   const openPaymentModal = (fee: FeeRecord) => {
-    const normalizedType: 'monthly' | 'annual' | 'admission' | 'other' =
-      fee.feeType === 'annual'
-        ? 'annual'
-        : fee.feeType === 'admission'
-          ? 'admission'
-          : fee.feeType === 'other' || fee.feeType === 'exam' || fee.feeType === 'transport'
-            ? 'other'
-            : 'monthly';
+    const normalizedType = normalizeCollectFeeType(fee.feeType);
     originFeeRef.current = fee;
     setSelectedFee(fee);
     setCollectPaymentType(normalizedType);
@@ -632,9 +947,46 @@ export function AccountantFees() {
     setUseAdvanceCredit(advBal > 0);
   };
 
-  const handleCollectPaymentTypeChange = (
-    nextType: 'monthly' | 'annual' | 'admission' | 'other'
-  ) => {
+  const collectHeadStatusMap = useMemo(() => {
+    const empty = {
+      count: 0,
+      unpaidCount: 0,
+      dueTotal: 0,
+      isPaidAll: false,
+      earliestUnpaid: null as FeeRecord | null,
+    };
+    const map: Record<CollectPaymentType, typeof empty> = {
+      monthly: { ...empty },
+      annual: { ...empty },
+      admission: { ...empty },
+      other: { ...empty },
+    };
+    if (!selectedFee) return map;
+    const todayYmd = todayLocalYmd();
+    const stuFees = fees.filter(
+      (f) => !f.isDeleted && !isAdvanceFeeRecord(f) && f.studentId === selectedFee.studentId
+    );
+    for (const type of FEE_HEAD_ORDER) {
+      const matching = stuFees.filter((f) => normalizeCollectFeeType(f.feeType) === type);
+      const unpaid = matching.filter(
+        (f) => Math.max(0, sanitizeMoney(f.totalFee) - resolveReceivedAmount(f)) > 0
+      );
+      const dueTotal = unpaid.reduce(
+        (s, f) => s + Math.max(0, sanitizeMoney(f.totalFee) - resolveReceivedAmount(f)),
+        0
+      );
+      map[type] = {
+        count: matching.length,
+        unpaidCount: unpaid.length,
+        dueTotal,
+        isPaidAll: matching.length > 0 && unpaid.length === 0,
+        earliestUnpaid: unpaid.length > 0 ? pickPrimaryFeeRecord(unpaid, todayYmd) : null,
+      };
+    }
+    return map;
+  }, [selectedFee, fees]);
+
+  const handleCollectPaymentTypeChange = (nextType: CollectPaymentType) => {
     const baseFeeRecord = originFeeRef.current || selectedFee;
     if (!baseFeeRecord) return;
     setCollectPaymentType(nextType);
@@ -645,18 +997,10 @@ export function AccountantFees() {
     const stuObj = students.find((s) => s.id === stuId);
     const targetCls = classes.find((c) => c.id === baseFeeRecord.classId);
     const yearStr = String(baseFeeRecord.year || new Date().getFullYear());
+    const todayYmd = todayLocalYmd();
 
     // 1. Prefer returning to the original record if its type matches
-    const originType: 'monthly' | 'annual' | 'admission' | 'other' =
-      baseFeeRecord.feeType === 'annual'
-        ? 'annual'
-        : baseFeeRecord.feeType === 'admission'
-          ? 'admission'
-          : baseFeeRecord.feeType === 'other' ||
-              baseFeeRecord.feeType === 'exam' ||
-              baseFeeRecord.feeType === 'transport'
-            ? 'other'
-            : 'monthly';
+    const originType = normalizeCollectFeeType(baseFeeRecord.feeType);
 
     if (nextType === originType) {
       setSelectedFee(baseFeeRecord);
@@ -675,25 +1019,52 @@ export function AccountantFees() {
       const existingFine = Number(baseFeeRecord.lateFine || 0);
       setLateFineInput(existingFine > 0 ? existingFine : fineCheck.suggestedFine);
       setIsFineSuggested(existingFine === 0 && fineCheck.isPastDue && fineCheck.suggestedFine > 0);
+      const advBal = checkStudentPolicyAndArrears(
+        baseFeeRecord.studentId,
+        baseFeeRecord.concessionType,
+        baseFeeRecord.month,
+        String(baseFeeRecord.year || '')
+      );
+      setUseAdvanceCredit(advBal > 0);
       return;
     }
 
-    // 2. Auto-switch to an existing unpaid/partial record of the chosen type (ZERO duplicates!)
-    const existingUnpaid = stuFees.find((f) => {
+    // 2. Auto-switch to earliest existing unpaid/partial record of the chosen type (ZERO duplicates!)
+    const unpaidMatches = stuFees.filter((f) => {
       const fBal = Math.max(0, (Number(f.totalFee) || 0) - resolveReceivedAmount(f));
       if (fBal <= 0) return false;
-      if (nextType === 'monthly') return !f.feeType || f.feeType === 'monthly';
-      if (nextType === 'other') return f.feeType === 'other' || f.feeType === 'exam' || f.feeType === 'transport';
-      return f.feeType === nextType;
+      return normalizeCollectFeeType(f.feeType) === nextType;
     });
 
-    if (existingUnpaid) {
+    if (unpaidMatches.length > 0) {
+      const existingUnpaid = pickPrimaryFeeRecord(unpaidMatches, todayYmd);
+      const switchCls = classes.find((c) => c.id === existingUnpaid.classId);
+      const fineCheck =
+        nextType === 'monthly'
+          ? computeLateFineSuggestion(
+              existingUnpaid.dueDate,
+              switchCls?.dueDayOfMonth ?? 8,
+              switchCls?.defaultLateFine ?? 300
+            )
+          : { isPastDue: false, suggestedFine: 0 };
+      const existingFine = Number(existingUnpaid.lateFine || 0);
       setSelectedFee(existingUnpaid);
       setIsNewTypedCharge(false);
       setCollectCustomBaseFee('');
       setCollectNote('');
-      setLateFineInput(Number(existingUnpaid.lateFine || 0));
-      setIsFineSuggested(false);
+      setLateFineInput(existingFine > 0 ? existingFine : fineCheck.suggestedFine);
+      setIsFineSuggested(existingFine === 0 && fineCheck.isPastDue && fineCheck.suggestedFine > 0);
+      const advBal = checkStudentPolicyAndArrears(
+        existingUnpaid.studentId,
+        existingUnpaid.concessionType,
+        existingUnpaid.month,
+        String(existingUnpaid.year || '')
+      );
+      setUseAdvanceCredit(advBal > 0);
+      const multiSuffix =
+        unpaidMatches.length > 1
+          ? ` (${unpaidMatches.length} open — showing earliest first)`
+          : '';
       setCollectTypeNotice({
         tone: 'info',
         text: `Switched to existing unpaid ${
@@ -704,7 +1075,7 @@ export function AccountantFees() {
               : nextType === 'admission'
                 ? 'Admission Fee'
                 : 'Other Charges'
-        } challan (${existingUnpaid.month} ${existingUnpaid.year}) — no duplicate created.`,
+        } challan (${existingUnpaid.month} ${existingUnpaid.year})${multiSuffix} — no duplicate created.`,
       });
       return;
     }
@@ -2057,7 +2428,12 @@ export function AccountantFees() {
         receiptNo: info.receiptNo,
         studentId: info.fee.studentId,
         studentName: info.fee.studentName,
-        fatherName: stu?.fatherName || 'Guardian',
+        fatherName: resolveStudentFatherName({
+          student: stu,
+          fee: info.fee,
+          allUsers: reactiveStore.getCollection<User>('users', user?.tenantId || undefined),
+          fallback: '—',
+        }),
         regNo: regNoLabel,
         contact: contactFormatted || 'N/A',
         className: info.fee.className,
@@ -2122,25 +2498,56 @@ export function AccountantFees() {
   const totalPending = useMemo(() => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0), [billableFees]);
   const recoveryRate = totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : 0;
 
-  const displayedList = showTrash ? deletedFees : fees;
-
   const tableData: FeeTableRow[] = useMemo(() => {
     const todayYmd = todayLocalYmd();
-    return displayedList.map((f) => {
-      const overdue = isFeeOverdue(f, todayYmd);
-      const stu = studentById.get(f.studentId);
-      return {
-        ...f,
-        isOverdue: overdue,
-        status: overdue ? 'overdue' : f.status,
-        regNo: stu?.regNo,
-        schoolId: stu?.schoolId,
-        fatherName: stu?.fatherName,
-        fatherCnic: stu?.fatherCnic,
-        phone: stu?.phone || stu?.whatsappPhone,
-      };
-    });
-  }, [displayedList, studentById]);
+    if (showTrash) {
+      return deletedFees.map((f) => {
+        const overdue = isFeeOverdue(f, todayYmd);
+        const stu = studentById.get(f.studentId);
+        const headKey = normalizeCollectFeeType(f.feeType);
+        const headLabel = FEE_HEAD_LABELS[headKey];
+        const status: FeeRecord['status'] = overdue ? 'overdue' : f.status;
+        return {
+          ...f,
+          studentName: stu?.name || f.studentName,
+          isOverdue: overdue,
+          status,
+          isGrouped: false,
+          recordCount: 1,
+          records: [f],
+          primaryRecord: f,
+          headSummaries: [
+            {
+              key: headKey,
+              label: headLabel,
+              records: [f],
+              totalFee: sanitizeMoney(f.totalFee),
+              paid: resolveReceivedAmount(f),
+              balance: sanitizeMoney(f.balance),
+              isOverdue: overdue,
+              status,
+              primaryRecord: f,
+            },
+          ],
+          advanceBalance: 0,
+          isUnlinkedStudent: !stu,
+          cycleCount: 1,
+          periodDisplay: `${f.month} ${f.year}`.trim(),
+          allMonths: f.month || '',
+          allYears: String(f.year || ''),
+          allFeeTypes: f.feeType || '',
+          allFeeTypeLabels: headLabel,
+          allVoucherNos: f.voucherNo || '',
+          regNo: stu?.regNo,
+          schoolId: stu?.schoolId,
+          fatherName: stu?.fatherName,
+          fatherCnic: stu?.fatherCnic,
+          phone: stu?.phone || stu?.whatsappPhone,
+        };
+      });
+    }
+    return groupFeeRecordsByStudent({ allFees: fees, studentById, todayYmd });
+  }, [showTrash, deletedFees, fees, studentById]);
 
   useEffect(() => {
     if (isLoading || fees.length === 0) return;
@@ -2157,9 +2564,11 @@ export function AccountantFees() {
       }
     } else if (studentId) {
       const stu = students.find((s) => s.id === studentId);
-      const firstUnpaid = fees.find((f) => f.studentId === studentId && f.status !== 'paid' && f.balance > 0);
+      const stuUnpaid = fees.filter(
+        (f) => !isAdvanceFeeRecord(f) && f.studentId === studentId && f.status !== 'paid' && f.balance > 0
+      );
       if (stu) setMobileSearch(stu.name);
-      if (firstUnpaid) openPaymentModal(firstUnpaid);
+      if (stuUnpaid.length > 0) openPaymentModal(pickPrimaryFeeRecord(stuUnpaid));
     }
 
     const next = new URLSearchParams(searchParams);
@@ -2185,10 +2594,11 @@ export function AccountantFees() {
           { value: stu?.phone, weight: 1.25, isPhone: true },
           { value: stu?.whatsappPhone, weight: 1.25, isPhone: true },
           row.className,
-          row.month,
-          String(row.year),
-          row.feeType,
-          { value: row.voucherNo, weight: 1.4, isId: true },
+          row.allMonths,
+          row.allYears,
+          row.allFeeTypes,
+          row.allFeeTypeLabels,
+          { value: row.allVoucherNos || row.voucherNo, weight: 1.4, isId: true },
         ],
         mobileSearch
       );
@@ -2213,13 +2623,13 @@ export function AccountantFees() {
       toast.error('No fee records available to export.');
       return;
     }
-    const headers = ['Voucher', 'Student', 'Class', 'Fee Type', 'Period', 'Total (Rs)', 'Paid (Rs)', 'Balance (Rs)', 'Status'];
+    const headers = ['Voucher(s)', 'Student', 'Class', 'Fee Heads', 'Period', 'Total (Rs)', 'Paid (Rs)', 'Balance (Rs)', 'Status'];
     const rows = mobileFilteredFees.map((r) => [
-      r.voucherNo || r.id,
+      r.allVoucherNos || r.voucherNo || r.id,
       r.studentName,
       r.className,
-      r.feeType,
-      `${r.month} ${r.year}`,
+      r.allFeeTypeLabels || r.feeType,
+      r.periodDisplay || `${r.month} ${r.year}`,
       String(r.totalFee || 0),
       String(r.paid || 0),
       String(r.balance || 0),
@@ -2227,6 +2637,78 @@ export function AccountantFees() {
     ]);
     exportToCSV(`${showTrash ? 'accountant_fees_trash' : 'accountant_fees_ledger'}_${todayLocalYmd()}.csv`, headers, rows);
     toast.success('Fee ledger CSV exported.');
+  };
+
+  const renderHeadPills = (row: FeeTableRow) => (
+    <div className="flex flex-wrap items-center gap-1 mt-1">
+      {row.headSummaries.map((h) => {
+        const isPaid = h.status === 'paid';
+        const isOver = h.status === 'overdue';
+        const isPart = h.status === 'partial';
+        const title = isPaid
+          ? `${h.label}: Paid (Rs ${h.paid.toLocaleString()}) — click to view receipt`
+          : `${h.label}: Due Rs ${h.balance.toLocaleString()} — click to collect`;
+        return (
+          <button
+            key={h.key}
+            type="button"
+            title={title}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (showTrash) return;
+              if (h.balance > 0) {
+                openPaymentModal(h.primaryRecord);
+              } else {
+                setVoucherFee(h.primaryRecord);
+                setVoucherStudent(studentById.get(row.studentId) || null);
+                setIsVoucherOpen(true);
+              }
+            }}
+            className={cn(
+              'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold transition-colors whitespace-nowrap',
+              isPaid &&
+                'bg-emerald-50/80 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100',
+              isPart &&
+                'bg-amber-50/80 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100',
+              !isPaid &&
+                !isPart &&
+                isOver &&
+                'bg-rose-50/80 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100',
+              !isPaid &&
+                !isPart &&
+                !isOver &&
+                'bg-blue-50/80 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800 hover:bg-blue-100',
+              showTrash && 'cursor-default'
+            )}
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full shrink-0',
+                isPaid ? 'bg-emerald-500' : isPart ? 'bg-amber-500' : isOver ? 'bg-rose-500' : 'bg-blue-500'
+              )}
+            />
+            <span>{h.label}</span>
+          </button>
+        );
+      })}
+      {!showTrash && row.advanceBalance > 0 && (
+        <span
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 whitespace-nowrap tabular-nums"
+          title="Advance wallet credit available for this student"
+        >
+          <Wallet className="h-2.5 w-2.5 shrink-0" />
+          Adv Rs {row.advanceBalance.toLocaleString()}
+        </span>
+      )}
+    </div>
+  );
+
+  const handleTrashButtonClick = (row: FeeTableRow) => {
+    if (row.recordCount > 1 && row.isGrouped) {
+      setTrashGroupTarget(row);
+    } else {
+      setTrashTargetFee(row.primaryRecord);
+    }
   };
 
   const mobilePageSize = 10;
@@ -2243,26 +2725,48 @@ export function AccountantFees() {
       accessorKey: 'studentName',
       sortable: true,
       cell: (row) => {
-        const stu = students.find((s) => s.id === row.studentId);
+        const stu = studentById.get(row.studentId);
         return (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              if (!row.studentId) return;
+              if (!row.studentId || row.isUnlinkedStudent) return;
               const next = new URLSearchParams(searchParams);
               next.set('profile', row.studentId);
               setSearchParams(next, { replace: true });
             }}
-            className="flex items-center gap-3 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/stu"
+            disabled={row.isUnlinkedStudent}
+            title={
+              row.isUnlinkedStudent
+                ? 'Student profile record is missing (historical/unlinked fee records)'
+                : `View profile of ${row.studentName}`
+            }
+            className={cn(
+              'flex items-center gap-3 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/stu',
+              row.isUnlinkedStudent && 'cursor-default'
+            )}
             aria-label={`View profile of ${row.studentName}`}
           >
             <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
-              {row.studentName.charAt(0)}
+              {(row.studentName || '?').charAt(0)}
             </div>
-            <div>
-              <div className="font-semibold text-slate-900 dark:text-white group-hover/stu:text-emerald-600 dark:group-hover/stu:text-emerald-400 text-xs transition-colors">
-                {row.studentName}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className={cn(
+                  'font-semibold text-slate-900 dark:text-white text-xs transition-colors',
+                  !row.isUnlinkedStudent && 'group-hover/stu:text-emerald-600 dark:group-hover/stu:text-emerald-400'
+                )}>
+                  {row.studentName}
+                </span>
+                {row.isUnlinkedStudent && (
+                  <span
+                    className="px-1.5 py-0.5 text-[9px] font-bold uppercase rounded border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                    title="Student profile row no longer exists in users table"
+                  >
+                    Unlinked
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 {row.className} {stu?.regNo ? `• ${stu.regNo}` : ''}
@@ -2273,17 +2777,26 @@ export function AccountantFees() {
       },
     },
     {
-      header: 'Fee Type & Period',
-      accessorKey: 'month',
+      header: showTrash ? 'Fee Type & Period' : 'Fee Heads & Period',
+      accessorKey: 'periodDisplay',
       sortable: true,
       cell: (row) => (
         <div>
-          <div className="font-semibold text-slate-800 dark:text-slate-200 text-xs capitalize">
-            {row.feeType} Fee {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
+          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+            {row.periodDisplay || `${row.month} ${row.year}`}
+            {!showTrash && row.recordCount > 1 && (
+              <span className="ml-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                ({row.recordCount} heads)
+              </span>
+            )}
           </div>
-          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-            {row.month} {row.year}
-          </div>
+          {showTrash ? (
+            <div className="font-semibold text-slate-800 dark:text-slate-200 text-xs capitalize mt-0.5">
+              {row.feeType} Fee {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
+            </div>
+          ) : (
+            renderHeadPills(row)
+          )}
         </div>
       ),
     },
@@ -2293,12 +2806,19 @@ export function AccountantFees() {
       sortable: true,
       cell: (row) => (
         <div>
-          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+          <div className="text-xs font-semibold text-slate-900 dark:text-white tabular-nums">
             Total: Rs {Number(row.totalFee || 0).toLocaleString()}
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Paid: Rs {resolveReceivedAmount(row).toLocaleString()} &bull; Balance:{' '}
-            <span className="font-bold text-rose-600 dark:text-rose-400">Rs {Number(row.balance || 0).toLocaleString()}</span>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            Paid: Rs {Number(row.paid || 0).toLocaleString()} &bull; Balance:{' '}
+            <span className={cn(
+              'font-bold',
+              Number(row.balance || 0) > 0
+                ? 'text-rose-600 dark:text-rose-400'
+                : 'text-emerald-600 dark:text-emerald-400'
+            )}>
+              Rs {Number(row.balance || 0).toLocaleString()}
+            </span>
           </div>
         </div>
       ),
@@ -2328,12 +2848,12 @@ export function AccountantFees() {
       header: 'Actions',
       className: 'text-right',
       cell: (row) => {
-        const stu = students.find((s) => s.id === row.studentId) || null;
+        const stu = studentById.get(row.studentId) || null;
         if (showTrash) {
           return (
             <Button
               size="sm"
-              onClick={() => handleRestoreRecord(row)}
+              onClick={() => handleRestoreRecord(row.primaryRecord)}
               className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Restore
@@ -2342,13 +2862,23 @@ export function AccountantFees() {
         }
         return (
           <div className="flex items-center justify-end gap-1">
-            {row.status !== 'paid' && (
+            {row.balance > 0 ? (
               <Button
                 size="sm"
-                onClick={() => openPaymentModal(row)}
+                onClick={() => openPaymentModal(row.primaryRecord)}
                 className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs"
               >
                 Collect
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openPaymentModal(row.primaryRecord)}
+                className="min-h-[44px] md:min-h-[32px] md:h-8 px-2.5 rounded-xl border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-300 hover:text-emerald-700 dark:hover:text-emerald-400 font-semibold text-xs"
+                title="Collect another fee head (e.g. Other Charges)"
+              >
+                + Pay
               </Button>
             )}
             {row.balance > 0 && (stu?.whatsappPhone || stu?.phone) && (
@@ -2362,7 +2892,7 @@ export function AccountantFees() {
                       row.studentName,
                       stu.fatherName,
                       row.balance,
-                      `${row.month} ${row.year}`
+                      row.periodDisplay || `${row.month} ${row.year}`
                     ),
                     recipientName: row.studentName,
                     requirePhone: true,
@@ -2379,7 +2909,7 @@ export function AccountantFees() {
               size="sm"
               variant="ghost"
               onClick={() => {
-                setVoucherFee(row);
+                setVoucherFee(row.primaryRecord);
                 setVoucherStudent(stu);
                 setIsVoucherOpen(true);
               }}
@@ -2392,9 +2922,9 @@ export function AccountantFees() {
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => setTrashTargetFee(row)}
+              onClick={() => handleTrashButtonClick(row)}
               className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-              title="Move to Trash"
+              title={row.recordCount > 1 ? 'Select challan to move to Trash' : 'Move to Trash'}
               aria-label={`Move fee record for ${row.studentName} to trash`}
             >
               <Trash2 className="h-4 w-4" />
@@ -2433,13 +2963,15 @@ export function AccountantFees() {
               Collect tuition, sibling bundles, all-classes challans, 08th cutoff late fines, advance credits &amp; exit settlements.
             </p>
           </div>
-          <Link
-            to="/accountant/erp?tab=student_fees"
-            className="inline-flex items-center gap-1.5 self-start sm:self-center px-3 py-1.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 transition-colors shrink-0"
-          >
-            <span>Student Fee History</span>
-            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-          </Link>
+          {!isVicePrincipal && (
+            <Link
+              to="/accountant/erp?tab=student_fees"
+              className="inline-flex items-center gap-1.5 self-start sm:self-center px-3 py-1.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 transition-colors shrink-0"
+            >
+              <span>Student Fee History</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </Link>
+          )}
         </div>
 
         <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full">
@@ -2651,7 +3183,7 @@ export function AccountantFees() {
         ) : (
           <div className="space-y-3">
             {mobilePaginatedFees.map((row) => {
-              const stu = students.find((s) => s.id === row.studentId) || null;
+              const stu = studentById.get(row.studentId) || null;
               const canWhatsApp = Boolean(!showTrash && row.balance > 0 && (stu?.whatsappPhone || stu?.phone));
               return (
                 <div
@@ -2661,22 +3193,36 @@ export function AccountantFees() {
                   <div className="flex items-start justify-between gap-3">
                     <button
                       type="button"
+                      disabled={row.isUnlinkedStudent}
                       onClick={() => {
-                        if (!row.studentId) return;
+                        if (!row.studentId || row.isUnlinkedStudent) return;
                         const next = new URLSearchParams(searchParams);
                         next.set('profile', row.studentId);
                         setSearchParams(next, { replace: true });
                       }}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/stu"
+                      className={cn(
+                        'flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/stu',
+                        row.isUnlinkedStudent && 'cursor-default'
+                      )}
                       aria-label={`View profile of ${row.studentName}`}
                     >
                       <div className="h-9 w-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-100 dark:border-emerald-800 shrink-0">
-                        {row.studentName.charAt(0)}
+                        {(row.studentName || '?').charAt(0)}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="font-bold text-slate-900 dark:text-white group-hover/stu:text-emerald-600 dark:group-hover/stu:text-emerald-400 text-sm truncate transition-colors">
-                          {row.studentName}
-                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className={cn(
+                            'font-bold text-slate-900 dark:text-white text-sm truncate transition-colors',
+                            !row.isUnlinkedStudent && 'group-hover/stu:text-emerald-600 dark:group-hover/stu:text-emerald-400'
+                          )}>
+                            {row.studentName}
+                          </p>
+                          {row.isUnlinkedStudent && (
+                            <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase rounded border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
+                              Unlinked
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {row.className} {stu?.regNo ? `• ${stu.regNo}` : ''}
                         </p>
@@ -2696,13 +3242,24 @@ export function AccountantFees() {
                   </div>
 
                   <div className="bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 border border-slate-100 dark:border-slate-800 space-y-2 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-800 dark:text-slate-200 capitalize min-w-0 truncate">
-                        {row.feeType} Fee {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
-                      </span>
-                      <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
-                        {row.month} {row.year}
-                      </span>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
+                          {row.periodDisplay || `${row.month} ${row.year}`}
+                        </span>
+                        {!showTrash && row.recordCount > 1 && (
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            {row.recordCount} heads combined
+                          </span>
+                        )}
+                      </div>
+                      {showTrash ? (
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 capitalize min-w-0 truncate block">
+                          {row.feeType} Fee {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
+                        </span>
+                      ) : (
+                        renderHeadPills(row)
+                      )}
                     </div>
                     <div className="grid grid-cols-2 min-[460px]:grid-cols-3 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
                       <div className="min-w-0">
@@ -2718,7 +3275,7 @@ export function AccountantFees() {
                           Paid
                         </span>
                         <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums truncate block">
-                          Rs {resolveReceivedAmount(row).toLocaleString()}
+                          Rs {Number(row.paid || 0).toLocaleString()}
                         </span>
                       </div>
                       <div className="min-w-0 col-span-2 min-[460px]:col-span-1 flex items-center justify-between min-[460px]:block min-[460px]:text-right gap-2 pt-1 min-[460px]:pt-0 border-t border-slate-200/50 dark:border-slate-700/50 min-[460px]:border-t-0">
@@ -2742,23 +3299,32 @@ export function AccountantFees() {
                   {showTrash ? (
                     <Button
                       size="sm"
-                      onClick={() => handleRestoreRecord(row)}
+                      onClick={() => handleRestoreRecord(row.primaryRecord)}
                       className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
                     >
                       <RotateCcw className="h-4 w-4 shrink-0" /> Restore Challan
                     </Button>
                   ) : (
                     <div className="grid grid-cols-2 gap-2 pt-0.5">
-                      {row.status !== 'paid' && (
+                      {row.balance > 0 ? (
                         <Button
                           size="sm"
-                          onClick={() => openPaymentModal(row)}
+                          onClick={() => openPaymentModal(row.primaryRecord)}
                           className={cn(
                             'min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5',
                             !canWhatsApp && 'col-span-2'
                           )}
                         >
                           <Receipt className="h-4 w-4 shrink-0" /> Collect
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openPaymentModal(row.primaryRecord)}
+                          className="col-span-2 min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <Receipt className="h-4 w-4 shrink-0" /> + Collect Other Fee
                         </Button>
                       )}
                       {canWhatsApp && (
@@ -2773,7 +3339,7 @@ export function AccountantFees() {
                                 row.studentName,
                                 stu!.fatherName,
                                 row.balance,
-                                `${row.month} ${row.year}`
+                                row.periodDisplay || `${row.month} ${row.year}`
                               ),
                               recipientName: row.studentName,
                               requirePhone: true,
@@ -2788,7 +3354,7 @@ export function AccountantFees() {
                         size="sm"
                         variant="outline"
                         onClick={() => {
-                          setVoucherFee(row);
+                          setVoucherFee(row.primaryRecord);
                           setVoucherStudent(stu);
                           setIsVoucherOpen(true);
                         }}
@@ -2799,7 +3365,7 @@ export function AccountantFees() {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => setTrashTargetFee(row)}
+                        onClick={() => handleTrashButtonClick(row)}
                         className="min-h-[44px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5"
                       >
                         <Trash2 className="h-4 w-4 shrink-0" /> Delete
@@ -2853,10 +3419,12 @@ export function AccountantFees() {
             'fatherCnic',
             'phone',
             'className',
-            'month',
-            'year',
-            'feeType',
-            'voucherNo',
+            'allMonths',
+            'allYears',
+            'allFeeTypes',
+            'allFeeTypeLabels',
+            'allVoucherNos',
+            'periodDisplay',
           ]}
           exportFilename={showTrash ? 'accountant_fees_trash' : 'accountant_fees_ledger'}
           pageSize={10}
@@ -2894,7 +3462,7 @@ export function AccountantFees() {
         title="Record Fee Payment Receipt"
         subtitle={
           selectedFee
-            ? `${selectedFee.studentName} (${selectedFee.className}) — ${selectedFee.month} ${selectedFee.year}`
+            ? `${selectedFee.studentName} (${selectedFee.className}) — ${FEE_HEAD_LABELS[collectPaymentType]} • ${selectedFee.month} ${selectedFee.year}`
             : ''
         }
         maxWidth="3xl"
@@ -2946,16 +3514,45 @@ export function AccountantFees() {
                               value={collectPaymentType}
                               onChange={(e) =>
                                 handleCollectPaymentTypeChange(
-                                  e.target.value as 'monthly' | 'annual' | 'admission' | 'other'
+                                  e.target.value as CollectPaymentType
                                 )
                               }
                               className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             >
-                              <option value="monthly">Tuition Fee (Monthly)</option>
-                              <option value="annual">Annual Fee (Once / Year)</option>
-                              <option value="admission">Admission Fee (One-Time)</option>
-                              <option value="other">Other Charges</option>
+                              {(['monthly', 'annual', 'admission', 'other'] as const).map((headKey) => {
+                                const info = collectHeadStatusMap[headKey];
+                                const statusTag =
+                                  info.unpaidCount > 0
+                                    ? `Due Rs ${info.dueTotal.toLocaleString()}${info.unpaidCount > 1 ? ` • ${info.unpaidCount} open` : ''}`
+                                    : info.isPaidAll
+                                      ? 'Paid'
+                                      : 'Not Billed';
+                                return (
+                                  <option key={headKey} value={headKey}>
+                                    {FEE_HEAD_FULL_LABELS[headKey]} — {statusTag}
+                                  </option>
+                                );
+                              })}
                             </select>
+                            {(() => {
+                              const openHeads = FEE_HEAD_ORDER.filter(
+                                (k) => collectHeadStatusMap[k].unpaidCount > 0
+                              );
+                              if (openHeads.length <= 1) return null;
+                              const combinedDue = openHeads.reduce(
+                                (s, k) => s + collectHeadStatusMap[k].dueTotal,
+                                0
+                              );
+                              return (
+                                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  Total open across <strong>{openHeads.length} heads</strong>:{' '}
+                                  <strong className="text-rose-600 dark:text-rose-400">
+                                    Rs {combinedDue.toLocaleString()}
+                                  </strong>{' '}
+                                  — switch Payment Type above to collect any head without duplicates.
+                                </p>
+                              );
+                            })()}
                           </div>
 
                           {isNewTypedCharge && (
@@ -3024,7 +3621,7 @@ export function AccountantFees() {
                             2. Invoice Breakdown
                           </h3>
                           <Link
-                            to={`/accountant/student-ledger/${encodeURIComponent(selectedFee.studentId)}`}
+                            to={`/${roleBasePath}/student-ledger/${encodeURIComponent(selectedFee.studentId)}`}
                             onClick={() => setSelectedFee(null)}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
                           >
@@ -4018,6 +4615,64 @@ export function AccountantFees() {
             </Button>
           </div>
         </form>
+      </AppModal>
+
+      {/* Multi-Challan Picker for Soft-Delete */}
+      <AppModal
+        isOpen={!!trashGroupTarget}
+        onClose={() => setTrashGroupTarget(null)}
+        title="Select Fee Challan to Move to Trash"
+        subtitle={
+          trashGroupTarget
+            ? `${trashGroupTarget.studentName} has ${trashGroupTarget.recordCount} separate fee head records`
+            : ''
+        }
+        maxWidth="md"
+      >
+        {trashGroupTarget && (
+          <div className="space-y-2.5">
+            {trashGroupTarget.records.map((rec) => {
+              const headLabel = FEE_HEAD_LABELS[normalizeCollectFeeType(rec.feeType)];
+              return (
+                <div
+                  key={rec.id}
+                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 dark:text-white">
+                      {headLabel} Fee &bull; {rec.month} {rec.year}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                      {rec.voucherNo || rec.id.slice(0, 8)} &bull; Total Rs {sanitizeMoney(rec.totalFee).toLocaleString()} &bull; Paid Rs {resolveReceivedAmount(rec).toLocaleString()}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setTrashGroupTarget(null);
+                      setTrashTargetFee(rec);
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold shrink-0"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 mr-1" /> Select
+                  </Button>
+                </div>
+              );
+            })}
+            <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setTrashGroupTarget(null)}
+                className="min-h-[40px] px-4 rounded-xl text-xs font-semibold"
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
       </AppModal>
 
       {/* Soft-Delete Fee Confirmation Modal */}

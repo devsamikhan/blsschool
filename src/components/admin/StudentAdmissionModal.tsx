@@ -52,6 +52,12 @@ import {
   linkFamilyHousehold,
 } from '@/lib/users/userLifecycleEngine';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import {
+  findDuplicateStudentMatches,
+  formatDuplicateAdmissionError,
+  formatDuplicateReasonLabel,
+  resolveStudentFatherName,
+} from '@/lib/studentIdentity';
 import { openWhatsApp } from '@/lib/whatsapp';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
@@ -141,6 +147,7 @@ export function StudentAdmissionModal({
   const [initialFeeCollected, setInitialFeeCollected] = useState('');
   const [initialFeeMode, setInitialFeeMode] = useState<'cash' | 'bank'>('cash');
   const [householdId, setHouseholdId] = useState('');
+  const [confirmNotDuplicate, setConfirmNotDuplicate] = useState(false);
 
   const selectedClass = classes.find((c) => c.id === classId);
   const familyMatches = useMemo(
@@ -153,6 +160,38 @@ export function StudentAdmissionModal({
       }),
     [fatherCnic, phone, whatsappPhone, sameAsCallPhone, existingUsers]
   );
+  const duplicateMatches = useMemo(
+    () =>
+      findDuplicateStudentMatches(
+        {
+          name,
+          fatherName,
+          classId,
+          phone,
+          whatsappPhone: sameAsCallPhone ? phone : whatsappPhone,
+          bFormNumber,
+          regNo: isRegNoCustom ? regNo.trim() : undefined,
+          tenantId: authUser?.tenantId,
+        },
+        existingUsers
+      ),
+    [
+      name,
+      fatherName,
+      classId,
+      phone,
+      whatsappPhone,
+      sameAsCallPhone,
+      bFormNumber,
+      isRegNoCustom,
+      regNo,
+      authUser?.tenantId,
+      existingUsers,
+    ]
+  );
+  const hasHardDuplicate = duplicateMatches.some((m) => m.severity === 'hard');
+  const hasStrongDuplicate = duplicateMatches.length > 0 && !hasHardDuplicate;
+  const isDuplicateBlocked = hasHardDuplicate || (hasStrongDuplicate && !confirmNotDuplicate);
   const autoRegNo = useMemo(
     () => generateNextRegNo(existingUsers, selectedClass?.name || classId),
     [existingUsers, selectedClass?.name, classId]
@@ -204,7 +243,12 @@ export function StudentAdmissionModal({
     setInitialFeeCollected('');
     setInitialFeeMode('cash');
     setHouseholdId('');
+    setConfirmNotDuplicate(false);
   };
+
+  useEffect(() => {
+    setConfirmNotDuplicate(false);
+  }, [name, fatherName, classId, bFormNumber, regNo, phone, whatsappPhone]);
 
   useEffect(() => {
     if (isOpen) {
@@ -333,7 +377,13 @@ export function StudentAdmissionModal({
   const isMonthlyValid = parsedMonthly > 0;
 
   const isSection1Valid =
-    isNameValid && isFatherValid && isClassValid && isPhoneValid && isWhatsappValid && isPinValid;
+    isNameValid &&
+    isFatherValid &&
+    isClassValid &&
+    isPhoneValid &&
+    isWhatsappValid &&
+    isPinValid &&
+    !isDuplicateBlocked;
   const isFormValid = isSection1Valid && isMonthlyValid;
 
   const missingValidationMessage = useMemo(() => {
@@ -343,9 +393,26 @@ export function StudentAdmissionModal({
     if (!isPhoneValid) return 'Valid Call Phone Number (e.g. +923001234567) is required.';
     if (!isWhatsappValid) return 'Valid WhatsApp Number (10-13 digits) is required or check "Same as Call Number".';
     if (!isPinValid) return pinValidation.reason || 'Please choose a stronger 4-digit numeric PIN.';
+    if (hasHardDuplicate) return formatDuplicateAdmissionError(duplicateMatches[0]);
+    if (hasStrongDuplicate && !confirmNotDuplicate) {
+      return 'Possible duplicate student found. Please verify and tick the confirmation box to proceed.';
+    }
     if (!isMonthlyValid) return 'Monthly tuition fee must be greater than Rs. 0.';
     return '';
-  }, [isNameValid, isFatherValid, isClassValid, isPhoneValid, isWhatsappValid, isPinValid, pinValidation.reason, isMonthlyValid]);
+  }, [
+    isNameValid,
+    isFatherValid,
+    isClassValid,
+    isPhoneValid,
+    isWhatsappValid,
+    isPinValid,
+    pinValidation.reason,
+    hasHardDuplicate,
+    hasStrongDuplicate,
+    confirmNotDuplicate,
+    duplicateMatches,
+    isMonthlyValid,
+  ]);
 
   const docsVerifiedCount = useMemo(
     () => Object.values(documents).filter(Boolean).length,
@@ -368,6 +435,101 @@ export function StudentAdmissionModal({
       familyMatches.suggestedDiscount && discountType === 'None'
         ? `Applied ${familyMatches.suggestedDiscount} & linked Household ${familyMatches.suggestedHouseholdId}`
         : `Linked Household ${familyMatches.suggestedHouseholdId}`
+    );
+  };
+
+  const renderDuplicateAdmissionBanner = () => {
+    if (duplicateMatches.length === 0) return null;
+    return (
+      <div
+        role="alert"
+        className={cn(
+          'rounded-xl border p-3 space-y-2',
+          hasHardDuplicate
+            ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40'
+            : 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40'
+        )}
+      >
+        <div className="flex items-start gap-2">
+          <AlertCircle
+            className={cn(
+              'h-4 w-4 shrink-0 mt-0.5',
+              hasHardDuplicate
+                ? 'text-rose-600 dark:text-rose-400'
+                : 'text-amber-600 dark:text-amber-400'
+            )}
+          />
+          <div className="min-w-0 flex-1 space-y-1">
+            <p
+              className={cn(
+                'text-xs font-extrabold',
+                hasHardDuplicate
+                  ? 'text-rose-900 dark:text-rose-100'
+                  : 'text-amber-900 dark:text-amber-100'
+              )}
+            >
+              {hasHardDuplicate
+                ? 'Duplicate Admission Blocked — Student Already Exists'
+                : 'Possible Duplicate Admission Detected'}
+            </p>
+            <ul className="space-y-1">
+              {duplicateMatches.slice(0, 3).map((match) => {
+                const matchClass = classes.find((c) => c.id === match.student.classId);
+                const matchFather = resolveStudentFatherName({
+                  student: match.student,
+                  allUsers: existingUsers,
+                  fallback: '—',
+                });
+                const matchReg = match.student.regNo || match.student.schoolId || 'N/A';
+                return (
+                  <li
+                    key={match.student.id}
+                    className="text-[11px] text-slate-800 dark:text-slate-200 flex flex-wrap items-center gap-x-2 gap-y-0.5"
+                  >
+                    <span className="font-bold">{match.student.name}</span>
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Father: {matchFather}
+                    </span>
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                      {matchReg}
+                    </span>
+                    {matchClass && (
+                      <span className="text-slate-600 dark:text-slate-400">
+                        {matchClass.name} ({matchClass.section})
+                      </span>
+                    )}
+                    <span
+                      className={cn(
+                        'text-[10px] font-bold px-1.5 py-0.5 rounded-full',
+                        match.severity === 'hard'
+                          ? 'bg-rose-200/80 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200'
+                          : 'bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200'
+                      )}
+                    >
+                      {match.reasons.map(formatDuplicateReasonLabel).join(' • ')}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {hasHardDuplicate ? (
+              <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                Registration No or B-Form matches an active student. Change it or edit the existing student instead.
+              </p>
+            ) : (
+              <label className="mt-1.5 flex items-center gap-2 text-[11px] font-semibold text-amber-900 dark:text-amber-100 cursor-pointer min-h-[36px]">
+                <input
+                  type="checkbox"
+                  checked={confirmNotDuplicate}
+                  onChange={(e) => setConfirmNotDuplicate(e.target.checked)}
+                  className="h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                />
+                <span>I confirm this is a different student (not a duplicate admission)</span>
+              </label>
+            )}
+          </div>
+        </div>
+      </div>
     );
   };
 
@@ -522,6 +684,7 @@ export function StudentAdmissionModal({
         createParentAccount,
         initialFeeCollected: parsedCollected,
         initialFeeMode,
+        allowDuplicateIdentity: hasStrongDuplicate && confirmNotDuplicate,
         recordedBy: recordedBy || authUser?.name || 'Admissions Office',
         recordedByRole: recordedByRole || authUser?.role || 'principal',
       });
@@ -1626,6 +1789,7 @@ Welcome to the BLS School Community!`;
                 </div>
               </div>
 
+              {renderDuplicateAdmissionBanner()}
               {renderFamilyGraphBanner()}
 
               <label className="min-h-[44px] flex items-center gap-2.5 p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900 cursor-pointer">
@@ -1698,6 +1862,7 @@ Welcome to the BLS School Community!`;
                 </div>
               </div>
 
+              {renderDuplicateAdmissionBanner()}
               {renderFamilyGraphBanner()}
 
               <div className="space-y-2 pt-1">

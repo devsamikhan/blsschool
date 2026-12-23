@@ -34,6 +34,13 @@ const ACCOUNTANT_DEFAULT_PERMISSIONS = new Set<AccountingPermissionKey>([
   'accounting.reports.view',
 ]);
 
+const VICE_PRINCIPAL_DEFAULT_PERMISSIONS = new Set<AccountingPermissionKey>([
+  'accounting.dashboard.view',
+  'accounting.fees.create',
+  'accounting.fees.collect',
+  'accounting.reports.view',
+]);
+
 /**
  * Checks whether a user role (with optional tenant-level custom permission overrides)
  * is authorized for a given accounting permission key.
@@ -60,6 +67,10 @@ export function hasAccountingPermission(
 
   if (normalizedRole === 'accountant') {
     return ACCOUNTANT_DEFAULT_PERMISSIONS.has(permissionKey as AccountingPermissionKey);
+  }
+
+  if (normalizedRole === 'vice_principal') {
+    return VICE_PRINCIPAL_DEFAULT_PERMISSIONS.has(permissionKey as AccountingPermissionKey);
   }
 
   return false;

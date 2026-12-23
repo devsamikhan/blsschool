@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { AttendanceRecord, Class, StudentAttendance, User } from '@/types';
 import { getAllClasses, getAllUsers, getAttendanceByDate } from '@/lib/api';
@@ -10,7 +10,9 @@ import {
   getAttendanceWindowState,
   revertQrAttendanceScan,
 } from '@/lib/attendance/qrAttendanceEngine';
+import { isTeacherAttendanceRecord } from '@/lib/attendance/teacherAttendanceEngine';
 import { QrAttendanceScannerModal } from '@/components/attendance/QrAttendanceScannerModal';
+import { AttendanceClosedDialog } from '@/components/attendance/AttendanceClosedDialog';
 import { Button } from '@/components/ui/button';
 import { SearchBar } from '@/components/common/SearchBar';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -68,12 +70,31 @@ export function AdminQrAttendance() {
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [revertingKey, setRevertingKey] = useState<string | null>(null);
   const [windowState, setWindowState] = useState(() => getAttendanceWindowState());
+  const [isClosedDialogOpen, setIsClosedDialogOpen] = useState(false);
+  const hasAutoShownClosedRef = useRef(false);
 
   useEffect(() => {
     const refreshWindow = () => setWindowState(getAttendanceWindowState());
     refreshWindow();
     const timer = window.setInterval(refreshWindow, 30_000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!isLoading && !windowState.isOpen && !hasAutoShownClosedRef.current) {
+      hasAutoShownClosedRef.current = true;
+      setIsClosedDialogOpen(true);
+    }
+  }, [isLoading, windowState.isOpen]);
+
+  const ensureWindowOpen = useCallback(() => {
+    const current = getAttendanceWindowState();
+    setWindowState(current);
+    if (!current.isOpen) {
+      setIsClosedDialogOpen(true);
+      return false;
+    }
+    return true;
   }, []);
 
   const loadGateData = useCallback(async () => {
@@ -85,7 +106,7 @@ export function AdminQrAttendance() {
       ]);
       setClasses(cls);
       setUsers(usrs);
-      setDateRecords(recs);
+      setDateRecords(recs.filter((r) => !isTeacherAttendanceRecord(r)));
     } catch (error) {
       console.error('Failed to load gate QR attendance data:', error);
       toast.error('Failed to load today’s gate attendance data.');
@@ -280,6 +301,7 @@ export function AdminQrAttendance() {
 
   const handleUndoRow = async (row: GateLogRow) => {
     if (!user || row.isLocked) return;
+    if (!ensureWindowOpen()) return;
     const key = `${row.classId}-${row.studentId}`;
     try {
       setRevertingKey(key);
@@ -343,7 +365,7 @@ export function AdminQrAttendance() {
                 ? '09:30 AM cutoff reached — staged for Principal approval'
                 : windowState.isOpen
                 ? `${windowState.minutesRemaining} min remaining before Principal approval`
-                : 'Closes at 09:30 AM & flows to Principal for approval'}
+                : `Closed — opens at ${ATTENDANCE_WINDOW_START_LABEL}`}
             </span>
           </div>
         </div>
@@ -370,7 +392,10 @@ export function AdminQrAttendance() {
 
           <Button
             type="button"
-            onClick={() => setIsModalScannerOpen(true)}
+            onClick={() => {
+              if (!ensureWindowOpen()) return;
+              setIsModalScannerOpen(true);
+            }}
             className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 w-full sm:w-auto justify-center"
           >
             <Maximize2 className="h-3.5 w-3.5 shrink-0" />
@@ -378,6 +403,35 @@ export function AdminQrAttendance() {
           </Button>
         </div>
       </div>
+
+      {/* Closed Hours Banner */}
+      {!windowState.isOpen && (
+        <div className="rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-rose-50/90 dark:bg-rose-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="h-10 w-10 rounded-xl bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-rose-900 dark:text-rose-200">
+                Attendance Closed ({ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL})
+              </p>
+              <p className="text-xs text-rose-800 dark:text-rose-300 mt-0.5">
+                {windowState.phase === 'before_open'
+                  ? `Gate scanning opens at ${ATTENDANCE_WINDOW_START_LABEL}. You can review today's log below.`
+                  : `Morning window ended at ${ATTENDANCE_WINDOW_END_LABEL}. Scanning and undo actions are locked until tomorrow ${ATTENDANCE_WINDOW_START_LABEL}.`}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setIsClosedDialogOpen(true)}
+            className="min-h-[44px] px-4 rounded-xl border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-xs font-bold shrink-0 w-full sm:w-auto justify-center"
+          >
+            View Hours
+          </Button>
+        </div>
+      )}
 
       {/* Today's Gate Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -758,6 +812,12 @@ export function AdminQrAttendance() {
           subtitle={`All-campus gate scanner • ${today}`}
         />
       )}
+
+      <AttendanceClosedDialog
+        isOpen={isClosedDialogOpen}
+        onClose={() => setIsClosedDialogOpen(false)}
+        windowState={windowState}
+      />
     </div>
   );
 }

@@ -84,6 +84,7 @@ const ROLE_LABELS: Record<string, string> = {
   superadmin: 'Super Admin',
   admin: 'Admin',
   principal: 'Principal',
+  vice_principal: 'Vice Principal',
   accountant: 'Accountant',
   teacher: 'Teacher',
   student: 'Student',

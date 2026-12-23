@@ -33,6 +33,10 @@ import { reactiveStore } from '@/lib/reactiveStore';
 import { useActivation } from '@/contexts/ActivationContext';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { UserWelcomeSlipModal } from '@/components/admin/UserWelcomeSlipModal';
+import {
+  findDuplicateStudentMatches,
+  formatDuplicateAdmissionError,
+} from '@/lib/studentIdentity';
 import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal';
 import { QuickAccountGeneratorModal } from '@/components/admin/QuickAccountGeneratorModal';
 import { UserProfileDrawer } from '@/components/admin/UserProfileDrawer';
@@ -52,6 +56,7 @@ import {
   restoreArchivedUser,
 } from '@/lib/users/userLifecycleEngine';
 import { downloadOrPrintA4IdCards } from '@/lib/pdf/idCardPrinter';
+import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 import {
   BUNDLED_DEFAULT_LOGO_PATH,
   DEFAULT_SCHOOL_NAME,
@@ -93,7 +98,7 @@ import {
   normalizeTenantId,
 } from '@/lib/saas/tenantManager';
 
-const ROLES: UserRole[] = ['admin', 'principal', 'teacher', 'accountant', 'student', 'parent'];
+const ROLES: UserRole[] = ['admin', 'principal', 'vice_principal', 'teacher', 'accountant', 'student', 'parent'];
 const SUBJECTS = [...BLS_OFFICIAL_SUBJECTS];
 
 type ViewTab = 'by_class' | 'all' | 'teachers' | 'staff' | 'parents' | 'archived' | 'approvals';
@@ -1147,6 +1152,27 @@ export function UserManagement() {
             ? formData.regNo?.trim() || generateNextRegNo(users, selectedClsName)
             : undefined;
 
+        if (targetRole === 'student') {
+          const dupMatches = findDuplicateStudentMatches(
+            {
+              name: formData.name,
+              fatherName: formData.fatherName,
+              classId: formData.classId,
+              phone: normalizedPhone,
+              whatsappPhone: resolvedWhatsapp,
+              bFormNumber: formData.bFormNumber,
+              regNo: resolvedRegNo,
+              tenantId: activeTenant?.id || authUser?.tenantId,
+            },
+            users
+          );
+          if (dupMatches.length > 0) {
+            toast.error(formatDuplicateAdmissionError(dupMatches[0]));
+            setIsSubmitting(false);
+            return;
+          }
+        }
+
         const saved = await createUserWithRelations({
           name: formData.name?.trim() || '',
           role: formData.role || 'student',
@@ -1768,13 +1794,14 @@ export function UserManagement() {
                 'px-2 py-0.5 text-[10px] font-semibold rounded-md border capitalize inline-block',
                 user.role === 'admin' && 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-900/20 dark:text-purple-300 dark:border-purple-800',
                 user.role === 'principal' && 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-800',
+                user.role === 'vice_principal' && 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-900/20 dark:text-teal-300 dark:border-teal-800',
                 user.role === 'teacher' && 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/20 dark:text-emerald-300 dark:border-emerald-800',
                 user.role === 'student' && 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-300 dark:border-blue-800',
                 user.role === 'accountant' && 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-900/20 dark:text-teal-300 dark:border-teal-800',
                 user.role === 'parent' && 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
               )}
             >
-              {user.role}
+              {formatRoleLabel(user.role)}
             </span>
             {cls && (
               <p className="text-[11px] text-slate-600 dark:text-slate-300 font-medium">
@@ -1831,7 +1858,7 @@ export function UserManagement() {
   const students = useMemo(() => users.filter((u) => u.role === 'student' && !u.isArchived), [users]);
   const teachers = useMemo(() => users.filter((u) => u.role === 'teacher' && !u.isArchived), [users]);
   const staff = useMemo(
-    () => users.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived),
+    () => users.filter((u) => ['admin', 'principal', 'vice_principal', 'accountant'].includes(u.role) && !u.isArchived),
     [users]
   );
   const parents = useMemo(() => users.filter((u) => u.role === 'parent' && !u.isArchived), [users]);
@@ -1851,7 +1878,7 @@ export function UserManagement() {
   const filteredStaff = useMemo(
     () =>
       filteredDirectoryUsers.filter(
-        (u) => ['admin', 'principal', 'accountant'].includes(u.role) && !u.isArchived
+        (u) => ['admin', 'principal', 'vice_principal', 'accountant'].includes(u.role) && !u.isArchived
       ),
     [filteredDirectoryUsers]
   );
@@ -2994,8 +3021,8 @@ export function UserManagement() {
                   ? ROLES
                   : ROLES.filter((r) => r !== 'admin' && r !== 'student')
                 ).map((r) => (
-                  <option key={r} value={r} className="capitalize">
-                    {r.charAt(0).toUpperCase() + r.slice(1)}
+                  <option key={r} value={r}>
+                    {formatRoleLabel(r)}
                   </option>
                 ))}
               </select>

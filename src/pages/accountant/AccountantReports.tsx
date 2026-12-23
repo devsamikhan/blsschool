@@ -69,6 +69,7 @@ export function AccountantReports() {
   const [classes, setClasses] = useState<Class[]>([]);
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [students, setStudents] = useState<User[]>([]);
+  const [linkedParentStudentIds, setLinkedParentStudentIds] = useState<Set<string>>(() => new Set());
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -101,6 +102,17 @@ export function AccountantReports() {
       setClasses(allCls);
       setFees(allFees);
       setStudents(allUsers.filter((u) => u.role === 'student'));
+      const linked = new Set<string>();
+      for (const u of allUsers) {
+        if (u.role === 'parent' && Array.isArray(u.studentIds)) {
+          for (const sid of u.studentIds) {
+            if (typeof sid === 'string' && sid.trim()) {
+              linked.add(sid.trim());
+            }
+          }
+        }
+      }
+      setLinkedParentStudentIds(linked);
       setExpenses(allExp);
     } catch {
       toast.error('Failed to compute financial audit report.');
@@ -251,6 +263,11 @@ export function AccountantReports() {
   }, [classRecoveryRows, selectedClassId]);
 
   const defaultersList = useMemo(() => {
+    const studentsById = new Map<string, User>();
+    for (const stu of students) {
+      if (stu.id) studentsById.set(stu.id, stu);
+    }
+
     const byStudent = new Map<
       string,
       {
@@ -263,30 +280,34 @@ export function AccountantReports() {
         phone: string;
         dueAmount: number;
         unpaidCount: number;
+        hasStudentProfile: boolean;
+        hasLinkedParent: boolean;
       }
     >();
     for (const f of billableFees) {
-      if (sanitizeMoney(f.balance) <= 0) continue;
-      const stu = students.find((s) => s.id === f.studentId);
+      if (f.isDeleted || !f.studentId || sanitizeMoney(f.balance) <= 0) continue;
+      const stu = studentsById.get(f.studentId);
       const rawPhone = stu?.whatsappPhone || stu?.phone || '';
       const normalizedPhone = formatPkPhone(rawPhone) || rawPhone || 'N/A';
       const current = byStudent.get(f.studentId) || {
         studentId: f.studentId,
         classId: f.classId || stu?.classId || '',
-        studentName: f.studentName,
+        studentName: f.studentName || stu?.name || 'Student',
         fatherName: stu?.fatherName,
         regNo: stu?.regNo || stu?.schoolId || 'N/A',
-        className: f.className,
+        className: f.className || '',
         phone: normalizedPhone,
         dueAmount: 0,
         unpaidCount: 0,
+        hasStudentProfile: Boolean(stu),
+        hasLinkedParent: linkedParentStudentIds.has(f.studentId),
       };
-      current.dueAmount += sanitizeMoney(f.balance);
+      current.dueAmount = roundMoney(current.dueAmount + sanitizeMoney(f.balance));
       current.unpaidCount += 1;
       byStudent.set(f.studentId, current);
     }
     return Array.from(byStudent.values()).sort((a, b) => b.dueAmount - a.dueAmount);
-  }, [billableFees, students]);
+  }, [billableFees, students, linkedParentStudentIds]);
 
   const classFilteredDefaulters = useMemo(() => {
     if (selectedClassId === '__ALL__') return defaultersList;
@@ -367,33 +388,109 @@ export function AccountantReports() {
   };
 
   const handleQueueBatchAppPushReminder = async () => {
-    if (selectedDefaulters.length === 0) return;
+    if (isSendingBatchPush || selectedDefaulters.length === 0) return;
+
+    // Deduplicate by non-empty studentId
+    const uniqueTargets = Array.from(
+      new Map(
+        selectedDefaulters
+          .filter((d) => typeof d.studentId === 'string' && d.studentId.trim().length > 0)
+          .map((d) => [d.studentId.trim(), d])
+      ).values()
+    );
+    if (uniqueTargets.length === 0) {
+      toast.error('No valid students selected for fee reminder.');
+      return;
+    }
+
     setIsSendingBatchPush(true);
     try {
       const nowIso = new Date().toISOString();
-      await Promise.all(
-        selectedDefaulters.map((d) =>
-          createParentNotification({
-            studentId: d.studentId,
-            studentName: d.studentName,
-            studentRegNo: d.regNo !== 'N/A' ? d.regNo : undefined,
-            classId: d.classId,
-            className: d.className,
+      const results = await Promise.allSettled(
+        uniqueTargets.map((d) => {
+          const roundedDue = roundMoney(d.dueAmount);
+          const safeName = (d.studentName || 'Student').trim();
+          return createParentNotification({
+            studentId: d.studentId.trim(),
+            studentName: safeName,
+            studentRegNo: d.regNo && d.regNo !== 'N/A' ? d.regNo : undefined,
+            classId: d.classId || '',
+            className: d.className || '',
             title: 'Fee Reminder: Outstanding Dues',
-            message: `Assalam-o-Alaikum, gentle reminder that Rs. ${d.dueAmount.toLocaleString()} (${d.unpaidCount} unpaid challan${d.unpaidCount === 1 ? '' : 's'}) is pending for ${d.studentName}. Please clear dues at the Accounts Office.`,
+            message: `Assalam-o-Alaikum, gentle reminder that Rs. ${roundedDue.toLocaleString()} (${d.unpaidCount} unpaid challan${d.unpaidCount === 1 ? '' : 's'}) is pending for ${safeName}. Please clear dues at the Accounts Office.`,
             type: 'fee',
             senderName: user?.name || 'Accounts Office',
             senderRole: user?.role || 'accountant',
             channel: 'push',
             isRead: false,
             createdAt: nowIso,
-          })
-        )
+          });
+        })
       );
-      toast.success(`Queued batch App Push reminder for ${selectedDefaulters.length} defaulter(s).`);
-      setSelectedDefaulterIds([]);
-    } catch {
-      toast.error('Failed to queue batch app push reminders.');
+
+      const succeededTargets: typeof uniqueTargets = [];
+      const failedIds: string[] = [];
+      let firstErrorMessage = '';
+
+      results.forEach((result, idx) => {
+        const target = uniqueTargets[idx];
+        if (result.status === 'fulfilled') {
+          succeededTargets.push(target);
+        } else {
+          failedIds.push(target.studentId);
+          if (!firstErrorMessage) {
+            firstErrorMessage =
+              result.reason instanceof Error
+                ? result.reason.message
+                : String(result.reason || 'Unknown error');
+          }
+        }
+      });
+
+      if (succeededTargets.length === 0) {
+        toast.error(
+          firstErrorMessage
+            ? `Failed to queue batch app push reminders: ${firstErrorMessage}`
+            : 'Failed to queue batch app push reminders.'
+        );
+        return;
+      }
+
+      const missingProfileCount = succeededTargets.filter((d) => !d.hasStudentProfile).length;
+      const noParentLinkCount = succeededTargets.filter((d) => !d.hasLinkedParent).length;
+      const notes: string[] = [];
+      if (missingProfileCount > 0) {
+        notes.push(`${missingProfileCount} missing student profile`);
+      }
+      if (noParentLinkCount > 0) {
+        notes.push(`${noParentLinkCount} without linked parent app account`);
+      }
+      const noteText =
+        notes.length > 0
+          ? `Note: ${notes.join(', ')} (saved in queue for when linked).`
+          : undefined;
+
+      if (failedIds.length > 0) {
+        setSelectedDefaulterIds(failedIds);
+        const warningDesc = [firstErrorMessage, noteText].filter(Boolean).join(' ');
+        toast.warning(
+          `Queued ${succeededTargets.length} of ${uniqueTargets.length} reminder(s); ${failedIds.length} failed.`,
+          warningDesc ? { description: warningDesc } : undefined
+        );
+      } else {
+        setSelectedDefaulterIds([]);
+        toast.success(
+          `Queued batch App Push reminder for ${succeededTargets.length} defaulter(s).`,
+          noteText ? { description: noteText } : undefined
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      toast.error(
+        msg
+          ? `Failed to queue batch app push reminders: ${msg}`
+          : 'Failed to queue batch app push reminders.'
+      );
     } finally {
       setIsSendingBatchPush(false);
     }

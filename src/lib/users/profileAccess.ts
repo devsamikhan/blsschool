@@ -200,6 +200,52 @@ export function resolveProfileAccess(
     };
   }
 
+  // Vice Principal: strictly read-only profile access (attendance & fees view only; no edits/archive/security/credentials/salary)
+  if (effectiveRole === 'vice_principal') {
+    if (!isSelf && (target.role === 'superadmin' || target.role === 'admin')) {
+      return denied('Vice Principal accounts cannot inspect administrator security profiles.');
+    }
+    if (!isSelf && target.isArchived) {
+      return denied('Archived records are restricted to administrators.');
+    }
+    const allowedMemberIds = new Set<string>(
+      allUsers
+        .filter(
+          (u) =>
+            assertTenantIsolation(u.tenantId, targetTenantId) &&
+            u.role !== 'superadmin' &&
+            u.role !== 'admin' &&
+            (u.id === viewer.id || !u.isArchived)
+        )
+        .map((u) => u.id)
+    );
+    allowedMemberIds.add(target.id);
+
+    return {
+      allowed: true,
+      headerLabel:
+        target.role === 'teacher'
+          ? 'Faculty Profile (Read-Only)'
+          : target.role === 'student'
+            ? 'Student Profile (Attendance & Fees)'
+            : target.role === 'parent'
+              ? 'Guardian Profile (Read-Only)'
+              : 'Staff Profile (Read-Only)',
+      readOnly: true,
+      showCredentialsSummary: false,
+      showFinancials: feesEnabled,
+      showAttendance: true,
+      showPayroll: false,
+      showAuditTrail: false,
+      showDocumentsChecklist: false,
+      showSensitiveIds: false,
+      showFamilyGraph: target.role === 'student' || target.role === 'parent',
+      allowFamilyLinkMutation: false,
+      allowArchiveRestore: false,
+      allowSwitchToMemberIds: allUsers.length > 0 ? allowedMemberIds : new Set([target.id]),
+    };
+  }
+
   // Accountant: read-only student/parent fee-focused profile (NO credentials, NO audit, NO archive/delete)
   if (effectiveRole === 'accountant') {
     if (!isSelf && !feesEnabled) {

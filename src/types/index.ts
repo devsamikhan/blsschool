@@ -4,6 +4,7 @@ export type UserRole =
   | 'teacher'
   | 'student'
   | 'principal'
+  | 'vice_principal'
   | 'accountant'
   | 'parent';
 
@@ -109,6 +110,8 @@ export interface User {
   cnic?: string;
   qualification?: string;
   monthlySalary?: number;
+  insuranceDeduction?: number;
+  defaultAllowance?: number;
   joiningDate?: string;
   pin?: string; // 4-digit numeric PIN ported from BLS Cash Record
   // Phase 1: Soft-Archive & Family Graph

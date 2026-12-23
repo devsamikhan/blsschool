@@ -320,6 +320,21 @@ class TestPdfDocumentsAndRoleStamps(unittest.TestCase):
         self.assertTrue(audit_pdf.startswith(b"%PDF-1."))
         self.assertTrue(any("Printed By: Farhan Siddiqui (Accountant)" in t for t in audit_texts))
 
+    def test_father_name_never_falls_back_to_guardian_placeholder(self) -> None:
+        _, challan_texts = self._capture_drawn_texts(
+            engine.generate_a4_3part_challan_pdf,
+            {"studentName": "Ali Hassan", "fatherName": "Guardian", "className": "PG (A)", "totalFee": 4000},
+        )
+        self.assertFalse(any(t.strip() == "Guardian" for t in challan_texts))
+        self.assertTrue(any(t.strip() == "—" for t in challan_texts))
+
+        _, receipt_texts = self._capture_drawn_texts(
+            engine.generate_a4_receipt_pdf,
+            {"studentName": "Ali Hassan", "father_name": "Haseeb Arshad Hashmi", "totalFee": 4000},
+        )
+        self.assertTrue(any("Haseeb Arshad Hashmi" in t for t in receipt_texts))
+        self.assertFalse(any(t.strip() == "Guardian" for t in receipt_texts))
+
 
 class TestPdfHttpServerAndBenchmark(unittest.TestCase):
     server: ThreadingHTTPServer

@@ -245,6 +245,7 @@ const ROLE_OPTIONS: Array<{ value: 'all' | UserRole; label: string }> = [
   { value: 'teacher', label: 'Teachers' },
   { value: 'parent', label: 'Parents' },
   { value: 'principal', label: 'Principal' },
+  { value: 'vice_principal', label: 'Vice Principal' },
   { value: 'accountant', label: 'Accountant' },
   { value: 'admin', label: 'Admin' },
 ];

@@ -92,11 +92,12 @@ describe('CEO Backend Hardening: Roles, RBAC, Lifecycle & Performance', () => {
   // ───────────────────────────────────────────────────────────────────────────
   describe('1. RBAC Engine across all 6 roles & Maker-Checker Separation', () => {
     it('enforces default & custom permission boundaries across superadmin, admin, principal, accountant, teacher, and parent', () => {
-      const roles: UserRole[] = ['superadmin', 'admin', 'principal', 'accountant', 'teacher', 'parent'];
+      const roles: UserRole[] = ['superadmin', 'admin', 'principal', 'vice_principal', 'accountant', 'teacher', 'parent'];
       const matrix: Record<UserRole, { allowed: boolean; perm: Parameters<typeof hasUserPermission>[1] }> = {
         superadmin: { allowed: true, perm: 'users.manage_permissions' },
         admin: { allowed: true, perm: 'users.manage_permissions' },
         principal: { allowed: true, perm: 'approvals.review' },
+        vice_principal: { allowed: true, perm: 'fees.collect' },
         accountant: { allowed: true, perm: 'salary.disburse' },
         teacher: { allowed: false, perm: 'fees.collect' },
         parent: { allowed: false, perm: 'users.view' },

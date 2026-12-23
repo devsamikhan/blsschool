@@ -24,7 +24,7 @@ import { formatPkPhone } from '@/lib/phoneUtils';
 import { openWhatsApp } from '@/lib/whatsapp';
 import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
-import { resolveCurrentPrintActor } from '@/lib/pdf/pythonPrintClient';
+import { formatRoleLabel, resolveCurrentPrintActor } from '@/lib/pdf/pythonPrintClient';
 
 interface UserWelcomeSlipModalProps {
   isOpen: boolean;
@@ -66,6 +66,8 @@ function getRolePrintColors(role: string): { bg: string; fg: string; border: str
       return { bg: '#eff6ff', fg: '#1d4ed8', border: '#bfdbfe' };
     case 'principal':
       return { bg: '#fffbeb', fg: '#b45309', border: '#fde68a' };
+    case 'vice_principal':
+      return { bg: '#f0fdfa', fg: '#0f766e', border: '#99f6e4' };
     case 'accountant':
       return { bg: '#f0fdfa', fg: '#0f766e', border: '#99f6e4' };
     default:
@@ -101,7 +103,7 @@ export function UserWelcomeSlipModal({
   if (!user) return null;
 
   const resolvedSchoolName = (schoolName || getActiveTenantRecord().schoolName || 'BLS School').trim();
-  const roleTitle = user.role.charAt(0).toUpperCase() + user.role.slice(1);
+  const roleTitle = formatRoleLabel(user.role);
   const rawPass = (password || '').trim();
   const hasPlaintextPassword =
     Boolean(rawPass) &&
@@ -222,7 +224,6 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
         .join('') || 'BL'
     );
     const safeName = escapeHtml(user.name);
-    const safeRole = escapeHtml(user.role);
     const safeRoleTitle = escapeHtml(roleTitle);
     const safeId = escapeHtml(displayLoginId);
     const safePass = escapeHtml(displayPassword);
@@ -596,7 +597,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
             </div>
           </div>
           <div class="badges">
-            <span class="role-pill">${safeRole}</span>
+            <span class="role-pill">${safeRoleTitle}</span>
             ${safeClass ? `<span class="class-pill">${safeClass}</span>` : ''}
           </div>
         </div>
@@ -682,6 +683,8 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
         'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border-blue-200 dark:border-blue-800',
       principal:
         'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+      vice_principal:
+        'bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300 border-teal-200 dark:border-teal-800',
       accountant:
         'bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300 border-teal-200 dark:border-teal-800',
       parent:
@@ -785,7 +788,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                     roleBadgeStyle
                   )}
                 >
-                  {user.role}
+                  {roleTitle}
                 </span>
                 {classNameTitle && (
                   <span className="text-[10px] font-bold px-2.5 py-1 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 max-w-[160px] truncate">

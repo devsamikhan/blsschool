@@ -65,6 +65,7 @@ const VALID_USER_ROLES = new Set<UserRole>([
   'superadmin',
   'admin',
   'principal',
+  'vice_principal',
   'accountant',
   'teacher',
   'parent',

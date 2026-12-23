@@ -29,8 +29,10 @@ import {
   finalizeQrAttendanceRegisters,
   getAttendanceWindowState,
 } from '../../lib/attendance/qrAttendanceEngine';
+import { isTeacherAttendanceRecord } from '../../lib/attendance/teacherAttendanceEngine';
 import { printHtmlContentSafely } from '../../lib/pdf/printBridge';
-import { downloadSmartA4Pdf } from '../../lib/pdf/pythonPrintClient';
+import { downloadSmartA4Pdf, formatRoleLabel } from '../../lib/pdf/pythonPrintClient';
+import { printWholeSchoolDailyAttendanceReport } from '../../lib/pdf/schoolDailyAttendanceReport';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { Skeleton } from '../../components/ui/SkeletonLoader';
@@ -39,9 +41,12 @@ import { AppModal } from '../../components/common/AppModal';
 import { SearchBar } from '@/components/common/SearchBar';
 import { matchesSmartSearch } from '@/lib/search/smartSearch';
 import { QrAttendanceScannerModal } from '../../components/attendance/QrAttendanceScannerModal';
+import { AttendanceClosedDialog } from '../../components/attendance/AttendanceClosedDialog';
+import { StudentAttendanceHistoryModal } from '../../components/attendance/StudentAttendanceHistoryModal';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import { openWhatsApp } from '@/lib/whatsapp';
+import { openSms } from '@/lib/sms';
 import { toast } from 'sonner';
 import {
   Calendar as CalendarIcon,
@@ -53,6 +58,7 @@ import {
   Users,
   Phone,
   MessageCircle,
+  MessageSquare,
   BellRing,
   Send,
   RotateCcw,
@@ -65,6 +71,7 @@ import {
   Printer,
   FileDown,
   ShieldCheck,
+  History,
 } from 'lucide-react';
 
 const DEFAULT_ABSENTEE_TEMPLATE =
@@ -180,6 +187,14 @@ export function PrincipalAttendance() {
   const [sendAlertsOnRelock, setSendAlertsOnRelock] = useState(true);
   const [isUnlocking, setIsUnlocking] = useState(false);
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
+  const [isClosedDialogOpen, setIsClosedDialogOpen] = useState(false);
+  const [historyStudent, setHistoryStudent] = useState<{
+    student: User;
+    classLabel?: string;
+  } | null>(null);
+
+  const actorRole = user?.role || 'principal';
+  const actorRoleLabel = formatRoleLabel(actorRole);
 
   const loadData = useCallback(async () => {
     try {
@@ -190,7 +205,7 @@ export function PrincipalAttendance() {
         getAllTeacherClasses(),
         getAllParentNotifications(),
       ]);
-      setAttendanceList(att);
+      setAttendanceList(att.filter((r) => !isTeacherAttendanceRecord(r)));
       setClasses(cls);
       setUsers(usrs);
       setTeacherClasses(tcs);
@@ -209,7 +224,7 @@ export function PrincipalAttendance() {
         getAllAttendance(),
         getAllParentNotifications(),
       ]);
-      setAttendanceList(att);
+      setAttendanceList(att.filter((r) => !isTeacherAttendanceRecord(r)));
       setNotifications(notifs);
     } catch (error) {
       console.error('Failed to refresh attendance and notifications:', error);
@@ -379,6 +394,43 @@ export function PrincipalAttendance() {
       );
     },
     [activeTenant?.id, activeTenant?.schoolName]
+  );
+
+  const schoolLogoUrl = useMemo(() => activeTenant?.logoUrl?.trim() || undefined, [activeTenant?.logoUrl]);
+
+  const openStudentHistory = useCallback(
+    (
+      studentId: string,
+      fallbackName: string,
+      opts?: {
+        regNo?: string;
+        phone?: string;
+        whatsappPhone?: string;
+        classId?: string;
+        classLabel?: string;
+      }
+    ) => {
+      const matchedUser = users.find((u) => u.id === studentId);
+      const studentObj: User =
+        matchedUser ||
+        ({
+          id: studentId,
+          schoolId: opts?.regNo || studentId,
+          regNo: opts?.regNo || '',
+          name: fallbackName,
+          email: '',
+          role: 'student',
+          classId: opts?.classId || '',
+          phone: opts?.phone || '',
+          whatsappPhone: opts?.whatsappPhone || opts?.phone || '',
+          createdAt: '',
+        } as User);
+      setHistoryStudent({
+        student: studentObj,
+        classLabel: opts?.classLabel,
+      });
+    },
+    [users]
   );
 
   // Auto-stage unsubmitted / open morning registers once at/after 09:30 AM cutoff without sending parent reports prematurely
@@ -702,6 +754,12 @@ export function PrincipalAttendance() {
         toast.info('This register is already approved. Unlock it first to modify statuses.');
         return;
       }
+      const currentWindow = getAttendanceWindowState();
+      setWindowState(currentWindow);
+      if (!currentWindow.isOpen) {
+        setIsClosedDialogOpen(true);
+        return;
+      }
       const key = `${selectedDate}::${cls.id}`;
       setEditedRecordsByKey((prev) => {
         const base = prev[key] || getEffectiveRecordsForClass(cls, rec);
@@ -834,7 +892,11 @@ export function PrincipalAttendance() {
   const getPrincipalSentLogsForStudent = useCallback(
     (studentId: string, channelFilter?: 'push' | 'whatsapp') =>
       (notifications as ParentNotificationWithTargetDate[]).filter((n) => {
-        if (n.studentId !== studentId || n.senderRole !== 'principal' || n.type !== 'absent') {
+        if (
+          n.studentId !== studentId ||
+          !['principal', 'vice_principal'].includes(n.senderRole) ||
+          n.type !== 'absent'
+        ) {
           return false;
         }
         if (channelFilter === 'push' && n.channel && n.channel !== 'push') return false;
@@ -888,11 +950,11 @@ export function PrincipalAttendance() {
         studentRegNo: student.regDisplay,
         classId: student.classId,
         className: student.classLabel,
-        title: 'Principal Absentee Notice (WhatsApp)',
+        title: `${actorRoleLabel} Absentee Notice (WhatsApp)`,
         message: msg,
         type: 'absent',
-        senderName: user?.name || 'Principal',
-        senderRole: 'principal',
+        senderName: user?.name || actorRoleLabel,
+        senderRole: actorRole,
         channel: 'whatsapp',
         targetDate: selectedDate,
         isRead: false,
@@ -906,6 +968,16 @@ export function PrincipalAttendance() {
     }
   };
 
+  const handleSendSmsNotice = async (student: EnrichedAbsentStudent) => {
+    const phone = student.callPhone || student.waPhone;
+    const msg = buildStudentNoticeText(student);
+    await openSms({
+      phone,
+      message: msg,
+      recipientName: student.studentName,
+    });
+  };
+
   const handleSendPushNotice = async (student: EnrichedAbsentStudent) => {
     const msg = buildStudentNoticeText(student);
     try {
@@ -916,11 +988,11 @@ export function PrincipalAttendance() {
         studentRegNo: student.regDisplay,
         classId: student.classId,
         className: student.classLabel,
-        title: 'Principal Absentee Notice',
+        title: `${actorRoleLabel} Absentee Notice`,
         message: msg,
         type: 'absent',
-        senderName: user?.name || 'Principal',
-        senderRole: 'principal',
+        senderName: user?.name || actorRoleLabel,
+        senderRole: actorRole,
         channel: 'push',
         targetDate: selectedDate,
         isRead: false,
@@ -1193,6 +1265,41 @@ export function PrincipalAttendance() {
     }
   };
 
+  const handlePrintWholeSchoolA4Report = useCallback(() => {
+    const approvalLabel =
+      classes.length > 0 && approvalCounts.approved === classes.length
+        ? `All ${classes.length} Classes Approved`
+        : `${approvalCounts.approved}/${classes.length} Approved`;
+    const res = printWholeSchoolDailyAttendanceReport({
+      schoolName: schoolDisplayName,
+      schoolLogoUrl,
+      date: selectedDate,
+      classes,
+      students: users,
+      attendanceRecords: attendanceList,
+      printedByName: user?.name || actorRoleLabel,
+      printedByRole: actorRoleLabel,
+      approvalLabel,
+    });
+    if (res.method === 'download') {
+      toast.info('Direct print unavailable — downloaded single-A4 whole-school attendance report.');
+    } else if (res.ok) {
+      toast.success(`Prepared single-A4 whole-school report for ${selectedDate}.`);
+    } else {
+      toast.error('Unable to start printing on this device.');
+    }
+  }, [
+    classes,
+    approvalCounts.approved,
+    schoolDisplayName,
+    schoolLogoUrl,
+    selectedDate,
+    users,
+    attendanceList,
+    user?.name,
+    actorRoleLabel,
+  ]);
+
   const handlePrintClassAttendanceReport = () => {
     if (!selectedClass) return;
     const rows = selectedEffectiveRecords;
@@ -1203,7 +1310,7 @@ export function PrincipalAttendance() {
     const absentCnt = rows.filter((r) => r.status === 'absent').length;
     const ratePct = enrolled > 0 ? Math.round(((presentCnt + lateCnt) / enrolled) * 100) : 0;
 
-    const printedBy = `${user?.name || 'Principal'} (Principal)`;
+    const printedBy = `${user?.name || actorRoleLabel} (${actorRoleLabel})`;
     const printedAt = new Date().toLocaleString('en-GB');
     const teacherName = resolveClassTeacherName(selectedClass, selectedRecord || undefined);
     const approvalStamp =
@@ -1334,11 +1441,11 @@ export function PrincipalAttendance() {
       const absentCnt = rows.filter((r) => r.status === 'absent').length;
       const ratePct = enrolled > 0 ? Math.round(((presentCnt + lateCnt) / enrolled) * 100) : 0;
 
-      const principalName = user?.name || 'Principal';
-      const printedBy = `${principalName} (Principal)`;
+      const actorName = user?.name || actorRoleLabel;
+      const printedBy = `${actorName} (${actorRoleLabel})`;
       const approvedByStamp =
         selectedRecord?.approvalStatus === 'approved'
-          ? `Approved By: ${selectedRecord.approvedByName || principalName}`
+          ? `Approved By: ${selectedRecord.approvedByName || actorName}`
           : 'Pending Principal Approval';
 
       const tableRows = rows.map((entry, idx) => {
@@ -1373,8 +1480,8 @@ export function PrincipalAttendance() {
           subtitle: `Date: ${selectedDate} | ${approvedByStamp} | Printed By: ${printedBy}`,
           docRef: `ATT-${selectedDate.replace(/-/g, '')}`,
           printedBy,
-          printedByName: principalName,
-          printedByRole: 'Principal',
+          printedByName: actorName,
+          printedByRole: actorRoleLabel,
           printedAt: new Date().toLocaleString('en-GB'),
           orientation: 'portrait',
           summary: [
@@ -1424,11 +1531,11 @@ export function PrincipalAttendance() {
             studentRegNo: student.regDisplay,
             classId: student.classId,
             className: student.classLabel,
-            title: 'Principal Absentee Notice',
+            title: `${actorRoleLabel} Absentee Notice`,
             message: buildStudentNoticeText(student),
             type: 'absent',
-            senderName: user?.name || 'Principal',
-            senderRole: 'principal',
+            senderName: user?.name || actorRoleLabel,
+            senderRole: actorRole,
             channel: 'push',
             targetDate: selectedDate,
             isRead: false,
@@ -1437,7 +1544,7 @@ export function PrincipalAttendance() {
         )
       );
       toast.success(
-        `Sent Principal App Push notices to ${unnotifiedAllAbsent.length} unnotified absent parent(s) across all classes.`
+        `Sent ${actorRoleLabel} App Push notices to ${unnotifiedAllAbsent.length} unnotified absent parent(s) across all classes.`
       );
     } catch {
       toast.error('Failed to send batch absentee push notifications.');
@@ -1459,11 +1566,11 @@ export function PrincipalAttendance() {
             studentRegNo: student.regDisplay,
             classId: selectedClass.id,
             className: selectedClassLabel,
-            title: 'Principal Absentee Notice',
+            title: `${actorRoleLabel} Absentee Notice`,
             message: buildStudentNoticeText(student),
             type: 'absent',
-            senderName: user?.name || 'Principal',
-            senderRole: 'principal',
+            senderName: user?.name || actorRoleLabel,
+            senderRole: actorRole,
             channel: 'push',
             targetDate: selectedDate,
             isRead: false,
@@ -1472,7 +1579,7 @@ export function PrincipalAttendance() {
         )
       );
       toast.success(
-        `Sent Principal App Push notices to ${bulkTargetStudents.length} absent parent(s) in ${selectedClassLabel}.`
+        `Sent ${actorRoleLabel} App Push notices to ${bulkTargetStudents.length} absent parent(s) in ${selectedClassLabel}.`
       );
       setIsBulkConfirmOpen(false);
     } catch {
@@ -1555,8 +1662,8 @@ export function PrincipalAttendance() {
       });
       await recordActivityLog({
         action: `Unlocked attendance register for ${selectedClassLabel} (${selectedDate}) for teacher re-marking`,
-        user: user?.name || 'Principal',
-        role: 'principal',
+        user: user?.name || actorRoleLabel,
+        role: actorRole,
         type: 'system',
         metadata: {
           attendanceId: selectedRecord.id,
@@ -1620,8 +1727,8 @@ export function PrincipalAttendance() {
               title: 'Absentee Alert',
               message: `${entry.studentName} was marked Absent on ${selectedDate}.`,
               type: 'absent',
-              senderName: user?.name || 'Principal',
-              senderRole: 'principal',
+              senderName: user?.name || actorRoleLabel,
+              senderRole: actorRole,
               channel: 'push',
               targetDate: selectedDate,
               isRead: false,
@@ -1638,8 +1745,8 @@ export function PrincipalAttendance() {
             ? ` and finalized ${relockPreview.missingActiveStudents.length} unscanned student(s) as absent`
             : ''
         }`,
-        user: user?.name || 'Principal',
-        role: 'principal',
+        user: user?.name || actorRoleLabel,
+        role: actorRole,
         type: 'system',
         metadata: {
           attendanceId: selectedRecord.id,
@@ -1720,8 +1827,24 @@ export function PrincipalAttendance() {
 
           <Button
             type="button"
+            variant="outline"
+            onClick={handlePrintWholeSchoolA4Report}
+            className="min-h-[44px] px-4 rounded-xl border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold shadow-sm inline-flex items-center justify-center gap-2 shrink-0"
+          >
+            <Printer className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>Print Whole-School A4 Report</span>
+          </Button>
+
+          <Button
+            type="button"
             disabled={classes.length === 0}
             onClick={() => {
+              const currentWindow = getAttendanceWindowState();
+              setWindowState(currentWindow);
+              if (!currentWindow.isOpen) {
+                setIsClosedDialogOpen(true);
+                return;
+              }
               const today = getLocalTodayDate();
               if (selectedDate !== today) {
                 setSelectedDate(today);
@@ -1737,7 +1860,7 @@ export function PrincipalAttendance() {
         </div>
       </div>
 
-      {/* Morning Attendance Window (06:00 AM – 09:30 AM) Status Banner + Bulk Approve CTA */}
+      {/* Morning Attendance Window (05:00 AM – 09:30 AM) Status Banner + Bulk Approve CTA */}
       <div
         className={cn(
           'rounded-2xl border p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3.5',
@@ -1791,21 +1914,33 @@ export function PrincipalAttendance() {
           </div>
         </div>
 
-        <Button
-          type="button"
-          disabled={approvalCounts.pendingClassIds.length === 0 || isApprovingAll}
-          onClick={handleApproveAllPendingClasses}
-          className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm inline-flex items-center justify-center gap-2 shrink-0 w-full lg:w-auto"
-        >
-          <ShieldCheck className="h-4 w-4 shrink-0" />
-          <span>
-            {isApprovingAll
-              ? 'Approving & Notifying Parents...'
-              : approvalCounts.pendingClassIds.length === 0
-              ? 'All Pending Classes Approved'
-              : `Approve All Pending Classes & Notify Parents (${approvalCounts.pendingClassIds.length})`}
-          </span>
-        </Button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0 w-full lg:w-auto">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handlePrintWholeSchoolA4Report}
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold shadow-sm inline-flex items-center justify-center gap-2 shrink-0 w-full sm:w-auto"
+          >
+            <Printer className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>Print Whole-School A4 Report</span>
+          </Button>
+
+          <Button
+            type="button"
+            disabled={approvalCounts.pendingClassIds.length === 0 || isApprovingAll}
+            onClick={handleApproveAllPendingClasses}
+            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm inline-flex items-center justify-center gap-2 shrink-0 w-full sm:w-auto"
+          >
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <span>
+              {isApprovingAll
+                ? 'Approving & Notifying Parents...'
+                : approvalCounts.pendingClassIds.length === 0
+                ? 'All Pending Classes Approved'
+                : `Approve All Pending Classes & Notify Parents (${approvalCounts.pendingClassIds.length})`}
+            </span>
+          </Button>
+        </div>
       </div>
 
       {/* School-Wide Totals Banner */}
@@ -2042,9 +2177,23 @@ export function PrincipalAttendance() {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold text-slate-900 dark:text-white break-words">
-                            {student.studentName}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openStudentHistory(student.studentId, student.studentName, {
+                                regNo: student.regDisplay,
+                                phone: student.callPhone,
+                                whatsappPhone: student.waPhone,
+                                classId: student.classId,
+                                classLabel: student.classLabel,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-left text-sm font-bold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline transition-colors break-words"
+                            title={`View all-time attendance history for ${student.studentName}`}
+                          >
+                            <span>{student.studentName}</span>
+                            <History className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          </button>
                           <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
                             {student.classLabel}
                           </span>
@@ -2102,6 +2251,16 @@ export function PrincipalAttendance() {
                         <span className="hidden sm:inline">
                           {sendingKey === `wa-${student.studentId}` ? 'Opening...' : 'Send WhatsApp Notice'}
                         </span>
+                      </Button>
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => void handleSendSmsNotice(student)}
+                        className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+                        <span>SMS</span>
                       </Button>
 
                       {student.callPhone ? (
@@ -2288,7 +2447,7 @@ export function PrincipalAttendance() {
                       ) : stage === 'open_window' ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
                           {hasQrMethod ? <QrCode className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                          Open Window 06:00–09:30
+                          Open Window {ATTENDANCE_WINDOW_START_LABEL}–{ATTENDANCE_WINDOW_END_LABEL}
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700 shrink-0">
@@ -2396,7 +2555,7 @@ export function PrincipalAttendance() {
                   if (stage === 'open_window') {
                     return (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                        <Unlock className="h-3 w-3" /> Open Window 06:00–09:30
+                        <Unlock className="h-3 w-3" /> Open Window {ATTENDANCE_WINDOW_START_LABEL}–{ATTENDANCE_WINDOW_END_LABEL}
                       </span>
                     );
                   }
@@ -2635,9 +2794,23 @@ export function PrincipalAttendance() {
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-sm font-bold text-slate-900 dark:text-white break-words">
-                                    {student.studentName}
-                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openStudentHistory(student.studentId, student.studentName, {
+                                        regNo: student.regDisplay,
+                                        phone: student.callPhone,
+                                        whatsappPhone: student.waPhone,
+                                        classId: student.classId,
+                                        classLabel: student.classLabel,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 text-left text-sm font-bold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline transition-colors break-words"
+                                    title={`View all-time attendance history for ${student.studentName}`}
+                                  >
+                                    <span>{student.studentName}</span>
+                                    <History className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                  </button>
                                   <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-600 dark:text-slate-300 max-w-full truncate">
                                     {student.regDisplay}
                                   </span>
@@ -2692,6 +2865,16 @@ export function PrincipalAttendance() {
                                     ? 'Opening...'
                                     : 'Send WhatsApp Notice'}
                                 </span>
+                              </Button>
+
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => void handleSendSmsNotice(student)}
+                                className="min-h-[44px] h-auto py-2 px-3 sm:px-3.5 rounded-xl border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-semibold w-full sm:w-auto justify-center whitespace-normal text-center leading-tight"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5 mr-1.5 shrink-0" />
+                                <span>SMS</span>
                               </Button>
 
                               {student.callPhone ? (
@@ -2802,9 +2985,25 @@ export function PrincipalAttendance() {
                             key={student.studentId}
                             className="px-3 sm:px-4 py-2.5 min-h-[44px] flex items-center justify-between gap-2 text-xs"
                           >
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-900 dark:text-white truncate">
-                                {idx + 1}. {student.studentName}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openStudentHistory(student.studentId, student.studentName, {
+                                  regNo: reg,
+                                  phone: student.phone || u?.phone,
+                                  whatsappPhone: student.whatsappPhone || u?.whatsappPhone,
+                                  classId: selectedClass.id,
+                                  classLabel: selectedClassLabel,
+                                })
+                              }
+                              className="min-w-0 flex-1 text-left group rounded-lg py-0.5 -my-0.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                              title={`View all-time attendance history for ${student.studentName}`}
+                            >
+                              <p className="font-semibold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 group-hover:underline transition-colors truncate inline-flex items-center gap-1 max-w-full">
+                                <span className="truncate">
+                                  {idx + 1}. {student.studentName}
+                                </span>
+                                <History className="h-3 w-3 text-slate-400 group-hover:text-indigo-500 shrink-0" />
                               </p>
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{reg}</p>
@@ -2814,7 +3013,7 @@ export function PrincipalAttendance() {
                                   </span>
                                 )}
                               </div>
-                            </div>
+                            </button>
                             {canAdjust ? (
                               <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700 shrink-0">
                                 {(
@@ -3044,6 +3243,20 @@ export function PrincipalAttendance() {
           subtitle={`Scanning across all ${classes.length} campus classrooms for ${getLocalTodayDate()}`}
         />
       )}
+
+      <AttendanceClosedDialog
+        isOpen={isClosedDialogOpen}
+        onClose={() => setIsClosedDialogOpen(false)}
+        windowState={windowState}
+      />
+
+      <StudentAttendanceHistoryModal
+        isOpen={Boolean(historyStudent)}
+        onClose={() => setHistoryStudent(null)}
+        student={historyStudent?.student || null}
+        classNameLabel={historyStudent?.classLabel}
+        attendanceRecords={attendanceList}
+      />
     </div>
   );
 }

@@ -20,6 +20,7 @@ export const ILLUSTRATION_ASSETS: Record<IllustrationKey, string> = {
   superadmin: roleAdminImg,
   admin: roleAdminImg,
   principal: rolePrincipalImg,
+  vice_principal: rolePrincipalImg,
   teacher: roleTeacherImg,
   student: roleStudentImg,
   parent: roleParentImg,

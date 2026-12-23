@@ -304,6 +304,19 @@ interface WriteRoleContext {
   resourceId?: string;
 }
 
+const TEACHER_ATTENDANCE_MARKER = '__TEACHER_ATTENDANCE__';
+
+function isTeacherAttendancePayload(
+  record?: { id?: string; classId?: string } | null
+): boolean {
+  if (!record) return false;
+  if (record.classId === TEACHER_ATTENDANCE_MARKER) return true;
+  if (typeof record.id === 'string' && record.id.includes(TEACHER_ATTENDANCE_MARKER)) {
+    return true;
+  }
+  return false;
+}
+
 function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): void {
   const activeUser = getActiveAuthUser();
   if (!activeUser) return;
@@ -314,20 +327,70 @@ function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): v
   const normalized = normalizeResource(resource);
   const activeTenantId = getActiveTenantId();
 
-  if (normalized === 'attendance' && context?.method === 'DELETE') {
-    if (!['superadmin', 'admin', 'principal'].includes(String(activeUser.role))) {
-      throw new Error(
-        'Access denied: Only SuperAdmin, Admin, or Principal can delete attendance records.'
-      );
+  if (normalized === 'attendance') {
+    const targetAttId = String(context?.resourceId || context?.payload?.id || '');
+    const existingAtt = targetAttId
+      ? reactiveStore
+          .getCollection<AttendanceRecord>('attendance', activeTenantId)
+          .find((a) => a.id === targetAttId && assertTenantIsolation(a.tenantId, activeTenantId))
+      : undefined;
+    const isTeacherAttTarget =
+      isTeacherAttendancePayload(context?.payload) ||
+      isTeacherAttendancePayload({ id: targetAttId }) ||
+      isTeacherAttendancePayload(existingAtt);
+
+    if (isTeacherAttTarget) {
+      if (
+        activeUser.role !== 'principal' &&
+        activeUser.role !== 'accountant' &&
+        activeUser.role !== 'vice_principal'
+      ) {
+        throw new Error(
+          'Access denied: only principal, vice_principal, and accountant accounts can manage teacher attendance.'
+        );
+      }
+      return;
+    }
+
+    if (context?.method === 'DELETE') {
+      if (!['superadmin', 'admin', 'principal'].includes(String(activeUser.role))) {
+        throw new Error(
+          'Access denied: Only SuperAdmin, Admin, or Principal can delete attendance records.'
+        );
+      }
+    }
+  }
+
+  if (activeUser.role === 'vice_principal') {
+    const vpNotifType = context?.payload?.type;
+    const isAllowedVpNotification =
+      normalized === 'parentNotifications' &&
+      context?.method === 'POST' &&
+      (vpNotifType === 'fee' ||
+        vpNotifType === 'absent' ||
+        vpNotifType === 'attendance' ||
+        vpNotifType === 'general');
+    const isAllowedVpResource =
+      normalized === 'attendance' ||
+      normalized === 'feeRecords' ||
+      normalized === 'activityLogs' ||
+      isAllowedVpNotification;
+    if (!isAllowedVpResource) {
+      throw new Error(`Access denied: vice_principal accounts cannot mutate ${normalized}.`);
     }
   }
 
   if (activeUser.role === 'accountant') {
+    const isAllowedAccountantFeeNotification =
+      normalized === 'parentNotifications' &&
+      context?.method === 'POST' &&
+      context.payload?.type === 'fee';
     const isAllowedAccountantResource =
       normalized === 'feeRecords' ||
       normalized === 'expenses' ||
       normalized === 'dailyClosings' ||
       normalized === 'activityLogs' ||
+      isAllowedAccountantFeeNotification ||
       /^(erp|vendor|payroll|journal|ledger|closing|fee|expense)/i.test(normalized);
     if (!isAllowedAccountantResource) {
       throw new Error(`Access denied: accountant accounts cannot mutate ${normalized}.`);
@@ -718,6 +781,7 @@ const runTenantQuotaCheck = (kind: 'students' | 'teachers', tenantId: string) =>
 const ROLE_PREFIX_MAP: Record<User['role'], string> = {
   admin: 'ADM',
   principal: 'PRN',
+  vice_principal: 'VP',
   teacher: 'TCH',
   accountant: 'ACC',
   parent: 'PAR',

@@ -28,6 +28,12 @@ import {
   hasOtherChargeBilledForCycle,
 } from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
+import {
+  findDuplicateStudentMatches,
+  formatDuplicateAdmissionError,
+} from '@/lib/studentIdentity';
+
+const inFlightAdmissionKeys = new Set<string>();
 import { syncEngine } from '@/lib/p2p/syncEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import {
@@ -55,6 +61,7 @@ const generateSafeEntityId = (prefix: string): string => {
 export const ROLE_ID_PREFIXES: Record<UserRole, string> = {
   admin: 'ADM',
   principal: 'PRN',
+  vice_principal: 'VP',
   teacher: 'TCH',
   accountant: 'ACC',
   parent: 'PAR',
@@ -89,6 +96,7 @@ export function buildUserIdentifierIndex(
   const maxRoleSeq: Record<UserRole, number> = {
     admin: 0,
     principal: 0,
+    vice_principal: 0,
     teacher: 0,
     accountant: 0,
     parent: 0,
@@ -873,6 +881,8 @@ export interface AdmitStudentInput {
   initialFeeMode?: 'cash' | 'bank';
   recordedBy?: string;
   recordedByRole?: string;
+  /** Explicit override allowed ONLY for soft/strong name matches (never B-Form or Reg No). */
+  allowDuplicateIdentity?: boolean;
 }
 
 export type AdmissionPayload = AdmitStudentInput;
@@ -984,6 +994,42 @@ export const admitStudentWithInitialFees = async (
 
   const callPhone = formatPkPhone(input.phone);
   const resolvedWhatsappPhone = formatPkPhone(input.whatsappPhone) || callPhone;
+
+  // Atomic in-flight & duplicate admission guard (prevents double-clicks / duplicate admissions)
+  const normLockName = input.name.trim().toLowerCase().replace(/\s+/g, ' ');
+  const normLockFather = input.fatherName.trim().toLowerCase().replace(/\s+/g, ' ');
+  const admissionLockKey = `${activeTenantId}::${normLockName}::${normLockFather}`;
+  if (normLockName && inFlightAdmissionKeys.has(admissionLockKey)) {
+    throw new Error(
+      `Admission for "${input.name.trim()}" is already being processed. Please wait a moment.`
+    );
+  }
+
+  const duplicateMatches = findDuplicateStudentMatches(
+    {
+      name: input.name,
+      fatherName: input.fatherName,
+      classId: targetClassId,
+      phone: callPhone,
+      whatsappPhone: resolvedWhatsappPhone,
+      bFormNumber: input.bFormNumber,
+      regNo: requestedRegNo,
+      tenantId: activeTenantId,
+    },
+    existingUsers
+  );
+  const hardDup = duplicateMatches.find((m) => m.severity === 'hard');
+  if (hardDup) {
+    throw new Error(formatDuplicateAdmissionError(hardDup));
+  }
+  if (duplicateMatches.length > 0 && !input.allowDuplicateIdentity) {
+    throw new Error(formatDuplicateAdmissionError(duplicateMatches[0]));
+  }
+
+  if (normLockName) {
+    inFlightAdmissionKeys.add(admissionLockKey);
+  }
+
   const shouldCreateParent = input.createParentAccount !== false;
 
   const normalizeDigits = (val?: string) => formatPkPhone(val).replace(/\D/g, '');
@@ -1323,6 +1369,10 @@ export const admitStudentWithInitialFees = async (
       await deleteUser(createdStudentId).catch(() => {});
     }
     throw err;
+  } finally {
+    if (normLockName) {
+      inFlightAdmissionKeys.delete(admissionLockKey);
+    }
   }
 };
 

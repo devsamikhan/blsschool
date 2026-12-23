@@ -69,14 +69,14 @@ function assertSenderCanAccessChannel(
 ): void {
   const baseId = stripChannelScope(channelId);
   if (baseId === 'chan-faculty-lounge') {
-    if (!['admin', 'principal', 'teacher', 'accountant'].includes(sender.role)) {
+    if (!['admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(sender.role)) {
       throw new Error(`Unauthorized: role "${sender.role}" cannot access the Faculty Lounge.`);
     }
     return;
   }
 
   if (baseId === 'chan-global-announcements') {
-    if (!['admin', 'principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
+    if (!['admin', 'principal', 'vice_principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
       throw new Error(`Unauthorized: role "${sender.role}" cannot send to this channel.`);
     }
     return;
@@ -84,7 +84,7 @@ function assertSenderCanAccessChannel(
 
   if (baseId.startsWith('chan-class-')) {
     const targetClassId = baseId.slice('chan-class-'.length);
-    if (sender.role === 'admin' || sender.role === 'principal') {
+    if (sender.role === 'admin' || sender.role === 'principal' || sender.role === 'vice_principal') {
       return;
     }
     if (sender.role === 'student') {
@@ -121,7 +121,7 @@ function assertSenderCanAccessChannel(
     throw new Error(`Unauthorized: role "${sender.role}" cannot send to this classroom channel.`);
   }
 
-  if (!['admin', 'principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
+  if (!['admin', 'principal', 'vice_principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
     throw new Error(`Unauthorized: role "${sender.role}" cannot send to this channel.`);
   }
 }
@@ -142,19 +142,19 @@ class MessengerEngine {
         name: '📢 School-Wide Announcements',
         description: 'Official announcements and notices from Administration.',
         type: 'announcement',
-        allowedRoles: ['admin', 'principal', 'teacher', 'student', 'accountant', 'parent'],
+        allowedRoles: ['admin', 'principal', 'vice_principal', 'teacher', 'student', 'accountant', 'parent'],
         unreadCount: 0,
       },
     ];
 
     // Faculty Staff Lounge (Only for staff)
-    if (['admin', 'principal', 'teacher', 'accountant'].includes(user.role)) {
+    if (['admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(user.role)) {
       channels.push({
         id: scopeChannelId('chan-faculty-lounge', tenantId),
         name: '☕ Faculty & Staff Lounge',
         description: 'Private faculty coordination and teacher discussions.',
         type: 'faculty',
-        allowedRoles: ['admin', 'principal', 'teacher', 'accountant'],
+        allowedRoles: ['admin', 'principal', 'vice_principal', 'teacher', 'accountant'],
         unreadCount: 0,
       });
     }
@@ -166,7 +166,7 @@ class MessengerEngine {
       }
       // Include if user is admin/principal OR student in that class OR teacher assigned
       const isEnrolledStudent = user.role === 'student' && user.classId === cls.id;
-      const isTeacherOrAdmin = ['admin', 'principal', 'teacher'].includes(user.role);
+      const isTeacherOrAdmin = ['admin', 'principal', 'vice_principal', 'teacher'].includes(user.role);
 
       if (isEnrolledStudent || isTeacherOrAdmin) {
         channels.push({
@@ -175,7 +175,7 @@ class MessengerEngine {
           description: `Classroom discussions, homework queries, and lecture notes.`,
           type: 'classroom',
           classId: cls.id,
-          allowedRoles: ['admin', 'principal', 'teacher', 'student', 'parent'],
+          allowedRoles: ['admin', 'principal', 'vice_principal', 'teacher', 'student', 'parent'],
           unreadCount: 0,
         });
       }
@@ -189,7 +189,7 @@ class MessengerEngine {
   // ─────────────────────────────────────────
   public getMessagesForChannel(channelId: string, tenantId?: string, viewerRole?: string): ChatMessage[] {
     const baseId = stripChannelScope(channelId);
-    if (baseId === 'chan-faculty-lounge' && viewerRole && !['admin', 'principal', 'teacher', 'accountant'].includes(viewerRole)) {
+    if (baseId === 'chan-faculty-lounge' && viewerRole && !['admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(viewerRole)) {
       return [];
     }
     const resolvedTenantId = resolveTenantId(tenantId);

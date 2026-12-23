@@ -10,6 +10,7 @@ import {
   DollarSign,
   PieChart,
   GraduationCap,
+  ScanLine,
   Settings,
   Building2,
   Layers,
@@ -52,6 +53,12 @@ const ROLE_TABS: Record<Exclude<UserRole, 'student'>, BottomNavItem[]> = {
     { label: 'Attend.', href: '/principal/attendance', icon: Calendar, moduleKey: 'attendance' },
     { label: 'Diaries', href: '/principal/diaries', icon: BookOpen, moduleKey: 'diaries' },
     { label: 'Reports', href: '/principal/reports', icon: PieChart },
+  ],
+  vice_principal: [
+    { label: 'Home', href: '/vice_principal/dashboard', icon: LayoutDashboard },
+    { label: 'Teachers', href: '/vice_principal/teacher-attendance', icon: ScanLine, moduleKey: 'attendance' },
+    { label: 'Students', href: '/vice_principal/attendance', icon: Calendar, moduleKey: 'attendance' },
+    { label: 'Fees', href: '/vice_principal/fees', icon: CreditCard, moduleKey: 'fees' },
   ],
   teacher: [
     { label: 'Home', href: '/teacher/dashboard', icon: LayoutDashboard },

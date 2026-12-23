@@ -96,6 +96,41 @@ def _load_font(size: int, bold: bool = False, italic: bool = False, mono: bool =
         return ImageFont.load_default()
 
 
+_PLACEHOLDER_FATHER_NAMES = {
+    "guardian",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "undefined",
+    "unknown",
+    "-",
+    "—",
+    "--",
+    "not recorded",
+    "not registered",
+    "awaiting link",
+    "parent",
+    "father",
+    "guardian on record",
+    "respected parent",
+}
+
+
+def _resolve_father_name(data: Dict[str, Any], default: str = "—") -> str:
+    for key in ("fatherName", "father_name", "guardianName", "guardian_name", "parentName", "parent_name"):
+        raw = data.get(key)
+        if not isinstance(raw, str):
+            continue
+        cleaned = re.sub(r"\s*\(parent\)\s*$", "", raw.strip(), flags=re.IGNORECASE).strip()
+        if not cleaned:
+            continue
+        if re.sub(r"\s+", " ", cleaned).lower() in _PLACEHOLDER_FATHER_NAMES:
+            continue
+        return cleaned
+    return default
+
+
 def _safe_str(value: Any, default: str = "") -> str:
     if value is None:
         return default
@@ -841,7 +876,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
     issue_date = _safe_str(data.get("issueDate"), datetime.now().strftime("%d/%m/%Y"))
     student_name = _safe_str(data.get("studentName"), "Student Name")
     reg_no = _safe_str(data.get("regNo") or data.get("schoolId"), "N/A")
-    father_name = _safe_str(data.get("fatherName"), "Guardian")
+    father_name = _resolve_father_name(data, "—")
     class_name = _safe_str(data.get("className"), "Class")
     cycle_month = _safe_str(data.get("month"), "")
     cycle_year = _safe_str(data.get("year"), "")
@@ -1277,7 +1312,7 @@ def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
     voucher_no = _safe_str(data.get("voucherNo") or data.get("challanNo"), receipt_no)
     student_name = _safe_str(data.get("studentName"), "Student Name")
     reg_no = _safe_str(data.get("regNo") or data.get("schoolId"), "N/A")
-    father_name = _safe_str(data.get("fatherName"), "Guardian")
+    father_name = _resolve_father_name(data, "—")
     class_name = _safe_str(data.get("className"), "Class")
     cycle_month = _safe_str(data.get("month"), "")
     cycle_year = _safe_str(data.get("year"), "")

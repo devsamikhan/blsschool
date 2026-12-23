@@ -70,6 +70,7 @@ const VALID_ROLES: ReadonlySet<UserRole> = new Set<UserRole>([
   'teacher',
   'student',
   'principal',
+  'vice_principal',
   'accountant',
   'parent',
 ]);
@@ -78,6 +79,7 @@ const STAFF_ROLES: ReadonlySet<UserRole> = new Set<UserRole>([
   'superadmin',
   'admin',
   'principal',
+  'vice_principal',
   'teacher',
   'accountant',
 ]);

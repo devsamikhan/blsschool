@@ -67,7 +67,7 @@ export function NotificationCenter() {
   );
 
   const supportsAlerts = Boolean(
-    user && ['admin', 'principal', 'accountant', 'parent'].includes(user.role)
+    user && ['admin', 'principal', 'vice_principal', 'accountant', 'parent'].includes(user.role)
   );
 
   const fetchNotifications = useCallback(async () => {
@@ -78,12 +78,13 @@ export function NotificationCenter() {
 
     try {
       const isAdmin = user.role === 'admin' || user.role === 'principal';
+      const isVicePrincipal = user.role === 'vice_principal';
       const isAccountant = user.role === 'accountant';
       const isParent = user.role === 'parent';
 
       const [admissions, fees, parentNotifs] = await Promise.all([
         isAdmin ? getAllAdmissions() : Promise.resolve([]),
-        isAdmin || isAccountant ? getAllFeeRecords() : Promise.resolve([]),
+        isAdmin || isAccountant || isVicePrincipal ? getAllFeeRecords() : Promise.resolve([]),
         isParent && user.studentIds?.length
           ? Promise.all(user.studentIds.map((sid) => getParentNotificationsByStudent(sid))).then((r) => r.flat())
           : Promise.resolve([]),
@@ -256,6 +257,8 @@ export function NotificationCenter() {
         navigate('/admin/accounting-erp?tab=fees');
       } else if (user?.role === 'accountant') {
         navigate('/accountant/fees');
+      } else if (user?.role === 'vice_principal') {
+        navigate('/vice_principal/fees');
       } else {
         navigate('/principal/reports');
       }

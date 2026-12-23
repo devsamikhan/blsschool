@@ -10,11 +10,16 @@ import { isActiveEnrolledStudent, todayLocalYmd } from '@/lib/teacher/teacherSco
 import {
   applyQrAttendanceScan,
   ApplyQrAttendanceScanResult,
+  ATTENDANCE_CLOSED_MESSAGE,
+  ATTENDANCE_WINDOW_END_LABEL,
+  ATTENDANCE_WINDOW_START_LABEL,
   extractRegNoFromQrPayload,
   finalizeQrAttendanceRegisters,
+  getAttendanceWindowState,
   QrScanActor,
   revertQrAttendanceScan,
 } from '@/lib/attendance/qrAttendanceEngine';
+import { AttendanceClosedDialog } from '@/components/attendance/AttendanceClosedDialog';
 import {
   getStoredScannerSoundMode,
   playDuplicateFeedback,
@@ -88,22 +93,12 @@ export interface QrAttendanceScannerModalProps {
 const DUPLICATE_COOLDOWN_MS = 3000;
 const FRAME_INTERVAL_MS = 90; // ~11 fps
 const NOTIFY_PARENT_PREF_KEY = 'bls_qr_notify_parent_on_arrival';
-const MORNING_ATTENDANCE_WINDOW_START_MIN = 6 * 60; // 06:00 AM
-const MORNING_ATTENDANCE_WINDOW_END_MIN = 9 * 60 + 30; // 09:30 AM
 
-function getMorningWindowStatus(now: Date = new Date()): {
-  isInsideWindow: boolean;
-  timeLabel: string;
-} {
-  const mins = now.getHours() * 60 + now.getMinutes();
-  const isInsideWindow =
-    mins >= MORNING_ATTENDANCE_WINDOW_START_MIN &&
-    mins <= MORNING_ATTENDANCE_WINDOW_END_MIN;
-  const timeLabel = now.toLocaleTimeString([], {
+function formatLocalTimeLabel(now: Date = new Date()): string {
+  return now.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
   });
-  return { isInsideWindow, timeLabel };
 }
 
 function readNotifyParentPref(): boolean {
@@ -189,9 +184,9 @@ export function QrAttendanceScannerModal({
 
   const [soundMode, setSoundMode] = useState<ScannerSoundMode>(getStoredScannerSoundMode);
   const [notifyParentOnArrival, setNotifyParentOnArrival] = useState<boolean>(readNotifyParentPref);
-  const [morningWindowStatus, setMorningWindowStatus] = useState(() =>
-    getMorningWindowStatus()
-  );
+  const [windowState, setWindowState] = useState(() => getAttendanceWindowState());
+  const [localTimeLabel, setLocalTimeLabel] = useState(() => formatLocalTimeLabel());
+  const [closedDialogOpen, setClosedDialogOpen] = useState(false);
   const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(detectCoarsePointer);
   const [mobilePanel, setMobilePanel] = useState<'scanner' | 'roster'>('scanner');
   const [manualInput, setManualInput] = useState('');
@@ -228,6 +223,7 @@ export function QrAttendanceScannerModal({
   const trackEndedCleanupRef = useRef<(() => void) | null>(null);
   const jsQrFrameCounterRef = useRef<number>(0);
   const confirmLockOpenRef = useRef<boolean>(confirmLockOpen);
+  const closedDialogOpenRef = useRef<boolean>(closedDialogOpen);
   const soundModeRef = useRef<ScannerSoundMode>(soundMode);
   const usbInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -238,6 +234,10 @@ export function QrAttendanceScannerModal({
   useEffect(() => {
     confirmLockOpenRef.current = confirmLockOpen;
   }, [confirmLockOpen]);
+
+  useEffect(() => {
+    closedDialogOpenRef.current = closedDialogOpen;
+  }, [closedDialogOpen]);
 
   useEffect(() => {
     soundModeRef.current = soundMode;
@@ -251,7 +251,8 @@ export function QrAttendanceScannerModal({
     if (isActivePanel) {
       setSoundMode(getStoredScannerSoundMode());
       setNotifyParentOnArrival(readNotifyParentPref());
-      setMorningWindowStatus(getMorningWindowStatus());
+      setWindowState(getAttendanceWindowState());
+      setLocalTimeLabel(formatLocalTimeLabel());
       unlockScannerAudio();
     } else {
       stopScannerSpeech();
@@ -261,7 +262,8 @@ export function QrAttendanceScannerModal({
   useEffect(() => {
     if (!isActivePanel) return;
     const timer = setInterval(() => {
-      setMorningWindowStatus(getMorningWindowStatus());
+      setWindowState(getAttendanceWindowState());
+      setLocalTimeLabel(formatLocalTimeLabel());
     }, 15000);
     return () => clearInterval(timer);
   }, [isActivePanel]);
@@ -574,6 +576,20 @@ export function QrAttendanceScannerModal({
 
   const processSingleScan = useCallback(async (item: QueuedScanItem) => {
     const { rawCode, source, normalizedKey } = item;
+    const currentWindow = getAttendanceWindowState();
+    setWindowState(currentWindow);
+    if (!currentWindow.isOpen) {
+      playWarningFeedback(soundModeRef.current);
+      setLastFeedback({
+        tone: 'warning',
+        headline: 'Attendance Closed',
+        detail: ATTENDANCE_CLOSED_MESSAGE,
+        code: normalizedKey,
+      });
+      setClosedDialogOpen(true);
+      return;
+    }
+
     const now = Date.now();
     const lastAt = cooldownMapRef.current.get(normalizedKey) || 0;
     if (now - lastAt < DUPLICATE_COOLDOWN_MS) {
@@ -683,6 +699,17 @@ export function QrAttendanceScannerModal({
           detail: result.message,
           code: result.normalizedCode,
         });
+      } else if (result.status === 'outside_window') {
+        setWindowState(getAttendanceWindowState());
+        playWarningFeedback(activeSoundMode);
+        setLastFeedback({
+          tone: 'warning',
+          headline: 'Attendance Closed',
+          detail: result.message || ATTENDANCE_CLOSED_MESSAGE,
+          code: result.normalizedCode,
+        });
+        setClosedDialogOpen(true);
+        return;
       } else if (result.status === 'register_locked') {
         playWarningFeedback(activeSoundMode);
         setLastFeedback({
@@ -736,6 +763,21 @@ export function QrAttendanceScannerModal({
       const trimmed = rawCode.trim();
       if (!trimmed) return false;
 
+      const currentWindow = getAttendanceWindowState();
+      setWindowState(currentWindow);
+      if (!currentWindow.isOpen) {
+        const closedKey = extractRegNoFromQrPayload(trimmed) || trimmed.toUpperCase();
+        playWarningFeedback(soundModeRef.current);
+        setLastFeedback({
+          tone: 'warning',
+          headline: 'Attendance Closed',
+          detail: ATTENDANCE_CLOSED_MESSAGE,
+          code: closedKey,
+        });
+        setClosedDialogOpen(true);
+        return false;
+      }
+
       const normalizedKey = extractRegNoFromQrPayload(trimmed) || trimmed.toUpperCase();
       const now = Date.now();
       const lastAt = cooldownMapRef.current.get(normalizedKey) || 0;
@@ -775,7 +817,7 @@ export function QrAttendanceScannerModal({
 
   // Scoped USB Wedge keyboard capture on desktop when focus isn't inside another input
   useEffect(() => {
-    if (!isActivePanel || isCoarsePointer || confirmLockOpen) return;
+    if (!isActivePanel || isCoarsePointer || confirmLockOpen || closedDialogOpen) return;
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -809,7 +851,7 @@ export function QrAttendanceScannerModal({
     return () => {
       window.removeEventListener('keydown', handleGlobalKeyDown);
     };
-  }, [isActivePanel, isCoarsePointer, confirmLockOpen]);
+  }, [isActivePanel, isCoarsePointer, confirmLockOpen, closedDialogOpen]);
 
   const startCameraAndScanner = useCallback(async () => {
     stopCameraStream();
@@ -960,6 +1002,7 @@ export function QrAttendanceScannerModal({
 
         if (
           !confirmLockOpenRef.current &&
+          !closedDialogOpenRef.current &&
           timestamp - lastFrameAtRef.current >= FRAME_INTERVAL_MS &&
           !isDecodingRef.current &&
           videoRef.current.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA &&
@@ -976,7 +1019,13 @@ export function QrAttendanceScannerModal({
             detector
               .detect(v)
               .then((barcodes) => {
-                if (confirmLockOpenRef.current || sessionId !== cameraSessionIdRef.current) return;
+                if (
+                  confirmLockOpenRef.current ||
+                  closedDialogOpenRef.current ||
+                  sessionId !== cameraSessionIdRef.current
+                ) {
+                  return;
+                }
                 if (barcodes && barcodes.length > 0) {
                   for (const barcode of barcodes) {
                     const raw = barcode?.rawValue?.trim();
@@ -1114,6 +1163,13 @@ export function QrAttendanceScannerModal({
 
   const handleUndoScan = async (item: ScannedRosterItem) => {
     if (item.isLocked) return;
+    const currentWindow = getAttendanceWindowState();
+    setWindowState(currentWindow);
+    if (!currentWindow.isOpen) {
+      playWarningFeedback(soundModeRef.current);
+      setClosedDialogOpen(true);
+      return;
+    }
     unlockScannerAudio();
     const revertKey = `${item.classId}-${item.studentId}`;
     try {
@@ -1156,6 +1212,14 @@ export function QrAttendanceScannerModal({
 
   const handleConfirmLockRegisters = async () => {
     if (lockSummary.targetIds.length === 0) return;
+    const currentWindow = getAttendanceWindowState();
+    setWindowState(currentWindow);
+    if (!currentWindow.isOpen) {
+      setConfirmLockOpen(false);
+      playWarningFeedback(soundModeRef.current);
+      setClosedDialogOpen(true);
+      return;
+    }
     unlockScannerAudio();
     try {
       setIsLocking(true);
@@ -1189,23 +1253,42 @@ export function QrAttendanceScannerModal({
         <div
           className={cn(
             'inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold border',
-            morningWindowStatus.isInsideWindow
+            windowState.isOpen
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-              : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+              : 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
           )}
         >
-          <Clock className="h-3.5 w-3.5 shrink-0" />
-          <span>06:00 AM – 09:30 AM Morning Attendance Window</span>
+          {windowState.isOpen ? (
+            <Clock className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <Lock className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span>
+            {ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL} Attendance Window
+          </span>
           <span className="font-bold">
             &bull;{' '}
-            {morningWindowStatus.isInsideWindow
-              ? 'Inside Window (Direct Mark)'
-              : 'Outside Window (Staged for Principal Approval)'}
+            {windowState.isOpen
+              ? `Open (${windowState.minutesRemaining} min remaining)`
+              : windowState.phase === 'before_open'
+                ? `Closed — Opens at ${ATTENDANCE_WINDOW_START_LABEL}`
+                : 'Closed — Scanning Locked'}
           </span>
         </div>
-        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-          Local Time: {morningWindowStatus.timeLabel}
-        </span>
+        <div className="flex items-center gap-2">
+          {!windowState.isOpen && (
+            <button
+              type="button"
+              onClick={() => setClosedDialogOpen(true)}
+              className="text-[11px] font-bold text-rose-700 dark:text-rose-300 underline hover:opacity-80"
+            >
+              View Hours
+            </button>
+          )}
+          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+            Local Time: {localTimeLabel}
+          </span>
+        </div>
       </div>
 
       {/* Top Controls Bar */}
@@ -1687,15 +1770,44 @@ export function QrAttendanceScannerModal({
                 </div>
               </div>
             ) : (
-              <Button
-                type="button"
-                disabled={lockSummary.targetIds.length === 0 || isLocking}
-                onClick={() => setConfirmLockOpen(true)}
-                className="min-h-[44px] w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
-              >
-                <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span>Mark Remaining Absent &amp; Lock Register</span>
-              </Button>
+              <div className="space-y-2">
+                {!windowState.isOpen && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5 shrink-0" />
+                      Attendance Closed ({ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setClosedDialogOpen(true)}
+                      className="underline font-bold shrink-0"
+                    >
+                      View Hours
+                    </button>
+                  </div>
+                )}
+                <Button
+                  type="button"
+                  disabled={!windowState.isOpen || lockSummary.targetIds.length === 0 || isLocking}
+                  onClick={() => {
+                    const currentWindow = getAttendanceWindowState();
+                    setWindowState(currentWindow);
+                    if (!currentWindow.isOpen) {
+                      setClosedDialogOpen(true);
+                      return;
+                    }
+                    setConfirmLockOpen(true);
+                  }}
+                  className="min-h-[44px] w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {!windowState.isOpen
+                      ? `Attendance Closed (${ATTENDANCE_WINDOW_START_LABEL} – ${ATTENDANCE_WINDOW_END_LABEL})`
+                      : 'Mark Remaining Absent & Lock Register'}
+                  </span>
+                </Button>
+              </div>
             )}
           </div>
         </div>
@@ -1707,19 +1819,31 @@ export function QrAttendanceScannerModal({
     return (
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm">
         {scannerBody}
+        <AttendanceClosedDialog
+          isOpen={closedDialogOpen}
+          onClose={() => setClosedDialogOpen(false)}
+          windowState={windowState}
+        />
       </div>
     );
   }
 
   return (
-    <AppModal
-      isOpen={isOpen}
-      onClose={onClose || (() => {})}
-      title={title}
-      subtitle={subtitle}
-      maxWidth="5xl"
-    >
-      {scannerBody}
-    </AppModal>
+    <>
+      <AppModal
+        isOpen={isOpen}
+        onClose={onClose || (() => {})}
+        title={title}
+        subtitle={subtitle}
+        maxWidth="5xl"
+      >
+        {scannerBody}
+      </AppModal>
+      <AttendanceClosedDialog
+        isOpen={closedDialogOpen}
+        onClose={() => setClosedDialogOpen(false)}
+        windowState={windowState}
+      />
+    </>
   );
 }

@@ -22,7 +22,8 @@ export type QrScanStatus =
   | 'not_found'
   | 'class_not_allowed'
   | 'inactive_student'
-  | 'register_locked';
+  | 'register_locked'
+  | 'outside_window';
 
 export interface QrScanActor {
   id: string;
@@ -60,6 +61,7 @@ export interface ApplyQrAttendanceScanParams {
   allowedClassIds?: string[] | Set<string>;
   date?: string;
   markTime?: string | Date;
+  now?: Date;
   autoCreateMissingRecord?: boolean;
   scanMethod?: 'qr' | 'usb';
   notifyParentOnArrival?: boolean;
@@ -107,11 +109,14 @@ export interface FinalizeQrAttendanceResult {
   alertsFailed: number;
 }
 
-export const ATTENDANCE_WINDOW_START_LABEL = '06:00 AM';
+export const ATTENDANCE_WINDOW_START_LABEL = '05:00 AM';
 export const ATTENDANCE_WINDOW_END_LABEL = '09:30 AM';
 
-const ATTENDANCE_WINDOW_START_MINUTES = 6 * 60;
-const ATTENDANCE_WINDOW_END_MINUTES = 9 * 60 + 30;
+export const ATTENDANCE_WINDOW_START_MINUTES = 5 * 60; // 300
+export const ATTENDANCE_WINDOW_END_MINUTES = 9 * 60 + 30; // 570
+
+export const ATTENDANCE_CLOSED_MESSAGE =
+  'Attendance is only open from 05:00 AM to 09:30 AM. Outside these hours, attendance is automatically closed.';
 
 export type AttendanceWindowPhase = 'before_open' | 'open' | 'closed_cutoff';
 
@@ -124,8 +129,42 @@ export interface AttendanceWindowState {
   minutesRemaining: number;
 }
 
+export interface AttendanceClosedNotice {
+  title: string;
+  message: string;
+  romanUrdu: string;
+  hoursLabel: string;
+  statusLabel: string;
+}
+
 /**
- * Computes the morning attendance window state (`06:00 AM – 09:30 AM` local time).
+ * Returns localized, user-friendly messaging describing why attendance marking is locked
+ * outside the `05:00 AM – 09:30 AM` morning window.
+ */
+export function getAttendanceClosedNotice(
+  state?: AttendanceWindowState
+): AttendanceClosedNotice {
+  const resolved = state ?? getAttendanceWindowState();
+  const hoursLabel = `${resolved.startLabel} – ${resolved.endLabel}`;
+  const statusLabel =
+    resolved.phase === 'before_open'
+      ? `Opens at ${resolved.startLabel}`
+      : resolved.phase === 'closed_cutoff'
+        ? `Closed after ${resolved.endLabel} — View reports anytime`
+        : `Open until ${resolved.endLabel}`;
+
+  return {
+    title: 'Attendance Closed',
+    message: ATTENDANCE_CLOSED_MESSAGE,
+    romanUrdu: 'Attendance sirf subha 5:00 AM se 9:30 AM tak hi open hoti hai.',
+    hoursLabel,
+    statusLabel,
+  };
+}
+
+/**
+ * Computes the morning attendance window state (`05:00 AM – 09:30 AM` local time).
+ * Strictly exclusive at `09:30 AM` (totalMinutes === 570 is `closed_cutoff`).
  */
 export function getAttendanceWindowState(now?: Date): AttendanceWindowState {
   const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
@@ -445,22 +484,35 @@ export function resolveActiveStudentByQrCode(
   return { ok: false, status: 'not_found', student: null, normalizedCode };
 }
 
+const TEACHER_ATTENDANCE_MARKER = '__TEACHER_ATTENDANCE__';
+
+function isTeacherAttendanceEntry(
+  record?: { id?: string; classId?: string } | null
+): boolean {
+  if (!record) return false;
+  return (
+    record.classId === TEACHER_ATTENDANCE_MARKER ||
+    (typeof record.id === 'string' && record.id.includes(TEACHER_ATTENDANCE_MARKER))
+  );
+}
+
 function findTodayClassRecord(
   classId: string,
   date: string,
   existingAttendance: AttendanceRecord[]
 ): AttendanceRecord | null {
+  if (classId === TEACHER_ATTENDANCE_MARKER) return null;
   const activeTenantId = getActiveTenantId();
   const fromStore = reactiveStore
     .getCollection<AttendanceRecord>('attendance', activeTenantId)
-    .filter((a) => assertTenantIsolation(a?.tenantId, activeTenantId))
+    .filter((a) => assertTenantIsolation(a?.tenantId, activeTenantId) && !isTeacherAttendanceEntry(a))
     .find((a) => a.classId === classId && a.date === date);
 
   if (fromStore) return fromStore;
 
   return (
     existingAttendance
-      .filter((a) => assertTenantIsolation(a?.tenantId, activeTenantId))
+      .filter((a) => assertTenantIsolation(a?.tenantId, activeTenantId) && !isTeacherAttendanceEntry(a))
       .find((a) => a.classId === classId && a.date === date) || null
   );
 }
@@ -481,10 +533,24 @@ export async function applyQrAttendanceScan(
     allowedClassIds,
     date = todayLocalYmd(),
     markTime,
+    now,
     autoCreateMissingRecord = true,
     scanMethod = 'qr',
     notifyParentOnArrival = false,
   } = params;
+
+  const windowState = getAttendanceWindowState(now);
+  if (!windowState.isOpen) {
+    return {
+      status: 'outside_window',
+      normalizedCode: extractRegNoFromQrPayload(rawCode),
+      student: null,
+      studentClass: null,
+      attendanceRecord: null,
+      studentEntry: null,
+      message: ATTENDANCE_CLOSED_MESSAGE,
+    };
+  }
 
   const resolution = resolveActiveStudentByQrCode(rawCode, students, {
     allowedClassIds,
@@ -803,7 +869,9 @@ export async function finalizeQrAttendanceRegisters(
   let alertsSent = 0;
   let alertsFailed = 0;
 
-  const uniqueClassIds = Array.from(new Set(classIds)).filter(Boolean);
+  const uniqueClassIds = Array.from(new Set(classIds)).filter(
+    (cid) => Boolean(cid) && cid !== TEACHER_ATTENDANCE_MARKER
+  );
   if (allowedClassIds !== undefined) {
     const allowedSet =
       allowedClassIds instanceof Set ? allowedClassIds : new Set(allowedClassIds);
@@ -1039,7 +1107,7 @@ async function patchAttendanceWithUnlockIfAuthorized(
     } catch (err) {
       const hasSessionUser =
         typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('bls_user'));
-      const canActorApprove = ['principal', 'admin', 'superadmin'].includes(
+      const canActorApprove = ['principal', 'vice_principal', 'admin', 'superadmin'].includes(
         String(actor.role || '').toLowerCase()
       );
       if (!hasSessionUser && canActorApprove) {
@@ -1075,6 +1143,7 @@ export async function autoStageAttendanceAfterCutoff(
   const updatedRecords: AttendanceRecord[] = [];
 
   for (const cls of classList) {
+    if (!cls?.id || cls.id === TEACHER_ATTENDANCE_MARKER) continue;
     const classStudents = activeStudents.filter((s) => s.classId === cls.id);
     if (classStudents.length === 0) continue;
 
@@ -1148,7 +1217,9 @@ export async function approveClassAttendanceAndNotifyParents(
     actor,
   } = params;
 
-  const uniqueClassIds = Array.from(new Set(classIds)).filter(Boolean);
+  const uniqueClassIds = Array.from(new Set(classIds)).filter(
+    (cid) => Boolean(cid) && cid !== TEACHER_ATTENDANCE_MARKER
+  );
   const activeStudents = students.filter(isActiveEnrolledStudent);
   const nowIso = new Date().toISOString();
   const activeTenantId = getActiveTenantId();

@@ -45,6 +45,7 @@ import {
 import { toast } from 'sonner';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import { QrAttendanceScannerModal } from '../../components/attendance/QrAttendanceScannerModal';
+import { AttendanceClosedDialog } from '../../components/attendance/AttendanceClosedDialog';
 import { cn } from '../../lib/utils';
 import { SearchBar } from '@/components/common/SearchBar';
 import { matchesSmartSearch } from '@/lib/search/smartSearch';
@@ -94,12 +95,23 @@ export function TeacherAttendance() {
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
   const [focusedStudentId, setFocusedStudentId] = useState<string | null>(null);
   const [windowState, setWindowState] = useState(() => getAttendanceWindowState());
+  const [isClosedDialogOpen, setIsClosedDialogOpen] = useState(false);
 
   useEffect(() => {
     const refreshWindow = () => setWindowState(getAttendanceWindowState());
     refreshWindow();
     const timer = window.setInterval(refreshWindow, 30_000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  const ensureWindowOpen = useCallback(() => {
+    const current = getAttendanceWindowState();
+    setWindowState(current);
+    if (!current.isOpen) {
+      setIsClosedDialogOpen(true);
+      return false;
+    }
+    return true;
   }, []);
 
   const assignedClassIds = useMemo(() => classes.map((c) => c.id), [classes]);
@@ -462,6 +474,7 @@ export function TeacherAttendance() {
   const handleStatusChange = useCallback(
     (studentId: string, status: 'present' | 'absent' | 'late' | 'leave') => {
       if (isLocked) return;
+      if (!ensureWindowOpen()) return;
       isDirtyRef.current = true;
       touchedStudentIdsRef.current.add(studentId);
       setAttendanceState((prev) => {
@@ -483,12 +496,13 @@ export function TeacherAttendance() {
         };
       });
     },
-    [isLocked]
+    [isLocked, ensureWindowOpen]
   );
 
   const applyMarkAllPresent = useCallback(
     (preserveLeave: boolean) => {
       if (isLocked) return;
+      if (!ensureWindowOpen()) return;
       const previousSnapshot = { ...attendanceState };
       const prevTouched = new Set(touchedStudentIdsRef.current);
 
@@ -528,11 +542,12 @@ export function TeacherAttendance() {
         }
       );
     },
-    [isLocked, attendanceState]
+    [isLocked, ensureWindowOpen, attendanceState]
   );
 
   const resetAllPresent = () => {
     if (isLocked) return;
+    if (!ensureWindowOpen()) return;
     const hasNonPresent = Object.values(attendanceState).some((entry) => entry.status !== 'present');
     if (!hasNonPresent) {
       toast.info('All students are already marked Present.');
@@ -600,13 +615,15 @@ export function TeacherAttendance() {
       return;
     }
 
+    if (!ensureWindowOpen()) return;
+
     if (currentClassStudents.length === 0) {
       toast.error('No active students in this class to mark.');
       return;
     }
 
     setIsConfirmModalOpen(true);
-  }, [user, selectedClassId, date, isLocked, currentClassStudents.length]);
+  }, [user, selectedClassId, date, isLocked, ensureWindowOpen, currentClassStudents.length]);
 
   // Keep focusedStudentId valid when filtered list changes
   useEffect(() => {
@@ -748,6 +765,11 @@ export function TeacherAttendance() {
 
     if (isLocked) {
       toast.error('Attendance is already submitted and locked for this date.');
+      setIsConfirmModalOpen(false);
+      return;
+    }
+
+    if (!ensureWindowOpen()) {
       setIsConfirmModalOpen(false);
       return;
     }
@@ -900,6 +922,7 @@ export function TeacherAttendance() {
   }
 
   const handleOpenQrScanner = async () => {
+    if (!ensureWindowOpen()) return;
     const today = getLocalDateString();
     if (date !== today) {
       setDate(today);
@@ -959,7 +982,7 @@ export function TeacherAttendance() {
                   ? '09:30 AM cutoff passed — flows to Principal Approval'
                   : windowState.isOpen
                   ? `${windowState.minutesRemaining} min left before Principal staging`
-                  : 'Flows to Principal for approval after 09:30 AM'}
+                  : `Closed — opens at ${ATTENDANCE_WINDOW_START_LABEL}`}
               </span>
             </div>
           </div>
@@ -994,6 +1017,35 @@ export function TeacherAttendance() {
             </Button>
           </div>
         </div>
+
+        {/* Closed Hours Banner */}
+        {!windowState.isOpen && (
+          <div className="rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-rose-50/90 dark:bg-rose-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-rose-900 dark:text-rose-200">
+                  Attendance Closed ({ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL})
+                </p>
+                <p className="text-xs text-rose-800 dark:text-rose-300 mt-0.5">
+                  {windowState.phase === 'before_open'
+                    ? `Marking opens at ${ATTENDANCE_WINDOW_START_LABEL}. You may view registers anytime.`
+                    : `Daily marking ended at ${ATTENDANCE_WINDOW_END_LABEL}. Registers are read-only until tomorrow ${ATTENDANCE_WINDOW_START_LABEL}.`}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsClosedDialogOpen(true)}
+              className="min-h-[44px] px-4 rounded-xl border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-xs font-bold shrink-0 w-full sm:w-auto justify-center"
+            >
+              View Hours
+            </Button>
+          </div>
+        )}
 
         {/* Class Cards Grid */}
         {classes.length === 0 ? (
@@ -1099,6 +1151,11 @@ export function TeacherAttendance() {
           </div>
         )}
         {qrScannerModal}
+        <AttendanceClosedDialog
+          isOpen={isClosedDialogOpen}
+          onClose={() => setIsClosedDialogOpen(false)}
+          windowState={windowState}
+        />
       </div>
     );
   }
@@ -1240,6 +1297,26 @@ export function TeacherAttendance() {
       {viewMode === 'interactive' ? (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden space-y-3 sm:space-y-4 p-3.5 sm:p-6">
           {/* Strict Lock Banner or Compact Dismissible Lock Tip */}
+          {!windowState.isOpen && !isLocked && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 sm:p-4 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800">
+              <div className="flex items-start sm:items-center gap-2.5 text-xs min-w-0">
+                <Lock className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+                <p className="text-rose-900 dark:text-rose-200 break-words">
+                  <span className="font-bold">Attendance Closed:</span> Marking &amp; submission are only open from{' '}
+                  <strong>{ATTENDANCE_WINDOW_START_LABEL}</strong> to <strong>{ATTENDANCE_WINDOW_END_LABEL}</strong>.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsClosedDialogOpen(true)}
+                className="min-h-[38px] px-3 rounded-lg border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 text-xs font-bold shrink-0"
+              >
+                View Hours
+              </Button>
+            </div>
+          )}
           {isLocked ? (
             <div className="flex items-start gap-3 p-3 sm:p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
               <Lock className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
@@ -1897,6 +1974,11 @@ export function TeacherAttendance() {
         </div>
       </AppModal>
       {qrScannerModal}
+      <AttendanceClosedDialog
+        isOpen={isClosedDialogOpen}
+        onClose={() => setIsClosedDialogOpen(false)}
+        windowState={windowState}
+      />
     </div>
   );
 }

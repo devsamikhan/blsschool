@@ -41,6 +41,8 @@ const AdminSettings = lazy(() => import('./pages/admin/AdminSettings').then(m =>
 const AdminBulkOps = lazy(() => import('./pages/admin/AdminBulkOps').then(m => ({ default: m.AdminBulkOps })));
 const AdminQrAttendance = lazy(() => import('./pages/admin/AdminQrAttendance').then(m => ({ default: m.AdminQrAttendance })));
 const StudentCardsPage = lazy(() => import('./pages/shared/StudentCardsPage').then(m => ({ default: m.StudentCardsPage })));
+const TeacherCardsPage = lazy(() => import('./pages/shared/TeacherCardsPage').then(m => ({ default: m.TeacherCardsPage })));
+const TeacherAttendancePage = lazy(() => import('./pages/shared/TeacherAttendancePage').then(m => ({ default: m.TeacherAttendancePage })));
 
 // Teacher Modules (Streamlined: Attendance & Class Diary)
 const TeacherDashboard = lazy(() => import('./pages/teacher/TeacherDashboard').then(m => ({ default: m.TeacherDashboard })));
@@ -49,6 +51,7 @@ const TeacherAttendance = lazy(() => import('./pages/teacher/TeacherAttendance')
 const ParentDiary = lazy(() => import('./pages/parent/ParentDiary').then(m => ({ default: m.ParentDiary })));
 
 // Principal Modules
+const VicePrincipalDashboard = lazy(() => import('./pages/vice_principal/VicePrincipalDashboard').then(m => ({ default: m.VicePrincipalDashboard })));
 const PrincipalDashboard = lazy(() => import('./pages/principal/PrincipalDashboard').then(m => ({ default: m.PrincipalDashboard })));
 const PrincipalAttendance = lazy(() => import('./pages/principal/PrincipalAttendance').then(m => ({ default: m.PrincipalAttendance })));
 const PrincipalClasses = lazy(() => import('./pages/principal/PrincipalClasses').then(m => ({ default: m.PrincipalClasses })));
@@ -276,8 +279,10 @@ function AppContent() {
         <Route path="/principal" element={<RequireAuth allowedRoles={['principal']}><DashboardLayout /></RequireAuth>}>
           <Route path="dashboard" element={<PrincipalDashboard />} />
           <Route path="attendance" element={<RequireModule module="attendance"><PrincipalAttendance /></RequireModule>} />
+          <Route path="teacher-attendance" element={<RequireModule module="attendance"><TeacherAttendancePage /></RequireModule>} />
           <Route path="classes" element={<PrincipalClasses />} />
           <Route path="student-cards" element={<RequireModule module="pro_print"><StudentCardsPage /></RequireModule>} />
+          <Route path="teacher-cards" element={<RequireModule module="pro_print"><TeacherCardsPage /></RequireModule>} />
           <Route path="teachers" element={<PrincipalTeachers />} />
           <Route path="students" element={<PrincipalStudents />} />
           <Route path="reports" element={<PrincipalReports />} />
@@ -288,6 +293,18 @@ function AppContent() {
           <Route path="approvals" element={<PrincipalApprovalsWrapper />} />
         </Route>
 
+        {/* Vice Principal Routes (Strictly Teacher Attendance, Student Attendance & Fee Collection) */}
+        <Route path="/vice_principal" element={<RequireAuth allowedRoles={['vice_principal']}><DashboardLayout /></RequireAuth>}>
+          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route path="dashboard" element={<VicePrincipalDashboard />} />
+          <Route path="teacher-attendance" element={<RequireModule module="attendance"><TeacherAttendancePage /></RequireModule>} />
+          <Route path="attendance" element={<RequireModule module="attendance"><PrincipalAttendance /></RequireModule>} />
+          <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
+          <Route path="student-ledger/:studentId" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
+          <Route path="settings" element={<Navigate to="/settings" replace />} />
+          <Route path="*" element={<Navigate to="/vice_principal/dashboard" replace />} />
+        </Route>
+
         {/* Accountant Routes */}
         <Route path="/accountant" element={<RequireAuth allowedRoles={['accountant']}><DashboardLayout /></RequireAuth>}>
           <Route path="dashboard" element={<AccountantDashboard />} />
@@ -295,6 +312,8 @@ function AppContent() {
           <Route path="student-ledger/:studentId" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
           <Route path="expenses" element={<RequireModule module="fees"><AccountantExpenses /></RequireModule>} />
           <Route path="reports" element={<RequireModule module="fees"><AccountantReports /></RequireModule>} />
+          <Route path="teacher-attendance" element={<RequireModule module="attendance"><TeacherAttendancePage /></RequireModule>} />
+          <Route path="teacher-cards" element={<RequireModule module="pro_print"><TeacherCardsPage /></RequireModule>} />
           <Route
             path="inventory"
             element={

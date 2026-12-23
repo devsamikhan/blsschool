@@ -25,6 +25,7 @@ import {
   CURRENT_APP_VERSION,
 } from '@/lib/updater/updateService';
 import { toast } from 'sonner';
+import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 
 interface HeaderProps {
   toggleSidebar: () => void;
@@ -37,6 +38,7 @@ const roleBadgeColors: Record<string, string> = {
   teacher: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
   student: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800',
   principal: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
+  vice_principal: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800',
   accountant: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800',
   parent: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
 };
@@ -296,7 +298,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
                 {user?.name || 'Institutional Admin'}
               </span>
               <span className={cn('text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded-md border mt-0.5 tracking-wider inline-block', badgeClass)}>
-                {isSuperAdminImpersonating ? 'SuperAdmin • Admin' : user?.role || 'admin'}
+                {isSuperAdminImpersonating ? 'SuperAdmin • Admin' : formatRoleLabel(user?.role || 'admin')}
               </span>
             </div>
 
@@ -306,7 +308,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
               data-compact="true"
               onClick={() => navigate(settingsPath)}
               className="flex h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-600 text-white font-extrabold text-xs items-center justify-center shadow-sm ring-1 ring-white dark:ring-slate-900 shrink-0 overflow-hidden hover:ring-indigo-400 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              title={`${user?.name || 'User'} (${user?.role?.toUpperCase()}) — Open Settings`}
+              title={`${user?.name || 'User'} (${formatRoleLabel(user?.role)}) — Open Settings`}
               aria-label="Open profile and account settings"
             >
               {user?.profilePic && !avatarError ? (

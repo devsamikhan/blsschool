@@ -28,6 +28,7 @@ export const ID_CARD_ROLE_THEMES: Record<string, CardRoleTheme> = {
   student: { accent: '#0D47A1', soft: '#EFF6FF', label: 'STUDENT' },
   teacher: { accent: '#047857', soft: '#ECFDF5', label: 'TEACHER' },
   principal: { accent: '#6D28D9', soft: '#F5F3FF', label: 'PRINCIPAL' },
+  vice_principal: { accent: '#0F766E', soft: '#F0FDFA', label: 'VICE PRINCIPAL' },
   accountant: { accent: '#B45309', soft: '#FFFBEB', label: 'ACCOUNTANT' },
   admin: { accent: '#0F172A', soft: '#F1F5F9', label: 'ADMIN' },
   superadmin: { accent: '#0F172A', soft: '#F1F5F9', label: 'SUPER ADMIN' },

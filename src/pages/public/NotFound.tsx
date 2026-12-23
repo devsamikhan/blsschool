@@ -6,7 +6,7 @@ import { useAuth } from '@/contexts/AuthContext/AuthContext';
 
 export function NotFound() {
   const { user } = useAuth();
-  const allowedDashboardRoles = ['superadmin', 'admin', 'principal', 'teacher', 'accountant', 'parent'];
+  const allowedDashboardRoles = ['superadmin', 'admin', 'principal', 'vice_principal', 'teacher', 'accountant', 'parent'];
   const normalizedRole = user?.role ? String(user.role).toLowerCase() : '';
   const hasDashboard = allowedDashboardRoles.includes(normalizedRole);
   const returnPath = hasDashboard ? `/${normalizedRole}/dashboard` : '/login';

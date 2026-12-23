@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils';
 import { fetchAPI, getFeeRecordsByStudent, updateFeeRecord } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { reactiveStore } from '@/lib/reactiveStore';
+import { resolveStudentFatherName } from '@/lib/studentIdentity';
 import {
   calculateStudentAdvanceWallet,
   convertNumberToWords,
@@ -679,6 +680,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     const rawContact = selectedStudent.whatsappPhone || selectedStudent.phone || '';
     const formattedContact = formatPkPhone(rawContact) || rawContact || '';
 
+    const resolvedFatherName = resolveStudentFatherName({
+      student: selectedStudent,
+      allUsers: reactiveStore.getCollection<User>('users', resolvedTenantId || undefined),
+      fallback: '—',
+    });
+
     const pdfRes = await downloadSmartA4Pdf(
       'receipt',
       {
@@ -692,7 +699,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         reference: pmt.reference || '',
         studentId: selectedStudent.id,
         studentName: selectedStudent.name,
-        fatherName: selectedStudent.fatherName || 'Guardian',
+        fatherName: resolvedFatherName,
         regNo: regOrId,
         contact: formattedContact || 'N/A',
         className: resolveClassLabel(selectedStudent.classId),
@@ -771,7 +778,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
             <div class="meta">
               <div>
                 <div><strong>Student:</strong> ${escapeHtml(selectedStudent.name)}</div>
-                <div><strong>Father:</strong> ${escapeHtml(selectedStudent.fatherName || 'Guardian')}</div>
+                <div><strong>Father:</strong> ${escapeHtml(resolvedFatherName)}</div>
                 ${formattedContact ? `<div><strong>Contact:</strong> <span class="mono">${escapeHtml(formattedContact)}</span></div>` : ''}
               </div>
               <div>

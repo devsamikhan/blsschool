@@ -1,7 +1,7 @@
 import { useState, useMemo, useContext } from 'react';
 import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
-import { FileDown, FileText, MessageCircle, Printer, Receipt, Share2 } from 'lucide-react';
+import { AlertTriangle, FileDown, FileText, MessageCircle, Printer, Receipt, Share2 } from 'lucide-react';
 import { convertNumberToWords, isFeeOverdue } from '@/lib/financeEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
@@ -18,6 +18,12 @@ import {
 import { printHtmlContentSafely } from '@/lib/pdf/printBridge';
 import { buildBulk3PartChallanHtml, TWO_PART_A5_COPIES } from '@/lib/pdf/bulkChallanPrinter';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import {
+  resolveChallanReference,
+  resolveLinkedStudentUser,
+  resolveStudentFatherName,
+  resolveStudentRegNo,
+} from '@/lib/studentIdentity';
 import {
   buildWhatsAppUrls,
   getWhatsAppActionLabel,
@@ -63,16 +69,16 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     [accountsPhoneFormatted]
   );
 
+  const tenantId = activeTenant?.id || undefined;
   const allUsers = useMemo(
-    () => (isOpen ? reactiveStore.getCollection<User>('users') : []),
-    [isOpen]
+    () => (isOpen ? reactiveStore.getCollection<User>('users', tenantId) : []),
+    [isOpen, tenantId]
   );
 
-  const resolvedStudent = useMemo(() => {
-    if (!fee) return student || null;
-    if (student && student.id === fee.studentId) return student;
-    return allUsers.find((u) => u.id === fee.studentId) || student || null;
-  }, [fee, student, allUsers]);
+  const { resolvedStudent, isOrphanedStudent } = useMemo(
+    () => resolveLinkedStudentUser(fee, student, allUsers),
+    [fee, student, allUsers]
+  );
 
   const printActor = resolveCurrentPrintActor();
 
@@ -212,8 +218,20 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     receivedByInfo.isPaidOrReceipt &&
     feeBreakdown.receivedAmount > 0 &&
     receivedByInfo.name !== 'Unpaid / Counter Pending';
-  const regNoLabel = resolvedStudent?.regNo || resolvedStudent?.schoolId || 'N/A';
-  const fatherLabel = resolvedStudent?.fatherName || 'Guardian';
+  const regNoLabel = useMemo(
+    () => resolveStudentRegNo({ student: resolvedStudent, fee, allUsers, fallback: 'N/A' }),
+    [resolvedStudent, fee, allUsers]
+  );
+  const fatherLabel = useMemo(
+    () => resolveStudentFatherName({ student: resolvedStudent, fee, allUsers, fallback: '—' }),
+    [resolvedStudent, fee, allUsers]
+  );
+  const challanRef = useMemo(
+    () => resolveChallanReference(fee, regNoLabel),
+    [fee, regNoLabel]
+  );
+  const feeTypeBadgeLabel =
+    fee?.feeType && fee.feeType !== 'monthly' ? `${fee.feeType} fee` : '';
   const rawContact = resolvedStudent?.whatsappPhone || resolvedStudent?.phone || '';
   const contactLabel = formatPkPhone(rawContact) || rawContact || '';
   const printedTimestamp = new Date().toLocaleString('en-GB');
@@ -222,7 +240,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     if (!fee) return;
 
     const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
-    const voucherNoSlug = (fee.voucherNo || fee.id.substring(0, 8)).replace(/[^a-zA-Z0-9_-]+/g, '');
+    const voucherNoSlug = challanRef.replace(/[^a-zA-Z0-9_-]+/g, '');
 
     if (printMode === 'challan3') {
       const studentObj: User =
@@ -232,7 +250,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           name: fee.studentName,
           classId: fee.classId,
           regNo: regNoLabel !== 'N/A' ? regNoLabel : undefined,
-          fatherName: fatherLabel,
+          fatherName: fatherLabel !== '—' ? fatherLabel : undefined,
           phone: contactLabel || undefined,
           monthlyFee: baseDisplayFee,
         } as User);
@@ -242,6 +260,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           monthYear: `${fee.month} ${fee.year}`.trim(),
           lateFine: standardLateFine,
           schoolName: schoolDisplayName,
+          allUsers,
           printedByName: printActor.name,
           printedByRole: printActor.role,
           receivedByName:
@@ -519,7 +538,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     if (!fee) return null;
     const endpoint = printMode === 'challan3' ? ('challan' as const) : ('receipt' as const);
     const schoolName = schoolDisplayName;
-    const voucherNo = fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`;
+    const voucherNo = challanRef;
     const safeSlug = (fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const filename = `BLS_${endpoint}_${safeSlug}_${voucherNo.replace(/[^a-zA-Z0-9_-]+/g, '')}.pdf`;
     const payload = {
@@ -705,10 +724,15 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           >
             {title}
           </span>
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap justify-end">
             <span className="text-[9px] font-bold text-slate-500 font-mono break-all">
-              {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
+              {challanRef}
             </span>
+            {printMode === 'challan3' && feeTypeBadgeLabel && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[8px] font-black uppercase">
+                {feeTypeBadgeLabel}
+              </span>
+            )}
             {printMode === 'challan3' && fee.status && (
               <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[8px] font-black uppercase">
                 {fee.status}
@@ -724,7 +748,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             <div className="flex justify-between items-center text-[9px] text-slate-500 mb-1.5">
               <span>
                 <strong>Challan #:</strong>{' '}
-                <span className="font-mono">{fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}</span>
+                <span className="font-mono">{challanRef}</span>
               </span>
               <span className="font-black text-rose-700">
                 DUE: {fee.dueDate ? new Date(fee.dueDate).toLocaleDateString('en-GB') : `08th ${fee.month} ${fee.year}`}
@@ -1003,7 +1027,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         <h4 className="font-bold text-sm uppercase">{schoolDisplayName}</h4>
         <p className="text-[10px]">80mm Thermal Payment Receipt</p>
         <p className="text-[10px] mt-1 break-all">
-          Voucher: {fee.voucherNo || `#${fee.id.substring(0, 8).toUpperCase()}`}
+          Voucher: {challanRef}
         </p>
       </div>
       <div className="space-y-1 border-b border-dashed border-slate-400 pb-3">
@@ -1143,6 +1167,18 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           </div>
         </div>
 
+        {/* Orphaned student notice (non-printable) */}
+        {isOrphanedStudent && (
+          <div className="no-print flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+            <div className="min-w-0 leading-snug">
+              <strong className="font-bold">Student profile not linked in Users directory.</strong>{' '}
+              Reg No and Father Name are unavailable for orphaned student ID{' '}
+              <span className="font-mono break-all">{fee.studentId}</span>.
+            </div>
+          </div>
+        )}
+
         {/* Print Preview Tray (Constrained on mobile so action bar stays immediately visible) */}
         <div className="bg-slate-100 dark:bg-slate-950/60 p-2 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[50dvh] sm:max-h-[60dvh] overflow-y-auto scroll-touch custom-scrollbar min-w-0">
           <div id="fee-voucher-print-area" className="flex flex-col gap-0 min-w-0">
@@ -1181,7 +1217,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
               Accounts Helpline: <strong className="font-mono">{accountsPhoneFormatted}</strong>
             </span>
             {(() => {
-              const helpMsg = `Assalam-o-Alaikum, I need help regarding fee challan ${fee.voucherNo || fee.id.substring(0, 8).toUpperCase()} for ${fee.studentName} (${regNoLabel}) — ${fee.month} ${fee.year} (Balance: Rs ${computedBalance.toLocaleString()}).`;
+              const helpMsg = `Assalam-o-Alaikum, I need help regarding fee challan ${challanRef} for ${fee.studentName} (${regNoLabel}) — ${fee.month} ${fee.year} (Balance: Rs ${computedBalance.toLocaleString()}).`;
               const helpUrls = buildWhatsAppUrls({
                 phone: accountsWaDigits,
                 message: helpMsg,

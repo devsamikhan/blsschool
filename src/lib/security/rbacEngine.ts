@@ -124,6 +124,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, UserPermissionKey[]> = {
     'reports.export',
     'approvals.review',
   ],
+  vice_principal: ['users.view', 'fees.collect', 'attendance.unlock', 'reports.export'],
   accountant: ['users.view', 'fees.collect', 'salary.disburse', 'reports.export'],
   teacher: ['users.view', 'reports.export'],
   parent: [],

@@ -5,6 +5,7 @@ export const ROLES: Record<string, UserRole> = {
   TEACHER: 'teacher',
   STUDENT: 'student',
   PRINCIPAL: 'principal',
+  VICE_PRINCIPAL: 'vice_principal',
   ACCOUNTANT: 'accountant',
 };
 
