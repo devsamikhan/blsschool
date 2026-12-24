@@ -18,12 +18,14 @@ import {
 interface Notification {
   id: string;
   rawParentNotifId?: string;
+  serverRead?: boolean;
   studentId?: string;
   category?: 'fee' | 'diary' | 'absent' | 'results' | 'attendance';
   type: 'inquiry' | 'fee' | 'system';
   title: string;
   message: string;
   time: string;
+  createdAtMs?: number;
   icon: LucideIcon;
   color: string;
 }
@@ -46,6 +48,8 @@ export function NotificationCenter() {
   const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [filterMode, setFilterMode] = useState<'all' | 'unread'>('all');
+  const [visibleLimit, setVisibleLimit] = useState(25);
 
   const storageKey = `bls_read_notifications_${user?.id || 'guest'}`;
   const [readIds, setReadIds] = useState<Set<string>>(() => loadStoredReadIds(storageKey));
@@ -92,10 +96,9 @@ export function NotificationCenter() {
 
       const alerts: Notification[] = [];
 
-      // 1. New Admissions Alerts
+      // 1. New Admissions Alerts (no hard truncation)
       admissions
         .filter((a) => a.status === 'pending')
-        .slice(0, 3)
         .forEach((a) => {
           alerts.push({
             id: `adm-${a.id}`,
@@ -103,15 +106,15 @@ export function NotificationCenter() {
             title: t('new_inquiry'),
             message: `${a.studentName} applied for ${a.gradeAppliedFor}`,
             time: 'Pending',
+            createdAtMs: a.createdAt ? Date.parse(a.createdAt) || 0 : 0,
             icon: MessageSquare,
             color: 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60',
           });
         });
 
-      // 2. Overdue Fee Alerts
+      // 2. Overdue Fee Alerts (no hard truncation)
       fees
         .filter((f) => f.status === 'overdue' || (f.balance > 0 && f.dueDate && new Date(f.dueDate) < new Date()))
-        .slice(0, 3)
         .forEach((f) => {
           alerts.push({
             id: `fee-${f.id}`,
@@ -119,16 +122,19 @@ export function NotificationCenter() {
             title: t('overdue_fee_alert'),
             message: `${f.studentName} - Rs ${f.balance.toLocaleString()}`,
             time: 'Overdue',
+            createdAtMs: f.dueDate ? Date.parse(f.dueDate) || 0 : 0,
             icon: AlertTriangle,
             color: 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60',
           });
         });
 
-      // 3. Parent Portal Alerts
-      parentNotifs
-        .filter((n) => !n.isRead)
-        .slice(0, 5)
-        .forEach((n) => {
+      // 3. Parent Portal Alerts (full read + unread history sorted newest first)
+      const sortedParentNotifs = [...parentNotifs].sort((a, b) => {
+        const ta = a.createdAt ? Date.parse(a.createdAt) || 0 : 0;
+        const tb = b.createdAt ? Date.parse(b.createdAt) || 0 : 0;
+        return tb - ta;
+      });
+      sortedParentNotifs.forEach((n) => {
           const category: Notification['category'] =
             n.type === 'result'
               ? 'results'
@@ -139,15 +145,18 @@ export function NotificationCenter() {
                   : n.type === 'homework'
                     ? 'diary'
                     : 'absent';
+          const createdMs = n.createdAt ? Date.parse(n.createdAt) || 0 : 0;
           alerts.push({
             id: `pnotif-${n.id}`,
             rawParentNotifId: n.id,
+            serverRead: Boolean(n.isRead),
             studentId: n.studentId,
             category,
             type: n.type === 'fee' ? 'fee' : 'system',
             title: n.title,
             message: n.message,
-            time: new Date(n.createdAt).toLocaleDateString(),
+            time: n.createdAt ? new Date(n.createdAt).toLocaleDateString() : '—',
+            createdAtMs: createdMs,
             icon: Bell,
             color:
               n.type === 'absent'
@@ -184,9 +193,27 @@ export function NotificationCenter() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
+  const isNotificationRead = useCallback(
+    (n: Notification) => Boolean(n.serverRead || readIds.has(n.id)),
+    [readIds]
+  );
+
   const unreadCount = useMemo(
-    () => notifications.filter((n) => !readIds.has(n.id)).length,
-    [notifications, readIds]
+    () => notifications.filter((n) => !isNotificationRead(n)).length,
+    [notifications, isNotificationRead]
+  );
+
+  const filteredNotifications = useMemo(
+    () =>
+      filterMode === 'unread'
+        ? notifications.filter((n) => !isNotificationRead(n))
+        : notifications,
+    [notifications, filterMode, isNotificationRead]
+  );
+
+  const displayedNotifications = useMemo(
+    () => filteredNotifications.slice(0, visibleLimit),
+    [filteredNotifications, visibleLimit]
   );
 
   const handleMarkAsRead = useCallback(
@@ -210,7 +237,7 @@ export function NotificationCenter() {
   );
 
   const handleMarkAllRead = useCallback(async () => {
-    const unread = notifications.filter((n) => !readIds.has(n.id));
+    const unread = notifications.filter((n) => !isNotificationRead(n));
     if (unread.length === 0) return;
 
     setReadIds((prev) => {
@@ -227,7 +254,7 @@ export function NotificationCenter() {
     if (parentIds.length > 0) {
       await Promise.allSettled(parentIds.map((id) => markParentNotificationRead(id)));
     }
-  }, [notifications, persistReadIds, readIds]);
+  }, [notifications, persistReadIds, isNotificationRead]);
 
   const handleNavigateNotification = (n: Notification) => {
     void handleMarkAsRead(n);
@@ -320,19 +347,56 @@ export function NotificationCenter() {
           </div>
         </div>
 
+        {/* Read / Unread / Full History Filter Tabs */}
+        <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setFilterMode('all');
+              setVisibleLimit(25);
+            }}
+            className={cn(
+              'flex-1 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors',
+              filterMode === 'all'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            )}
+          >
+            Show All ({notifications.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterMode('unread');
+              setVisibleLimit(25);
+            }}
+            className={cn(
+              'flex-1 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors',
+              filterMode === 'unread'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            )}
+          >
+            Unread ({unreadCount})
+          </button>
+        </div>
+
         <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 scroll-touch flex-1 min-h-0">
-          {notifications.length === 0 ? (
+          {filteredNotifications.length === 0 ? (
             <div className="p-12 text-center text-slate-500 dark:text-slate-400">
               <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-4">
                 <CheckCircle className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
               </div>
               <p className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                {t('no_notifications')}
+                {filterMode === 'unread' && notifications.length > 0
+                  ? 'All notifications read'
+                  : t('no_notifications')}
               </p>
             </div>
           ) : (
-            notifications.map((n) => {
-              const isRead = readIds.has(n.id);
+            <>
+            {displayedNotifications.map((n) => {
+              const isRead = isNotificationRead(n);
               return (
                 <div
                   key={n.id}
@@ -412,7 +476,21 @@ export function NotificationCenter() {
                   </div>
                 </div>
               );
-            })
+            })}
+            {filteredNotifications.length > displayedNotifications.length && (
+              <div className="p-3 text-center bg-slate-50/70 dark:bg-slate-900/70">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVisibleLimit((prev) => prev + 50)}
+                  className="w-full min-h-[40px] rounded-xl text-xs font-bold"
+                >
+                  Show More ({filteredNotifications.length - displayedNotifications.length} remaining)
+                </Button>
+              </div>
+            )}
+            </>
           )}
         </div>
       </Card>

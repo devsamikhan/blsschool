@@ -398,6 +398,8 @@ export interface DuplicateStudentMatch {
   student: User;
   reasons: DuplicateStudentMatchReason[];
   severity: 'hard' | 'strong';
+  isArchived?: boolean;
+  suggestedAction?: 'restore_or_merge' | 'review_existing';
 }
 
 export interface DuplicateStudentCandidate {
@@ -410,14 +412,17 @@ export interface DuplicateStudentCandidate {
   regNo?: string;
   tenantId?: string;
   excludeStudentId?: string;
+  /** When true, includes archived/inactive/struck-off student records flagged for restore/merge. */
+  includeArchived?: boolean;
 }
 
 function normalizeIdentityText(raw?: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw
+    .normalize('NFKC')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .replace(/\s+/g, ' ');
 }
 
@@ -427,16 +432,28 @@ function normalizeCnic13(raw?: unknown): string {
   return digits.length === 13 ? digits : '';
 }
 
-function isDuplicateScanEligibleStudent(u: User, tenantId?: string, excludeStudentId?: string): boolean {
+function isStudentArchivedOrInactive(u: User): boolean {
+  if (u.isArchived) return true;
+  const status = (u.status || '').toLowerCase();
+  if (status === 'inactive' || status === 'archived' || status === 'deleted') return true;
+  const lifecycle = (u.studentLifecycleStatus || '').toLowerCase();
+  return (
+    lifecycle === 'left' ||
+    lifecycle === 'struck off' ||
+    lifecycle === 'graduated' ||
+    lifecycle === 'archived'
+  );
+}
+
+function isDuplicateScanEligibleStudent(
+  u: User,
+  tenantId?: string,
+  excludeStudentId?: string,
+  includeArchived?: boolean
+): boolean {
   if (!u || (u.role || '').toLowerCase() !== 'student') return false;
   if (excludeStudentId && u.id === excludeStudentId) return false;
-  if (u.isArchived) return false;
-  const status = (u.status || '').toLowerCase();
-  if (status === 'inactive' || status === 'archived' || status === 'deleted') return false;
-  const lifecycle = (u.studentLifecycleStatus || '').toLowerCase();
-  if (lifecycle === 'left' || lifecycle === 'struck off' || lifecycle === 'graduated' || lifecycle === 'archived') {
-    return false;
-  }
+  if (!includeArchived && isStudentArchivedOrInactive(u)) return false;
   if (tenantId) {
     const uTenant = (u.tenantId || '').trim();
     if (uTenant && uTenant !== tenantId) return false;
@@ -470,7 +487,14 @@ export function findDuplicateStudentMatches(
   const matches: DuplicateStudentMatch[] = [];
 
   for (const existing of existingUsers) {
-    if (!isDuplicateScanEligibleStudent(existing, candidate.tenantId, candidate.excludeStudentId)) {
+    if (
+      !isDuplicateScanEligibleStudent(
+        existing,
+        candidate.tenantId,
+        candidate.excludeStudentId,
+        candidate.includeArchived
+      )
+    ) {
       continue;
     }
 
@@ -515,7 +539,15 @@ export function findDuplicateStudentMatches(
     if (reasons.length > 0) {
       const severity: 'hard' | 'strong' =
         reasons.includes('b_form') || reasons.includes('reg_no') ? 'hard' : 'strong';
-      matches.push({ student: existing, reasons, severity });
+      const archived = isStudentArchivedOrInactive(existing);
+      matches.push({
+        student: existing,
+        reasons,
+        severity,
+        ...(archived
+          ? { isArchived: true, suggestedAction: 'restore_or_merge' as const }
+          : { isArchived: false, suggestedAction: 'review_existing' as const }),
+      });
     }
   }
 
@@ -540,5 +572,8 @@ export function formatDuplicateAdmissionError(match: DuplicateStudentMatch): str
   const father = resolveStudentFatherName({ student: match.student, fallback: '' });
   const reasonText = match.reasons.map(formatDuplicateReasonLabel).join(', ');
   const fatherPart = father ? ` (S/O or D/O ${father})` : '';
-  return `Duplicate admission blocked: "${match.student.name}"${fatherPart} [${reg}] already exists (${reasonText}).`;
+  const archivedNote = match.isArchived
+    ? ' Archived record found — please restore or merge it instead of creating a duplicate identity.'
+    : '';
+  return `Duplicate admission blocked: "${match.student.name}"${fatherPart} [${reg}] already exists (${reasonText}).${archivedNote}`;
 }

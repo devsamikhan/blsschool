@@ -883,6 +883,8 @@ export interface AdmitStudentInput {
   recordedByRole?: string;
   /** Explicit override allowed ONLY for soft/strong name matches (never B-Form or Reg No). */
   allowDuplicateIdentity?: boolean;
+  /** Explicitly confirm linking to an existing parent sharing the same phone when parent name differs. */
+  confirmExistingParentLink?: boolean;
 }
 
 export type AdmissionPayload = AdmitStudentInput;
@@ -1015,6 +1017,7 @@ export const admitStudentWithInitialFees = async (
       bFormNumber: input.bFormNumber,
       regNo: requestedRegNo,
       tenantId: activeTenantId,
+      includeArchived: true,
     },
     existingUsers
   );
@@ -1022,8 +1025,9 @@ export const admitStudentWithInitialFees = async (
   if (hardDup) {
     throw new Error(formatDuplicateAdmissionError(hardDup));
   }
-  if (duplicateMatches.length > 0 && !input.allowDuplicateIdentity) {
-    throw new Error(formatDuplicateAdmissionError(duplicateMatches[0]));
+  const activeStrongDup = duplicateMatches.find((m) => !m.isArchived);
+  if (activeStrongDup && !input.allowDuplicateIdentity) {
+    throw new Error(formatDuplicateAdmissionError(activeStrongDup));
   }
 
   if (normLockName) {
@@ -1034,9 +1038,18 @@ export const admitStudentWithInitialFees = async (
 
   const normalizeDigits = (val?: string) => formatPkPhone(val).replace(/\D/g, '');
   const normalizeCnicDigits = (val?: string) => (val || '').replace(/\D/g, '');
+  const normalizeParentName = (val?: string) =>
+    (val || '')
+      .normalize('NFKC')
+      .trim()
+      .toLowerCase()
+      .replace(/\s*\(parent\)\s*$/i, '')
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ');
   const callPhoneDigits = normalizeDigits(callPhone);
   const whatsappDigits = normalizeDigits(resolvedWhatsappPhone);
   const cleanFatherCnic = normalizeCnicDigits(input.fatherCnic);
+  const normalizedInputFather = normalizeParentName(input.fatherName);
 
   const canMatchParent =
     shouldCreateParent &&
@@ -1047,6 +1060,7 @@ export const admitStudentWithInitialFees = async (
         cleanFatherCnic.length === 13
     );
 
+  // Prevent silent cross-family hijack via shared phone: require CNIC match OR (phone AND normalized parent name match) OR explicit confirmExistingParentLink.
   const existingParent = canMatchParent
     ? existingUsers.find((u) => {
         if (
@@ -1067,7 +1081,14 @@ export const admitStudentWithInitialFees = async (
           (uPhone === whatsappDigits || uWhatsapp === whatsappDigits);
         const uCnic = normalizeCnicDigits(u.fatherCnic || u.cnic);
         const matchesCnic = cleanFatherCnic.length === 13 && uCnic === cleanFatherCnic;
-        return matchesCnic || matchesCallPhone || matchesWhatsapp;
+        if (matchesCnic) return true;
+        if (!(matchesCallPhone || matchesWhatsapp)) return false;
+        const existingParentName = normalizeParentName(u.name);
+        const matchesName =
+          Boolean(normalizedInputFather) &&
+          Boolean(existingParentName) &&
+          existingParentName === normalizedInputFather;
+        return matchesName || Boolean(input.confirmExistingParentLink);
       })
     : undefined;
 
@@ -1077,14 +1098,9 @@ export const admitStudentWithInitialFees = async (
     input.pin?.trim() || generateRandomStrongFourDigitPin(callPhone);
   const credentialStatus: 'newly_created' | 'existing_preserved' =
     existingParent ? 'existing_preserved' : 'newly_created';
-  const returnedParentAccessPassword =
-    existingParent
-      ? existingParent.parentAccessPassword || ''
-      : generatedParentAccessPassword;
-  const studentParentAccessPassword =
-    existingParent
-      ? existingParent.parentAccessPassword || undefined
-      : generatedParentAccessPassword;
+  // Never leak or copy an existing parent's credential onto responses or student records.
+  const returnedParentAccessPassword = existingParent ? '' : generatedParentAccessPassword;
+  const studentParentAccessPassword = existingParent ? undefined : generatedParentAccessPassword;
   const studentPin =
     input.pin?.trim() ||
     (existingParent ? undefined : resolvedParentPin);
@@ -1319,27 +1335,31 @@ export const admitStudentWithInitialFees = async (
       createdFeeRecords.push(advanceRecord);
     }
 
-    // 4. Record Audit Activity Log
-    await recordActivityLog({
-      action: `Admitted ${savedStudent.name} (${assignedRegNo}) into ${resolvedClassName}${
-        collected > 0
-          ? ` — Initial Rs. ${collected.toLocaleString()} collected via ${mode.toUpperCase()} [${initialVoucherNo}]`
-          : ''
-      }`,
-      user: recordedBy,
-      role: input.recordedByRole || 'principal',
-      type: 'user_management',
-      metadata: {
-        studentId: savedStudent.id,
-        regNo: assignedRegNo,
-        parentId: savedParent?.id || null,
-        whatsappPhone: resolvedWhatsappPhone,
-        initialFeeCollected: collected,
-        initialFeeMode: mode,
-        initialVoucherNo,
-        feeRecordsCount: createdFeeRecords.length,
-      },
-    });
+    // 4. Record Audit Activity Log (non-critical: never roll back committed admission/fees if logging fails)
+    try {
+      await recordActivityLog({
+        action: `Admitted ${savedStudent.name} (${assignedRegNo}) into ${resolvedClassName}${
+          collected > 0
+            ? ` — Initial Rs. ${collected.toLocaleString()} collected via ${mode.toUpperCase()} [${initialVoucherNo}]`
+            : ''
+        }`,
+        user: recordedBy,
+        role: input.recordedByRole || 'principal',
+        type: 'user_management',
+        metadata: {
+          studentId: savedStudent.id,
+          regNo: assignedRegNo,
+          parentId: savedParent?.id || null,
+          whatsappPhone: resolvedWhatsappPhone,
+          initialFeeCollected: collected,
+          initialFeeMode: mode,
+          initialVoucherNo,
+          feeRecordsCount: createdFeeRecords.length,
+        },
+      });
+    } catch (logErr) {
+      console.warn('[DataManager] Non-critical activity log write failed after admission:', logErr);
+    }
 
     return {
       regNo: assignedRegNo,

@@ -15,6 +15,38 @@ export const TEACHER_ATTENDANCE_CLASS_NAME = 'Teaching Staff';
 
 export type TeacherAttendanceStatus = 'present' | 'late' | 'leave' | 'absent';
 
+function getLocalTodayYmd(now?: Date): string {
+  const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function isFutureAttendanceDate(dateYmd: string, now?: Date): boolean {
+  const clean = (dateYmd || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return false;
+  return clean > getLocalTodayYmd(now);
+}
+
+function getRecordSortKey(record: AttendanceRecord): { ts: number; locked: number; id: string } {
+  const rawTs = record.approvedAt || record.submittedAt || record.createdAt || '';
+  const parsed = rawTs ? Date.parse(rawTs) : NaN;
+  return {
+    ts: Number.isFinite(parsed) ? parsed : 0,
+    locked: record.isLocked ? 1 : 0,
+    id: String(record.id || ''),
+  };
+}
+
+function compareTeacherRecordsDeterministically(a: AttendanceRecord, b: AttendanceRecord): number {
+  const ka = getRecordSortKey(a);
+  const kb = getRecordSortKey(b);
+  if (ka.ts !== kb.ts) return ka.ts - kb.ts;
+  if (ka.locked !== kb.locked) return ka.locked - kb.locked;
+  return ka.id.localeCompare(kb.id);
+}
+
 export function isTeacherAttendanceRecord(
   record?: Partial<AttendanceRecord> | { id?: string; classId?: string } | null
 ): boolean {
@@ -149,6 +181,9 @@ export function buildUpdatedTeacherAttendanceRecord({
   scanMethod = 'manual',
   checkInTime,
 }: UpsertTeacherEntryParams): AttendanceRecord {
+  if (isFutureAttendanceDate(date)) {
+    throw new Error(`Cannot mark teacher attendance for future date "${date}".`);
+  }
   const existingEntries: StudentAttendance[] = Array.isArray(existingRecord?.records)
     ? [...existingRecord!.records]
     : [];
@@ -193,7 +228,9 @@ export function buildUpdatedTeacherAttendanceRecord({
 
 /**
  * Summarizes a single teacher's attendance across all TEACHER_ATTENDANCE records
- * for the given YYYY-MM month. Deduplicates by calendar date (latest entry wins).
+ * for the given YYYY-MM month. Deduplicates deterministically by calendar date
+ * (latest timestamp / locked / lexicographically highest record id wins) so
+ * payroll leave counts never depend on input array ordering.
  */
 export function summarizeTeacherMonthAttendance(
   teacherId: string,
@@ -203,13 +240,33 @@ export function summarizeTeacherMonthAttendance(
   const prefix = `${(monthYm || '').trim()}-`;
   const byDate = new Map<string, StudentAttendance['status']>();
 
-  for (const record of allAttendance) {
-    if (!isTeacherAttendanceRecord(record)) continue;
-    if (!record.date || !record.date.startsWith(prefix)) continue;
-    if (!Array.isArray(record.records)) continue;
-    const entry = record.records.find((r) => r.studentId === teacherId);
-    if (!entry) continue;
-    byDate.set(record.date, entry.status);
+  const matchingRecords = allAttendance
+    .filter(
+      (record) =>
+        isTeacherAttendanceRecord(record) &&
+        Boolean(record.date) &&
+        record.date.startsWith(prefix) &&
+        Array.isArray(record.records)
+    )
+    .sort(compareTeacherRecordsDeterministically);
+
+  for (const record of matchingRecords) {
+    const teacherEntries = record.records.filter((r) => r.studentId === teacherId);
+    if (teacherEntries.length === 0) continue;
+    // Pick the last matching entry deterministically; if multiple statuses exist within one day,
+    // prefer active attendance over unmarked absence if timestamps are absent.
+    const statusPriority: Record<StudentAttendance['status'], number> = {
+      present: 4,
+      late: 3,
+      leave: 2,
+      absent: 1,
+    };
+    const chosen = teacherEntries.reduce((best, curr) => {
+      if (curr.checkInTime && !best.checkInTime) return curr;
+      if (!curr.checkInTime && best.checkInTime) return best;
+      return statusPriority[curr.status] >= statusPriority[best.status] ? curr : best;
+    });
+    byDate.set(record.date, chosen.status);
   }
 
   let presentDays = 0;

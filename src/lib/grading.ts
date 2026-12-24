@@ -8,11 +8,16 @@ function sanitizeFiniteNonNegative(val: number): number {
   return Number.isFinite(val) && val >= 0 ? val : 0;
 }
 
+function clampPercentage(pct: number): number {
+  if (!Number.isFinite(pct) || pct < 0) return 0;
+  return Math.min(100, pct);
+}
+
 export function autoGrade(obtained: number, total: number): string {
   if (!Number.isFinite(obtained) || !Number.isFinite(total) || total <= 0 || obtained < 0) {
     return 'N/A';
   }
-  const pct = (obtained / total) * 100;
+  const pct = clampPercentage((obtained / total) * 100);
   if (!Number.isFinite(pct)) return 'N/A';
   if (pct >= 90) return 'A+';
   if (pct >= 80) return 'A';
@@ -24,14 +29,14 @@ export function autoGrade(obtained: number, total: number): string {
 }
 
 export function autoStanding(percentage: number): 'PROMOTED' | 'HELD' | 'PROBATION' {
-  const pct = sanitizeFiniteNonNegative(percentage);
+  const pct = clampPercentage(sanitizeFiniteNonNegative(percentage));
   if (pct >= 50) return 'PROMOTED';
   if (pct >= 33) return 'PROBATION';
   return 'HELD';
 }
 
 export function calculateGPA(percentage: number): number {
-  const pct = sanitizeFiniteNonNegative(percentage);
+  const pct = clampPercentage(sanitizeFiniteNonNegative(percentage));
   if (pct >= 90) return 4.0;
   if (pct >= 80) return 3.7;
   if (pct >= 70) return 3.3;
@@ -62,7 +67,7 @@ export function calculateExamSummary(exams: { totalMarks: number; obtainedMarks:
     total += safeTotal;
     obtained += safeObtained;
   }
-  const rawPct = total > 0 ? (obtained / total) * 100 : 0;
+  const rawPct = total > 0 ? clampPercentage((obtained / total) * 100) : 0;
   const percentage = Number.isFinite(rawPct) ? parseFloat(rawPct.toFixed(1)) : 0;
   const gpa = calculateGPA(percentage);
   return { total, obtained, percentage, gpa };

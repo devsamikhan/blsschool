@@ -20,6 +20,7 @@ export type QrScanStatus =
   | 'marked'
   | 'already_marked'
   | 'not_found'
+  | 'collision'
   | 'class_not_allowed'
   | 'inactive_student'
   | 'register_locked'
@@ -38,6 +39,8 @@ export interface StudentQrIndex {
   inactiveByRegNo: Map<string, User>;
   inactiveBySchoolId: Map<string, User>;
   inactiveById: Map<string, User>;
+  duplicateActiveKeys: Set<string>;
+  collisionsByKey: Map<string, User[]>;
 }
 
 export interface ResolveStudentQrOptions {
@@ -47,9 +50,10 @@ export interface ResolveStudentQrOptions {
 
 export interface ResolveStudentQrResult {
   ok: boolean;
-  status: 'matched' | 'not_found' | 'inactive_student' | 'class_not_allowed';
+  status: 'matched' | 'not_found' | 'collision' | 'inactive_student' | 'class_not_allowed';
   student: User | null;
   normalizedCode: string;
+  collidingStudents?: User[];
 }
 
 export interface ApplyQrAttendanceScanParams {
@@ -373,6 +377,25 @@ export function buildStudentQrIndex(students: User[]): StudentQrIndex {
     inactiveByRegNo: new Map(),
     inactiveBySchoolId: new Map(),
     inactiveById: new Map(),
+    duplicateActiveKeys: new Set(),
+    collisionsByKey: new Map(),
+  };
+
+  const registerActiveKey = (map: Map<string, User>, key: string, user: User) => {
+    if (!key) return;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, user);
+      return;
+    }
+    if (existing.id !== user.id) {
+      index.duplicateActiveKeys.add(key);
+      const list = index.collisionsByKey.get(key) || [existing];
+      if (!list.some((item) => item.id === user.id)) {
+        list.push(user);
+      }
+      index.collisionsByKey.set(key, list);
+    }
   };
 
   for (const user of students) {
@@ -382,9 +405,9 @@ export function buildStudentQrIndex(students: User[]): StudentQrIndex {
     const idKey = normalizeLookupKey(user.id);
 
     if (isActiveEnrolledStudent(user)) {
-      if (regKey && !index.activeByRegNo.has(regKey)) index.activeByRegNo.set(regKey, user);
-      if (schoolKey && !index.activeBySchoolId.has(schoolKey)) index.activeBySchoolId.set(schoolKey, user);
-      if (idKey && !index.activeById.has(idKey)) index.activeById.set(idKey, user);
+      registerActiveKey(index.activeByRegNo, regKey, user);
+      registerActiveKey(index.activeBySchoolId, schoolKey, user);
+      registerActiveKey(index.activeById, idKey, user);
     } else {
       if (regKey && !index.inactiveByRegNo.has(regKey)) index.inactiveByRegNo.set(regKey, user);
       if (schoolKey && !index.inactiveBySchoolId.has(schoolKey)) index.inactiveBySchoolId.set(schoolKey, user);
@@ -417,6 +440,16 @@ export function resolveActiveStudentByQrCode(
   let matchedKey = normalizedCode;
 
   for (const code of candidates) {
+    if (index.duplicateActiveKeys.has(code)) {
+      const collidingStudents = index.collisionsByKey.get(code) || [];
+      return {
+        ok: false,
+        status: 'collision',
+        student: null,
+        normalizedCode: code,
+        collidingStudents,
+      };
+    }
     const found =
       index.activeByRegNo.get(code) ||
       index.activeBySchoolId.get(code) ||
@@ -555,6 +588,20 @@ export async function applyQrAttendanceScan(
   const resolution = resolveActiveStudentByQrCode(rawCode, students, {
     allowedClassIds,
   });
+
+  if (resolution.status === 'collision') {
+    const names = (resolution.collidingStudents || []).map((s) => s.name).filter(Boolean);
+    const namesLabel = names.length > 0 ? ` (${names.join(', ')})` : '';
+    return {
+      status: 'collision',
+      normalizedCode: resolution.normalizedCode,
+      student: null,
+      studentClass: null,
+      attendanceRecord: null,
+      studentEntry: null,
+      message: `Duplicate RegNo / School ID collision for "${resolution.normalizedCode}"${namesLabel}. Please resolve duplicate IDs before scanning or mark manually.`,
+    };
+  }
 
   if (resolution.status === 'not_found' || !resolution.student) {
     return {

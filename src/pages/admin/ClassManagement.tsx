@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Class, TeacherClass, User } from '../../types';
-import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, getAllTeacherClasses, removeTeacherFromClass, bulkPromoteClassWithRollover } from '../../lib/api';
+import { getAllClasses, createClass, updateClass, deleteClass, getAllUsers, getAllTeacherClasses, removeTeacherFromClass, bulkPromoteClassWithRollover, getAllAttendance, getAllExamResults, getAllHomework } from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '../../lib/events';
 import { assertTenantIsolation, normalizeTenantId } from '../../lib/saas/tenantManager';
@@ -17,6 +17,8 @@ import { toast } from 'sonner';
 const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'];
 const OTHER_CLASS_VALUE = '__OTHER__';
 const SECTIONS = ['A', 'B', 'C', 'D'];
+const MIN_CLASS_CAPACITY = 1;
+const MAX_CLASS_CAPACITY = 200;
 
 interface ClassFormState {
   name: string;
@@ -49,6 +51,13 @@ export function ClassManagement() {
 
   // Delete Confirmation Modal State
   const [deleteTarget, setDeleteTarget] = useState<Class | null>(null);
+  const [deleteImpact, setDeleteImpact] = useState<{
+    attendanceCount: number;
+    examCount: number;
+    homeworkCount: number;
+    loading: boolean;
+  }>({ attendanceCount: 0, examCount: 0, homeworkCount: 0, loading: false });
+  const [confirmLinkedDelete, setConfirmLinkedDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Bulk Class Promotion / Demotion & Session Rollover State
@@ -185,7 +194,17 @@ export function ClassManagement() {
       toast.error(`Class ${resolvedClassName} (${formData.section}) already exists in this campus.`);
       return;
     }
-    const parsedMax = Math.min(100, Math.max(1, parseInt(formData.maxStudents, 10) || 30));
+    const parsedMax = Number(formData.maxStudents);
+    if (
+      !Number.isInteger(parsedMax) ||
+      parsedMax < MIN_CLASS_CAPACITY ||
+      parsedMax > MAX_CLASS_CAPACITY
+    ) {
+      toast.error(
+        `Maximum enrollment capacity must be a whole number between ${MIN_CLASS_CAPACITY} and ${MAX_CLASS_CAPACITY}.`
+      );
+      return;
+    }
     const parsedDueDay = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
     const payload = {
       name: resolvedClassName,
@@ -231,11 +250,33 @@ export function ClassManagement() {
       toast.error(`Cannot delete class because it has ${archivedStudentCount} archived student record(s) linked for historical integrity.`);
       return;
     }
+    setConfirmLinkedDelete(false);
+    setDeleteImpact({ attendanceCount: 0, examCount: 0, homeworkCount: 0, loading: true });
     setDeleteTarget(cls);
+    void Promise.all([getAllAttendance(), getAllExamResults(), getAllHomework()])
+      .then(([att, exams, hw]) => {
+        setDeleteImpact({
+          attendanceCount: att.filter((a) => a.classId === cls.id).length,
+          examCount: exams.filter((e) => e.classId === cls.id).length,
+          homeworkCount: hw.filter((h) => h.classId === cls.id).length,
+          loading: false,
+        });
+      })
+      .catch(() => {
+        setDeleteImpact({ attendanceCount: 0, examCount: 0, homeworkCount: 0, loading: false });
+      });
   };
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
+    const hasLinkedHistory =
+      deleteImpact.attendanceCount > 0 ||
+      deleteImpact.examCount > 0 ||
+      deleteImpact.homeworkCount > 0;
+    if (hasLinkedHistory && !confirmLinkedDelete) {
+      toast.error('Please acknowledge the linked academic records warning before deleting.');
+      return;
+    }
     try {
       setIsDeleting(true);
       const matchingAllocations = teacherClasses.filter((tc: any) => {
@@ -575,13 +616,16 @@ export function ClassManagement() {
             <input
               required
               type="number"
-              min="1"
-              max="100"
+              min={MIN_CLASS_CAPACITY}
+              max={MAX_CLASS_CAPACITY}
               value={formData.maxStudents}
               onChange={e => setFormData({ ...formData, maxStudents: e.target.value })}
               className="form-input"
               placeholder="e.g. 30"
             />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Valid range: {MIN_CLASS_CAPACITY}–{MAX_CLASS_CAPACITY} students per classroom.
+            </p>
           </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700 space-y-3">
@@ -697,6 +741,29 @@ export function ClassManagement() {
                 )}
               </div>
             </div>
+            {deleteImpact.loading ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+                Checking linked attendance, exam, and homework records...
+              </p>
+            ) : (deleteImpact.attendanceCount > 0 || deleteImpact.examCount > 0 || deleteImpact.homeworkCount > 0) && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
+                <p className="font-bold">Linked Historical Records Detected:</p>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li>{deleteImpact.attendanceCount} attendance register(s)</li>
+                  <li>{deleteImpact.examCount} exam result record(s)</li>
+                  <li>{deleteImpact.homeworkCount} homework assignment(s)</li>
+                </ul>
+                <label className="flex items-start gap-2 pt-1.5 border-t border-amber-200 dark:border-amber-800 cursor-pointer font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={confirmLinkedDelete}
+                    onChange={(e) => setConfirmLinkedDelete(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 shrink-0"
+                  />
+                  <span>I understand these linked records will lose their active class reference.</span>
+                </label>
+              </div>
+            )}
             <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
               <div className="flex justify-between gap-2">
                 <span>Capacity:</span>
@@ -711,7 +778,17 @@ export function ClassManagement() {
               <Button type="button" variant="outline" disabled={isDeleting} onClick={() => setDeleteTarget(null)} className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold">
                 Cancel
               </Button>
-              <Button type="button" disabled={isDeleting} onClick={confirmDelete} className="min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">
+              <Button
+                type="button"
+                disabled={
+                  isDeleting ||
+                  deleteImpact.loading ||
+                  ((deleteImpact.attendanceCount > 0 || deleteImpact.examCount > 0 || deleteImpact.homeworkCount > 0) &&
+                    !confirmLinkedDelete)
+                }
+                onClick={confirmDelete}
+                className="min-h-[44px] h-11 rounded-xl px-5 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold"
+              >
                 {isDeleting ? 'Deleting...' : 'Delete Class'}
               </Button>
             </div>

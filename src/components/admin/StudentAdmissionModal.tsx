@@ -356,19 +356,28 @@ export function StudentAdmissionModal({
     };
   }, [parsedCollected, parsedAdmission, discountedMonthlyFee, parsedAnnual, parsedOther]);
 
-  // Validation checks (matching AddStudentForm.kt invariants)
-  const phoneDigits = phone.replace(/\D/g, '');
-  const whatsappDigits = whatsappPhone.replace(/\D/g, '');
+  // Validation checks (matching AddStudentForm.kt invariants + strict QA M-06 rules)
+  const todayYmd = todayLocalYmd();
   const normalizedPhoneClean = phone.replace(/[\s-]/g, '');
+  const normalizedWhatsappClean = whatsappPhone.replace(/[\s-]/g, '');
   const isNameValid = name.trim().length >= 2;
   const isFatherValid = fatherName.trim().length >= 2;
-  const isClassValid = Boolean(classId);
-  const isPhoneValid = phoneDigits.length >= 10 && phoneDigits.length <= 13;
+  const isClassValid = Boolean(classId) && classes.some((c) => c.id === classId);
+  const isPkMobile = /^(\+923|923|03)\d{9}$/.test(normalizedPhoneClean);
+  const isPhoneValid = isPkMobile;
   const isWhatsappValid =
     sameAsCallPhone ||
-    whatsappDigits.length === 0 ||
-    (whatsappDigits.length >= 10 && whatsappDigits.length <= 13);
-  const isPkMobile = /^(\+923|923|03)\d{9}$/.test(normalizedPhoneClean);
+    normalizedWhatsappClean.length === 0 ||
+    /^(\+923|923|03)\d{9}$/.test(normalizedWhatsappClean);
+  const isEmailValid =
+    email.trim().length === 0 ||
+    /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+  const isAdmissionDateValid =
+    admissionDate.trim().length === 0 || admissionDate.trim() <= todayYmd;
+  const bFormDigits = bFormNumber.replace(/\D/g, '');
+  const fatherCnicDigits = fatherCnic.replace(/\D/g, '');
+  const isBFormValid = bFormDigits.length === 0 || bFormDigits.length === 13;
+  const isFatherCnicValid = fatherCnicDigits.length === 0 || fatherCnicDigits.length === 13;
   const pinValidation = useMemo(
     () => (pin.trim() ? validatePasswordStrength(pin.trim(), 'pin') : { valid: true }),
     [pin]
@@ -382,21 +391,28 @@ export function StudentAdmissionModal({
     isClassValid &&
     isPhoneValid &&
     isWhatsappValid &&
+    isEmailValid &&
+    isAdmissionDateValid &&
     isPinValid &&
     !isDuplicateBlocked;
-  const isFormValid = isSection1Valid && isMonthlyValid;
+  const isSection2Valid = isBFormValid && isFatherCnicValid;
+  const isFormValid = isSection1Valid && isSection2Valid && isMonthlyValid;
 
   const missingValidationMessage = useMemo(() => {
     if (!isNameValid) return 'Student full name (minimum 2 characters) is required.';
     if (!isFatherValid) return 'Father / Guardian name (minimum 2 characters) is required.';
-    if (!isClassValid) return 'Please select a classroom / grade level.';
-    if (!isPhoneValid) return 'Valid Call Phone Number (e.g. +923001234567) is required.';
-    if (!isWhatsappValid) return 'Valid WhatsApp Number (10-13 digits) is required or check "Same as Call Number".';
+    if (!isClassValid) return 'Please select a valid existing classroom / grade level.';
+    if (!isPhoneValid) return 'Valid Pakistani mobile number is required (e.g. 03001234567 or +923001234567).';
+    if (!isWhatsappValid) return 'Valid Pakistani WhatsApp mobile number (e.g. 03001234567 or +923001234567) is required or check "Same as Call Number".';
+    if (!isEmailValid) return 'Please enter a valid email address (e.g. parent@example.com) or leave it blank.';
+    if (!isAdmissionDateValid) return `Admission date cannot be in the future (max ${todayYmd}).`;
     if (!isPinValid) return pinValidation.reason || 'Please choose a stronger 4-digit numeric PIN.';
     if (hasHardDuplicate) return formatDuplicateAdmissionError(duplicateMatches[0]);
     if (hasStrongDuplicate && !confirmNotDuplicate) {
       return 'Possible duplicate student found. Please verify and tick the confirmation box to proceed.';
     }
+    if (!isBFormValid) return 'Student B-Form / NADRA ID must be exactly 13 digits when provided.';
+    if (!isFatherCnicValid) return 'Father CNIC must be exactly 13 digits when provided.';
     if (!isMonthlyValid) return 'Monthly tuition fee must be greater than Rs. 0.';
     return '';
   }, [
@@ -405,12 +421,17 @@ export function StudentAdmissionModal({
     isClassValid,
     isPhoneValid,
     isWhatsappValid,
+    isEmailValid,
+    isAdmissionDateValid,
+    todayYmd,
     isPinValid,
     pinValidation.reason,
     hasHardDuplicate,
     hasStrongDuplicate,
     confirmNotDuplicate,
     duplicateMatches,
+    isBFormValid,
+    isFatherCnicValid,
     isMonthlyValid,
   ]);
 
@@ -603,14 +624,31 @@ export function StudentAdmissionModal({
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast.error('Please select a valid image file (PNG, JPG, WEBP).');
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+    const mime = (file.type || '').toLowerCase();
+    const lowerName = (file.name || '').toLowerCase();
+    if (mime === 'image/svg+xml' || lowerName.endsWith('.svg')) {
+      toast.error('SVG images are not allowed for security reasons. Please upload a PNG, JPEG, or WebP photo.');
+      return;
+    }
+    if (!allowedMimes.has(mime) || !/\.(png|jpe?g|webp)$/i.test(lowerName)) {
+      toast.error('Please select a valid raster image file (PNG, JPEG, or WebP only).');
+      return;
+    }
+    const maxBytes = 2 * 1024 * 1024; // 2 MB
+    if (file.size > maxBytes) {
+      toast.error('Photo is too large. Please choose an image smaller than 2 MB.');
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
+        if (/^data:image\/svg/i.test(reader.result)) {
+          toast.error('SVG images are not allowed.');
+          return;
+        }
         setProfilePic(reader.result);
         setDocuments((prev) => ({ ...prev, picsAttached: true }));
       }
@@ -630,12 +668,17 @@ export function StudentAdmissionModal({
       return;
     }
     if (step === 2) {
+      if (!isSection2Valid) {
+        toast.error(missingValidationMessage);
+        return;
+      }
       setStep(3);
       return;
     }
     if (!isFormValid) {
       toast.error(missingValidationMessage);
       if (!isSection1Valid) setStep(1);
+      else if (!isSection2Valid) setStep(2);
       return;
     }
 
@@ -1001,6 +1044,10 @@ Welcome to the BLS School Community!`;
                 }
                 setStep(2);
               } else {
+                if (!isSection2Valid) {
+                  toast.error(missingValidationMessage);
+                  return;
+                }
                 setStep(3);
               }
             }}
@@ -1511,7 +1558,7 @@ Welcome to the BLS School Community!`;
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp"
                   onChange={handlePhotoUpload}
                   className="hidden"
                 />
@@ -1590,6 +1637,7 @@ Welcome to the BLS School Community!`;
                   </label>
                   <input
                     type="date"
+                    max={todayYmd}
                     value={admissionDate}
                     onChange={(e) => setAdmissionDate(e.target.value)}
                     className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"

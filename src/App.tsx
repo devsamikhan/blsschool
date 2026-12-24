@@ -76,6 +76,7 @@ const AccountantStudentLedger = lazy(() => import('./pages/accountant/Accountant
 
 // Parent Modules
 const ParentDashboard = lazy(() => import('./pages/parent/ParentDashboard').then(m => ({ default: m.ParentDashboard })));
+const StudentFees = lazy(() => import('./pages/student/StudentFees').then(m => ({ default: m.StudentFees })));
 
 // Platform SuperAdmin SaaS Control Modules
 const SuperAdminDashboard = lazy(() => import('./pages/superadmin/SuperAdminDashboard').then(m => ({ default: m.SuperAdminDashboard })));
@@ -315,6 +316,7 @@ function AppContent() {
 
         {/* Accountant Routes */}
         <Route path="/accountant" element={<RequireAuth allowedRoles={['accountant']}><DashboardLayout /></RequireAuth>}>
+          <Route index element={<Navigate to="/accountant/dashboard" replace />} />
           <Route path="dashboard" element={<AccountantDashboard />} />
           <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
           <Route path="student-ledger/:studentId" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
@@ -338,13 +340,17 @@ function AppContent() {
               </RequireAnyModule>
             }
           />
+          <Route path="*" element={<Navigate to="/accountant/dashboard" replace />} />
         </Route>
 
         {/* Parent Routes */}
         <Route path="/parent" element={<RequireAuth allowedRoles={['parent']}><DashboardLayout /></RequireAuth>}>
+          <Route index element={<Navigate to="/parent/dashboard" replace />} />
           <Route path="dashboard" element={<ParentDashboard />} />
           <Route path="children" element={<ParentDashboard />} />
+          <Route path="fees" element={<RequireModule module="fees"><StudentFees /></RequireModule>} />
           <Route path="diary" element={<RequireModule module="diaries"><ParentDiary /></RequireModule>} />
+          <Route path="*" element={<Navigate to="/parent/dashboard" replace />} />
         </Route>
 
         {/* 404 Route */}

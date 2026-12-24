@@ -1,9 +1,11 @@
 /**
  * messengerEngine.ts
  * ============================================================
- * INSTITUTIONAL P2P MESSENGER & VOICE NOTE ENGINE
- * Offline-first, Zero-Internet LAN Mesh Chat, Audio Notes,
+ * INSTITUTIONAL LOCAL-FIRST MESSENGER & VOICE NOTE ENGINE
+ * Local device-storage / reactiveStore messaging with Audio Notes
  * and Role-Guarded Classroom Channels.
+ * NOTE: Messages sync locally on this device store only unless
+ * backed by an active remote sync adapter.
  * ============================================================
  */
 
@@ -14,6 +16,9 @@ import { dispatchCustomEvent } from './events';
 import { getActiveTenantId, normalizeTenantId } from './saas/tenantManager';
 
 const MESSENGER_EVENT = 'bls_messenger_update';
+export const MESSENGER_SYNC_MODE = 'local_only' as const;
+export const MESSENGER_SYNC_NOTICE =
+  'Local device storage only — messages are not automatically synced across devices.';
 const MAX_TEXT_LENGTH = 4000;
 const MAX_MEDIA_BASE64_LENGTH = 7 * 1024 * 1024; // ~5MB binary
 
@@ -62,6 +67,43 @@ function stripChannelScope(channelId: string): string {
   return idx >= 0 ? channelId.slice(idx + 2) : channelId;
 }
 
+function resolveTeacherClasses(
+  tenantId: string,
+  explicit?: Array<{ teacherId?: string; classId?: string }>
+): Array<{ teacherId?: string; classId?: string }> {
+  if (explicit && explicit.length > 0) return explicit;
+  try {
+    return reactiveStore.getCollection<{ teacherId?: string; classId?: string }>(
+      'teacherClasses',
+      tenantId
+    );
+  } catch {
+    return [];
+  }
+}
+
+function isTeacherAssignedToClass(
+  user: Pick<User, 'id' | 'schoolId' | 'classId'>,
+  classId: string,
+  teacherClasses: Array<{ teacherId?: string; classId?: string }>
+): boolean {
+  if (user.classId === classId) return true;
+  return teacherClasses.some((tc) => {
+    const rawTeacherId =
+      typeof tc.teacherId === 'object' && tc.teacherId !== null
+        ? String((tc.teacherId as Record<string, unknown>).teacherId ?? (tc.teacherId as Record<string, unknown>).id ?? '')
+        : String(tc.teacherId || '');
+    const rawClassId =
+      typeof tc.classId === 'object' && tc.classId !== null
+        ? String((tc.classId as Record<string, unknown>).classId ?? (tc.classId as Record<string, unknown>).id ?? '')
+        : String(tc.classId || '');
+    return (
+      rawClassId === classId &&
+      (rawTeacherId === user.id || (user.schoolId ? rawTeacherId === user.schoolId : false))
+    );
+  });
+}
+
 function assertSenderCanAccessChannel(
   channelId: string,
   sender: User,
@@ -69,22 +111,30 @@ function assertSenderCanAccessChannel(
 ): void {
   const baseId = stripChannelScope(channelId);
   if (baseId === 'chan-faculty-lounge') {
-    if (!['admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(sender.role)) {
+    if (!['superadmin', 'admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(sender.role)) {
       throw new Error(`Unauthorized: role "${sender.role}" cannot access the Faculty Lounge.`);
     }
     return;
   }
 
   if (baseId === 'chan-global-announcements') {
-    if (!['admin', 'principal', 'vice_principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
-      throw new Error(`Unauthorized: role "${sender.role}" cannot send to this channel.`);
+    if (sender.role === 'parent' || sender.role === 'student') {
+      throw new Error(`Unauthorized: role "${sender.role}" cannot post to School-Wide Announcements.`);
+    }
+    if (!['superadmin', 'admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(sender.role)) {
+      throw new Error(`Unauthorized: role "${sender.role}" cannot post to this channel.`);
     }
     return;
   }
 
   if (baseId.startsWith('chan-class-')) {
     const targetClassId = baseId.slice('chan-class-'.length);
-    if (sender.role === 'admin' || sender.role === 'principal' || sender.role === 'vice_principal') {
+    if (
+      sender.role === 'superadmin' ||
+      sender.role === 'admin' ||
+      sender.role === 'principal' ||
+      sender.role === 'vice_principal'
+    ) {
       return;
     }
     if (sender.role === 'student') {
@@ -94,15 +144,10 @@ function assertSenderCanAccessChannel(
       return;
     }
     if (sender.role === 'teacher') {
-      if (teacherClasses && teacherClasses.length > 0) {
-        const isAssigned = teacherClasses.some(
-          (tc) =>
-            (tc.teacherId === sender.id || tc.teacherId === sender.schoolId) &&
-            tc.classId === targetClassId
-        );
-        if (!isAssigned && sender.classId !== targetClassId) {
-          throw new Error('Unauthorized: teacher is not assigned to this classroom channel.');
-        }
+      const tenantId = resolveTenantId(sender.tenantId);
+      const assignments = resolveTeacherClasses(tenantId, teacherClasses);
+      if (!isTeacherAssignedToClass(sender, targetClassId, assignments)) {
+        throw new Error('Unauthorized: teacher is not assigned to this classroom channel.');
       }
       return;
     }
@@ -121,7 +166,7 @@ function assertSenderCanAccessChannel(
     throw new Error(`Unauthorized: role "${sender.role}" cannot send to this classroom channel.`);
   }
 
-  if (!['admin', 'principal', 'vice_principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
+  if (!['superadmin', 'admin', 'principal', 'vice_principal', 'teacher', 'student', 'accountant', 'parent'].includes(sender.role)) {
     throw new Error(`Unauthorized: role "${sender.role}" cannot send to this channel.`);
   }
 }
@@ -134,21 +179,25 @@ class MessengerEngine {
   // ─────────────────────────────────────────
   // DEFAULT CHANNELS FACTORY FOR USER
   // ─────────────────────────────────────────
-  public getChannelsForUser(user: User, classes: Class[]): ChatChannel[] {
+  public getChannelsForUser(
+    user: User,
+    classes: Class[],
+    teacherClasses?: Array<{ teacherId?: string; classId?: string }>
+  ): ChatChannel[] {
     const tenantId = resolveTenantId(user.tenantId);
     const channels: ChatChannel[] = [
       {
         id: scopeChannelId('chan-global-announcements', tenantId),
         name: '📢 School-Wide Announcements',
-        description: 'Official announcements and notices from Administration.',
+        description: 'Official announcements and notices from Administration (local device storage).',
         type: 'announcement',
-        allowedRoles: ['admin', 'principal', 'vice_principal', 'teacher', 'student', 'accountant', 'parent'],
+        allowedRoles: ['admin', 'principal', 'vice_principal', 'teacher', 'accountant'],
         unreadCount: 0,
       },
     ];
 
     // Faculty Staff Lounge (Only for staff)
-    if (['admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(user.role)) {
+    if (['superadmin', 'admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(user.role)) {
       channels.push({
         id: scopeChannelId('chan-faculty-lounge', tenantId),
         name: '☕ Faculty & Staff Lounge',
@@ -159,16 +208,29 @@ class MessengerEngine {
       });
     }
 
-    // Classroom Channels (tenant-scoped)
+    const assignments = user.role === 'teacher' ? resolveTeacherClasses(tenantId, teacherClasses) : [];
+    const parentClassIds = new Set<string>();
+    if (user.role === 'parent' && Array.isArray(user.studentIds) && user.studentIds.length > 0) {
+      const users = reactiveStore.getCollection<User>('users', tenantId);
+      users.forEach((u) => {
+        if (user.studentIds!.includes(u.id) && !u.isArchived && u.classId) {
+          parentClassIds.add(u.classId);
+        }
+      });
+    }
+
+    // Classroom Channels (tenant-scoped & membership-verified)
     classes.forEach((cls) => {
       if (cls.tenantId && normalizeTenantId(cls.tenantId) !== tenantId) {
         return;
       }
-      // Include if user is admin/principal OR student in that class OR teacher assigned
+      const isLeadership = ['superadmin', 'admin', 'principal', 'vice_principal'].includes(user.role);
+      const isAssignedTeacher =
+        user.role === 'teacher' && isTeacherAssignedToClass(user, cls.id, assignments);
       const isEnrolledStudent = user.role === 'student' && user.classId === cls.id;
-      const isTeacherOrAdmin = ['admin', 'principal', 'vice_principal', 'teacher'].includes(user.role);
+      const isEnrolledParent = user.role === 'parent' && parentClassIds.has(cls.id);
 
-      if (isEnrolledStudent || isTeacherOrAdmin) {
+      if (isLeadership || isAssignedTeacher || isEnrolledStudent || isEnrolledParent) {
         channels.push({
           id: scopeChannelId(`chan-class-${cls.id}`, tenantId),
           name: `📚 ${cls.name} (${cls.section}) Academic Desk`,
@@ -187,12 +249,47 @@ class MessengerEngine {
   // ─────────────────────────────────────────
   // MESSAGE RETRIEVAL & FILTERING
   // ─────────────────────────────────────────
-  public getMessagesForChannel(channelId: string, tenantId?: string, viewerRole?: string): ChatMessage[] {
+  public getMessagesForChannel(
+    channelId: string,
+    tenantId?: string,
+    viewerRole?: string,
+    viewerUser?: User,
+    teacherClasses?: Array<{ teacherId?: string; classId?: string }>
+  ): ChatMessage[] {
     const baseId = stripChannelScope(channelId);
-    if (baseId === 'chan-faculty-lounge' && viewerRole && !['admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(viewerRole)) {
+    const resolvedRole = viewerUser?.role || viewerRole;
+    if (
+      baseId === 'chan-faculty-lounge' &&
+      resolvedRole &&
+      !['superadmin', 'admin', 'principal', 'vice_principal', 'teacher', 'accountant'].includes(resolvedRole)
+    ) {
       return [];
     }
-    const resolvedTenantId = resolveTenantId(tenantId);
+
+    const resolvedTenantId = resolveTenantId(tenantId || viewerUser?.tenantId);
+    if (baseId.startsWith('chan-class-') && viewerUser) {
+      const targetClassId = baseId.slice('chan-class-'.length);
+      if (viewerUser.role === 'student' && viewerUser.classId !== targetClassId) {
+        return [];
+      }
+      if (viewerUser.role === 'teacher') {
+        const assignments = resolveTeacherClasses(resolvedTenantId, teacherClasses);
+        if (!isTeacherAssignedToClass(viewerUser, targetClassId, assignments)) {
+          return [];
+        }
+      }
+      if (viewerUser.role === 'parent') {
+        const childIds = Array.isArray(viewerUser.studentIds) ? viewerUser.studentIds : [];
+        const users = reactiveStore.getCollection<User>('users', resolvedTenantId);
+        const hasChildInClass =
+          childIds.length > 0 &&
+          users.some((u) => childIds.includes(u.id) && u.classId === targetClassId && !u.isArchived);
+        if (!hasChildInClass) {
+          return [];
+        }
+      }
+    }
+
     const scopedId = scopeChannelId(channelId, resolvedTenantId);
     const all = reactiveStore.getCollection<ChatMessage & { tenantId?: string }>('messages', resolvedTenantId);
     return all
@@ -201,6 +298,32 @@ class MessengerEngine {
         return m.channelId === scopedId || m.channelId === baseId;
       })
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  }
+
+  public deleteMessage(params: {
+    messageId: string;
+    actor: User;
+    tenantId?: string;
+  }): boolean {
+    const resolvedTenantId = resolveTenantId(params.tenantId || params.actor.tenantId);
+    const all = reactiveStore.getCollection<ChatMessage & { tenantId?: string }>('messages', resolvedTenantId);
+    const target = all.find((m) => m.id === params.messageId);
+    if (!target) {
+      throw new Error('Message not found.');
+    }
+    if (target.tenantId && normalizeTenantId(target.tenantId) !== resolvedTenantId) {
+      throw new Error('Cross-tenant message deletion denied.');
+    }
+    const isAdminOrLeader = ['superadmin', 'admin', 'principal', 'vice_principal'].includes(
+      params.actor.role
+    );
+    const isOwner = target.senderId === params.actor.id;
+    if (!isOwner && !isAdminOrLeader) {
+      throw new Error('Unauthorized: you can only delete your own messages.');
+    }
+    reactiveStore.mutate('messages', 'DELETE', { id: params.messageId }, resolvedTenantId);
+    dispatchCustomEvent(MESSENGER_EVENT);
+    return true;
   }
 
   public getDirectMessagesBetween(userAId: string, userBId: string, tenantId?: string): ChatMessage[] {

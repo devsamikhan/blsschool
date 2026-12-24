@@ -107,7 +107,165 @@ const SKIP_TEXT_SANITIZE_FIELDS = new Set([
   'pin',
   'pinHash',
   'parentAccessPassword',
+  'parentAccessPasswordHash',
 ]);
+
+type StoredUserWithParentHash = User & {
+  parentAccessPasswordHash?: string;
+};
+
+const KNOWN_WRITE_ROLES = new Set<string>([
+  'superadmin',
+  'admin',
+  'principal',
+  'vice_principal',
+  'accountant',
+  'teacher',
+  'parent',
+  'student',
+]);
+
+const PUBLIC_UNAUTH_POST_RESOURCES = new Set<string>([
+  'admissions',
+  'contactInquiries',
+  'activityLogs',
+]);
+
+const ALLOWED_ATTENDANCE_STATUSES = new Set<string>([
+  'present',
+  'absent',
+  'late',
+  'leave',
+]);
+
+function isHeadlessTestMode(): boolean {
+  const metaEnv =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as { env?: { MODE?: string } }).env
+      : undefined;
+  if (metaEnv?.MODE === 'test') return true;
+  return typeof process !== 'undefined' && Boolean(process.env?.VITEST);
+}
+
+function isDevOrTestMode(): boolean {
+  const metaEnv =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as { env?: { DEV?: boolean; MODE?: string } }).env
+      : undefined;
+  if (metaEnv?.DEV || metaEnv?.MODE === 'test') return true;
+  return typeof process !== 'undefined' && Boolean(process.env?.VITEST);
+}
+
+function isValidCalendarYmd(dateStr: unknown): boolean {
+  if (typeof dateStr !== 'string') return false;
+  const trimmed = dateStr.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isInteger(year) || year < 1970 || year > 2100) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+function assertNonNegativeFinite(value: unknown, fieldName: string): void {
+  if (value === undefined || value === null || value === '') return;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error(`Validation failed: "${fieldName}" must be a finite non-negative number.`);
+  }
+}
+
+function validateDomainWritePayload(
+  resource: string,
+  method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+  payload?: Record<string, any>
+): void {
+  if (method === 'DELETE' || !payload) return;
+
+  if (resource === 'feeRecords') {
+    for (const key of [
+      'totalFee',
+      'paid',
+      'balance',
+      'baseFee',
+      'tuitionFee',
+      'lateFine',
+      'concessionAmount',
+      'examFee',
+      'otherCharges',
+    ]) {
+      assertNonNegativeFinite(payload[key], key);
+    }
+    return;
+  }
+
+  if (resource === 'expenses') {
+    assertNonNegativeFinite(payload.amount, 'amount');
+    return;
+  }
+
+  if (resource === 'examResults') {
+    const validateMarkPair = (obt: unknown, tot: unknown, label: string) => {
+      if (tot !== undefined && tot !== null && tot !== '') {
+        const totNum = Number(tot);
+        if (!Number.isFinite(totNum) || totNum <= 0) {
+          throw new Error(`Validation failed: ${label} totalMarks must be a positive finite number.`);
+        }
+        if (obt !== undefined && obt !== null && obt !== '') {
+          const obtNum = Number(obt);
+          if (!Number.isFinite(obtNum) || obtNum < 0) {
+            throw new Error(`Validation failed: ${label} obtainedMarks must be a finite non-negative number.`);
+          }
+          if (obtNum > totNum) {
+            throw new Error(
+              `Validation failed: ${label} obtainedMarks (${obtNum}) cannot exceed totalMarks (${totNum}).`
+            );
+          }
+        }
+      } else if (obt !== undefined && obt !== null && obt !== '') {
+        assertNonNegativeFinite(obt, `${label} obtainedMarks`);
+      }
+    };
+
+    validateMarkPair(payload.obtainedMarks, payload.totalMarks, 'exam');
+    if (Array.isArray(payload.exams)) {
+      payload.exams.forEach((entry: any, idx: number) => {
+        if (entry && typeof entry === 'object') {
+          validateMarkPair(entry.obtainedMarks, entry.totalMarks, `exams[${idx}]`);
+        }
+      });
+    }
+    return;
+  }
+
+  if (resource === 'submissions') {
+    if (payload.marks !== undefined && payload.marks !== null && payload.marks !== '') {
+      const marksNum = Number(payload.marks);
+      if (!Number.isFinite(marksNum) || marksNum < 0) {
+        throw new Error('Validation failed: submission marks must be a finite non-negative number.');
+      }
+      if (
+        payload.totalMarks !== undefined &&
+        payload.totalMarks !== null &&
+        payload.totalMarks !== ''
+      ) {
+        const totNum = Number(payload.totalMarks);
+        if (Number.isFinite(totNum) && totNum > 0 && marksNum > totNum) {
+          throw new Error(
+            `Validation failed: submission marks (${marksNum}) cannot exceed totalMarks (${totNum}).`
+          );
+        }
+      }
+    }
+  }
+}
 
 /**
  * Strips null bytes, dangerous control characters, and inline script/HTML injection vectors.
@@ -318,13 +476,29 @@ function isTeacherAttendancePayload(
 }
 
 function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): void {
+  const normalized = normalizeResource(resource);
   const activeUser = getActiveAuthUser();
-  if (!activeUser) return;
+  if (!activeUser) {
+    if (
+      context?.method === 'POST' &&
+      PUBLIC_UNAUTH_POST_RESOURCES.has(normalized)
+    ) {
+      return;
+    }
+    if (isHeadlessTestMode()) {
+      return;
+    }
+    throw new Error(`Authentication required: sign in before modifying ${normalized}.`);
+  }
+  if (!activeUser.role || !KNOWN_WRITE_ROLES.has(activeUser.role)) {
+    throw new Error(
+      `Access denied: unrecognized role "${String(activeUser.role || 'none')}" cannot mutate ${normalized}.`
+    );
+  }
   if (activeUser.isArchived || activeUser.status === 'inactive') {
     throw new Error('Access denied: active user account is inactive or archived.');
   }
 
-  const normalized = normalizeResource(resource);
   const activeTenantId = getActiveTenantId();
 
   if (normalized === 'attendance') {
@@ -433,6 +607,33 @@ function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): v
   if (activeUser.role === 'teacher') {
     if (RESTRICTED_TEACHER_WRITE_RESOURCES.has(normalized)) {
       throw new Error(`Access denied: teacher accounts cannot mutate ${normalized}.`);
+    }
+
+    if (normalized === 'examResults' && context?.method) {
+      if (context.method === 'DELETE') {
+        throw new Error('Access denied: teachers cannot delete exam results.');
+      }
+      const assignedClassIds = resolveTeacherAssignedClassIds(activeUser, activeTenantId);
+      if (context.method === 'POST') {
+        const classId = context.payload?.classId;
+        if (typeof classId !== 'string' || !assignedClassIds.has(classId)) {
+          throw new Error('Access denied: teachers can only enter exam results for assigned classes.');
+        }
+      } else {
+        const targetId = String(context.resourceId || context.payload?.id || '');
+        const existingResult = reactiveStore
+          .getCollection<ExamResult>('examResults', activeTenantId)
+          .find((r) => r.id === targetId && assertTenantIsolation(r.tenantId, activeTenantId));
+        if (existingResult && !assignedClassIds.has(existingResult.classId)) {
+          throw new Error('Access denied: teachers can only update exam results for assigned classes.');
+        }
+        if (
+          context.payload?.classId !== undefined &&
+          !assignedClassIds.has(String(context.payload.classId))
+        ) {
+          throw new Error('Access denied: teachers cannot move exam results to an unassigned class.');
+        }
+      }
     }
 
     if (normalized === 'homework' && context?.method) {
@@ -559,6 +760,175 @@ function mirrorLocalApiIfEnabled(endpoint: string, options?: RequestInit): void 
   }
 }
 
+function scopeCollectionForActor(
+  rawResource: string,
+  collection: any[],
+  tenantId: string
+): any[] {
+  const activeUser = getActiveAuthUser();
+  if (!activeUser) return collection;
+
+  const role = activeUser.role;
+  if (!role || !KNOWN_WRITE_ROLES.has(role)) {
+    return [];
+  }
+
+  if (
+    role === 'superadmin' ||
+    role === 'admin' ||
+    role === 'principal' ||
+    role === 'vice_principal' ||
+    role === 'accountant'
+  ) {
+    return collection;
+  }
+
+  const normalized = normalizeResource(rawResource);
+
+  if (role === 'parent' || role === 'student') {
+    const allowedStudentIds = new Set<string>(
+      role === 'student'
+        ? activeUser.id
+          ? [activeUser.id]
+          : []
+        : Array.isArray(activeUser.studentIds)
+          ? activeUser.studentIds.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
+          : []
+    );
+
+    if (
+      normalized === 'expenses' ||
+      normalized === 'dailyClosings' ||
+      normalized === 'activityLogs' ||
+      normalized === 'admissions' ||
+      normalized === 'contactInquiries' ||
+      normalized === 'inventory'
+    ) {
+      return [];
+    }
+
+    if (
+      normalized === 'feeRecords' ||
+      normalized === 'examResults' ||
+      normalized === 'submissions' ||
+      normalized === 'parentNotifications'
+    ) {
+      return collection.filter((item) => item && allowedStudentIds.has(item.studentId));
+    }
+
+    if (normalized === 'users') {
+      return collection.filter(
+        (u) =>
+          u &&
+          (u.id === activeUser.id ||
+            allowedStudentIds.has(u.id) ||
+            u.role === 'teacher' ||
+            u.role === 'principal' ||
+            u.role === 'vice_principal')
+      );
+    }
+
+    if (normalized === 'attendance') {
+      return collection
+        .map((att) => {
+          if (!att || !Array.isArray(att.records)) return null;
+          const ownRecords = att.records.filter((r: any) => r && allowedStudentIds.has(r.studentId));
+          if (ownRecords.length === 0) return null;
+          return { ...att, records: ownRecords };
+        })
+        .filter(Boolean);
+    }
+
+    if (normalized === 'homework') {
+      const users = reactiveStore
+        .getCollection<User>('users', tenantId)
+        .filter((u) => assertTenantIsolation(u?.tenantId, tenantId));
+      const allowedClassIds = new Set<string>();
+      for (const u of users) {
+        if (allowedStudentIds.has(u.id) && u.classId) {
+          allowedClassIds.add(u.classId);
+        }
+      }
+      if (allowedClassIds.size === 0) return [];
+      return collection.filter((hw) => hw && allowedClassIds.has(hw.classId));
+    }
+
+    return collection;
+  }
+
+  if (role === 'teacher') {
+    if (
+      normalized === 'feeRecords' ||
+      normalized === 'expenses' ||
+      normalized === 'dailyClosings' ||
+      normalized === 'admissions' ||
+      normalized === 'contactInquiries'
+    ) {
+      return [];
+    }
+
+    const assignedClassIds = resolveTeacherAssignedClassIds(activeUser, tenantId);
+    if (normalized === 'attendance' || normalized === 'homework' || normalized === 'examResults') {
+      if (assignedClassIds.size === 0) return [];
+      return collection.filter((item) => item && assignedClassIds.has(item.classId));
+    }
+
+    if (normalized === 'submissions') {
+      if (assignedClassIds.size === 0) return [];
+      const users = reactiveStore
+        .getCollection<User>('users', tenantId)
+        .filter((u) => assertTenantIsolation(u?.tenantId, tenantId));
+      const classStudentIds = new Set(
+        users
+          .filter((u) => u.role === 'student' && u.classId && assignedClassIds.has(u.classId))
+          .map((u) => u.id)
+      );
+      const classHwIds = new Set(
+        reactiveStore
+          .getCollection<Homework>('homework', tenantId)
+          .filter((h) => assertTenantIsolation(h?.tenantId, tenantId) && assignedClassIds.has(h.classId))
+          .map((h) => h.id)
+      );
+      return collection.filter(
+        (s) => s && (classStudentIds.has(s.studentId) || classHwIds.has(s.homeworkId))
+      );
+    }
+
+    if (normalized === 'users') {
+      const assignedStudentIds = new Set<string>();
+      for (const u of collection) {
+        if (u && u.role === 'student' && u.classId && assignedClassIds.has(u.classId)) {
+          assignedStudentIds.add(u.id);
+        }
+      }
+      return collection.filter((u) => {
+        if (!u) return false;
+        if (u.id === activeUser.id) return true;
+        if (
+          u.role === 'teacher' ||
+          u.role === 'principal' ||
+          u.role === 'vice_principal' ||
+          u.role === 'accountant' ||
+          u.role === 'admin'
+        ) {
+          return true;
+        }
+        if (u.role === 'student') {
+          return Boolean(u.classId && assignedClassIds.has(u.classId));
+        }
+        if (u.role === 'parent') {
+          return Array.isArray(u.studentIds) && u.studentIds.some((sid: string) => assignedStudentIds.has(sid));
+        }
+        return false;
+      });
+    }
+
+    return collection;
+  }
+
+  return collection;
+}
+
 export function executeLocalWrite<T>(
   rawResource: string,
   method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -568,6 +938,7 @@ export function executeLocalWrite<T>(
   const resource = normalizeResource(rawResource);
   const activeTenantId = getActiveTenantId();
   assertWriteRoleAllowed(resource, { method, payload, resourceId });
+  validateDomainWritePayload(resource, method, payload);
 
   if (import.meta.env.VITE_ENABLE_LOCAL_API === 'true') {
     const ep = resourceId ? `/${resource}/${resourceId}` : `/${resource}`;
@@ -648,9 +1019,10 @@ export async function fetchAPI<T>(endpoint: string, options?: RequestInit): Prom
 
   if (method === 'GET') {
     mirrorLocalApiIfEnabled(endpoint, options);
-    const collection = reactiveStore
+    const tenantCollection = reactiveStore
       .getCollection<any>(resource, activeTenantId)
       .filter((item) => assertTenantIsolation(item?.tenantId, activeTenantId));
+    const collection = scopeCollectionForActor(resource, tenantCollection, activeTenantId);
     if (resourceId) {
       const item = collection.find((i) => i.id === resourceId);
       return item as T;
@@ -733,7 +1105,7 @@ function triggerAutoSyncEvent(resource: string) {
 
 // Security Helper: Strip password, plaintext pin, parent access password, and salted credential hashes before returning user objects to UI
 export const sanitizeUser = (user: User): User => {
-  const existingFlags = user as User & {
+  const existingFlags = user as StoredUserWithParentHash & {
     hasPassword?: boolean;
     hasPin?: boolean;
     hasParentPin?: boolean;
@@ -742,14 +1114,19 @@ export const sanitizeUser = (user: User): User => {
     ...user,
     hasPassword: Boolean(user.password || user.passwordHash || existingFlags.hasPassword),
     hasPin: Boolean(user.pin || user.pinHash || existingFlags.hasPin),
-    hasParentPin: Boolean(user.parentAccessPassword || existingFlags.hasParentPin),
+    hasParentPin: Boolean(
+      user.parentAccessPassword ||
+        existingFlags.parentAccessPasswordHash ||
+        existingFlags.hasParentPin
+    ),
   };
-  const mutable = sanitized as Partial<User>;
+  const mutable = sanitized as Partial<StoredUserWithParentHash>;
   delete mutable.password;
   delete mutable.passwordHash;
   delete mutable.pin;
   delete mutable.pinHash;
   delete mutable.parentAccessPassword;
+  delete mutable.parentAccessPasswordHash;
   return sanitized;
 };
 
@@ -848,6 +1225,10 @@ const generateUniqueUserId = (existingUsers: User[]): string => {
 
 export const createUser = async (user: Omit<User, 'id'>) => {
   assertWriteRoleAllowed('users');
+  const activeActor = getActiveAuthUser();
+  if (activeActor && !hasUserPermission(activeActor as User, 'users.create')) {
+    throw new Error('Permission denied: missing "users.create" capability.');
+  }
   if (user.role === 'superadmin') {
     throw new Error('SuperAdmin accounts cannot be created via campus user management.');
   }
@@ -960,6 +1341,8 @@ export const createUser = async (user: Omit<User, 'id'>) => {
     payload.hasPin = true;
   }
   if (rawParentPass) {
+    (payload as StoredUserWithParentHash).parentAccessPasswordHash =
+      await hashCredentialSecret(rawParentPass);
     payload.hasParentPin = true;
   }
 
@@ -974,9 +1357,192 @@ export const createUser = async (user: Omit<User, 'id'>) => {
   return result;
 };
 
+const SELF_SERVICE_ALLOWED_KEYS = new Set<string>([
+  'name',
+  'phone',
+  'whatsappPhone',
+  'address',
+  'email',
+  'profilePic',
+  'password',
+  'pin',
+]);
+
+const SELF_SERVICE_FORBIDDEN_KEYS = new Set<string>([
+  'role',
+  'permissions',
+  'tenantId',
+  'status',
+  'isArchived',
+  'studentIds',
+  'schoolId',
+  'regNo',
+  'classId',
+  'monthlySalary',
+  'monthlyFee',
+  'discountType',
+  'sessionRevokedBefore',
+  'passwordHash',
+  'pinHash',
+  'parentAccessPassword',
+  'parentAccessPasswordHash',
+]);
+
+export interface SelfServiceProfileUpdate {
+  name?: string;
+  phone?: string;
+  whatsappPhone?: string;
+  address?: string;
+  email?: string;
+  profilePic?: string;
+  password?: string;
+  currentPassword?: string;
+  newPassword?: string;
+  pin?: string;
+}
+
+/**
+ * Self-service profile & password update strictly scoped to the currently authenticated user.
+ * Allows teacher, accountant, vice_principal, parent, and student accounts to update their own
+ * contact details, photo, or password without hitting admin-only `users` write RBAC blocks.
+ */
+export const updateOwnProfile = async (
+  userId: string,
+  updates: SelfServiceProfileUpdate
+): Promise<User> => {
+  const activeUser = getActiveAuthenticatedUser();
+  if (!activeUser) {
+    throw new Error('Authentication required: no valid active session found.');
+  }
+  if (activeUser.id !== userId) {
+    throw new Error('Permission denied: users may only update their own profile.');
+  }
+
+  for (const key of Object.keys(updates as Record<string, unknown>)) {
+    if (SELF_SERVICE_FORBIDDEN_KEYS.has(key)) {
+      throw new Error(`Permission denied: cannot modify privileged field "${key}" via self-service.`);
+    }
+  }
+
+  const isSuper = activeUser.role === 'superadmin';
+  const targetTenantId = isSuper
+    ? SUPERADMIN_TENANT_ID
+    : normalizeTenantId(activeUser.tenantId || getActiveTenantId());
+  const usersInBucket = reactiveStore.getCollection<StoredUserWithParentHash>('users', targetTenantId);
+  const existing = usersInBucket.find((u) => u.id === userId);
+  if (!existing && !isSuper) {
+    throw new Error(`User "${userId}" not found in active campus.`);
+  }
+  if (existing && !isSuper && !assertTenantIsolation(existing.tenantId, targetTenantId)) {
+    throw new Error('Cross-tenant profile update denied.');
+  }
+
+  const patch: Partial<StoredUserWithParentHash> = {};
+  if (updates.name !== undefined) {
+    const trimmedName = sanitizeText(String(updates.name)).trim();
+    if (!trimmedName) {
+      throw new Error('Name cannot be empty.');
+    }
+    patch.name = trimmedName;
+  }
+  if (updates.phone !== undefined) {
+    patch.phone = formatPkPhone(String(updates.phone));
+  }
+  if (updates.whatsappPhone !== undefined) {
+    patch.whatsappPhone = formatPkPhone(String(updates.whatsappPhone));
+  }
+  if (updates.address !== undefined) {
+    patch.address = sanitizeText(String(updates.address));
+  }
+  if (updates.email !== undefined) {
+    patch.email = sanitizeText(String(updates.email)).trim();
+  }
+  if (updates.profilePic !== undefined) {
+    patch.profilePic = sanitizeUrl(String(updates.profilePic));
+  }
+
+  const nextPasswordRaw =
+    updates.newPassword !== undefined && String(updates.newPassword).trim() !== ''
+      ? String(updates.newPassword).trim()
+      : updates.password !== undefined && String(updates.password).trim() !== ''
+        ? String(updates.password).trim()
+        : '';
+
+  if (nextPasswordRaw) {
+    if (updates.currentPassword !== undefined && existing) {
+      const check = await verifyCredentialSecret(
+        String(updates.currentPassword).trim(),
+        existing.passwordHash,
+        existing.password
+      );
+      if (!check.matched) {
+        throw new Error('Current password is incorrect.');
+      }
+    }
+    const strength = validatePasswordStrength(nextPasswordRaw, 'password');
+    if (!strength.valid) {
+      throw new Error(strength.reason || 'Password does not meet security requirements.');
+    }
+    patch.passwordHash = await hashCredentialSecret(nextPasswordRaw);
+    patch.password = '';
+    patch.hasPassword = true;
+    patch.mustChangePassword = false;
+    patch.passwordUpdatedAt = new Date().toISOString();
+    patch.sessionRevokedBefore = Date.now();
+  }
+
+  if (updates.pin !== undefined && String(updates.pin).trim() !== '') {
+    if (activeUser.role === 'admin' || activeUser.role === 'superadmin') {
+      throw new Error('PIN authentication is disabled for admin and superadmin accounts.');
+    }
+    const pinStr = String(updates.pin).trim();
+    const pinStrength = validatePasswordStrength(pinStr, 'pin');
+    if (!pinStrength.valid) {
+      throw new Error(pinStrength.reason || 'PIN does not meet security requirements.');
+    }
+    patch.pinHash = await hashCredentialSecret(pinStr);
+    patch.pin = '';
+    patch.hasPin = true;
+  }
+
+  const mutated = reactiveStore.mutate<Partial<StoredUserWithParentHash>>(
+    'users',
+    'UPDATE',
+    {
+      ...(existing ?? {}),
+      ...patch,
+      id: userId,
+      tenantId: targetTenantId,
+    } as Partial<StoredUserWithParentHash>,
+    isSuper ? { superadminContext: true } : { targetTenantId }
+  );
+  return sanitizeUser({ ...(existing ?? activeUser), ...mutated } as User);
+};
+
 export const updateUser = async (id: string, data: Partial<User>) => {
-  assertWriteRoleAllowed('users');
   const activeUser = getActiveAuthUser();
+  // Allow non-admin users to update strictly their own allowlisted profile/password fields.
+  if (
+    activeUser &&
+    activeUser.id === id &&
+    (activeUser.role === 'teacher' ||
+      activeUser.role === 'accountant' ||
+      activeUser.role === 'vice_principal' ||
+      activeUser.role === 'parent' ||
+      activeUser.role === 'student')
+  ) {
+    const updateKeys = Object.keys(data as Record<string, unknown>);
+    const hasDisallowedKey = updateKeys.some((k) => !SELF_SERVICE_ALLOWED_KEYS.has(k));
+    if (hasDisallowedKey) {
+      const forbidden = updateKeys.filter((k) => !SELF_SERVICE_ALLOWED_KEYS.has(k));
+      throw new Error(
+        `Permission denied: cannot modify privileged field(s) [${forbidden.join(', ')}] on your own account.`
+      );
+    }
+    return updateOwnProfile(id, data as SelfServiceProfileUpdate);
+  }
+
+  assertWriteRoleAllowed('users');
   if (data.role === 'superadmin' && id !== 'user-superadmin') {
     throw new Error('SuperAdmin role cannot be assigned to campus accounts.');
   }
@@ -1015,25 +1581,54 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     targetUser?.schoolId === 'SUP001' ||
     targetUser?.role === 'superadmin';
   const isTargetRootAdmin =
-    id === 'user-root-admin' || targetUser?.schoolId === 'ADM001';
+    id === 'user-root-admin' ||
+    targetUser?.schoolId === 'ADM001' ||
+    targetUser?.role === 'admin';
+
+  const isCredentialReset = Boolean(
+    (data.password !== undefined && String(data.password).trim() !== '') ||
+      (data.passwordHash !== undefined && String(data.passwordHash).trim() !== '') ||
+      (data.pin !== undefined && String(data.pin).trim() !== '') ||
+      (data.pinHash !== undefined && String(data.pinHash).trim() !== '') ||
+      (data.parentAccessPassword !== undefined && String(data.parentAccessPassword).trim() !== '') ||
+      data.sessionRevokedBefore !== undefined
+  );
+  const isArchiveOrDeactivate =
+    data.isArchived === true || data.status === 'inactive';
 
   if (!isSuperAdminContext) {
     if (isTargetSuperAdmin) {
       if (
         (data.role !== undefined && data.role !== 'superadmin') ||
-        data.status === 'inactive' ||
-        data.isArchived === true
+        isArchiveOrDeactivate ||
+        isCredentialReset ||
+        data.permissions !== undefined
       ) {
-        throw new Error('Protected SuperAdmin account cannot be demoted, deactivated, or archived.');
+        throw new Error('Protected SuperAdmin account cannot be demoted, deactivated, archived, or reset.');
       }
     }
     if (isTargetRootAdmin) {
+      const isSelfAdmin = Boolean(activeUser && activeUser.id === id && activeUser.role === 'admin');
       if (
         (data.role !== undefined && data.role !== 'admin') ||
-        data.status === 'inactive' ||
-        data.isArchived === true
+        isArchiveOrDeactivate ||
+        (!isSelfAdmin && (isCredentialReset || data.permissions !== undefined))
       ) {
-        throw new Error('Protected Root Admin (ADM001) account cannot be demoted, deactivated, or archived.');
+        throw new Error('Protected Root Admin (ADM001) account cannot be demoted, deactivated, archived, or reset.');
+      }
+    }
+  }
+
+  if (activeUser && activeUser.id !== id) {
+    if (isArchiveOrDeactivate && !hasUserPermission(activeUser as User, 'users.archive')) {
+      throw new Error('Permission denied: missing "users.archive" capability.');
+    }
+    if (isCredentialReset && !hasUserPermission(activeUser as User, 'users.reset_credentials')) {
+      throw new Error('Permission denied: missing "users.reset_credentials" capability.');
+    }
+    if (!isArchiveOrDeactivate && !isCredentialReset && data.permissions === undefined) {
+      if (!hasUserPermission(activeUser as User, 'users.edit')) {
+        throw new Error('Permission denied: missing "users.edit" capability.');
       }
     }
   }
@@ -1234,6 +1829,8 @@ export const updateUser = async (id: string, data: Partial<User>) => {
     sanitizedUpdate.parentAccessPassword !== undefined &&
     String(sanitizedUpdate.parentAccessPassword).trim() !== ''
   ) {
+    (sanitizedUpdate as StoredUserWithParentHash).parentAccessPasswordHash =
+      await hashCredentialSecret(String(sanitizedUpdate.parentAccessPassword).trim());
     sanitizedUpdate.hasParentPin = true;
   } else if (sanitizedUpdate.hasParentPin === false) {
     delete sanitizedUpdate.hasParentPin;
@@ -1304,6 +1901,24 @@ export const changeOwnPassword = async (
 };
 
 export const deleteUser = async (id: string) => {
+  const activeActor = getActiveAuthUser();
+  if (activeActor && !hasUserPermission(activeActor as User, 'users.archive')) {
+    throw new Error('Permission denied: missing "users.archive" capability to delete users.');
+  }
+  const activeTenantId = getActiveTenantId();
+  const targetUser = reactiveStore
+    .getCollection<User>('users', activeTenantId)
+    .find((u) => u.id === id);
+  if (
+    id === 'user-root-admin' ||
+    id === 'user-superadmin' ||
+    targetUser?.schoolId === 'ADM001' ||
+    targetUser?.schoolId === 'SUP001' ||
+    targetUser?.role === 'superadmin' ||
+    targetUser?.role === 'admin'
+  ) {
+    throw new Error('Protected Root Admin / SuperAdmin account cannot be deleted.');
+  }
   executeLocalWrite<void>('users', 'DELETE', undefined, id);
 };
 
@@ -1441,9 +2056,14 @@ export const resolveStudentToParentSession = (
 };
 
 async function findSuperAdminRecord(): Promise<User | null> {
-  const isDevOrTestEnv =
-    typeof import.meta !== 'undefined' &&
-    Boolean(import.meta.env?.DEV || import.meta.env?.MODE === 'test');
+  const isDevOrTestEnv = isDevOrTestMode();
+  const envSuperPass =
+    typeof import.meta !== 'undefined'
+      ? (
+          (import.meta as { env?: { VITE_BOOTSTRAP_SUPERADMIN_PASSWORD?: string } }).env
+            ?.VITE_BOOTSTRAP_SUPERADMIN_PASSWORD || ''
+        ).trim()
+      : '';
 
   const client = getSupabaseClient();
   if (client) {
@@ -1466,7 +2086,11 @@ async function findSuperAdminRecord(): Promise<User | null> {
           name: data.name || payload.name || 'Platform Super Admin',
           email: data.email || payload.email || 'superadmin@blsschool.edu.pk',
           role: 'superadmin',
-          password: data.password || payload.password || (allowBootstrapFallback ? 'superadmin123' : ''),
+          password:
+            data.password ||
+            payload.password ||
+            envSuperPass ||
+            (allowBootstrapFallback ? 'superadmin123' : ''),
           pin: data.pin || payload.pin || (allowBootstrapFallback ? '0001' : ''),
           status: data.status || payload.status || 'active',
           tenantId: SUPERADMIN_TENANT_ID,
@@ -1864,8 +2488,25 @@ export const loginUser = async (
           storedRootAdmin?.passwordUpdatedAt ||
           storedRootAdmin?.hasPassword
       );
+      const envBootstrapAdminPass =
+        typeof import.meta !== 'undefined'
+          ? (
+              (import.meta as { env?: { VITE_BOOTSTRAP_ADMIN_PASSWORD?: string } }).env
+                ?.VITE_BOOTSTRAP_ADMIN_PASSWORD || ''
+            ).trim()
+          : '';
+      const bootstrapAdminPassword =
+        envBootstrapAdminPass || (isDevOrTestMode() ? 'welcome123' : '');
+
+      if (!hasStoredRootPassword && !bootstrapAdminPassword) {
+        recordAllRateLimits();
+        throw new Error(
+          'Root Admin account is not initialized. Configure VITE_BOOTSTRAP_ADMIN_PASSWORD or complete first-run setup.'
+        );
+      }
+
       const rootPassword =
-        storedRootAdmin?.password || (!hasStoredRootPassword ? 'welcome123' : '');
+        storedRootAdmin?.password || (!hasStoredRootPassword ? bootstrapAdminPassword : '');
       const rootPassCheck = await verifyCredentialSecret(
         cleanPass,
         storedRootAdmin?.passwordHash,
@@ -1889,7 +2530,7 @@ export const loginUser = async (
           name: 'Institutional Root Admin',
           role: 'admin',
           schoolId: 'ADM001',
-          password: 'welcome123',
+          password: '',
           email: 'admin@blsschool.edu.pk',
           phone: '+92 300 0000000',
           address: 'BLS Esakhel Campus Master Node',
@@ -1904,7 +2545,7 @@ export const loginUser = async (
 
         setActiveTenantId(DEFAULT_TENANT_ID);
         if (!storedRootAdmin) {
-          const rootHash = await hashCredentialSecret('welcome123');
+          const rootHash = await hashCredentialSecret(bootstrapAdminPassword);
           reactiveStore.mutate(
             'users',
             'INSERT',
@@ -2164,9 +2805,13 @@ export const loginUser = async (
         studentCandidate.pinHash,
         studentCandidate.pin
       );
+      const stuParentAccessCheck = await verifyCredentialSecret(
+        cleanPass,
+        (studentCandidate as StoredUserWithParentHash).parentAccessPasswordHash,
+        studentCandidate.parentAccessPassword
+      );
       const matchesStudentCredentials =
-        (Boolean(studentCandidate.parentAccessPassword) &&
-          String(studentCandidate.parentAccessPassword).trim() === cleanPass) ||
+        stuParentAccessCheck.matched ||
         stuPinMatch.matched ||
         stuPassMatch.matched;
 
@@ -2175,10 +2820,12 @@ export const loginUser = async (
       for (const p of linkedParents) {
         const pPass = await verifyCredentialSecret(cleanPass, p.passwordHash, p.password);
         const pPin = await verifyCredentialSecret(cleanPass, p.pinHash, p.pin);
-        const pAccessMatch =
-          Boolean(p.parentAccessPassword) &&
-          String(p.parentAccessPassword).trim() === cleanPass;
-        if (pPass.matched || pPin.matched || pAccessMatch) {
+        const pAccessCheck = await verifyCredentialSecret(
+          cleanPass,
+          (p as StoredUserWithParentHash).parentAccessPasswordHash,
+          p.parentAccessPassword
+        );
+        if (pPass.matched || pPin.matched || pAccessCheck.matched) {
           if (p.isArchived || p.status === 'inactive') {
             blockedLinkedParentError = 'Parent account has been deactivated by Administrator.';
             continue;
@@ -2301,6 +2948,7 @@ export const loginUser = async (
   let found: User | undefined;
   let foundNeedsPasswordRehash = false;
   let foundNeedsPinRehash = false;
+  let foundNeedsParentAccessRehash = false;
   for (const candidate of candidateUsers) {
     const isPrivilegedRole = candidate.role === 'superadmin' || candidate.role === 'admin';
     const passCheck = await verifyCredentialSecret(cleanPass, candidate.passwordHash, candidate.password);
@@ -2308,14 +2956,20 @@ export const loginUser = async (
     const pinCheck = isPrivilegedRole
       ? { matched: false, needsRehash: false }
       : await verifyCredentialSecret(cleanPass, candidate.pinHash, candidate.pin);
-    const parentAccessMatch =
-      candidate.role === 'parent' &&
-      Boolean(candidate.parentAccessPassword) &&
-      String(candidate.parentAccessPassword).trim() === cleanPass;
-    if (passCheck.matched || pinCheck.matched || parentAccessMatch) {
+    const parentAccessCheck =
+      candidate.role === 'parent'
+        ? await verifyCredentialSecret(
+            cleanPass,
+            (candidate as StoredUserWithParentHash).parentAccessPasswordHash,
+            candidate.parentAccessPassword
+          )
+        : { matched: false, needsRehash: false };
+    if (passCheck.matched || pinCheck.matched || parentAccessCheck.matched) {
       found = candidate;
       foundNeedsPasswordRehash = passCheck.matched && passCheck.needsRehash;
       foundNeedsPinRehash = pinCheck.matched && pinCheck.needsRehash;
+      foundNeedsParentAccessRehash =
+        parentAccessCheck.matched && parentAccessCheck.needsRehash;
       break;
     }
   }
@@ -2362,6 +3016,12 @@ export const loginUser = async (
       loginPatch.pinHash = await hashCredentialSecret(String(found.pin || cleanPass).trim());
       loginPatch.pin = '';
       loginPatch.hasPin = true;
+    }
+    if (foundNeedsParentAccessRehash && (found.parentAccessPassword || cleanPass)) {
+      (loginPatch as StoredUserWithParentHash).parentAccessPasswordHash =
+        await hashCredentialSecret(String(found.parentAccessPassword || cleanPass).trim());
+      loginPatch.parentAccessPassword = '';
+      loginPatch.hasParentPin = true;
     }
     setActiveTenantId(resolvedTenantId);
     reactiveStore.mutate(
@@ -2620,8 +3280,49 @@ function assertLedgerDateOpenForTenant(
 
 export const createFeeRecord = async (data: Omit<FeeRecord, 'id'>) => {
   assertWriteRoleAllowed('feeRecords', { method: 'POST', payload: data });
+  const activeUser = getActiveAuthUser();
+  if (activeUser && !hasUserPermission(activeUser as User, 'fees.collect')) {
+    throw new Error('Permission denied: missing "fees.collect" capability to create fee records.');
+  }
   const targetYmd = toLocalYmd(data.payments?.[0]?.date || data.createdAt || todayLocalYmd());
   assertLedgerDateOpenForTenant(targetYmd);
+
+  // Bug 1: Prevent duplicate billable fee records for the same (studentId, month, year, feeType).
+  // Advance Credit records and miscellaneous 'other' charges are intentionally allowed multiple times.
+  const normalizedMonth = String(data.month || '').trim().toLowerCase();
+  const normalizedYear = String(data.year || '').trim();
+  const normalizedHead = String(data.feeType || 'monthly').trim().toLowerCase();
+  const isAdvanceDeposit =
+    normalizedMonth.includes('advance') ||
+    String(data.voucherNo || '').toUpperCase().startsWith('BLS-ADV');
+  if (!isAdvanceDeposit && normalizedHead !== 'other' && data.studentId && normalizedMonth && normalizedYear) {
+    const activeTenantId = getActiveTenantId();
+    const existingDup = reactiveStore
+      .getCollection<FeeRecord>('feeRecords', activeTenantId)
+      .find((f) => {
+        if (f.isDeleted) return false;
+        if (!assertTenantIsolation(f.tenantId, activeTenantId)) return false;
+        const fMonth = String(f.month || '').trim().toLowerCase();
+        const fHead = String(f.feeType || 'monthly').trim().toLowerCase();
+        return (
+          f.studentId === data.studentId &&
+          fMonth === normalizedMonth &&
+          String(f.year || '').trim() === normalizedYear &&
+          fHead === normalizedHead
+        );
+      });
+    if (existingDup) {
+      if (existingDup.status === 'paid' || sanitizeMoney(existingDup.balance) <= 0) {
+        throw new Error(
+          `${data.month} ${data.year} ${normalizedHead} fee is already paid — collect Advance Fee for next month instead.`
+        );
+      }
+      throw new Error(
+        `${data.month} ${data.year} ${normalizedHead} challan already exists — collect remaining balance on the existing invoice.`
+      );
+    }
+  }
+
   return executeLocalWrite<FeeRecord>('feeRecords', 'POST', data);
 };
 
@@ -2631,6 +3332,26 @@ export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => {
   const existing = reactiveStore
     .getCollection<FeeRecord>('feeRecords', activeTenantId)
     .find((f) => f.id === id && assertTenantIsolation(f.tenantId, activeTenantId));
+
+  const activeUser = getActiveAuthUser();
+  if (activeUser) {
+    const isWaiveOrDiscount = Boolean(
+      (data.concessionAmount !== undefined &&
+        Number(data.concessionAmount) > Number(existing?.concessionAmount ?? 0)) ||
+        (data.totalFee !== undefined &&
+          existing &&
+          Number(data.totalFee) < Number(existing.totalFee)) ||
+        (data.discountType !== undefined &&
+          existing &&
+          data.discountType !== (existing as any).discountType)
+    );
+    if (isWaiveOrDiscount && !hasUserPermission(activeUser as User, 'fees.waive')) {
+      throw new Error('Permission denied: missing "fees.waive" capability to waive or discount fees.');
+    }
+    if (!hasUserPermission(activeUser as User, 'fees.collect') && !isWaiveOrDiscount) {
+      throw new Error('Permission denied: missing "fees.collect" capability to modify fee records.');
+    }
+  }
 
   if (data.payments && data.payments.length > 0) {
     const latestPay = data.payments[data.payments.length - 1];
@@ -2661,6 +3382,10 @@ export const addPaymentToFeeRecord = async (
   receivedBy: string = 'Accountant'
 ) => {
   assertWriteRoleAllowed('feeRecords');
+  const activeUser = getActiveAuthUser();
+  if (activeUser && !hasUserPermission(activeUser as User, 'fees.collect')) {
+    throw new Error('Permission denied: missing "fees.collect" capability to collect fee payments.');
+  }
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('Payment amount must be a positive finite number.');
   }
@@ -3303,11 +4028,25 @@ export const bulkPromoteClassWithRollover = async (params: {
   applyAnnualCharges?: boolean;
   annualChargeAmount?: number;
   recordedBy: string;
+  recordedByRole?: string;
   direction?: 'promote' | 'demote';
 }) => {
   assertWriteRoleAllowed('users');
   const direction = params.direction ?? 'promote';
   const isDemote = direction === 'demote';
+  if (!params.sourceClassId?.trim() || !params.targetClassId?.trim()) {
+    throw new Error('Both source and target classes are required for bulk class rollover.');
+  }
+  if (params.sourceClassId.trim() === params.targetClassId.trim()) {
+    throw new Error('Source and target classes must be different for bulk class rollover.');
+  }
+  if (
+    params.annualChargeAmount !== undefined &&
+    (!Number.isFinite(Number(params.annualChargeAmount)) || Number(params.annualChargeAmount) < 0)
+  ) {
+    throw new Error('Annual charge amount must be a finite non-negative number.');
+  }
+
   const allUsers = await getAllUsers();
   const students = allUsers.filter(
     (u) =>
@@ -3320,6 +4059,14 @@ export const bulkPromoteClassWithRollover = async (params: {
   const allClasses = await getAllClasses();
   const sourceClass = allClasses.find((c) => c.id === params.sourceClassId);
   const targetClass = allClasses.find((c) => c.id === params.targetClassId);
+  if (!sourceClass) {
+    throw new Error(`Source class "${params.sourceClassId}" does not exist.`);
+  }
+  if (!targetClass) {
+    throw new Error(`Target class "${params.targetClassId}" does not exist.`);
+  }
+  const activeActor = getActiveAuthUser();
+  const realActorRole = activeActor?.role || params.recordedByRole || 'admin';
   const shouldBillAnnual = !isDemote && Boolean(params.applyAnnualCharges);
 
   const targetClassLabel = targetClass
@@ -3412,7 +4159,7 @@ export const bulkPromoteClassWithRollover = async (params: {
       ? `Bulk Class Demotion: Moved ${students.length} students from ${sourceLabel} to ${targetLabel}`
       : `Bulk Class Promotion: Moved ${students.length} students from ${sourceLabel} to ${targetLabel}${shouldBillAnnual ? ' with Annual Charges Rollover' : ''}`,
     user: params.recordedBy,
-    role: 'admin',
+    role: realActorRole,
     type: 'user_management',
     metadata: {
       event: isDemote ? 'CLASS_DEMOTED' : 'CLASS_PROMOTED',
@@ -3443,9 +4190,76 @@ export const getAttendanceByClass = async (classId: string) => {
   const list = await fetchAPI<AttendanceRecord[]>('/attendance');
   return list.filter(a => a.classId === classId);
 };
+function validateAttendancePayload(
+  data: { classId?: string; date?: string; records?: StudentAttendance[]; isLocked?: boolean },
+  activeTenantId: string,
+  requireNonEmptyRecords: boolean
+): void {
+  if (data.classId !== undefined && !String(data.classId).trim()) {
+    throw new Error('Validation failed: attendance classId cannot be empty.');
+  }
+  if (requireNonEmptyRecords && (!data.classId || !String(data.classId).trim())) {
+    throw new Error('Validation failed: attendance classId is required.');
+  }
+  if (requireNonEmptyRecords || data.date !== undefined) {
+    if (!isValidCalendarYmd(data.date)) {
+      throw new Error(
+        `Validation failed: invalid attendance date "${String(data.date || '')}". Expected YYYY-MM-DD.`
+      );
+    }
+  }
+  if (requireNonEmptyRecords || data.records !== undefined) {
+    if (!Array.isArray(data.records)) {
+      throw new Error('Validation failed: attendance records must be an array.');
+    }
+    const isTeacherAtt = data.classId === TEACHER_ATTENDANCE_MARKER;
+    if (
+      requireNonEmptyRecords &&
+      data.records.length === 0 &&
+      !isTeacherAtt &&
+      data.isLocked !== false
+    ) {
+      throw new Error('Validation failed: cannot save empty attendance register.');
+    }
+    const tenantUsers = !isTeacherAtt
+      ? reactiveStore
+          .getCollection<User>('users', activeTenantId)
+          .filter((u) => assertTenantIsolation(u.tenantId, activeTenantId))
+      : [];
+    const userById = new Map<string, User>(tenantUsers.map((u) => [u.id, u]));
+
+    for (const rec of data.records) {
+      if (!rec || typeof rec !== 'object' || !String(rec.studentId || '').trim()) {
+        throw new Error('Validation failed: every attendance entry must have a valid studentId.');
+      }
+      if (!ALLOWED_ATTENDANCE_STATUSES.has(String(rec.status || ''))) {
+        throw new Error(
+          `Validation failed: invalid attendance status "${String(rec.status || '')}" for student "${rec.studentId}".`
+        );
+      }
+      if (!isTeacherAtt && data.classId) {
+        const knownUser = userById.get(rec.studentId);
+        if (knownUser) {
+          if (knownUser.role !== 'student') {
+            throw new Error(
+              `Validation failed: user "${rec.studentId}" is not a student and cannot be marked in class attendance.`
+            );
+          }
+          if (knownUser.classId && knownUser.classId !== data.classId) {
+            throw new Error(
+              `Validation failed: student "${knownUser.name || rec.studentId}" does not belong to class "${data.classId}".`
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 export const createAttendance = async (data: Omit<AttendanceRecord, 'id'>) => {
   assertWriteRoleAllowed('attendance', { method: 'POST', payload: data });
   const activeTenantId = getActiveTenantId();
+  validateAttendancePayload(data, activeTenantId, true);
   const existing = reactiveStore
     .getCollection<AttendanceRecord>('attendance', activeTenantId)
     .filter((a) => assertTenantIsolation(a.tenantId, activeTenantId))
@@ -3505,6 +4319,18 @@ export const updateAttendance = async (id: string, data: Partial<AttendanceRecor
   const existing = await fetchAPI<AttendanceRecord>(`/attendance/${id}`);
   if (!existing) {
     throw new Error('Attendance record not found.');
+  }
+  const activeTenantId = getActiveTenantId();
+  if (data.date !== undefined || data.records !== undefined || data.classId !== undefined) {
+    validateAttendancePayload(
+      {
+        classId: data.classId ?? existing.classId,
+        date: data.date ?? existing.date,
+        records: data.records,
+      },
+      activeTenantId,
+      false
+    );
   }
   const activeUser = getActiveAuthUser();
   const canUnlock = activeUser
@@ -3622,6 +4448,10 @@ export const deleteHomework = async (id: string) => executeLocalWrite<void>('hom
 export const updateHomework = async (id: string, data: Partial<Homework>) => executeLocalWrite<Homework>('homework', 'PATCH', data, id);
 export const deleteFeeRecord = async (id: string) => {
   assertWriteRoleAllowed('feeRecords', { method: 'DELETE', resourceId: id });
+  const activeUser = getActiveAuthUser();
+  if (activeUser && !hasUserPermission(activeUser as User, 'fees.collect')) {
+    throw new Error('Permission denied: missing "fees.collect" capability to delete fee records.');
+  }
   const activeTenantId = getActiveTenantId();
   const existing = reactiveStore
     .getCollection<FeeRecord>('feeRecords', activeTenantId)

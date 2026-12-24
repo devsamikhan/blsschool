@@ -1,7 +1,7 @@
 import React, { useCallback, useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Class, User } from '../../types';
-import { getAllClasses, getAllUsers, getAllTeacherClasses, createClass, updateClass, deleteClass } from '../../lib/api';
+import { getAllClasses, getAllUsers, getAllTeacherClasses, createClass, updateClass, deleteClass, getAllAttendance, getAllExamResults, getAllHomework } from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   Users, BookOpen, Plus, LayoutGrid, Table as TableIcon,
@@ -23,6 +23,8 @@ import { EmptyState } from '@/components/ui/EmptyState';
 
 const CLASS_NAMES = ['PG', 'Nursery', 'KG', 'Prep', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'];
 const OTHER_CLASS_VALUE = '__OTHER__';
+const MIN_CLASS_CAPACITY = 1;
+const MAX_CLASS_CAPACITY = 200;
 
 interface ClassRow {
   id: string;
@@ -54,6 +56,13 @@ export function PrincipalClasses() {
   const [maxStudentsInput, setMaxStudentsInput] = useState('40');
   const [defaultFeeInput, setDefaultFeeInput] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string; studentCount: number } | null>(null);
+  const [deleteImpact, setDeleteImpact] = useState<{
+    attendanceCount: number;
+    examCount: number;
+    homeworkCount: number;
+    loading: boolean;
+  }>({ attendanceCount: 0, examCount: 0, homeworkCount: 0, loading: false });
+  const [confirmLinkedDelete, setConfirmLinkedDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Queries
@@ -142,14 +151,46 @@ export function PrincipalClasses() {
     setIsModalOpen(true);
   };
 
+  const resolvedModalClassName =
+    formData.name === OTHER_CLASS_VALUE ? customClassName.trim() : formData.name.trim();
+
+  const duplicateClassExists = useMemo(() => {
+    const targetName = resolvedModalClassName.toLowerCase();
+    const targetSection = formData.section.trim().toLowerCase();
+    if (!targetName || !targetSection) return false;
+    return classes.some(
+      (c) =>
+        c.id !== editingClass?.id &&
+        (c.name || '').trim().toLowerCase() === targetName &&
+        (c.section || '').trim().toLowerCase() === targetSection
+    );
+  }, [classes, editingClass?.id, resolvedModalClassName, formData.section]);
+
+  const openDeleteClassModal = useCallback((target: { id: string; name: string; studentCount: number }) => {
+    setConfirmLinkedDelete(false);
+    setDeleteImpact({ attendanceCount: 0, examCount: 0, homeworkCount: 0, loading: true });
+    setDeleteTarget(target);
+    void Promise.all([getAllAttendance(), getAllExamResults(), getAllHomework()])
+      .then(([att, exams, hw]) => {
+        setDeleteImpact({
+          attendanceCount: att.filter((a) => a.classId === target.id).length,
+          examCount: exams.filter((e) => e.classId === target.id).length,
+          homeworkCount: hw.filter((h) => h.classId === target.id).length,
+          loading: false,
+        });
+      })
+      .catch(() => {
+        setDeleteImpact({ attendanceCount: 0, examCount: 0, homeworkCount: 0, loading: false });
+      });
+  }, []);
+
   const handleSaveClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageClasses) {
       toast.error('Only Principal or Administrator accounts can manage classrooms.');
       return;
     }
-    const resolvedClassName =
-      formData.name === OTHER_CLASS_VALUE ? customClassName.trim() : formData.name.trim();
+    const resolvedClassName = resolvedModalClassName;
     const resolvedSection = formData.section.trim();
     if (!resolvedClassName) {
       toast.error('Please select or enter a valid class name.');
@@ -159,9 +200,13 @@ export function PrincipalClasses() {
       toast.error('Please enter a valid section name.');
       return;
     }
-    const parsedMax = parseInt(maxStudentsInput, 10);
-    if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 200) {
-      toast.error('Maximum student capacity must be between 1 and 200.');
+    if (duplicateClassExists) {
+      toast.error(`Class ${resolvedClassName} (${resolvedSection}) already exists in this campus.`);
+      return;
+    }
+    const parsedMax = Number(maxStudentsInput);
+    if (!Number.isInteger(parsedMax) || parsedMax < MIN_CLASS_CAPACITY || parsedMax > MAX_CLASS_CAPACITY) {
+      toast.error(`Maximum student capacity must be a whole number between ${MIN_CLASS_CAPACITY} and ${MAX_CLASS_CAPACITY}.`);
       return;
     }
     const parsedFee = defaultFeeInput.trim() === '' ? undefined : Number(defaultFeeInput);
@@ -211,11 +256,26 @@ export function PrincipalClasses() {
       return;
     }
     const activeEnrolledCount = students.filter((s) => s.classId === deleteTarget.id).length;
+    const archivedEnrolledCount = users.filter((u) => u.role === 'student' && u.isArchived && u.classId === deleteTarget.id).length;
     if (activeEnrolledCount > 0 || deleteTarget.studentCount > 0) {
       const count = activeEnrolledCount || deleteTarget.studentCount;
       toast.error(
         `Cannot delete ${deleteTarget.name}: ${count} active student${count === 1 ? '' : 's'} are still enrolled. Reassign or archive them first.`
       );
+      return;
+    }
+    if (archivedEnrolledCount > 0) {
+      toast.error(
+        `Cannot delete ${deleteTarget.name}: ${archivedEnrolledCount} archived student record${archivedEnrolledCount === 1 ? '' : 's'} are linked for historical integrity.`
+      );
+      return;
+    }
+    const hasLinkedHistory =
+      deleteImpact.attendanceCount > 0 ||
+      deleteImpact.examCount > 0 ||
+      deleteImpact.homeworkCount > 0;
+    if (hasLinkedHistory && !confirmLinkedDelete) {
+      toast.error('Please acknowledge the linked academic records warning before deleting.');
       return;
     }
     setIsDeleting(true);
@@ -397,7 +457,7 @@ export function PrincipalClasses() {
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})`, studentCount: row.studentCount })}
+            onClick={() => openDeleteClassModal({ id: row.id, name: `Grade ${row.name} (${row.section})`, studentCount: row.studentCount })}
             className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             title="Delete Class"
             aria-label={`Delete Grade ${row.name}`}
@@ -722,7 +782,7 @@ export function PrincipalClasses() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => setDeleteTarget({ id: cls.id, name: `Class ${cls.name} (${cls.section})`, studentCount })}
+                    onClick={() => openDeleteClassModal({ id: cls.id, name: `Class ${cls.name} (${cls.section})`, studentCount })}
                     className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                     title="Delete Class"
                     aria-label={`Delete Class ${cls.name}`}
@@ -808,7 +868,7 @@ export function PrincipalClasses() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => setDeleteTarget({ id: row.id, name: `Grade ${row.name} (${row.section})`, studentCount: row.studentCount })}
+                  onClick={() => openDeleteClassModal({ id: row.id, name: `Grade ${row.name} (${row.section})`, studentCount: row.studentCount })}
                   className="min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                   title="Delete Class"
                 >
@@ -881,6 +941,15 @@ export function PrincipalClasses() {
             />
           </div>
 
+          {duplicateClassExists && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p>
+                A classroom for <strong>{resolvedModalClassName} ({formData.section.trim()})</strong> already exists. Choose a different section to avoid duplicate rosters.
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -889,12 +958,15 @@ export function PrincipalClasses() {
               <input
                 required
                 type="number"
-                min="1"
-                max="200"
+                min={MIN_CLASS_CAPACITY}
+                max={MAX_CLASS_CAPACITY}
                 value={maxStudentsInput}
                 onChange={(e) => setMaxStudentsInput(e.target.value)}
                 className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                Valid range: {MIN_CLASS_CAPACITY}–{MAX_CLASS_CAPACITY} students per classroom.
+              </p>
             </div>
 
             <div>
@@ -924,8 +996,8 @@ export function PrincipalClasses() {
             </Button>
             <Button
               type="submit"
-              disabled={createMutation.isPending || updateMutation.isPending}
-              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
+              disabled={createMutation.isPending || updateMutation.isPending || duplicateClassExists}
+              className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >
               {createMutation.isPending || updateMutation.isPending
                 ? 'Saving...'
@@ -968,6 +1040,31 @@ export function PrincipalClasses() {
               )}
             </div>
           </div>
+          {deleteTarget && deleteTarget.studentCount === 0 && (
+            deleteImpact.loading ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+                Checking linked attendance, exam, and homework records...
+              </p>
+            ) : (deleteImpact.attendanceCount > 0 || deleteImpact.examCount > 0 || deleteImpact.homeworkCount > 0) && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
+                <p className="font-bold">Linked Historical Records Detected:</p>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li>{deleteImpact.attendanceCount} attendance register(s)</li>
+                  <li>{deleteImpact.examCount} exam result record(s)</li>
+                  <li>{deleteImpact.homeworkCount} homework assignment(s)</li>
+                </ul>
+                <label className="flex items-start gap-2 pt-1.5 border-t border-amber-200 dark:border-amber-800 cursor-pointer font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={confirmLinkedDelete}
+                    onChange={(e) => setConfirmLinkedDelete(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 shrink-0"
+                  />
+                  <span>I understand these linked records will lose their active class reference.</span>
+                </label>
+              </div>
+            )
+          )}
           <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <Button
               type="button"
@@ -980,7 +1077,14 @@ export function PrincipalClasses() {
             </Button>
             <Button
               type="button"
-              disabled={isDeleting || !canManageClasses || (deleteTarget?.studentCount ?? 0) > 0}
+              disabled={
+                isDeleting ||
+                !canManageClasses ||
+                deleteImpact.loading ||
+                (deleteTarget?.studentCount ?? 0) > 0 ||
+                ((deleteImpact.attendanceCount > 0 || deleteImpact.examCount > 0 || deleteImpact.homeworkCount > 0) &&
+                  !confirmLinkedDelete)
+              }
               onClick={handleConfirmDeleteClass}
               className="flex-1 sm:flex-initial min-h-[44px] h-auto py-2 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm justify-center whitespace-normal text-center"
             >

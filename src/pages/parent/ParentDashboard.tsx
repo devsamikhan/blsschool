@@ -370,13 +370,23 @@ export function ParentDashboard() {
         if (reqId !== requestSeqRef.current) return;
 
         setAllClassesList(allClasses);
-        const childrenList = allUsers.filter(
-          (u) => studentIds.includes(u.id) && isActiveEnrolledStudent(u)
-        );
+        // Include both active and archived/past linked children so parents retain read-only history
+        const childrenList = allUsers
+          .filter((u) => studentIds.includes(u.id))
+          .sort((a, b) => {
+            const aActive = isActiveEnrolledStudent(a) ? 0 : 1;
+            const bActive = isActiveEnrolledStudent(b) ? 0 : 1;
+            if (aActive !== bActive) return aActive - bActive;
+            return (a.name || '').localeCompare(b.name || '');
+          });
         setLinkedChildren(childrenList);
 
-        const activeChildIds = new Set(childrenList.map((c) => c.id));
-        const dedupedAttendance = dedupeAttendanceByDateAndClass(allAttendance);
+        const linkedChildIds = new Set(childrenList.map((c) => c.id));
+        const isAttendanceVisibleToParent = (rec: AttendanceRecord): boolean =>
+          rec.approvalStatus !== 'open_window' && rec.approvalStatus !== 'pending_principal';
+        const dedupedAttendance = dedupeAttendanceByDateAndClass(allAttendance).filter(
+          isAttendanceVisibleToParent
+        );
 
         const todayYmd = todayLocalYmd();
         if (todayYmd !== todayKeyRef.current) {
@@ -389,7 +399,7 @@ export function ParentDashboard() {
         dedupedAttendance.forEach((record: AttendanceRecord) => {
           if (record.date !== todayYmd) return;
           record.records?.forEach((r) => {
-            if (activeChildIds.has(r.studentId)) {
+            if (linkedChildIds.has(r.studentId)) {
               statusByChild[r.studentId] = r.status;
             }
           });
@@ -398,7 +408,7 @@ export function ParentDashboard() {
 
         // Exclude Principal WhatsApp click audit logs from In-App unread list & toast alerts
         const allMyNotifs = allParentNotifs
-          .filter((n) => activeChildIds.has(n.studentId) && n.channel !== 'whatsapp')
+          .filter((n) => linkedChildIds.has(n.studentId) && n.channel !== 'whatsapp')
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setAllChildrenNotifications(allMyNotifs);
 
@@ -413,13 +423,12 @@ export function ParentDashboard() {
             }
             const roles = ann.targetRoles || [];
             const classes = ann.targetClasses || [];
+            // Never leak explicitly student-only notices to parents
+            if (roles.length > 0 && !roles.includes('all') && !roles.includes('parent')) {
+              return false;
+            }
             if (classes.length > 0 && !classes.includes('all')) {
-              const roleAllowed =
-                roles.length === 0 ||
-                roles.includes('all') ||
-                roles.includes('parent') ||
-                roles.includes('student');
-              return classes.some((cid) => childClassIds.has(cid)) && roleAllowed;
+              return classes.some((cid) => childClassIds.has(cid));
             }
             return (
               roles.includes('parent') ||
@@ -501,15 +510,28 @@ export function ParentDashboard() {
         const studentSubs = allSubmissions.filter((s) => s.studentId === child.id);
         setChildSubmissions(studentSubs);
 
-        // Exam Results
+        // Exam Results — hide draft / unpublished / unapproved results from parents
         const studentResults = allResults
-          .filter((r) => r.studentId === child.id)
+          .filter((r) => {
+            if (r.studentId !== child.id) return false;
+            const meta = r as ExamResult & {
+              status?: string;
+              isPublished?: boolean;
+              published?: boolean;
+              approvalStatus?: string;
+            };
+            if (meta.status === 'draft' || meta.status === 'pending' || meta.status === 'unpublished') {
+              return false;
+            }
+            if (meta.isPublished === false || meta.published === false) return false;
+            if (meta.approvalStatus === 'pending' || meta.approvalStatus === 'rejected') return false;
+            return true;
+          })
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setExamResults(studentResults);
 
-        // Real-time push detection across ALL linked active children (seed per child once without resetting refs)
-        // Deduplicate automated absent alerts by `${childId}-${date}`, while never suppressing explicit Principal alerts
-        for (const linkedChild of childrenList) {
+        // Real-time push detection across ALL linked active children (skip archived children)
+        for (const linkedChild of childrenList.filter(isActiveEnrolledStudent)) {
           const childNotifs = allMyNotifs.filter((n) => n.studentId === linkedChild.id);
           const childAbsentDates: string[] = [];
           dedupedAttendance.forEach((record: AttendanceRecord) => {
@@ -1215,7 +1237,7 @@ export function ParentDashboard() {
   const togglePopupHomeworkDone = useCallback(
     async (hw: Homework) => {
       const activeId = student?.id || '';
-      if (!activeId) return;
+      if (!activeId || (student && !isActiveEnrolledStudent(student))) return;
       const nextDone = !doneByHomeworkId[hw.id];
       setDoneByHomeworkId((prev) => {
         const next = { ...prev, [hw.id]: nextDone };
@@ -1426,6 +1448,7 @@ export function ParentDashboard() {
           <div className="flex items-stretch gap-2 overflow-x-auto overscroll-x-contain pb-1 snap-x">
             {linkedChildren.map((childItem) => {
               const isActive = childItem.id === selectedStudentId;
+              const isArchivedChild = !isActiveEnrolledStudent(childItem);
               const childCls = allClassesList.find((c) => c.id === childItem.classId);
               const childClsLabel = childCls
                 ? `${childCls.name}${childCls.section ? ` (${childCls.section})` : ''}`
@@ -1478,6 +1501,18 @@ export function ParentDashboard() {
                         )}
                       />
                       <span className="text-xs font-bold truncate min-w-0">{childItem.name}</span>
+                      {isArchivedChild && (
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0',
+                            isActive
+                              ? 'bg-white/20 text-white'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                          )}
+                        >
+                          Read-Only
+                        </span>
+                      )}
                     </span>
                     {childUnreadCount > 0 && (
                       <span
@@ -1586,6 +1621,11 @@ export function ParentDashboard() {
                 <span className="inline-flex items-center max-w-full truncate px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono tabular-nums text-[11px] font-bold border border-slate-200/80 dark:border-slate-700">
                   RegNo: {childRegNo}
                 </span>
+                {student && !isActiveEnrolledStudent(student) && (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-[11px] font-bold border border-amber-200 dark:border-amber-800">
+                    Archived / Past Student &bull; Read-Only History
+                  </span>
+                )}
               </div>
 
               <h1

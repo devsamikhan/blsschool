@@ -172,6 +172,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     parent: [
       { name: 'Dashboard', href: '/parent/dashboard', icon: LayoutDashboard },
       { name: 'Children Status', href: '/parent/children', icon: GraduationCap },
+      { name: 'Fees & Dues', href: '/parent/fees', icon: CreditCard, moduleKey: 'fees' },
       { name: 'Class Diary', href: '/parent/diary', icon: BookOpen, moduleKey: 'diaries' },
       { name: 'Settings', href: '/settings', icon: Settings },
     ],

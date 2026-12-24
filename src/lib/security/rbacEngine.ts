@@ -125,11 +125,20 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, UserPermissionKey[]> = {
     'approvals.review',
   ],
   vice_principal: ['users.view', 'fees.collect', 'attendance.unlock', 'reports.export'],
+  // A-05 Maker-Checker: accountant intentionally omits 'fees.waive' and 'approvals.review'.
+  // Fee concessions, waivers, and refunds require principal/admin/superadmin approval or explicit override.
   accountant: ['users.view', 'fees.collect', 'salary.disburse', 'reports.export'],
   teacher: ['users.view', 'reports.export'],
   parent: [],
   student: [],
 };
+
+function isKnownRole(role: unknown): role is UserRole {
+  return (
+    typeof role === 'string' &&
+    Object.prototype.hasOwnProperty.call(DEFAULT_ROLE_PERMISSIONS, role)
+  );
+}
 
 const APPROVER_ROLES = new Set<UserRole>(['admin', 'principal', 'superadmin']);
 const SESSIONS_KEY_PREFIX = 'bls_user_sessions_v1_';
@@ -406,39 +415,85 @@ function logSecurityActivityBestEffort(
 
 /**
  * Returns the effective deduplicated permission list for a user.
- * SuperAdmin and Root Admin retain full core permissions merged with any custom flags.
+ *
+ * Security invariants (R-06 / R-14):
+ * - Unknown / invalid roles ALWAYS fail closed (`[]`), even when explicit permissions are attached.
+ * - Explicit negation tokens (`!<permissionKey>`) revoke default or granted rights for any role
+ *   (including `admin`), while `superadmin` retains recovery permissions unless explicitly revoked
+ *   via an external policy.
+ * - For `admin`: an empty `permissions: []` preserves full defaults (protecting root admins against
+ *   uninitialized DB default `[]::jsonb` rows), while a non-empty explicit permission list restricts
+ *   the admin to those explicitly listed permissions (minus any `!` revocations).
+ * - For non-admin roles: `permissions: []` continues to mean explicitly restricted (`[]`); callers
+ *   hydrating from Supabase's `DEFAULT '[]'::jsonb` column should pass `undefined` when no custom
+ *   override was saved.
  */
 export function getEffectivePermissions(
-  user: Pick<User, 'role' | 'permissions'> | null | undefined
+  user:
+    | (Pick<User, 'role' | 'permissions'> & { revokedPermissions?: readonly UserPermissionKey[] })
+    | null
+    | undefined
 ): UserPermissionKey[] {
-  if (!user) return [];
+  if (!user || !isKnownRole(user.role)) return [];
 
-  const defaults = DEFAULT_ROLE_PERMISSIONS[user.role] ?? [];
+  const defaults = DEFAULT_ROLE_PERMISSIONS[user.role];
   const hasExplicit = Array.isArray(user.permissions);
+  const rawList = hasExplicit ? (user.permissions as readonly string[]) : [];
 
-  if (user.role === 'superadmin' || user.role === 'admin') {
-    const merged = new Set<UserPermissionKey>(defaults);
-    if (hasExplicit) {
-      for (const perm of user.permissions!) {
-        if (VALID_PERMISSION_SET.has(perm)) {
-          merged.add(perm);
-        }
+  const explicitAllows = new Set<UserPermissionKey>();
+  const explicitDenies = new Set<UserPermissionKey>();
+
+  if (Array.isArray(user.revokedPermissions)) {
+    for (const perm of user.revokedPermissions) {
+      if (VALID_PERMISSION_SET.has(perm)) {
+        explicitDenies.add(perm);
       }
     }
-    return Array.from(merged);
+  }
+
+  for (const rawEntry of rawList) {
+    if (typeof rawEntry !== 'string') continue;
+    const trimmed = rawEntry.trim();
+    if (trimmed.startsWith('!')) {
+      const target = trimmed.slice(1) as UserPermissionKey;
+      if (VALID_PERMISSION_SET.has(target)) {
+        explicitDenies.add(target);
+      }
+    } else if (VALID_PERMISSION_SET.has(trimmed as UserPermissionKey)) {
+      explicitAllows.add(trimmed as UserPermissionKey);
+    }
+  }
+
+  const applyDenies = (perms: Iterable<UserPermissionKey>): UserPermissionKey[] => {
+    const out = new Set<UserPermissionKey>();
+    for (const perm of perms) {
+      if (VALID_PERMISSION_SET.has(perm) && !explicitDenies.has(perm)) {
+        out.add(perm);
+      }
+    }
+    return Array.from(out);
+  };
+
+  if (user.role === 'superadmin') {
+    const merged = new Set<UserPermissionKey>(defaults);
+    for (const perm of explicitAllows) merged.add(perm);
+    return applyDenies(merged);
+  }
+
+  if (user.role === 'admin') {
+    // Empty array preserves root admin defaults (backwards compatible with DB DEFAULT '[]'::jsonb
+    // and existing Root Admin sessions). Any explicit allow entries or `!perm` revocations restrict.
+    if (explicitAllows.size > 0) {
+      return applyDenies(explicitAllows);
+    }
+    return applyDenies(defaults);
   }
 
   if (hasExplicit) {
-    const filtered = new Set<UserPermissionKey>();
-    for (const perm of user.permissions!) {
-      if (VALID_PERMISSION_SET.has(perm)) {
-        filtered.add(perm);
-      }
-    }
-    return Array.from(filtered);
+    return applyDenies(explicitAllows);
   }
 
-  return [...defaults];
+  return applyDenies(defaults);
 }
 
 /**
@@ -903,13 +958,21 @@ export function reviewApprovalRequest(
   }
   const activeUser = actorState.status === 'valid' ? actorState.user : null;
 
+  // R-14: Outside headless unit tests, never trust caller-supplied reviewerRole/reviewerId
+  // when no authenticated reviewer session is available.
+  if (!activeUser && !isHeadlessTestEnvironment()) {
+    throw new Error(
+      'Permission denied: an active authenticated reviewer session is required to review approval requests.'
+    );
+  }
+
   const effectiveRole: UserRole = activeUser ? activeUser.role : reviewerRole;
   const effectiveReviewerId = activeUser ? activeUser.id : reviewerId;
   const effectiveReviewerName = activeUser?.name || reviewerName;
 
-  if (!APPROVER_ROLES.has(effectiveRole)) {
+  if (!isKnownRole(effectiveRole) || !APPROVER_ROLES.has(effectiveRole)) {
     throw new Error(
-      `Permission denied: role "${effectiveRole}" is not authorized to review approval requests.`
+      `Permission denied: role "${String(effectiveRole)}" is not authorized to review approval requests.`
     );
   }
   if (activeUser && !hasUserPermission(activeUser, 'approvals.review')) {

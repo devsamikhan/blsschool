@@ -34,6 +34,9 @@ import {
   hasAnnualChargeBilledForYear,
   hasOtherChargeBilledForCycle,
   recalculateFeeWithDiscountAndFine,
+  reconcileFeeTotals,
+  getNextCalendarMonth,
+  getStudentPreviousDuesInvoices,
   resolveReceivedAmount,
   getDueDateForMonth,
   groupStudentsByFamily,
@@ -42,14 +45,18 @@ import {
   generateAtomicVoucherNo,
   isAdvanceFeeRecord,
   isFeeOverdue,
+  MAX_FEE_AMOUNT,
+  roundMoney,
   sanitizeMoney,
   todayLocalYmd,
+  validateFeeAmount,
   DISCOUNT_POLICIES,
 } from '../../lib/financeEngine';
 import { exportToCSV } from '@/lib/rustReports';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { getWhatsAppActionLabel, openWhatsApp } from '@/lib/whatsapp';
+import { openSms } from '@/lib/sms';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { hasUserPermission } from '@/lib/security/rbacEngine';
 import { isActiveEnrolledStudent } from '@/lib/teacher/teacherScope';
@@ -69,6 +76,7 @@ import {
   Users,
   Layers,
   MessageCircle,
+  MessageSquareText,
   Share2,
   Trash2,
   Bot,
@@ -454,16 +462,25 @@ export function AccountantFees() {
 
   // Payment Modal State
   const [selectedFee, setSelectedFee] = useState<FeeRecord | null>(null);
+  const [collectMode, setCollectMode] = useState<'current' | 'advance' | 'previous_dues'>('current');
   const [collectPaymentType, setCollectPaymentType] = useState<'monthly' | 'annual' | 'admission' | 'other'>('monthly');
   const [isNewTypedCharge, setIsNewTypedCharge] = useState(false);
   const [collectCustomBaseFee, setCollectCustomBaseFee] = useState<number | ''>('');
   const [collectNote, setCollectNote] = useState('');
+  const [advanceTargetMonth, setAdvanceTargetMonth] = useState<string>('January');
+  const [advanceTargetYear, setAdvanceTargetYear] = useState<string>(String(new Date().getFullYear() + 1));
+  const [advanceAmount, setAdvanceAmount] = useState<number | ''>('');
+  const [advanceNote, setAdvanceNote] = useState<string>('');
+  const [selectedPrevFeeIds, setSelectedPrevFeeIds] = useState<string[]>([]);
+  const [prevDuesAmount, setPrevDuesAmount] = useState<number | ''>('');
   const [collectTypeNotice, setCollectTypeNotice] = useState<{
     tone: 'info' | 'warning';
     text: string;
   } | null>(null);
+  const canWaiveFee = hasUserPermission(user, 'fees.waive');
   const originFeeRef = useRef<FeeRecord | null>(null);
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
+  const [paymentDate, setPaymentDate] = useState<string>(() => todayLocalYmd());
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bank'>('cash');
   const [selectedDiscountPolicy, setSelectedDiscountPolicy] = useState<string>('None');
   const [lateFineInput, setLateFineInput] = useState<number>(0);
@@ -731,6 +748,7 @@ export function AccountantFees() {
     let otherToBillCount = 0;
     let otherSkippedCount = 0;
     let estimatedTotal = 0;
+    let estimatedAdvanceCredit = 0;
 
     for (const stu of scopedStudents) {
       const stuFees = fees.filter((f) => f.studentId === stu.id && !f.isDeleted);
@@ -765,7 +783,10 @@ export function AccountantFees() {
       }
 
       if (!hasMonthly) {
-        estimatedTotal += breakdown.netTuitionFee;
+        const stuAdv = calculateStudentAdvanceWallet(stuFees).advanceBalance;
+        const advUsable = Math.min(stuAdv, breakdown.netTuitionFee);
+        estimatedAdvanceCredit += advUsable;
+        estimatedTotal += Math.max(0, breakdown.netTuitionFee - advUsable);
       }
       estimatedTotal += breakdown.annualCharges + breakdown.otherCharges;
     }
@@ -788,6 +809,7 @@ export function AccountantFees() {
       otherToBillCount,
       otherSkippedCount,
       estimatedTotal,
+      estimatedAdvanceCredit,
       readyToPrintCount,
     };
   }, [students, fees, classes, bulkClassId, bulkMonth, bulkYear, bulkDefaultFee, bulkIncludeAnnual, bulkIncludeOther]);
@@ -918,19 +940,48 @@ export function AccountantFees() {
 
   const openPaymentModal = (fee: FeeRecord) => {
     const normalizedType = normalizeCollectFeeType(fee.feeType);
+    const nextPeriod = getNextCalendarMonth(fee.month, fee.year);
+    const feeStu = students.find((s) => s.id === fee.studentId);
+    const stuFeesForModal = fees.filter((f) => f.studentId === fee.studentId && !f.isDeleted);
+    const prevRows = getStudentPreviousDuesInvoices(stuFeesForModal, fee.id);
+    const defaultMonthlyAmt = Math.max(
+      0,
+      roundMoney(
+        calculateDiscountedFee(
+          feeStu?.monthlyFee ?? fee.baseFee ?? fee.totalFee ?? 0,
+          fee.concessionType || feeStu?.discountType || 'None'
+        )
+      )
+    );
+
     originFeeRef.current = fee;
     setSelectedFee(fee);
+    setCollectMode('current');
     setCollectPaymentType(normalizedType);
     setIsNewTypedCharge(false);
     setCollectCustomBaseFee('');
     setCollectNote('');
+    setAdvanceTargetMonth(nextPeriod.month);
+    setAdvanceTargetYear(nextPeriod.year);
+    setAdvanceAmount(defaultMonthlyAmt > 0 ? defaultMonthlyAmt : '');
+    setAdvanceNote('');
+    setSelectedPrevFeeIds(prevRows.map((r) => r.fee.id));
+    setPrevDuesAmount(
+      prevRows.length > 0
+        ? roundMoney(prevRows.reduce((sum, r) => sum + r.balance, 0))
+        : ''
+    );
     setCollectTypeNotice(null);
     setPaymentMethod('cash');
+    setPaymentDate(todayLocalYmd());
     setIsFineWaived(false);
 
     const targetCls = classes.find((c) => c.id === fee.classId);
+    const effectivePolicy = fee.concessionType || feeStu?.discountType || 'None';
+    const rawBaseForFine = fee.baseFee ?? feeStu?.monthlyFee ?? fee.totalFee ?? 0;
+    const isZeroFreeStudent = calculateDiscountedFee(rawBaseForFine, effectivePolicy) <= 0;
     const fineCheck =
-      normalizedType === 'monthly'
+      normalizedType === 'monthly' && !isZeroFreeStudent
         ? computeLateFineSuggestion(
             fee.dueDate,
             targetCls?.dueDayOfMonth ?? 8,
@@ -938,7 +989,7 @@ export function AccountantFees() {
           )
         : { isPastDue: false, suggestedFine: 0 };
 
-    const existingFine = Number(fee.lateFine || 0);
+    const existingFine = isZeroFreeStudent ? 0 : Number(fee.lateFine || 0);
     const initialFine = existingFine > 0 ? existingFine : fineCheck.suggestedFine;
     setLateFineInput(initialFine);
     setIsFineSuggested(existingFine === 0 && fineCheck.isPastDue && fineCheck.suggestedFine > 0);
@@ -1012,15 +1063,18 @@ export function AccountantFees() {
       setCollectCustomBaseFee('');
       setCollectNote('');
       setCollectTypeNotice(null);
+      const originPolicy = baseFeeRecord.concessionType || stuObj?.discountType || 'None';
+      const originIsFree =
+        calculateDiscountedFee(baseFeeRecord.baseFee ?? stuObj?.monthlyFee ?? baseFeeRecord.totalFee ?? 0, originPolicy) <= 0;
       const fineCheck =
-        nextType === 'monthly'
+        nextType === 'monthly' && !originIsFree
           ? computeLateFineSuggestion(
               baseFeeRecord.dueDate,
               targetCls?.dueDayOfMonth ?? 8,
               targetCls?.defaultLateFine ?? 300
             )
           : { isPastDue: false, suggestedFine: 0 };
-      const existingFine = Number(baseFeeRecord.lateFine || 0);
+      const existingFine = originIsFree ? 0 : Number(baseFeeRecord.lateFine || 0);
       setLateFineInput(existingFine > 0 ? existingFine : fineCheck.suggestedFine);
       setIsFineSuggested(existingFine === 0 && fineCheck.isPastDue && fineCheck.suggestedFine > 0);
       const advBal = checkStudentPolicyAndArrears(
@@ -1043,15 +1097,18 @@ export function AccountantFees() {
     if (unpaidMatches.length > 0) {
       const existingUnpaid = pickPrimaryFeeRecord(unpaidMatches, todayYmd);
       const switchCls = classes.find((c) => c.id === existingUnpaid.classId);
+      const switchPolicy = existingUnpaid.concessionType || stuObj?.discountType || 'None';
+      const switchIsFree =
+        calculateDiscountedFee(existingUnpaid.baseFee ?? stuObj?.monthlyFee ?? existingUnpaid.totalFee ?? 0, switchPolicy) <= 0;
       const fineCheck =
-        nextType === 'monthly'
+        nextType === 'monthly' && !switchIsFree
           ? computeLateFineSuggestion(
               existingUnpaid.dueDate,
               switchCls?.dueDayOfMonth ?? 8,
               switchCls?.defaultLateFine ?? 300
             )
           : { isPastDue: false, suggestedFine: 0 };
-      const existingFine = Number(existingUnpaid.lateFine || 0);
+      const existingFine = switchIsFree ? 0 : Number(existingUnpaid.lateFine || 0);
       setSelectedFee(existingUnpaid);
       setIsNewTypedCharge(false);
       setCollectCustomBaseFee('');
@@ -1173,23 +1230,58 @@ export function AccountantFees() {
   const submitPayment = async (openPrintAfter: boolean = false) => {
     if (!selectedFee || !liveCollectBreakdown) return;
 
+    // A-08: Validate chosen payment date (must be YYYY-MM-DD and never in the future)
+    const todayYmd = todayLocalYmd();
+    const chosenPaymentDate = (paymentDate || todayYmd).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenPaymentDate)) {
+      toast.error('Please select a valid payment date.');
+      return;
+    }
+    if (chosenPaymentDate > todayYmd) {
+      toast.error('Payment date cannot be in the future.');
+      return;
+    }
+    const paymentDateIso =
+      chosenPaymentDate === todayYmd
+        ? new Date().toISOString()
+        : `${chosenPaymentDate}T12:00:00.000Z`;
+
+    // Bug 15: Validate late fine cap
+    const fineValidation = validateFeeAmount(lateFineInput, {
+      allowZero: true,
+      label: 'Late fine',
+    });
+    if (!fineValidation.valid) {
+      toast.error(fineValidation.error || 'Invalid late fine amount.');
+      return;
+    }
+
     // Smart path: New separate Annual / Admission / Other / Tuition charge entry
     if (isNewTypedCharge) {
-      const chargeAmt = Math.max(0, Number(collectCustomBaseFee) || 0);
-      if (chargeAmt <= 0) {
-        toast.error('Please enter a valid positive fee charge amount.');
+      const chargeValidation = validateFeeAmount(collectCustomBaseFee, {
+        allowZero: false,
+        label: 'Fee charge amount',
+      });
+      if (!chargeValidation.valid) {
+        toast.error(chargeValidation.error || 'Please enter a valid positive fee charge amount.');
         return;
       }
-      const payAmt = paymentAmount === '' ? 0 : Math.max(0, Number(paymentAmount) || 0);
-      if (Number.isNaN(payAmt) || payAmt <= 0) {
-        toast.error('Please enter a valid positive payment amount.');
+      const payValidation = validateFeeAmount(paymentAmount, {
+        allowZero: false,
+        label: 'Payment amount',
+      });
+      if (!payValidation.valid) {
+        toast.error(payValidation.error || 'Please enter a valid positive payment amount.');
         return;
       }
-      const fineAmt = Math.max(0, Number(lateFineInput) || 0);
-      const totalInvoice = chargeAmt + fineAmt;
-      const appliedPay = Math.min(payAmt, totalInvoice);
-      const newBal = Math.max(0, totalInvoice - appliedPay);
-      const nowIso = new Date().toISOString();
+      const chargeAmt = chargeValidation.value;
+      const payAmt = payValidation.value;
+      const fineAmt = chargeAmt <= 0 ? 0 : fineValidation.value;
+      const totalInvoice = roundMoney(chargeAmt + fineAmt);
+      const appliedPay = roundMoney(Math.min(payAmt, totalInvoice));
+      // Bug 1: Preserve any surplus overpayment as Advance Wallet Credit (zero cash loss!)
+      const advanceExcess = roundMoney(Math.max(0, payAmt - totalInvoice));
+      const newBal = roundMoney(Math.max(0, totalInvoice - appliedPay));
       const voucherPrefix =
         collectPaymentType === 'annual'
           ? 'BLS-ANN'
@@ -1202,7 +1294,7 @@ export function AccountantFees() {
       const paymentEntry: Payment = {
         id: `pay_${Date.now()}`,
         amount: appliedPay,
-        date: nowIso,
+        date: paymentDateIso,
         method: paymentMethod,
         receiptNo,
         receivedBy: user?.name || 'Accountant',
@@ -1230,7 +1322,7 @@ export function AccountantFees() {
           lateFine: fineAmt,
           paid: appliedPay,
           balance: newBal,
-          dueDate: todayLocalYmd(),
+          dueDate: chosenPaymentDate,
           status: newBal === 0 ? 'paid' : 'partial',
           month: selectedFee.month || new Date().toLocaleString('en-US', { month: 'long' }),
           year: String(selectedFee.year || new Date().getFullYear()),
@@ -1239,11 +1331,49 @@ export function AccountantFees() {
           paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
           recordedBy: user?.name || 'Accountant',
           description: collectNote.trim() || `${typeLabel} collected at counter`,
-          createdAt: nowIso,
+          createdAt: paymentDateIso,
         });
 
+        let createdAdvFee: FeeRecord | null = null;
+        let createdAdvReceipt = '';
+        if (advanceExcess > 0) {
+          createdAdvReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 2);
+          createdAdvFee = await createFeeRecord({
+            studentId: selectedFee.studentId,
+            studentName: selectedFee.studentName,
+            classId: selectedFee.classId,
+            className: selectedFee.className,
+            feeType: 'monthly',
+            baseFee: advanceExcess,
+            totalFee: advanceExcess,
+            paid: advanceExcess,
+            balance: 0,
+            dueDate: chosenPaymentDate,
+            status: 'paid',
+            month: 'Advance Credit',
+            year: String(new Date().getFullYear()),
+            payments: [
+              {
+                id: `pay_adv_${Date.now() + 1}`,
+                amount: advanceExcess,
+                date: paymentDateIso,
+                method: paymentMethod,
+                receiptNo: createdAdvReceipt,
+                receivedBy: user?.name || 'Accountant',
+              },
+            ],
+            voucherNo: createdAdvReceipt,
+            paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
+            recordedBy: user?.name || 'Accountant',
+            description: `Advance Wallet Credit from overpayment on ${receiptNo}`,
+            createdAt: paymentDateIso,
+          });
+        }
+
         await recordActivityLog({
-          action: `Collected ${typeLabel} Rs. ${appliedPay.toLocaleString()} (${paymentMethod.toUpperCase()}) from ${selectedFee.studentName} [${receiptNo}]${collectNote.trim() ? ` — ${collectNote.trim()}` : ''}`,
+          action: `Collected ${typeLabel} Rs. ${payAmt.toLocaleString()} (${paymentMethod.toUpperCase()}) from ${selectedFee.studentName} [${receiptNo}]${
+            advanceExcess > 0 ? ` (+Rs. ${advanceExcess.toLocaleString()} Advance Credit [${createdAdvReceipt}])` : ''
+          }${collectNote.trim() ? ` — ${collectNote.trim()}` : ''}`,
           user: user?.name || 'Accountant',
           role: user?.role || 'accountant',
           type: 'finance',
@@ -1256,12 +1386,29 @@ export function AccountantFees() {
             method: paymentMethod,
             receiptNo,
             paymentId: paymentEntry.id,
-            paymentDate: todayLocalYmd(),
+            paymentDate: chosenPaymentDate,
             receivedBy: user?.name || 'Accountant',
             idempotencyKey: `op-fee-${paymentEntry.id}-${createdFee.id}`,
           },
           `${receiptNo} (${typeLabel})`
         );
+
+        if (advanceExcess > 0 && createdAdvFee) {
+          const advPaymentId = createdAdvFee.payments?.[0]?.id;
+          await postFeeGlSafely(
+            {
+              fee: createdAdvFee,
+              amount: advanceExcess,
+              method: paymentMethod,
+              receiptNo: createdAdvReceipt,
+              paymentId: advPaymentId,
+              paymentDate: chosenPaymentDate,
+              receivedBy: user?.name || 'Accountant',
+              idempotencyKey: `op-fee-${advPaymentId || createdAdvReceipt}-${createdAdvFee.id}`,
+            },
+            `${createdAdvReceipt} (Advance Credit)`
+          );
+        }
 
         const stuObj = students.find((s) => s.id === selectedFee.studentId);
         await createParentNotification({
@@ -1271,13 +1418,15 @@ export function AccountantFees() {
           classId: selectedFee.classId,
           className: selectedFee.className,
           title: `${typeLabel} Receipt (${receiptNo})`,
-          message: `Received Rs ${appliedPay.toLocaleString()} for ${typeLabel}. Remaining balance: Rs ${newBal.toLocaleString()}.`,
+          message: `Received Rs ${payAmt.toLocaleString()} for ${typeLabel}. Remaining balance: Rs ${newBal.toLocaleString()}.${
+            advanceExcess > 0 ? ` Advance credit added: Rs ${advanceExcess.toLocaleString()}.` : ''
+          }`,
           type: 'fee',
           senderName: user?.name || 'Accounts Office',
           senderRole: user?.role || 'accountant',
           channel: 'push',
           isRead: false,
-          createdAt: nowIso,
+          createdAt: paymentDateIso,
         }).catch(() => {});
 
         if (openPrintAfter) {
@@ -1289,16 +1438,20 @@ export function AccountantFees() {
           setReceiptSuccess({
             fee: createdFee,
             student: stuObj,
-            amountCollected: appliedPay,
+            amountCollected: payAmt,
             receiptNo,
             method: paymentMethod,
-            advanceCreated: 0,
+            advanceCreated: advanceExcess,
           });
         }
         setSelectedFee(null);
         setIsNewTypedCharge(false);
         setCollectTypeNotice(null);
-        toast.success(`${typeLabel} of Rs ${appliedPay.toLocaleString()} recorded (${receiptNo})!`);
+        toast.success(
+          `${typeLabel} of Rs ${appliedPay.toLocaleString()} recorded (${receiptNo})${
+            advanceExcess > 0 ? ` + Rs ${advanceExcess.toLocaleString()} Advance Credit!` : '!'
+          }`
+        );
         void fetchData(true);
       } catch {
         toast.error(`Failed to record ${typeLabel} receipt.`);
@@ -1315,24 +1468,60 @@ export function AccountantFees() {
     const isDiscountOverride =
       selectedFee.feeType === 'monthly' && selectedDiscountPolicy !== baselinePolicy;
 
+    // Bug 1: Block collecting a duplicate payment on an already fully-paid invoice.
+    const existingReceivedCheck = resolveReceivedAmount(selectedFee);
+    const existingTotalCheck = sanitizeMoney(selectedFee.totalFee);
+    if (
+      existingTotalCheck > 0 &&
+      existingReceivedCheck >= existingTotalCheck &&
+      !isDiscountOverride &&
+      !isFineWaived
+    ) {
+      const nextP = getNextCalendarMonth(selectedFee.month, selectedFee.year);
+      toast.info(
+        `${selectedFee.month} ${selectedFee.year} fee is already paid — switch to Advance Fee for ${nextP.month} ${nextP.year}.`
+      );
+      setCollectMode('advance');
+      setAdvanceTargetMonth(nextP.month);
+      setAdvanceTargetYear(nextP.year);
+      return;
+    }
+
     const targetCls = classes.find((c) => c.id === selectedFee.classId);
-    const fineCheck = computeLateFineSuggestion(
-      selectedFee.dueDate,
-      targetCls?.dueDayOfMonth ?? 8,
-      targetCls?.defaultLateFine ?? 300
-    );
-    const existingFine = Math.max(0, Number(selectedFee.lateFine || 0));
+    const isHundredPercentFree =
+      selectedFee.feeType === 'monthly' &&
+      calculateDiscountedFee(liveCollectBreakdown.baseFee, selectedDiscountPolicy) <= 0;
+    // Bug 5: Only suggest/compare late fines on monthly tuition invoices (never on annual/admission/other).
+    const fineCheck =
+      selectedFee.feeType === 'monthly' && !isHundredPercentFree
+        ? computeLateFineSuggestion(
+            selectedFee.dueDate,
+            targetCls?.dueDayOfMonth ?? 8,
+            targetCls?.defaultLateFine ?? 300
+          )
+        : { isPastDue: false, suggestedFine: 0 };
+    const existingFine = isHundredPercentFree ? 0 : Math.max(0, Number(selectedFee.lateFine || 0));
     const baselineFine = existingFine > 0 ? existingFine : fineCheck.suggestedFine;
-    const fineNum = Math.max(0, Number(lateFineInput) || 0);
-    const isFineLowered = fineNum < baselineFine;
+    const fineNum =
+      selectedFee.feeType === 'monthly' && !isHundredPercentFree ? fineValidation.value : 0;
+    const isFineLowered =
+      selectedFee.feeType === 'monthly' && !isHundredPercentFree && fineNum < baselineFine;
 
     if ((isDiscountOverride || isFineWaived || isFineLowered) && !hasUserPermission(user, 'fees.waive')) {
       toast.error('Permission denied: "fees.waive" permission is required for concession overrides or late fine waivers.');
       return;
     }
 
-    const amountNum = paymentAmount === '' ? 0 : Number(paymentAmount);
-    if (isNaN(amountNum) || amountNum < 0 || (amountNum === 0 && advanceApplied <= 0)) {
+    const payCheck = validateFeeAmount(paymentAmount, {
+      allowZero: advanceApplied > 0,
+      label: 'Payment amount',
+    });
+    if (!payCheck.valid) {
+      toast.error(payCheck.error || 'Please enter a valid positive payment amount.');
+      return;
+    }
+    const amountNum = payCheck.value;
+    if (amountNum === 0 && advanceApplied <= 0) {
       toast.error('Please enter a valid positive payment amount.');
       return;
     }
@@ -1347,7 +1536,7 @@ export function AccountantFees() {
       const advanceExcess = Math.max(0, amountNum - netDue);
       const totalAppliedToThisInvoice = appliedAdvance + cashOrBankApplied;
 
-      const nowIso = new Date().toISOString();
+      const nowIso = paymentDateIso;
       const paymentEntries: Payment[] = [];
       if (appliedAdvance > 0) {
         paymentEntries.push({
@@ -1510,7 +1699,7 @@ export function AccountantFees() {
             amount: appliedAdvance,
             method: 'advance',
             receiptNo: `${receiptNo}-ADV-APP`,
-            paymentDate: todayLocalYmd(),
+            paymentDate: chosenPaymentDate,
             receivedBy: user?.name || 'Accountant',
             idempotencyKey: `op-fee-apply-adv-${receiptNo}-${selectedFee.id}`,
           },
@@ -1524,7 +1713,7 @@ export function AccountantFees() {
             amount: cashOrBankApplied,
             method: paymentMethod,
             receiptNo,
-            paymentDate: todayLocalYmd(),
+            paymentDate: chosenPaymentDate,
             receivedBy: user?.name || 'Accountant',
             idempotencyKey: `op-fee-${receiptNo}-${selectedFee.id}`,
           },
@@ -1540,7 +1729,7 @@ export function AccountantFees() {
             method: paymentMethod,
             receiptNo: createdAdvReceipt,
             paymentId: advPaymentId,
-            paymentDate: todayLocalYmd(),
+            paymentDate: chosenPaymentDate,
             receivedBy: user?.name || 'Accountant',
             idempotencyKey: `op-fee-${advPaymentId || createdAdvReceipt}-${createdAdvFee.id}`,
           },
@@ -1592,8 +1781,329 @@ export function AccountantFees() {
     }
   };
 
+  const handleSubmitAdvanceFee = async (openPrintAfter: boolean = false) => {
+    if (!selectedFee) return;
+    const todayYmd = todayLocalYmd();
+    const chosenPaymentDate = (paymentDate || todayYmd).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenPaymentDate) || chosenPaymentDate > todayYmd) {
+      toast.error('Please select a valid payment date (not in the future).');
+      return;
+    }
+    const amtCheck = validateFeeAmount(advanceAmount, {
+      allowZero: false,
+      label: 'Advance fee amount',
+    });
+    if (!amtCheck.valid) {
+      toast.error(amtCheck.error || 'Please enter a valid advance fee amount.');
+      return;
+    }
+    const advAmt = amtCheck.value;
+    const yearNum = Number.parseInt(advanceTargetYear, 10);
+    if (!Number.isFinite(yearNum) || yearNum < 2020 || yearNum > 2100) {
+      toast.error('Please enter a valid target year (2020–2100).');
+      return;
+    }
+    const paymentDateIso =
+      chosenPaymentDate === todayYmd
+        ? new Date().toISOString()
+        : `${chosenPaymentDate}T12:00:00.000Z`;
+    const targetLabel = `${advanceTargetMonth} ${yearNum}`;
+
+    setIsSubmitting(true);
+    try {
+      const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 1);
+      const payId = `pay_adv_${Date.now()}`;
+      const createdAdv = await createFeeRecord({
+        studentId: selectedFee.studentId,
+        studentName: selectedFee.studentName,
+        classId: selectedFee.classId,
+        className: selectedFee.className,
+        feeType: 'monthly',
+        baseFee: advAmt,
+        totalFee: advAmt,
+        paid: advAmt,
+        balance: 0,
+        dueDate: chosenPaymentDate,
+        status: 'paid',
+        month: 'Advance Credit',
+        year: String(yearNum),
+        payments: [
+          {
+            id: payId,
+            amount: advAmt,
+            date: paymentDateIso,
+            method: paymentMethod,
+            receiptNo: advReceipt,
+            receivedBy: user?.name || 'Accountant',
+          },
+        ],
+        voucherNo: advReceipt,
+        paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
+        recordedBy: user?.name || 'Accountant',
+        description: `Advance Fee for ${targetLabel}${advanceNote.trim() ? ` — ${advanceNote.trim()}` : ''}`,
+        createdAt: paymentDateIso,
+      });
+
+      await postFeeGlSafely(
+        {
+          fee: createdAdv,
+          amount: advAmt,
+          method: paymentMethod,
+          receiptNo: advReceipt,
+          paymentId: payId,
+          paymentDate: chosenPaymentDate,
+          receivedBy: user?.name || 'Accountant',
+          idempotencyKey: `op-fee-${payId}-${createdAdv.id}`,
+        },
+        `${advReceipt} (Advance for ${targetLabel})`
+      );
+
+      await recordActivityLog({
+        action: `Collected Advance Fee Rs. ${advAmt.toLocaleString()} (${paymentMethod.toUpperCase()}) for ${targetLabel} from ${selectedFee.studentName} [${advReceipt}]`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
+      });
+
+      const stuObj = students.find((s) => s.id === selectedFee.studentId);
+      await createParentNotification({
+        studentId: selectedFee.studentId,
+        studentName: selectedFee.studentName,
+        studentRegNo: stuObj?.regNo || stuObj?.schoolId,
+        classId: selectedFee.classId,
+        className: selectedFee.className,
+        title: `Advance Fee Receipt (${advReceipt})`,
+        message: `Received Rs ${advAmt.toLocaleString()} advance fee for ${targetLabel}. This will auto-adjust when the ${targetLabel} challan is generated.`,
+        type: 'fee',
+        senderName: user?.name || 'Accounts Office',
+      });
+
+      const successObj: ReceiptSuccessInfo = {
+        fee: createdAdv,
+        receiptNo: advReceipt,
+        amountPaid: advAmt,
+        paymentMethod,
+        remainingBalance: 0,
+        advanceCreated: advAmt,
+      };
+      setReceiptSuccess(successObj);
+      if (openPrintAfter) {
+        setVoucherFee(createdAdv);
+      }
+      setSelectedFee(null);
+      setCollectMode('current');
+      toast.success(`Advance fee Rs ${advAmt.toLocaleString()} recorded for ${targetLabel} (${advReceipt})!`);
+      void fetchData(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to record advance fee.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmitPreviousDues = async (openPrintAfter: boolean = false) => {
+    if (!selectedFee) return;
+    const todayYmd = todayLocalYmd();
+    const chosenPaymentDate = (paymentDate || todayYmd).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenPaymentDate) || chosenPaymentDate > todayYmd) {
+      toast.error('Please select a valid payment date (not in the future).');
+      return;
+    }
+    const stuFeesAll = fees.filter((f) => f.studentId === selectedFee.studentId && !f.isDeleted);
+    const prevRows = getStudentPreviousDuesInvoices(stuFeesAll, selectedFee.id).filter((r) =>
+      selectedPrevFeeIds.includes(r.fee.id)
+    );
+    if (prevRows.length === 0) {
+      toast.error('Select at least one unpaid previous month.');
+      return;
+    }
+    const payCheck = validateFeeAmount(prevDuesAmount, {
+      allowZero: false,
+      label: 'Previous dues payment',
+    });
+    if (!payCheck.valid) {
+      toast.error(payCheck.error || 'Enter a valid positive amount.');
+      return;
+    }
+    const paymentDateIso =
+      chosenPaymentDate === todayYmd
+        ? new Date().toISOString()
+        : `${chosenPaymentDate}T12:00:00.000Z`;
+
+    let remainingCash = payCheck.value;
+    const allocations: Array<{
+      fee: FeeRecord;
+      applyAmt: number;
+      newPaid: number;
+      newBal: number;
+    }> = [];
+    for (const row of prevRows) {
+      if (remainingCash <= 0) break;
+      const applyAmt = roundMoney(Math.min(remainingCash, row.balance));
+      if (applyAmt <= 0) continue;
+      const newPaid = roundMoney(row.paid + applyAmt);
+      const newBal = roundMoney(Math.max(0, row.historicalTotal - newPaid));
+      allocations.push({ fee: row.fee, applyAmt, newPaid, newBal });
+      remainingCash = roundMoney(remainingCash - applyAmt);
+    }
+
+    if (allocations.length === 0) {
+      toast.error('Nothing to allocate for the selected previous months.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const receiptNo = generateAtomicVoucherNo('BLS-ARR', allFeesRaw.length + 1);
+      const summaryParts: string[] = [];
+      let lastUpdatedFee: FeeRecord = allocations[allocations.length - 1].fee;
+
+      for (let idx = 0; idx < allocations.length; idx += 1) {
+        const alloc = allocations[idx];
+        const payEntry: Payment = {
+          id: `pay_arr_${Date.now()}_${idx}`,
+          amount: alloc.applyAmt,
+          date: paymentDateIso,
+          method: paymentMethod,
+          receiptNo,
+          receivedBy: user?.name || 'Accountant',
+        };
+        const nextPayments = [...(alloc.fee.payments || []), payEntry];
+        const nextStatus: FeeRecord['status'] = alloc.newBal <= 0 ? 'paid' : 'partial';
+        const updated = await updateFeeRecord(alloc.fee.id, {
+          paid: alloc.newPaid,
+          balance: alloc.newBal,
+          status: nextStatus,
+          payments: nextPayments,
+          voucherNo: alloc.fee.voucherNo || receiptNo,
+          paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
+          recordedBy: user?.name || 'Accountant',
+        });
+        lastUpdatedFee = updated || { ...alloc.fee, paid: alloc.newPaid, balance: alloc.newBal, status: nextStatus, payments: nextPayments };
+        await postFeeGlSafely(
+          {
+            fee: lastUpdatedFee,
+            amount: alloc.applyAmt,
+            method: paymentMethod,
+            receiptNo,
+            paymentId: payEntry.id,
+            paymentDate: chosenPaymentDate,
+            receivedBy: user?.name || 'Accountant',
+            idempotencyKey: `op-fee-${payEntry.id}-${alloc.fee.id}`,
+          },
+          `${receiptNo} (${alloc.fee.month} ${alloc.fee.year})`
+        );
+        summaryParts.push(`${alloc.fee.month} ${alloc.fee.year}: Rs ${alloc.applyAmt.toLocaleString()}`);
+      }
+
+      // If parent handed extra cash beyond selected previous dues, preserve it as Advance Credit!
+      let advanceExcess = 0;
+      if (remainingCash > 0) {
+        advanceExcess = remainingCash;
+        const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + allocations.length + 1);
+        const advPayId = `pay_adv_arr_${Date.now()}`;
+        const advFee = await createFeeRecord({
+          studentId: selectedFee.studentId,
+          studentName: selectedFee.studentName,
+          classId: selectedFee.classId,
+          className: selectedFee.className,
+          feeType: 'monthly',
+          baseFee: advanceExcess,
+          totalFee: advanceExcess,
+          paid: advanceExcess,
+          balance: 0,
+          dueDate: chosenPaymentDate,
+          status: 'paid',
+          month: 'Advance Credit',
+          year: String(new Date().getFullYear()),
+          payments: [
+            {
+              id: advPayId,
+              amount: advanceExcess,
+              date: paymentDateIso,
+              method: paymentMethod,
+              receiptNo: advReceipt,
+              receivedBy: user?.name || 'Accountant',
+            },
+          ],
+          voucherNo: advReceipt,
+          paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
+          recordedBy: user?.name || 'Accountant',
+          description: `Advance Wallet Credit from overpayment on arrears ${receiptNo}`,
+          createdAt: paymentDateIso,
+        });
+        await postFeeGlSafely(
+          {
+            fee: advFee,
+            amount: advanceExcess,
+            method: paymentMethod,
+            receiptNo: advReceipt,
+            paymentId: advPayId,
+            paymentDate: chosenPaymentDate,
+            receivedBy: user?.name || 'Accountant',
+            idempotencyKey: `op-fee-${advPayId}-${advFee.id}`,
+          },
+          `${advReceipt} (Advance Credit)`
+        );
+      }
+
+      const totalApplied = roundMoney(allocations.reduce((s, a) => s + a.applyAmt, 0));
+      const totalRemaining = roundMoney(allocations.reduce((s, a) => s + a.newBal, 0));
+
+      await recordActivityLog({
+        action: `Collected Previous Dues Rs. ${totalApplied.toLocaleString()} (${summaryParts.join(', ')}) from ${selectedFee.studentName} [${receiptNo}]${advanceExcess > 0 ? ` (+Rs. ${advanceExcess.toLocaleString()} Advance Credit)` : ''}`,
+        user: user?.name || 'Accountant',
+        role: user?.role || 'accountant',
+        type: 'finance',
+      });
+
+      const stuObj = students.find((s) => s.id === selectedFee.studentId);
+      await createParentNotification({
+        studentId: selectedFee.studentId,
+        studentName: selectedFee.studentName,
+        studentRegNo: stuObj?.regNo || stuObj?.schoolId,
+        classId: selectedFee.classId,
+        className: selectedFee.className,
+        title: `Previous Dues Receipt (${receiptNo})`,
+        message: `Received Rs ${totalApplied.toLocaleString()} (${summaryParts.join('; ')}).${advanceExcess > 0 ? ` Advance credit added: Rs ${advanceExcess.toLocaleString()}.` : ''}`,
+        type: 'fee',
+        senderName: user?.name || 'Accounts Office',
+      });
+
+      setReceiptSuccess({
+        fee: lastUpdatedFee,
+        receiptNo,
+        amountPaid: totalApplied,
+        paymentMethod,
+        remainingBalance: totalRemaining,
+        advanceCreated: advanceExcess > 0 ? advanceExcess : undefined,
+      });
+      if (openPrintAfter) {
+        setVoucherFee(lastUpdatedFee);
+      }
+      setSelectedFee(null);
+      setCollectMode('current');
+      toast.success(
+        `Previous dues Rs ${totalApplied.toLocaleString()} allocated across ${allocations.length} month(s) (${receiptNo})${advanceExcess > 0 ? ` + Rs ${advanceExcess.toLocaleString()} Advance!` : '!'}`
+      );
+      void fetchData(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to allocate previous dues payment.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleProcessPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (collectMode === 'advance') {
+      await handleSubmitAdvanceFee(false);
+      return;
+    }
+    if (collectMode === 'previous_dues') {
+      await handleSubmitPreviousDues(false);
+      return;
+    }
     await submitPayment(false);
   };
 
@@ -1719,9 +2229,15 @@ export function AccountantFees() {
       }
 
       const feesByStudentId = new Map<string, FeeRecord[]>();
+      const allActiveFeesByStudentId = new Map<string, FeeRecord[]>();
       const existingMonthlyFeeKeys = new Set<string>();
       for (const f of fees) {
-        if (f.isDeleted || isAdvanceFeeRecord(f)) continue;
+        if (f.isDeleted) continue;
+        const aList = allActiveFeesByStudentId.get(f.studentId);
+        if (aList) aList.push(f);
+        else allActiveFeesByStudentId.set(f.studentId, [f]);
+
+        if (isAdvanceFeeRecord(f)) continue;
         const sList = feesByStudentId.get(f.studentId);
         if (sList) sList.push(f);
         else feesByStudentId.set(f.studentId, [f]);
@@ -1734,6 +2250,7 @@ export function AccountantFees() {
       }
 
       const fallbackFeeNum = sanitizeMoney(bulkDefaultFee) || 2500;
+      let advanceAppliedCount = 0;
 
       for (const cls of targetClasses) {
         const classStudents = studentsByClassId.get(cls.id) || [];
@@ -1742,6 +2259,7 @@ export function AccountantFees() {
 
         for (const stu of classStudents) {
           const stuFees = feesByStudentId.get(stu.id) || [];
+          const stuAllFees = allActiveFeesByStudentId.get(stu.id) || [];
           const feeKey = `${stu.id}::${bulkMonthLower}::${bulkYearStr}`;
           let issuedThisStudentTotal = 0;
           let issuedMonthlyForStudent = false;
@@ -1754,6 +2272,32 @@ export function AccountantFees() {
             );
             const discounted = calculateDiscountedFee(baseFee, stu.discountType);
             const concessionAmount = Math.max(0, baseFee - discounted);
+            const voucherNo = generateAtomicVoucherNo(
+              'BLS-REC',
+              allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount
+            );
+            const nowIso = new Date().toISOString();
+
+            // A-03: Auto-apply available advance wallet credit to new monthly challan
+            const advWallet =
+              discounted > 0
+                ? calculateStudentAdvanceWallet(stuAllFees)
+                : { advanceBalance: 0, advanceRecords: [] as FeeRecord[] };
+            const appliedAdv = roundMoney(Math.min(advWallet.advanceBalance, discounted));
+            const netBalance = roundMoney(Math.max(0, discounted - appliedAdv));
+            const advPaymentEntries: Payment[] =
+              appliedAdv > 0
+                ? [
+                    {
+                      id: `pay_bulk_adv_${Date.now()}_${createdCount}`,
+                      amount: appliedAdv,
+                      date: nowIso,
+                      method: 'advance',
+                      receiptNo: voucherNo,
+                      receivedBy: user?.name || 'Accountant',
+                    },
+                  ]
+                : [];
 
             const created = await createFeeRecord({
               studentId: stu.id,
@@ -1763,28 +2307,90 @@ export function AccountantFees() {
               feeType: 'monthly',
               baseFee,
               totalFee: discounted,
-              paid: 0,
-              balance: discounted,
+              paid: appliedAdv,
+              balance: netBalance,
               dueDate,
-              status: discounted === 0 ? 'paid' : 'pending',
+              status: netBalance === 0 ? 'paid' : appliedAdv > 0 ? 'partial' : 'pending',
               month: bulkMonth,
               year: bulkYear,
-              payments: [],
+              payments: advPaymentEntries,
               concessionAmount,
               concessionType: stu.discountType || 'None',
-              voucherNo: generateAtomicVoucherNo(
-                'BLS-REC',
-                allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount
-              ),
+              voucherNo,
               recordedBy: user?.name || 'Accountant',
-              description: `Monthly Tuition Fee (${bulkMonth} ${bulkYear})`,
-              createdAt: new Date().toISOString(),
+              description:
+                appliedAdv > 0
+                  ? `Monthly Tuition Fee (${bulkMonth} ${bulkYear}) [Advance Applied: Rs. ${appliedAdv.toLocaleString()}]`
+                  : `Monthly Tuition Fee (${bulkMonth} ${bulkYear})`,
+              createdAt: nowIso,
             });
+
+            if (appliedAdv > 0) {
+              advanceAppliedCount += 1;
+              for (const ar of advWallet.advanceRecords) {
+                await updateFeeRecord(ar.id, {
+                  description: `${ar.description || 'Advance Credit'} [applied to ${voucherNo}]`,
+                });
+              }
+              const remAdv = roundMoney(Math.max(0, advWallet.advanceBalance - appliedAdv));
+              if (remAdv > 0.005) {
+                const remReceipt = generateAtomicVoucherNo(
+                  'BLS-ADV',
+                  allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount + 1
+                );
+                const remRec = await createFeeRecord({
+                  studentId: stu.id,
+                  studentName: stu.name,
+                  classId: stu.classId,
+                  className: clsLabel,
+                  feeType: 'monthly',
+                  baseFee: remAdv,
+                  totalFee: remAdv,
+                  paid: remAdv,
+                  balance: 0,
+                  dueDate: todayLocalYmd(),
+                  status: 'paid',
+                  month: 'Advance Credit',
+                  year: String(new Date().getFullYear()),
+                  payments: [
+                    {
+                      id: `pay_bulk_adv_rem_${Date.now()}_${createdCount}`,
+                      amount: remAdv,
+                      date: nowIso,
+                      method: 'advance',
+                      receiptNo: remReceipt,
+                      receivedBy: user?.name || 'Accountant',
+                    },
+                  ],
+                  voucherNo: remReceipt,
+                  paymentMode: 'cash',
+                  recordedBy: user?.name || 'Accountant',
+                  description: `Advance Wallet Credit remainder after ${voucherNo}`,
+                  createdAt: nowIso,
+                });
+                allActiveFeesByStudentId.set(stu.id, [remRec]);
+              } else {
+                allActiveFeesByStudentId.set(stu.id, []);
+              }
+              await postFeeGlSafely(
+                {
+                  fee: created,
+                  amount: appliedAdv,
+                  method: 'advance',
+                  receiptNo: `${voucherNo}-ADV-APP`,
+                  paymentDate: todayLocalYmd(),
+                  receivedBy: user?.name || 'Accountant',
+                  idempotencyKey: `op-fee-apply-adv-${voucherNo}-${created.id}`,
+                },
+                `${voucherNo} (Bulk Advance Applied)`
+              );
+            }
+
             newlyCreated.push(created);
             stuFees.push(created);
             feesByStudentId.set(stu.id, stuFees);
             createdCount++;
-            issuedThisStudentTotal += discounted;
+            issuedThisStudentTotal += netBalance;
             issuedMonthlyForStudent = true;
           }
 
@@ -1883,6 +2489,7 @@ export function AccountantFees() {
       const totalGenerated = createdCount + annualCreatedCount + otherCreatedCount;
       if (totalGenerated > 0) {
         const extras: string[] = [];
+        if (advanceAppliedCount > 0) extras.push(`${advanceAppliedCount} auto-offset by advance credit`);
         if (annualCreatedCount > 0) extras.push(`${annualCreatedCount} annual`);
         if (annualSkippedCount > 0) extras.push(`${annualSkippedCount} annual skipped (already billed)`);
         if (otherCreatedCount > 0) extras.push(`${otherCreatedCount} other`);
@@ -2523,9 +3130,11 @@ export function AccountantFees() {
   };
 
   const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
-  const totalInvoiced = useMemo(() => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.totalFee), 0), [billableFees]);
-  const totalCollected = useMemo(() => computeDualWalletStats(billableFees, []).totalIncome, [billableFees]);
-  const totalPending = useMemo(() => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0), [billableFees]);
+  const reconciledTotals = useMemo(() => reconcileFeeTotals(fees), [fees]);
+  const totalInvoiced = reconciledTotals.totalInvoiced;
+  const totalCollected = reconciledTotals.totalCollected;
+  const totalPending = reconciledTotals.totalPending;
+  const totalAdvanceCredit = reconciledTotals.totalAdvanceCredit;
   const recoveryRate =
     totalInvoiced > 0 ? Math.max(0, Math.min(100, Math.round((totalCollected / totalInvoiced) * 100))) : 0;
 
@@ -2912,29 +3521,62 @@ export function AccountantFees() {
                 + Pay
               </Button>
             )}
-            {row.balance > 0 && (stu?.whatsappPhone || stu?.phone) && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  void openWhatsApp({
-                    phone: stu.whatsappPhone || stu.phone,
-                    message: buildWhatsAppReminderMessage(
-                      row.studentName,
-                      stu.fatherName,
-                      row.balance,
-                      row.periodDisplay || `${row.month} ${row.year}`
-                    ),
-                    recipientName: row.studentName,
-                    requirePhone: true,
-                  })
-                }
-                className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                title={getWhatsAppActionLabel('Send fee reminder via')}
-                aria-label={`Send fee reminder via WhatsApp to ${row.studentName}`}
-              >
-                <MessageCircle className="h-4 w-4" />
-              </Button>
+            {row.balance > 0 && (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!(stu?.whatsappPhone || stu?.phone)}
+                  onClick={() =>
+                    void openWhatsApp({
+                      phone: stu?.whatsappPhone || stu?.phone || '',
+                      message: buildWhatsAppReminderMessage(
+                        row.studentName,
+                        stu?.fatherName,
+                        row.balance,
+                        row.periodDisplay || `${row.month} ${row.year}`
+                      ),
+                      recipientName: row.studentName,
+                      requirePhone: true,
+                    })
+                  }
+                  className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-40"
+                  title={
+                    stu?.whatsappPhone || stu?.phone
+                      ? getWhatsAppActionLabel('Send fee reminder via')
+                      : 'No phone number on file for this student/parent'
+                  }
+                  aria-label={`Send fee reminder via WhatsApp to ${row.studentName}`}
+                >
+                  <MessageCircle className="h-4 w-4" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!(stu?.whatsappPhone || stu?.phone)}
+                  onClick={() =>
+                    void openSms({
+                      phone: stu?.whatsappPhone || stu?.phone || '',
+                      message: buildWhatsAppReminderMessage(
+                        row.studentName,
+                        stu?.fatherName,
+                        row.balance,
+                        row.periodDisplay || `${row.month} ${row.year}`
+                      ),
+                      recipientName: row.studentName,
+                    })
+                  }
+                  className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-40"
+                  title={
+                    stu?.whatsappPhone || stu?.phone
+                      ? 'Send SMS fee reminder fallback'
+                      : 'No phone number on file for this student/parent'
+                  }
+                  aria-label={`Send SMS fee reminder to ${row.studentName}`}
+                >
+                  <MessageSquareText className="h-4 w-4" />
+                </Button>
+              </>
             )}
             <Button
               size="sm"
@@ -3089,7 +3731,11 @@ export function AccountantFees() {
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Collected</p>
           <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums truncate">{formatRs(totalCollected)}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Cash &amp; bank received</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            {totalAdvanceCredit > 0
+              ? `Advance Credit: ${formatRs(totalAdvanceCredit)}`
+              : 'Cash & bank applied'}
+          </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
@@ -3341,10 +3987,7 @@ export function AccountantFees() {
                         <Button
                           size="sm"
                           onClick={() => openPaymentModal(row.primaryRecord)}
-                          className={cn(
-                            'min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5',
-                            !canWhatsApp && 'col-span-2'
-                          )}
+                          className="col-span-2 min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5"
                         >
                           <Receipt className="h-4 w-4 shrink-0" /> Collect
                         </Button>
@@ -3358,28 +4001,60 @@ export function AccountantFees() {
                           <Receipt className="h-4 w-4 shrink-0" /> + Collect Other Fee
                         </Button>
                       )}
-                      {canWhatsApp && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          title={getWhatsAppActionLabel('Send fee reminder via')}
-                          onClick={() =>
-                            void openWhatsApp({
-                              phone: stu!.whatsappPhone || stu!.phone,
-                              message: buildWhatsAppReminderMessage(
-                                row.studentName,
-                                stu!.fatherName,
-                                row.balance,
-                                row.periodDisplay || `${row.month} ${row.year}`
-                              ),
-                              recipientName: row.studentName,
-                              requirePhone: true,
-                            })
-                          }
-                          className="min-h-[44px] px-3 rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
-                        >
-                          <MessageCircle className="h-4 w-4 shrink-0" /> WhatsApp
-                        </Button>
+                      {row.balance > 0 && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!canWhatsApp}
+                            title={
+                              canWhatsApp
+                                ? getWhatsAppActionLabel('Send fee reminder via')
+                                : 'No phone number on file for this student/parent'
+                            }
+                            onClick={() =>
+                              void openWhatsApp({
+                                phone: stu?.whatsappPhone || stu?.phone || '',
+                                message: buildWhatsAppReminderMessage(
+                                  row.studentName,
+                                  stu?.fatherName,
+                                  row.balance,
+                                  row.periodDisplay || `${row.month} ${row.year}`
+                                ),
+                                recipientName: row.studentName,
+                                requirePhone: true,
+                              })
+                            }
+                            className="min-h-[44px] px-3 rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+                          >
+                            <MessageCircle className="h-4 w-4 shrink-0" /> WhatsApp
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!canWhatsApp}
+                            title={
+                              canWhatsApp
+                                ? 'Send SMS fee reminder fallback'
+                                : 'No phone number on file for this student/parent'
+                            }
+                            onClick={() =>
+                              void openSms({
+                                phone: stu?.whatsappPhone || stu?.phone || '',
+                                message: buildWhatsAppReminderMessage(
+                                  row.studentName,
+                                  stu?.fatherName,
+                                  row.balance,
+                                  row.periodDisplay || `${row.month} ${row.year}`
+                                ),
+                                recipientName: row.studentName,
+                              })
+                            }
+                            className="min-h-[44px] px-3 rounded-xl border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+                          >
+                            <MessageSquareText className="h-4 w-4 shrink-0" /> SMS
+                          </Button>
+                        </>
                       )}
                       <Button
                         size="sm"
@@ -3508,12 +4183,376 @@ export function AccountantFees() {
               const halfTarget = Math.max(0, Math.round(netDueAfterCredit / 2));
               const isTuitionHead = collectPaymentType === 'monthly';
               const activePaid = isNewTypedCharge ? 0 : resolveReceivedAmount(selectedFee);
+              const isCurrentFullyPaid =
+                !isNewTypedCharge &&
+                sanitizeMoney(selectedFee.totalFee) > 0 &&
+                activePaid >= sanitizeMoney(selectedFee.totalFee);
+              const nextMonthSuggestion = getNextCalendarMonth(selectedFee.month, selectedFee.year);
+              const stuAllFeesForModal = fees.filter(
+                (f) => f.studentId === selectedFee.studentId && !f.isDeleted
+              );
+              const prevDueInvoices = getStudentPreviousDuesInvoices(
+                stuAllFeesForModal,
+                selectedFee.id
+              );
+              const selectedPrevRows = prevDueInvoices.filter((r) =>
+                selectedPrevFeeIds.includes(r.fee.id)
+              );
+              const selectedPrevTotal = roundMoney(
+                selectedPrevRows.reduce((sum, r) => sum + r.balance, 0)
+              );
+              const prevCashNum = prevDuesAmount === '' ? 0 : Math.max(0, Number(prevDuesAmount) || 0);
+              let prevRemAlloc = prevCashNum;
+              const prevAllocPreview = selectedPrevRows.map((r) => {
+                const take = roundMoney(Math.min(prevRemAlloc, r.balance));
+                prevRemAlloc = roundMoney(Math.max(0, prevRemAlloc - take));
+                return { ...r, willApply: take };
+              });
+              const COLLECT_MONTHS = [
+                'January', 'February', 'March', 'April', 'May', 'June',
+                'July', 'August', 'September', 'October', 'November', 'December',
+              ];
 
               return (
                 <>
+                  {/* 3-Mode Collector Switcher: Current Month | Advance Fee | Previous Dues */}
+                  <div
+                    role="tablist"
+                    aria-label="Fee collection mode"
+                    className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={collectMode === 'current'}
+                      onClick={() => setCollectMode('current')}
+                      className={cn(
+                        'min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-bold transition-colors truncate',
+                        collectMode === 'current'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      )}
+                    >
+                      Current Month
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={collectMode === 'advance'}
+                      onClick={() => setCollectMode('advance')}
+                      className={cn(
+                        'min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-bold transition-colors truncate',
+                        collectMode === 'advance'
+                          ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      )}
+                    >
+                      Advance Fee
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={collectMode === 'previous_dues'}
+                      onClick={() => setCollectMode('previous_dues')}
+                      className={cn(
+                        'min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center justify-center gap-1.5 truncate',
+                        collectMode === 'previous_dues'
+                          ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      )}
+                    >
+                      <span>Previous Dues</span>
+                      {prevDueInvoices.length > 0 && (
+                        <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 text-[10px] font-extrabold tabular-nums">
+                          {prevDueInvoices.length}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+
+                  {collectMode === 'advance' ? (
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      <div className="lg:col-span-7 p-4 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-800/70 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-extrabold uppercase tracking-wider text-indigo-800 dark:text-indigo-300">
+                            Advance Fee — Pay Future Month Early
+                          </h3>
+                          {studentAdvanceBalance > 0 && (
+                            <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                              Wallet: {formatRs(studentAdvanceBalance)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label htmlFor="adv-target-month" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                              Target Month *
+                            </label>
+                            <select
+                              id="adv-target-month"
+                              value={advanceTargetMonth}
+                              onChange={(e) => setAdvanceTargetMonth(e.target.value)}
+                              className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white"
+                            >
+                              {COLLECT_MONTHS.map((m) => (
+                                <option key={m} value={m}>{m}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor="adv-target-year" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                              Target Year *
+                            </label>
+                            <input
+                              id="adv-target-year"
+                              type="number"
+                              min={2020}
+                              max={2100}
+                              required
+                              value={advanceTargetYear}
+                              onChange={(e) => setAdvanceTargetYear(e.target.value)}
+                              className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label htmlFor="adv-note" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                            Note (Optional)
+                          </label>
+                          <input
+                            id="adv-note"
+                            type="text"
+                            value={advanceNote}
+                            onChange={(e) => setAdvanceNote(e.target.value)}
+                            placeholder={`e.g. Early tuition payment for ${advanceTargetMonth} ${advanceTargetYear}`}
+                            className="w-full min-h-[40px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                          Stored in Advance Wallet Credit and auto-adjusted when the <strong>{advanceTargetMonth} {advanceTargetYear}</strong> challan is generated.
+                        </p>
+                      </div>
+
+                      <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
+                        <div>
+                          <label htmlFor="adv-amount" className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1">
+                            Advance Amount (Rs) *
+                          </label>
+                          <input
+                            id="adv-amount"
+                            type="number"
+                            required
+                            min={1}
+                            max={MAX_FEE_AMOUNT}
+                            value={advanceAmount}
+                            onChange={(e) => setAdvanceAmount(e.target.value === '' ? '' : Number(e.target.value))}
+                            className="w-full min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border-2 border-indigo-500/50 px-3 text-lg font-extrabold tabular-nums text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-payment-date" className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1">
+                            Payment Date *
+                          </label>
+                          <input
+                            id="adv-payment-date"
+                            type="date"
+                            required
+                            max={todayLocalYmd()}
+                            value={paymentDate}
+                            onChange={(e) => setPaymentDate(e.target.value)}
+                            className="w-full min-h-[42px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(['cash', 'bank'] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setPaymentMethod(m)}
+                              className={cn(
+                                'min-h-[44px] rounded-xl border text-xs font-bold',
+                                paymentMethod === m
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                              )}
+                            >
+                              {m === 'cash' ? 'Cash Box' : 'Bank Deposit'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ) : collectMode === 'previous_dues' ? (
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      <div className="lg:col-span-7 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                            Unpaid Previous Months (Oldest-First Allocation)
+                          </h3>
+                          {prevDueInvoices.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const allSel = prevDueInvoices.every((r) => selectedPrevFeeIds.includes(r.fee.id));
+                                const nextIds = allSel ? [] : prevDueInvoices.map((r) => r.fee.id);
+                                setSelectedPrevFeeIds(nextIds);
+                                setPrevDuesAmount(
+                                  allSel ? '' : roundMoney(prevDueInvoices.reduce((s, r) => s + r.balance, 0))
+                                );
+                              }}
+                              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                            >
+                              {prevDueInvoices.every((r) => selectedPrevFeeIds.includes(r.fee.id)) ? 'Clear All' : 'Select All'}
+                            </button>
+                          )}
+                        </div>
+                        {prevDueInvoices.length === 0 ? (
+                          <div className="p-6 text-center rounded-xl border border-dashed border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                            No unpaid previous months found for this student.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {prevDueInvoices.map((row) => {
+                              const checked = selectedPrevFeeIds.includes(row.fee.id);
+                              const preview = prevAllocPreview.find((p) => p.fee.id === row.fee.id);
+                              return (
+                                <label
+                                  key={row.fee.id}
+                                  className={cn(
+                                    'flex items-start justify-between gap-3 p-3 rounded-xl border cursor-pointer text-xs transition-colors',
+                                    checked
+                                      ? 'border-amber-400 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/25'
+                                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/30'
+                                  )}
+                                >
+                                  <div className="flex items-start gap-2.5 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => {
+                                        const nextIds = checked
+                                          ? selectedPrevFeeIds.filter((id) => id !== row.fee.id)
+                                          : [...selectedPrevFeeIds, row.fee.id];
+                                        setSelectedPrevFeeIds(nextIds);
+                                        const sum = prevDueInvoices
+                                          .filter((r) => nextIds.includes(r.fee.id))
+                                          .reduce((s, r) => s + r.balance, 0);
+                                        setPrevDuesAmount(sum > 0 ? roundMoney(sum) : '');
+                                      }}
+                                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500 shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-slate-900 dark:text-white truncate">
+                                        {row.fee.month} {row.fee.year} &middot; {FEE_HEAD_LABELS[normalizeCollectFeeType(row.fee.feeType)]}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                        Fee: {formatRs(row.historicalTotal)}
+                                        {row.lateFine > 0 ? ` (incl. fine ${formatRs(row.lateFine)})` : ''}
+                                        {' · '}Paid: {formatRs(row.paid)}
+                                      </p>
+                                      {checked && preview && preview.willApply > 0 && (
+                                        <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
+                                          Allocates: {formatRs(preview.willApply)}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <span className="font-extrabold text-rose-600 dark:text-rose-400 tabular-nums shrink-0 whitespace-nowrap">
+                                    {formatRs(row.balance)}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-600 dark:text-slate-300 font-semibold">Selected Arrears Total:</span>
+                          <span className="font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">{formatRs(selectedPrevTotal)}</span>
+                        </div>
+                        <div>
+                          <label htmlFor="prev-dues-amount" className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1">
+                            Amount Received (Rs) *
+                          </label>
+                          <input
+                            id="prev-dues-amount"
+                            type="number"
+                            required
+                            min={1}
+                            max={MAX_FEE_AMOUNT}
+                            value={prevDuesAmount}
+                            onChange={(e) => setPrevDuesAmount(e.target.value === '' ? '' : Number(e.target.value))}
+                            className="w-full min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border-2 border-amber-500/50 px-3 text-lg font-extrabold tabular-nums text-slate-900 dark:text-white"
+                          />
+                          {prevRemAlloc > 0 && (
+                            <p className="mt-1.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                              Excess &rarr; Advance Wallet: +{formatRs(prevRemAlloc)}
+                            </p>
+                          )}
+                        </div>
+                        <div>
+                          <label htmlFor="prev-payment-date" className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1">
+                            Payment Date *
+                          </label>
+                          <input
+                            id="prev-payment-date"
+                            type="date"
+                            required
+                            max={todayLocalYmd()}
+                            value={paymentDate}
+                            onChange={(e) => setPaymentDate(e.target.value)}
+                            className="w-full min-h-[42px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(['cash', 'bank'] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setPaymentMethod(m)}
+                              className={cn(
+                                'min-h-[44px] rounded-xl border text-xs font-bold',
+                                paymentMethod === m
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                              )}
+                            >
+                              {m === 'cash' ? 'Cash Box' : 'Bank Deposit'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                     {/* Left Column: 1. Payment Type, 2. Breakdown, 3. Policy & Fine */}
                     <div className="lg:col-span-7 space-y-4">
+                      {isCurrentFullyPaid && (
+                        <div className="p-3.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                          <div className="text-emerald-900 dark:text-emerald-200">
+                            <p className="font-bold">
+                              {selectedFee.month} {selectedFee.year} fee is already paid.
+                            </p>
+                            <p className="text-[11px] mt-0.5 opacity-90">
+                              Duplicate collection for the same month is blocked. Collect advance for {nextMonthSuggestion.month} {nextMonthSuggestion.year}?
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                              setAdvanceTargetMonth(nextMonthSuggestion.month);
+                              setAdvanceTargetYear(nextMonthSuggestion.year);
+                              setCollectMode('advance');
+                            }}
+                            className="min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0"
+                          >
+                            Collect Advance ({nextMonthSuggestion.month}) &rarr;
+                          </Button>
+                        </div>
+                      )}
                       {/* Section 1: Payment Type & Fee Head */}
                       <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3598,6 +4637,7 @@ export function AccountantFees() {
                                 id="collect-custom-base"
                                 type="number"
                                 min={1}
+                                max={MAX_FEE_AMOUNT}
                                 required
                                 value={collectCustomBaseFee}
                                 onChange={(e) =>
@@ -3720,9 +4760,16 @@ export function AccountantFees() {
 
                       {/* Section 3: Adjustments & Policy */}
                       <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3">
-                        <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                          3. Adjustments &amp; Policy
-                        </h3>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                            3. Adjustments &amp; Policy
+                          </h3>
+                          {!canWaiveFee && (
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              Overrides require Admin/Principal (fees.waive)
+                            </span>
+                          )}
+                        </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div className="sm:col-span-2">
                             <label
@@ -3733,7 +4780,7 @@ export function AccountantFees() {
                             </label>
                             <select
                               id="collect-discount-policy"
-                              disabled={!isTuitionHead || isNewTypedCharge}
+                              disabled={!isTuitionHead || isNewTypedCharge || !canWaiveFee}
                               value={isTuitionHead && !isNewTypedCharge ? selectedDiscountPolicy : 'None'}
                               onChange={(e) => handleDiscountPolicyChange(e.target.value)}
                               className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
@@ -3757,18 +4804,20 @@ export function AccountantFees() {
                                 id="collect-late-fine"
                                 type="number"
                                 min={0}
+                                disabled={!canWaiveFee || !isTuitionHead}
                                 value={lateFineInput}
                                 onChange={(e) => {
                                   setIsFineWaived(false);
                                   setLateFineInput(Number(e.target.value) || 0);
                                 }}
-                                className="w-full min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                                className="w-full min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white disabled:opacity-50"
                               />
                               <Button
                                 type="button"
                                 variant="outline"
+                                disabled={!canWaiveFee || !isTuitionHead}
                                 onClick={handleToggleWaiveFine}
-                                className="min-h-[44px] px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0"
+                                className="min-h-[44px] px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0 disabled:opacity-50"
                               >
                                 {isFineWaived ? 'Re-Apply' : 'Waive'}
                               </Button>
@@ -3840,6 +4889,7 @@ export function AccountantFees() {
                           required
                           type="number"
                           min={!isNewTypedCharge && advanceApplied > 0 ? 0 : 1}
+                          max={MAX_FEE_AMOUNT}
                           value={paymentAmount}
                           onChange={(e) => setPaymentAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
                           className="w-full min-h-[50px] rounded-xl bg-white dark:bg-slate-900 border-2 border-emerald-500/50 dark:border-emerald-600/60 px-3.5 text-lg font-extrabold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -3893,6 +4943,27 @@ export function AccountantFees() {
                       </div>
 
                       <div>
+                        <label
+                          htmlFor="collect-payment-date"
+                          className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1.5"
+                        >
+                          Payment Date *
+                        </label>
+                        <input
+                          id="collect-payment-date"
+                          type="date"
+                          required
+                          max={todayLocalYmd()}
+                          value={paymentDate}
+                          onChange={(e) => setPaymentDate(e.target.value)}
+                          className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                          Defaults to today; backdate if entering yesterday&apos;s cash (future dates blocked).
+                        </p>
+                      </div>
+
+                      <div>
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1.5">
                           Payment Wallet Mode *
                         </span>
@@ -3932,6 +5003,7 @@ export function AccountantFees() {
                       </div>
                     </div>
                   </div>
+                  )}
 
                   {/* Full-Width Unclipped Sticky Action Footer */}
                   <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
@@ -3940,6 +5012,7 @@ export function AccountantFees() {
                       variant="outline"
                       onClick={() => {
                         setSelectedFee(null);
+                        setCollectMode('current');
                         setIsNewTypedCharge(false);
                         setCollectTypeNotice(null);
                       }}
@@ -3950,8 +5023,20 @@ export function AccountantFees() {
                     <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
                       <Button
                         type="button"
-                        disabled={isSubmitting}
-                        onClick={() => void submitPayment(true)}
+                        disabled={
+                          isSubmitting ||
+                          (collectMode === 'current' && isCurrentFullyPaid) ||
+                          (collectMode === 'previous_dues' && selectedPrevRows.length === 0)
+                        }
+                        onClick={() => {
+                          if (collectMode === 'advance') {
+                            void handleSubmitAdvanceFee(true);
+                          } else if (collectMode === 'previous_dues') {
+                            void handleSubmitPreviousDues(true);
+                          } else {
+                            void submitPayment(true);
+                          }
+                        }}
                         className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-2 whitespace-nowrap"
                       >
                         <Printer className="h-4 w-4 shrink-0" />
@@ -3959,11 +5044,23 @@ export function AccountantFees() {
                       </Button>
                       <Button
                         type="submit"
-                        disabled={isSubmitting}
+                        disabled={
+                          isSubmitting ||
+                          (collectMode === 'current' && isCurrentFullyPaid) ||
+                          (collectMode === 'previous_dues' && selectedPrevRows.length === 0)
+                        }
                         className="min-h-[44px] w-full sm:w-auto px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center justify-center gap-2 whitespace-nowrap"
                       >
                         <Receipt className="h-4 w-4 shrink-0" />
-                        <span>{isSubmitting ? 'Saving...' : 'Confirm Receipt'}</span>
+                        <span>
+                          {isSubmitting
+                            ? 'Saving...'
+                            : collectMode === 'advance'
+                              ? 'Confirm Advance'
+                              : collectMode === 'previous_dues'
+                                ? 'Allocate Arrears'
+                                : 'Confirm Receipt'}
+                        </span>
                       </Button>
                     </div>
                   </div>
@@ -4185,6 +5282,11 @@ export function AccountantFees() {
                 <strong className="text-slate-800 dark:text-slate-200">
                   Rs. {bulkScopeStats.estimatedTotal.toLocaleString()}
                 </strong>
+                {bulkScopeStats.estimatedAdvanceCredit > 0 && (
+                  <span className="ml-1.5 text-indigo-600 dark:text-indigo-400 font-semibold">
+                    (after -Rs. {bulkScopeStats.estimatedAdvanceCredit.toLocaleString()} advance credit)
+                  </span>
+                )}
               </span>
               {(bulkIncludeAnnual || bulkIncludeOther) && (
                 <span>

@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useMemo, useEffect } from 'react';
+import React, { useCallback, useState, useMemo, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { User, Class, FeeRecord } from '../../types';
@@ -26,6 +26,10 @@ import { StudentAdmissionModal } from '@/components/admin/StudentAdmissionModal'
 import { Skeleton, TableSkeleton } from '@/components/ui/SkeletonLoader';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import {
+  findDuplicateStudentMatches,
+  formatDuplicateAdmissionError,
+} from '@/lib/studentIdentity';
 import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
@@ -89,6 +93,7 @@ export function PrincipalStudents() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAdmissionWizardOpen, setIsAdmissionWizardOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   const [formData, setFormData] = useState<Partial<User>>({
@@ -310,11 +315,34 @@ export function PrincipalStudents() {
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+
+    const cleanName = (formData.name || '').trim();
+    const cleanClassId = (formData.classId || '').trim();
+    const cleanEmail = (formData.email || '').trim();
+    const cleanParentEmail = (parentData.email || '').trim();
     const normalizedStudentPhone = formatPkPhone(formData.phone);
     const normalizedParentPhone = formatPkPhone(parentData.phone);
     const cleanPin = formData.pin?.trim() || undefined;
     const customPassword = formData.password?.trim();
 
+    if (cleanName.length < 2) {
+      toast.error('Student full name must be at least 2 characters.');
+      return;
+    }
+    if (!cleanClassId || !classes.some((c) => c.id === cleanClassId)) {
+      toast.error('Please select a valid existing classroom.');
+      return;
+    }
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    if (cleanEmail && !emailRe.test(cleanEmail)) {
+      toast.error('Please enter a valid student email address or leave it blank.');
+      return;
+    }
+    if (cleanParentEmail && !emailRe.test(cleanParentEmail)) {
+      toast.error('Please enter a valid guardian email address or leave it blank.');
+      return;
+    }
     if (cleanPin) {
       const pinCheck = validatePasswordStrength(cleanPin, 'pin');
       if (!pinCheck.valid) {
@@ -330,9 +358,41 @@ export function PrincipalStudents() {
       }
     }
 
+    if (!editingStudent) {
+      const exactSameNameAndClass = students.find(
+        (s) =>
+          s.classId === cleanClassId &&
+          s.name.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      if (exactSameNameAndClass) {
+        toast.error(
+          `Duplicate student blocked: "${exactSameNameAndClass.name}" (${exactSameNameAndClass.regNo || exactSameNameAndClass.schoolId}) is already enrolled in this class.`
+        );
+        return;
+      }
+      const dupMatches = findDuplicateStudentMatches(
+        {
+          name: cleanName,
+          fatherName: parentData.name.trim() || undefined,
+          classId: cleanClassId,
+          phone: normalizedStudentPhone,
+          whatsappPhone: normalizedStudentPhone || normalizedParentPhone,
+          regNo: formData.regNo?.trim() || undefined,
+          bFormNumber: formData.bFormNumber?.trim() || undefined,
+          tenantId: targetTenantId,
+        },
+        allUsers
+      );
+      const hardMatch = dupMatches.find((m) => m.severity === 'hard');
+      if (hardMatch) {
+        toast.error(formatDuplicateAdmissionError(hardMatch));
+        return;
+      }
+    }
+
     const normalizeDigits = (val?: string) => formatPkPhone(val).replace(/\D/g, '');
     const targetParentDigits = normalizeDigits(normalizedParentPhone);
-    const targetParentEmail = (parentData.email || '').trim().toLowerCase();
+    const targetParentEmail = cleanParentEmail.toLowerCase();
     const findExistingParent = () =>
       parents.find((p) => {
         if (p.isArchived || p.status === 'inactive') return false;
@@ -349,15 +409,16 @@ export function PrincipalStudents() {
         return false;
       });
 
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
     try {
       if (editingStudent) {
         await updateUserWithRelations(editingStudent.id, {
-          name: formData.name || '',
-          email: formData.email,
+          name: cleanName,
+          email: cleanEmail,
           phone: normalizedStudentPhone,
           address: formData.address,
-          newClassId: formData.classId,
+          newClassId: cleanClassId,
           oldClassId: editingStudent.classId,
           fatherName: parentData.name,
           ...(customPassword ? { password: customPassword } : {}),
@@ -367,22 +428,15 @@ export function PrincipalStudents() {
         const linkedParents = parents.filter((p) => p.studentIds?.includes(editingStudent.id));
         const primaryLinkedParent = linkedParents[0];
         if (primaryLinkedParent) {
+          // Do not silently overwrite an existing parent's PIN from the student quick-edit form
           await updateUserWithRelations(primaryLinkedParent.id, {
             name: parentData.name || primaryLinkedParent.name,
             phone: normalizedParentPhone || primaryLinkedParent.phone,
             whatsappPhone: normalizedParentPhone || primaryLinkedParent.whatsappPhone,
-            email: parentData.email || undefined,
-            ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
+            email: cleanParentEmail || undefined,
           });
-          if (cleanPin !== undefined && linkedParents.length > 1) {
-            await Promise.all(
-              linkedParents.slice(1).map((extraParent) =>
-                updateUserWithRelations(extraParent.id, {
-                  name: extraParent.name,
-                  pin: cleanPin,
-                })
-              )
-            );
+          if (cleanPin !== undefined) {
+            toast.info('Existing guardian PIN was preserved. Reset guardian PIN directly from the Parent account if needed.');
           }
         } else {
           const matchedParent = findExistingParent();
@@ -392,13 +446,15 @@ export function PrincipalStudents() {
               studentIds: Array.from(
                 new Set([...(matchedParent.studentIds || []), editingStudent.id])
               ),
-              ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
             });
-          } else if (parentData.name && (normalizedParentPhone || parentData.email)) {
+            if (cleanPin !== undefined) {
+              toast.info(`Linked to existing guardian ${matchedParent.name}; existing guardian PIN was preserved.`);
+            }
+          } else if (parentData.name && (normalizedParentPhone || cleanParentEmail)) {
             await createUserWithRelations({
               name: parentData.name,
               role: 'parent',
-              email: parentData.email,
+              email: cleanParentEmail,
               phone: normalizedParentPhone,
               whatsappPhone: normalizedParentPhone,
               password: customPassword || 'welcome123',
@@ -411,34 +467,41 @@ export function PrincipalStudents() {
       } else {
         const assignedPassword = customPassword || 'welcome123';
         const savedStudent = await createUserWithRelations({
-          name: formData.name || '',
+          name: cleanName,
           role: 'student',
-          email: formData.email,
+          email: cleanEmail,
           phone: normalizedStudentPhone,
           whatsappPhone: normalizedStudentPhone || normalizedParentPhone,
           address: formData.address,
-          classId: formData.classId,
+          classId: cleanClassId,
           fatherName: parentData.name || undefined,
           password: assignedPassword,
           pin: cleanPin,
         });
 
         let savedParent: User | null = null;
-        if (parentData.name && (normalizedParentPhone || parentData.email)) {
+        let reusedExistingParent = false;
+        if (parentData.name && (normalizedParentPhone || cleanParentEmail)) {
           const existingParent = findExistingParent();
           if (existingParent) {
+            reusedExistingParent = true;
+            // Never overwrite an existing parent's PIN silently during quick-add
             savedParent = await updateUserWithRelations(existingParent.id, {
               name: existingParent.name,
               studentIds: Array.from(
                 new Set([...(existingParent.studentIds || []), savedStudent.id])
               ),
-              ...(cleanPin !== undefined ? { pin: cleanPin } : {}),
             });
+            if (cleanPin !== undefined) {
+              toast.info(
+                `Linked to existing guardian "${existingParent.name}". Existing parent PIN was preserved (not overwritten).`
+              );
+            }
           } else {
             savedParent = await createUserWithRelations({
               name: parentData.name,
               role: 'parent',
-              email: parentData.email,
+              email: cleanParentEmail,
               phone: normalizedParentPhone,
               whatsappPhone: normalizedParentPhone,
               password: assignedPassword,
@@ -447,7 +510,11 @@ export function PrincipalStudents() {
             });
           }
         }
-        toast.success('Student and guardian registered successfully.');
+        toast.success(
+          reusedExistingParent
+            ? 'Student registered and linked to existing guardian (existing parent PIN preserved).'
+            : 'Student and guardian registered successfully.'
+        );
         setCopiedCreds(false);
         setWelcomeCreds({
           studentName: savedStudent.name,
@@ -470,6 +537,7 @@ export function PrincipalStudents() {
       const msg = error instanceof Error ? error.message : 'Check network connection';
       toast.error(`Operation Failed: ${msg}`);
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };

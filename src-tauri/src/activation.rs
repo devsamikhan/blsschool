@@ -4,8 +4,50 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-// Institutional Admin Master Root Seed (32 bytes derived via SHA-256 for deterministic Root Admin Node authority)
+// =============================================================================
+// SECURITY / R-02 MIGRATION NOTICE — CLIENT-SIDE SIGNING SECRET REMOVAL PATH
+// -----------------------------------------------------------------------------
+// Legacy v1 desktop builds retain ROOT_ADMIN_SEED only so already-installed
+// Windows EXE nodes can keep verifying existing v1 activation bundles without
+// lockout. Because any symmetric/private seed embedded in a client binary can
+// be extracted, DO NOT rely on local signing for new security boundaries.
+//
+// Phase D removal roadmap:
+//   1. Deploy the server-side `bls-activation` Edge Function holding the Ed25519
+//      private signing key strictly in Supabase Edge Function secrets.
+//   2. Build desktop releases with `BLS_ACTIVATION_V2_PUBKEY_HEX` pinned and
+//      `BLS_DISABLE_LOCAL_SIGNING=true` so only server-signed v2 bundles pass.
+//   3. After all installed school nodes re-activate on v2, delete
+//      ROOT_ADMIN_SEED, get_admin_signing_key(), and generate_activation_token().
+// =============================================================================
 const ROOT_ADMIN_SEED: &[u8; 32] = b"BLS_INSTITUTIONAL_ADMIN_ED25519_";
+
+pub const ALLOWED_PROVISIONABLE_ROLES: &[&str] = &[
+    "admin",
+    "principal",
+    "vice_principal",
+    "accountant",
+    "teacher",
+    "parent",
+    "student",
+];
+
+pub const ALLOWED_PERMISSION_KEYS: &[&str] = &[
+    "users.view",
+    "users.create",
+    "users.edit",
+    "users.archive",
+    "users.reset_credentials",
+    "users.manage_permissions",
+    "approvals.review",
+    "fees.collect",
+    "fees.waive",
+    "salary.disburse",
+    "attendance.unlock",
+    "reports.export",
+];
+
+pub const MAX_LOCAL_TOKEN_VALIDITY_DAYS: i64 = 3650;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ActivationPayload {
@@ -71,6 +113,88 @@ pub fn get_institutional_public_key() -> VerifyingKey {
     signing_key.verifying_key()
 }
 
+/// Caps locally minted tokens strictly below superadmin and enforces caller role & permission ceilings (R-02 / R-12).
+pub fn validate_role_and_permissions_ceiling(
+    caller: &ActiveSession,
+    target_role: &str,
+    requested_perms: &[String],
+) -> Result<(String, Vec<String>), String> {
+    let normalized_role = target_role.trim().to_ascii_lowercase();
+    if normalized_role == "superadmin" {
+        return Err(
+            "Security Violation: local admin_create_user cannot mint 'superadmin' tokens. Use server-side bls-activation."
+                .to_string(),
+        );
+    }
+    if !ALLOWED_PROVISIONABLE_ROLES.contains(&normalized_role.as_str()) {
+        return Err(format!(
+            "Security Violation: unsupported or unauthorized target role '{}'.",
+            target_role
+        ));
+    }
+
+    let caller_is_root_admin = caller.role == "admin" || caller.school_id == "ADM001";
+    if !caller_is_root_admin && normalized_role == "admin" {
+        return Err(
+            "Security Violation: only Root Admin (ADM001/admin) can provision admin accounts."
+                .to_string(),
+        );
+    }
+
+    let caller_has_all = caller_is_root_admin
+        || caller
+            .permissions
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("all"));
+
+    let expanded_perms: Vec<String> = if requested_perms.is_empty() {
+        if normalized_role == "parent" || normalized_role == "student" {
+            Vec::new()
+        } else if normalized_role == "admin" {
+            ALLOWED_PERMISSION_KEYS.iter().map(|s| s.to_string()).collect()
+        } else {
+            vec!["users.view".to_string()]
+        }
+    } else if requested_perms.len() == 1 && requested_perms[0].eq_ignore_ascii_case("all") {
+        if !caller_is_root_admin {
+            return Err(
+                "Security Violation: non-admin callers cannot grant wildcard 'all' permissions."
+                    .to_string(),
+            );
+        }
+        ALLOWED_PERMISSION_KEYS.iter().map(|s| s.to_string()).collect()
+    } else {
+        let mut out = Vec::new();
+        for perm in requested_perms {
+            let clean = perm.trim();
+            if clean.eq_ignore_ascii_case("all") {
+                return Err(
+                    "Security Violation: wildcard 'all' permission is not allowed in local provisioning."
+                        .to_string(),
+                );
+            }
+            if !ALLOWED_PERMISSION_KEYS.contains(&clean) {
+                return Err(format!(
+                    "Security Violation: unknown permission key '{}'.",
+                    clean
+                ));
+            }
+            if !caller_has_all && !caller.permissions.iter().any(|cp| cp == clean) {
+                return Err(format!(
+                    "Security Violation: caller cannot grant permission '{}' beyond own ceiling.",
+                    clean
+                ));
+            }
+            if !out.iter().any(|existing| existing == clean) {
+                out.push(clean.to_string());
+            }
+        }
+        out
+    };
+
+    Ok((normalized_role, expanded_perms))
+}
+
 pub fn generate_activation_token(
     school_id: String,
     user_id: String,
@@ -88,8 +212,17 @@ pub fn generate_activation_token(
                 .to_string(),
         );
     }
-    if validity_days <= 0 {
-        return Err("Invalid validity_days: must be greater than 0".to_string());
+    if role.trim().eq_ignore_ascii_case("superadmin") {
+        return Err(
+            "Security Violation: local signing cannot mint 'superadmin' activation tokens."
+                .to_string(),
+        );
+    }
+    if validity_days <= 0 || validity_days > MAX_LOCAL_TOKEN_VALIDITY_DAYS {
+        return Err(format!(
+            "Invalid validity_days: must be between 1 and {}",
+            MAX_LOCAL_TOKEN_VALIDITY_DAYS
+        ));
     }
     let now = chrono::Utc::now().timestamp();
     let duration_secs = validity_days
@@ -260,22 +393,37 @@ pub fn check_activation_status(conn: &Connection) -> Result<Option<ActiveSession
     }
 }
 
-pub fn validate_admin_privilege(conn: &Connection) -> Result<ActiveSession, String> {
+pub fn validate_active_session(conn: &Connection) -> Result<ActiveSession, String> {
     match check_activation_status(conn)? {
-        Some(session) => {
-            if !session.is_activated {
-                return Err("Zero-Privilege Security Violation: Device session is not activated".to_string());
-            }
-            if session.role == "admin" || session.role == "principal" || session.school_id == "ADM001" {
-                Ok(session)
-            } else {
-                Err(format!(
-                    "Zero-Privilege Security Violation: Role '{}' lacks administrative privileges",
-                    session.role
-                ))
-            }
-        }
-        None => Err("Zero-Privilege Security Violation: Device not activated with administrative privileges".to_string()),
+        Some(session) if session.is_activated => Ok(session),
+        _ => Err(
+            "Zero-Privilege Security Violation: Device must be activated with a valid session."
+                .to_string(),
+        ),
+    }
+}
+
+pub fn validate_root_admin_privilege(conn: &Connection) -> Result<ActiveSession, String> {
+    let session = validate_active_session(conn)?;
+    if session.role == "admin" || session.role == "superadmin" || session.school_id == "ADM001" {
+        Ok(session)
+    } else {
+        Err(format!(
+            "Zero-Privilege Security Violation: Role '{}' lacks root administrative privileges for destructive reset.",
+            session.role
+        ))
+    }
+}
+
+pub fn validate_admin_privilege(conn: &Connection) -> Result<ActiveSession, String> {
+    let session = validate_active_session(conn)?;
+    if session.role == "admin" || session.role == "principal" || session.school_id == "ADM001" {
+        Ok(session)
+    } else {
+        Err(format!(
+            "Zero-Privilege Security Violation: Role '{}' lacks administrative privileges",
+            session.role
+        ))
     }
 }
 

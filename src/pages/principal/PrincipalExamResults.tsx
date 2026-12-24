@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { AttendanceRecord, User, Class, ExamResult } from '../../types';
+import {
+  AttendanceRecord,
+  User,
+  Class,
+  ExamResult,
+  ParentNotification,
+} from '../../types';
 import {
   getAllUsers,
   getAllClasses,
@@ -11,7 +17,9 @@ import {
   deleteExamResult,
   createParentNotification,
 } from '../../lib/api';
-import { updateActiveTenantMetadata } from '@/lib/saas/tenantManager';
+import { reactiveStore } from '@/lib/reactiveStore';
+import { autoGrade } from '@/lib/grading';
+import { updateActiveTenantMetadata, normalizeTenantId } from '@/lib/saas/tenantManager';
 import { EVENTS, dispatchCustomEvent, useEventListener } from '../../lib/events';
 import { ReportTemplate } from '../../components/reports/ReportTemplate';
 import {
@@ -63,14 +71,12 @@ const DEFAULT_SESSIONS = ['Mid Term 2026', 'Final Term 2026', 'Annual 2026'];
 const EXAM_LOCKS_STORAGE_KEY = 'bls_exam_term_locks';
 
 function calculateGrade(obtained: number, total: number): string {
-  if (total <= 0) return 'F';
-  const p = (obtained / total) * 100;
-  if (p >= 90) return 'A+';
-  if (p >= 80) return 'A';
-  if (p >= 70) return 'B';
-  if (p >= 60) return 'C';
-  if (p >= 50) return 'D';
-  return 'F';
+  return autoGrade(obtained, total);
+}
+
+function capPercentage(pct: number): number {
+  if (!Number.isFinite(pct) || pct < 0) return 0;
+  return Math.min(100, pct);
 }
 
 function getStandingDisplay(standing: ExamResult['standing'] | null | undefined): {
@@ -367,7 +373,7 @@ export function PrincipalExamResults() {
       { percentage: number | null; classRank: string; standing: ExamResult['standing'] | null; subjectsCount: number }
     >();
     byStudent.forEach((val, studentId) => {
-      const pct = val.total > 0 ? Number(((val.obtained / val.total) * 100).toFixed(1)) : null;
+      const pct = val.total > 0 ? Number(capPercentage((val.obtained / val.total) * 100).toFixed(1)) : null;
       const derivedStanding: ExamResult['standing'] | null =
         val.standing || (pct !== null ? (pct >= 40 ? 'PROMOTED' : 'HELD') : null);
       out.set(studentId, {
@@ -406,15 +412,15 @@ export function PrincipalExamResults() {
 
     const percentages = Array.from(byStudent.values())
       .filter((v) => v.total > 0)
-      .map((v) => (v.obtained / v.total) * 100);
+      .map((v) => capPercentage((v.obtained / v.total) * 100));
 
     if (percentages.length === 0) {
       return { evaluatedCount: 0, averageScore: '0.0%', passRate: '0.0%', hasData: false };
     }
 
-    const avg = percentages.reduce((sum, pct) => sum + pct, 0) / percentages.length;
+    const avg = capPercentage(percentages.reduce((sum, pct) => sum + pct, 0) / percentages.length);
     const passedCount = percentages.filter((pct) => pct >= 40).length;
-    const passRate = (passedCount / percentages.length) * 100;
+    const passRate = capPercentage((passedCount / percentages.length) * 100);
 
     return {
       evaluatedCount: percentages.length,
@@ -455,7 +461,7 @@ export function PrincipalExamResults() {
       (sum, res) => sum + ((Number(res.totalMarks) || 0) > 0 ? Number(res.obtainedMarks) || 0 : 0),
       0
     );
-    const percentage = total > 0 ? (obtained / total) * 100 : 0;
+    const percentage = total > 0 ? capPercentage((obtained / total) * 100) : 0;
     return { total, obtained, percentage: percentage.toFixed(1) };
   };
 
@@ -699,8 +705,20 @@ export function PrincipalExamResults() {
       return;
     }
 
-    // Validate subject max marks
+    // Validate subject max marks & duplicate subject names FIRST (before any write)
+    const seenSubjectKeys = new Set<string>();
     for (const sub of matrixSubjects) {
+      const cleanSub = sub.name.trim();
+      const subKey = cleanSub.toLowerCase();
+      if (!cleanSub) {
+        toast.error('Subject column name cannot be empty.');
+        return;
+      }
+      if (seenSubjectKeys.has(subKey)) {
+        toast.error(`Duplicate subject column "${cleanSub}" detected. Remove duplicates before saving.`);
+        return;
+      }
+      seenSubjectKeys.add(subKey);
       const tot = Number(sub.totalMarks);
       if (!Number.isFinite(tot) || tot <= 0) {
         toast.error(`Total marks for ${sub.name} must be greater than 0.`);
@@ -708,7 +726,13 @@ export function PrincipalExamResults() {
       }
     }
 
-    const operations: Array<Promise<unknown>> = [];
+    // Build pure staged operations ONLY — ZERO mutations executed until ALL rows validate cleanly
+    type StagedMatrixOp =
+      | { kind: 'delete'; id: string; studentName: string }
+      | { kind: 'update'; id: string; payload: Partial<ExamResult> }
+      | { kind: 'create'; payload: Omit<ExamResult, 'id'> };
+
+    const stagedOps: StagedMatrixOp[] = [];
     let savedStudentsCount = 0;
     let clearedStudentsCount = 0;
 
@@ -722,7 +746,7 @@ export function PrincipalExamResults() {
         const tot = Number(sub.totalMarks);
         if (raw.toUpperCase() === 'AB') {
           formattedExams.push({
-            subject: sub.name,
+            subject: sub.name.trim(),
             totalMarks: tot,
             obtainedMarks: 0,
             grade: 'AB',
@@ -731,11 +755,11 @@ export function PrincipalExamResults() {
         }
         const obt = Number(raw);
         if (!Number.isFinite(obt) || obt < 0 || obt > tot) {
-          toast.error(`Invalid marks for ${stu.name} in ${sub.name}: must be between 0 and ${tot} (or AB).`);
+          toast.error(`Invalid marks for ${stu.name} in ${sub.name}: must be between 0 and ${tot} (or AB). No changes were saved.`);
           return;
         }
         formattedExams.push({
-          subject: sub.name,
+          subject: sub.name.trim(),
           totalMarks: tot,
           obtainedMarks: obt,
           grade: calculateGrade(obt, tot),
@@ -753,7 +777,7 @@ export function PrincipalExamResults() {
       if (formattedExams.length === 0) {
         if (existing) {
           clearedStudentsCount += 1;
-          operations.push(deleteExamResult(existing.id));
+          stagedOps.push({ kind: 'delete', id: existing.id, studentName: stu.name });
         }
         continue;
       }
@@ -761,25 +785,28 @@ export function PrincipalExamResults() {
       savedStudentsCount += 1;
       const totSum = formattedExams.reduce((acc, ex) => acc + ex.totalMarks, 0);
       const obtSum = formattedExams.reduce((acc, ex) => acc + ex.obtainedMarks, 0);
-      const pct = totSum > 0 ? (obtSum / totSum) * 100 : 0;
+      const pct = totSum > 0 ? capPercentage((obtSum / totSum) * 100) : 0;
       const derivedStanding: ExamResult['standing'] =
         matrixStandings[stu.id] || (pct >= 40 ? 'PROMOTED' : 'HELD');
       const realAttendance = computeStudentAttendancePct(stu.id, stuClassId);
 
       if (existing) {
-        operations.push(
-          updateExamResult(existing.id, {
+        stagedOps.push({
+          kind: 'update',
+          id: existing.id,
+          payload: {
             classId: stuClassId,
             session: cleanSession,
             exams: formattedExams,
             attendance: realAttendance,
             standing: derivedStanding,
             remarks: existing.remarks || 'Evaluated by Principal Office',
-          })
-        );
+          },
+        });
       } else {
-        operations.push(
-          createExamResult({
+        stagedOps.push({
+          kind: 'create',
+          payload: {
             studentId: stu.id,
             classId: stuClassId,
             session: cleanSession,
@@ -789,8 +816,8 @@ export function PrincipalExamResults() {
             standing: derivedStanding,
             remarks: 'Evaluated by Principal Office',
             createdAt: new Date().toISOString(),
-          })
-        );
+          },
+        });
       }
     }
 
@@ -799,9 +826,29 @@ export function PrincipalExamResults() {
       return;
     }
 
+    if (clearedStudentsCount > 0) {
+      const names = stagedOps
+        .filter((op): op is Extract<StagedMatrixOp, { kind: 'delete' }> => op.kind === 'delete')
+        .map((op) => op.studentName)
+        .slice(0, 5)
+        .join(', ');
+      const confirmed = window.confirm(
+        `This save will DELETE existing exam result records for ${clearedStudentsCount} blank/cleared student row(s)${names ? ` (${names}${clearedStudentsCount > 5 ? '...' : ''})` : ''} in "${cleanSession}". Continue?`
+      );
+      if (!confirmed) {
+        return;
+      }
+    }
+
     setIsSavingMatrix(true);
     try {
-      await Promise.all(operations);
+      await Promise.all(
+        stagedOps.map((op) => {
+          if (op.kind === 'delete') return deleteExamResult(op.id);
+          if (op.kind === 'update') return updateExamResult(op.id, op.payload);
+          return createExamResult(op.payload);
+        })
+      );
       dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
       toast.success(
         clearedStudentsCount > 0 && savedStudentsCount === 0
@@ -845,6 +892,10 @@ export function PrincipalExamResults() {
     );
     if (validRows.length === 0) {
       if (existing) {
+        const confirmedDelete = window.confirm(
+          `All subject marks are blank. Delete the saved "${cleanSession}" result record for ${stu.name}?`
+        );
+        if (!confirmedDelete) return;
         setIsSavingMarks(true);
         try {
           await deleteExamResult(existing.id);
@@ -863,16 +914,25 @@ export function PrincipalExamResults() {
       return;
     }
 
+    // Deduplicate subjects before committing
+    const seenDraftSubjects = new Set<string>();
     const formattedExams: ExamResult['exams'] = [];
     for (const row of validRows) {
+      const cleanSub = row.subject.trim();
+      const subKey = cleanSub.toLowerCase();
+      if (seenDraftSubjects.has(subKey)) {
+        toast.error(`Duplicate subject "${cleanSub}" detected. Please keep each subject unique.`);
+        return;
+      }
+      seenDraftSubjects.add(subKey);
       const tot = Number(row.totalMarks);
       if (!Number.isFinite(tot) || tot <= 0) {
-        toast.error(`Total marks for ${row.subject} must be greater than 0.`);
+        toast.error(`Total marks for ${cleanSub} must be greater than 0.`);
         return;
       }
       if (row.isAbsent) {
         formattedExams.push({
-          subject: row.subject.trim(),
+          subject: cleanSub,
           totalMarks: tot,
           obtainedMarks: 0,
           grade: 'AB',
@@ -881,11 +941,11 @@ export function PrincipalExamResults() {
       }
       const obt = Number(row.obtainedMarks);
       if (!Number.isFinite(obt) || obt < 0 || obt > tot) {
-        toast.error(`Obtained marks for ${row.subject} must be between 0 and ${tot}.`);
+        toast.error(`Obtained marks for ${cleanSub} must be between 0 and ${tot}.`);
         return;
       }
       formattedExams.push({
-        subject: row.subject.trim(),
+        subject: cleanSub,
         totalMarks: tot,
         obtainedMarks: obt,
         grade: calculateGrade(obt, tot),
@@ -971,12 +1031,21 @@ export function PrincipalExamResults() {
 
     setIsPublishingTerm(true);
     try {
+      const activeTenantId = normalizeTenantId(activeTenant?.id || user?.tenantId);
+      const sessionSlug = norm.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      const existingNotifs = reactiveStore.getCollection<ParentNotification>(
+        'parentNotifications',
+        activeTenantId
+      );
+      const existingNotifIds = new Set(existingNotifs.map((n) => n.id));
+      let skippedDuplicateNotifs = 0;
+
       // Group by class to compute competition Class Ranks (1, 1, 3)
       const byClass = new Map<string, Array<{ res: ExamResult; pct: number }>>();
       targetResults.forEach((res) => {
         const tot = (res.exams || []).reduce((s, ex) => s + (Number(ex.totalMarks) || 0), 0);
         const obt = (res.exams || []).reduce((s, ex) => s + (Number(ex.obtainedMarks) || 0), 0);
-        const pct = tot > 0 ? (obt / tot) * 100 : 0;
+        const pct = tot > 0 ? capPercentage((obt / tot) * 100) : 0;
         const arr = byClass.get(res.classId) || [];
         arr.push({ res, pct });
         byClass.set(res.classId, arr);
@@ -995,11 +1064,26 @@ export function PrincipalExamResults() {
           updates.push(updateExamResult(res.id, { rank, standing }));
           const stu = students.find((s) => s.id === res.studentId);
           if (stu) {
+            const notifId = `notif-result-${activeTenantId}-${stu.id}-${sessionSlug}`;
+            const alreadyNotified =
+              existingNotifIds.has(notifId) ||
+              existingNotifs.some(
+                (n) =>
+                  n.studentId === stu.id &&
+                  n.type === 'result' &&
+                  typeof n.title === 'string' &&
+                  n.title.toLowerCase() === `${cleanSession} result published`.toLowerCase()
+              );
+            if (alreadyNotified) {
+              skippedDuplicateNotifs += 1;
+              return;
+            }
             const cls = classes.find((c) => c.id === res.classId);
             const actorLabel = user?.role === 'vice_principal' ? 'Vice Principal' : 'Principal';
             const actorRole = user?.role === 'vice_principal' ? 'vice_principal' : 'principal';
             updates.push(
               createParentNotification({
+                id: notifId,
                 studentId: stu.id,
                 studentName: stu.name,
                 studentRegNo: stu.regNo,
@@ -1013,7 +1097,7 @@ export function PrincipalExamResults() {
                 channel: 'push',
                 isRead: false,
                 createdAt: new Date().toISOString(),
-              })
+              } as Omit<ParentNotification, 'id'> & { id: string })
             );
           }
         });
@@ -1028,7 +1112,9 @@ export function PrincipalExamResults() {
       await refreshTenantConfig().catch(() => null);
       setLockedTerms(next);
       dispatchCustomEvent(EVENTS.EXAM_RESULT_CHANGE);
-      toast.success(`Published & locked ${targetResults.length} student transcript(s) for ${cleanSession}!`);
+      toast.success(
+        `Published & locked ${targetResults.length} student transcript(s) for ${cleanSession}${skippedDuplicateNotifs > 0 ? ` (${skippedDuplicateNotifs} duplicate notification(s) skipped)` : ''}!`
+      );
       setIsPublishModalOpen(false);
       await fetchData();
     } catch {
@@ -1629,7 +1715,7 @@ export function PrincipalExamResults() {
 
                         const pct =
                           filledCount > 0 && totSum > 0
-                            ? Number(((obtSum / totSum) * 100).toFixed(1))
+                            ? Number(capPercentage((obtSum / totSum) * 100).toFixed(1))
                             : null;
                         const grade = pct !== null ? calculateGrade(obtSum, totSum) : '—';
                         const standingVal: ExamResult['standing'] =

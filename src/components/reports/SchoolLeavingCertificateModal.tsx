@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { User } from '@/types';
 import { Button } from '@/components/ui/button';
 import { AppModal } from '@/components/common/AppModal';
@@ -33,6 +33,27 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function computeDeterministicSlcSerial(student: User, tenantId?: string): string {
+  const year = new Date().getFullYear();
+  const seed = `${tenantId || 'default'}|${student.id}|${student.regNo || student.schoolId || ''}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const code = (hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-6);
+  return `SLC-${year}-${code}`;
+}
+
+function maskCnic(raw?: string | null): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return 'N/A';
+  if (digits.length === 13) {
+    return `*****-*******-${digits.slice(-1)}`;
+  }
+  return 'Redacted';
+}
+
 export function SchoolLeavingCertificateModal({
   isOpen,
   onClose,
@@ -42,8 +63,13 @@ export function SchoolLeavingCertificateModal({
   exitReason,
 }: SchoolLeavingCertificateModalProps) {
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [overrideConfirmed, setOverrideConfirmed] = useState(false);
+  useEffect(() => {
+    setOverrideConfirmed(false);
+  }, [isOpen, student?.id]);
   const printActor = resolveCurrentPrintActor();
   const authContext = useContext(AuthContext);
+  const tenantId = authContext?.activeTenant?.id || getActiveTenantRecord()?.id;
   const schoolName =
     authContext?.activeTenant?.schoolName ||
     getActiveTenantRecord()?.schoolName ||
@@ -52,9 +78,21 @@ export function SchoolLeavingCertificateModal({
 
   if (!student) return null;
 
+  const isStudentActive =
+    !student.isArchived &&
+    student.status !== 'inactive' &&
+    (!student.studentLifecycleStatus || student.studentLifecycleStatus === 'Active');
+  const requiresOverride = isStudentActive || pendingBalance > 0;
+  const canIssue = !requiresOverride || overrideConfirmed;
+  const certificateSerial = computeDeterministicSlcSerial(student, tenantId);
+
   const printedTimestamp = new Date().toLocaleString('en-GB');
 
   const handlePrint = () => {
+    if (!canIssue) {
+      toast.error('Please confirm the override checkbox before printing an SLC with active status or unpaid dues.');
+      return;
+    }
     const el = document.getElementById('slc-print-area');
     if (!el) return;
 
@@ -156,17 +194,20 @@ export function SchoolLeavingCertificateModal({
     }
   };
 
-  const buildSlcReportPayload = () => {
+  const buildSlcReportPayload = (options?: { maskSensitive?: boolean }) => {
     const el = document.getElementById('slc-print-area');
     const regOrId = student.regNo || student.schoolId || student.id;
-    const filename = `SLC_${student.name}_${regOrId}.pdf`;
+    const filename = `${certificateSerial}_${student.name}_${regOrId}.pdf`;
+    const cnicValue = options?.maskSensitive
+      ? maskCnic(student.bFormNumber)
+      : student.bFormNumber || 'N/A';
     return {
       regOrId,
       filename,
       payload: {
         title: 'School Leaving & Character Certificate (SLC)',
-        subtitle: `${student.name} (${regOrId})`,
-        docRef: `SLC-${regOrId}`,
+        subtitle: `${student.name} (${regOrId}) • Serial: ${certificateSerial}`,
+        docRef: certificateSerial,
         schoolName,
         filename,
         printedBy: printActor.label,
@@ -175,10 +216,11 @@ export function SchoolLeavingCertificateModal({
         printedAt: printedTimestamp,
         headers: ['Field', 'Particulars'],
         rows: [
+          ['Certificate Serial No.', certificateSerial],
           ['Student Name', student.name],
           ['Father / Guardian', student.fatherName || 'Guardian on Record'],
           ['Registration / School ID', regOrId],
-          ['B-Form / CNIC', student.bFormNumber || 'N/A'],
+          ['B-Form / CNIC', cnicValue],
           ['Class', classNameLabel],
           ['Admission Date', new Date(student.admissionDate || student.createdAt).toLocaleDateString()],
           ['Exit Reason', exitReason],
@@ -188,15 +230,19 @@ export function SchoolLeavingCertificateModal({
           ],
           ['Date of Issue', new Date().toLocaleDateString()],
         ],
-        htmlContent: el?.innerHTML,
+        htmlContent: options?.maskSensitive ? undefined : el?.innerHTML,
       },
     };
   };
 
   const handleDownloadPythonPdf = async () => {
+    if (!canIssue) {
+      toast.error('Please confirm the override checkbox before downloading an SLC with active status or unpaid dues.');
+      return;
+    }
     setIsDownloadingPdf(true);
     try {
-      const { payload } = buildSlcReportPayload();
+      const { payload } = buildSlcReportPayload({ maskSensitive: false });
       const downloaded = await downloadA4ReportViaPythonOrPrint(
         payload,
         () => {
@@ -214,17 +260,21 @@ export function SchoolLeavingCertificateModal({
   };
 
   const handleShareSlcWhatsApp = async () => {
+    if (!canIssue) {
+      toast.error('Please confirm the override checkbox before sharing an SLC with active status or unpaid dues.');
+      return;
+    }
     setIsDownloadingPdf(true);
     try {
-      const { payload, filename, regOrId } = buildSlcReportPayload();
+      const { payload, filename, regOrId } = buildSlcReportPayload({ maskSensitive: true });
       const phone = formatPkPhone(student.whatsappPhone || student.phone || '');
       const res = await shareA4PdfViaWhatsApp('report', payload, filename, {
-        title: `SLC - ${student.name} (${regOrId})`,
-        text: `School Leaving & Character Certificate (SLC) for ${student.name} (${regOrId}).`,
+        title: `SLC ${certificateSerial} - ${student.name} (${regOrId})`,
+        text: `School Leaving & Character Certificate (${certificateSerial}) for ${student.name} (${regOrId}). CNIC/B-Form omitted for privacy.`,
         phone,
       });
       if (res.ok) {
-        toast.success('SLC PDF ready for WhatsApp / Native Share!');
+        toast.success('SLC PDF ready for WhatsApp / Native Share (CNIC masked for privacy).');
       } else {
         toast.error('Unable to generate SLC PDF for sharing.');
       }
@@ -245,9 +295,9 @@ export function SchoolLeavingCertificateModal({
       <Button
         type="button"
         variant="outline"
-        disabled={isDownloadingPdf}
+        disabled={isDownloadingPdf || !canIssue}
         onClick={() => void handleDownloadPythonPdf()}
-        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl whitespace-normal text-center leading-tight"
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl whitespace-normal text-center leading-tight disabled:opacity-50"
       >
         <FileDown className="h-4 w-4 shrink-0" />
         <span>{isDownloadingPdf ? 'Saving PDF...' : 'Save & Open PDF'}</span>
@@ -255,16 +305,17 @@ export function SchoolLeavingCertificateModal({
       <Button
         type="button"
         variant="outline"
-        disabled={isDownloadingPdf}
+        disabled={isDownloadingPdf || !canIssue}
         onClick={() => void handleShareSlcWhatsApp()}
-        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 whitespace-normal text-center leading-tight"
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 whitespace-normal text-center leading-tight disabled:opacity-50"
       >
         <Share2 className="h-4 w-4 shrink-0" />
         <span>WhatsApp / Share</span>
       </Button>
       <Button
+        disabled={!canIssue}
         onClick={handlePrint}
-        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 whitespace-normal text-center leading-tight"
+        className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 whitespace-normal text-center leading-tight disabled:opacity-50"
       >
         <Printer className="h-4 w-4 shrink-0" />
         <span>Print Official SLC</span>
@@ -282,18 +333,41 @@ export function SchoolLeavingCertificateModal({
       footer={modalFooter}
     >
       <div className="space-y-4 min-w-0">
-        {pendingBalance > 0 ? (
-          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start sm:items-center gap-3 text-xs text-rose-700 dark:text-rose-300 font-semibold min-w-0">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" />
-            <span className="min-w-0 break-words">
-              Outstanding dues of Rs. {pendingBalance.toLocaleString()} ({convertNumberToWords(pendingBalance)}) must be settled before issuing final clearance.
-            </span>
+        {requiresOverride ? (
+          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2.5 text-xs text-rose-800 dark:text-rose-200">
+            {isStudentActive && (
+              <div className="flex items-start gap-2.5 font-semibold">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                <span className="min-w-0 break-words">
+                  Warning: This student is still marked <strong>Active</strong> in the enrollment roster. Soft-archive the student as Left/Alumni/Struck Off when finalizing withdrawal.
+                </span>
+              </div>
+            )}
+            {pendingBalance > 0 && (
+              <div className="flex items-start gap-2.5 font-semibold">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                <span className="min-w-0 break-words">
+                  Outstanding dues of Rs. {pendingBalance.toLocaleString()} ({convertNumberToWords(pendingBalance)}) must be settled before issuing final clearance.
+                </span>
+              </div>
+            )}
+            <label className="flex items-start gap-2 pt-1.5 border-t border-rose-200 dark:border-rose-800/80 cursor-pointer select-none font-bold">
+              <input
+                type="checkbox"
+                checked={overrideConfirmed}
+                onChange={(e) => setOverrideConfirmed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-rose-400 text-rose-600 focus:ring-rose-500 shrink-0"
+              />
+              <span className="min-w-0 break-words">
+                I acknowledge the warning(s) above and authorize issuing this SLC ({certificateSerial}) anyway.
+              </span>
+            </label>
           </div>
         ) : (
           <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-start sm:items-center gap-3 text-xs text-emerald-700 dark:text-emerald-300 font-semibold min-w-0">
             <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" />
             <span className="min-w-0 break-words">
-              All institutional fee accounts are 100% cleared (Zero Dues). Ready for SLC issuance.
+              Student is archived and all institutional fee accounts are 100% cleared (Zero Dues). Ready for SLC issuance.
             </span>
           </div>
         )}
@@ -312,8 +386,12 @@ export function SchoolLeavingCertificateModal({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 text-xs min-w-0">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 text-xs min-w-0">
             <div className="min-w-0">
+              <span className="text-slate-500 font-semibold">Certificate Serial No.:</span>
+              <p className="font-bold font-mono text-sm break-all">{certificateSerial}</p>
+            </div>
+            <div className="min-w-0 sm:text-center">
               <span className="text-slate-500 font-semibold">Registration / School ID:</span>
               <p className="font-bold font-mono text-sm break-all">{student.regNo || student.schoolId}</p>
             </div>

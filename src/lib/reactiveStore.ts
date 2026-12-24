@@ -105,6 +105,29 @@ function parseTimestampMs(value: unknown): number {
 const COALESCE_ITEM_THRESHOLD = 250;
 const COALESCE_DEBOUNCE_MS = 120;
 const RECENT_COMMIT_TTL_MS = 60_000;
+const STORAGE_QUOTA_WARN_COOLDOWN_MS = 10_000;
+const OVERSIZED_SINGLE_WRITE_BYTES = 4 * 1024 * 1024;
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
+
+export interface StorageQuotaWarningDetail {
+  storageKey: string;
+  resource?: string;
+  estimatedBytes: number;
+  error: string;
+  isOversized?: boolean;
+}
+
+export type StorageQuotaErrorHandler = (detail: StorageQuotaWarningDetail) => void;
 
 interface RecordVersionMeta {
   lamportClock: number;
@@ -144,6 +167,111 @@ class ReactiveStore {
   private supabaseBootPromise: Promise<void> | null = null;
   private supabaseBootTenantId: string | null = null;
   private supabaseBootEpoch: number = 0;
+  private storageQuotaExceeded: boolean = false;
+  private lastQuotaWarningAt: number = 0;
+  private quotaErrorHandler: StorageQuotaErrorHandler | null = null;
+
+  public setQuotaErrorHandler(handler: StorageQuotaErrorHandler | null): void {
+    this.quotaErrorHandler = handler;
+  }
+
+  public hasStorageQuotaWarning(): boolean {
+    return this.storageQuotaExceeded;
+  }
+
+  public clearStorageQuotaWarning(): void {
+    this.storageQuotaExceeded = false;
+  }
+
+  private emitStorageQuotaWarning(detail: StorageQuotaWarningDetail): void {
+    this.storageQuotaExceeded = true;
+    const now = Date.now();
+    const shouldBroadcast = now - this.lastQuotaWarningAt >= STORAGE_QUOTA_WARN_COOLDOWN_MS;
+    if (shouldBroadcast) {
+      this.lastQuotaWarningAt = now;
+    }
+    console.error(
+      `[ReactiveStore] Storage quota error for "${detail.storageKey}" (~${Math.round(detail.estimatedBytes / 1024)} KB):`,
+      detail.error
+    );
+    if (this.quotaErrorHandler) {
+      try {
+        this.quotaErrorHandler(detail);
+      } catch {
+        // Never allow warning callback to crash store commits
+      }
+    }
+    if (shouldBroadcast && typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent('bls-storage-quota-warning', { detail })
+        );
+      } catch {
+        // ignore event dispatch errors
+      }
+    }
+  }
+
+  private persistCollectionToLocalStorage(
+    storageKey: string,
+    items: any[],
+    resource?: string,
+    throwOnQuotaError = false
+  ): boolean {
+    if (typeof localStorage === 'undefined') return true;
+    let serialized = '';
+    try {
+      serialized = JSON.stringify(items);
+    } catch (e) {
+      this.emitStorageQuotaWarning({
+        storageKey,
+        resource,
+        estimatedBytes: 0,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      if (throwOnQuotaError) throw e;
+      return false;
+    }
+
+    const estimatedBytes = serialized.length * 2;
+    if (estimatedBytes > OVERSIZED_SINGLE_WRITE_BYTES) {
+      const oversizeErr = new Error(
+        `Serialized collection "${storageKey}" exceeds safe single-write threshold (~${Math.round(estimatedBytes / 1024)} KB).`
+      );
+      this.emitStorageQuotaWarning({
+        storageKey,
+        resource,
+        estimatedBytes,
+        error: oversizeErr.message,
+        isOversized: true,
+      });
+      if (throwOnQuotaError) throw oversizeErr;
+    }
+
+    try {
+      localStorage.setItem(storageKey, serialized);
+      return true;
+    } catch (e) {
+      const errMsg = e instanceof Error ? e.message : String(e);
+      if (isQuotaExceededError(e)) {
+        this.emitStorageQuotaWarning({
+          storageKey,
+          resource,
+          estimatedBytes,
+          error: errMsg,
+        });
+        if (throwOnQuotaError) throw e;
+      } else {
+        this.emitStorageQuotaWarning({
+          storageKey,
+          resource,
+          estimatedBytes,
+          error: errMsg,
+        });
+      }
+      return false;
+    }
+  }
 
   constructor() {
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
@@ -185,11 +313,7 @@ class ReactiveStore {
     const entries = Array.from(this.pendingPersist.values());
     this.pendingPersist.clear();
     for (const { storageKey, items } of entries) {
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(items));
-      } catch (e) {
-        console.warn('[ReactiveStore] Storage quota warning:', e);
-      }
+      this.persistCollectionToLocalStorage(storageKey, items, undefined, false);
     }
   }
 
@@ -372,7 +496,12 @@ class ReactiveStore {
     resource: string,
     tenantId: string,
     items: T[],
-    options?: { skipIndexRebuild?: boolean; deferPersist?: boolean; skipNotify?: boolean }
+    options?: {
+      skipIndexRebuild?: boolean;
+      deferPersist?: boolean;
+      skipNotify?: boolean;
+      throwOnQuotaError?: boolean;
+    }
   ): void {
     const cacheKey = this.getCacheKey(resource, tenantId);
     const storageKey = this.getStorageKey(resource, tenantId);
@@ -387,13 +516,12 @@ class ReactiveStore {
       this.scheduleCoalescedPersist(cacheKey, storageKey, items);
     } else {
       this.pendingPersist.delete(cacheKey);
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(storageKey, JSON.stringify(items));
-        }
-      } catch (e) {
-        console.warn('[ReactiveStore] Storage quota warning:', e);
-      }
+      this.persistCollectionToLocalStorage(
+        storageKey,
+        items,
+        resource,
+        Boolean(options?.throwOnQuotaError)
+      );
     }
 
     if (!options?.skipNotify && tenantId === this.getActiveTenantId()) {
@@ -491,9 +619,20 @@ class ReactiveStore {
     const hasIncomingParentAccess =
       typeof incoming?.parentAccessPassword === 'string' &&
       incoming.parentAccessPassword.length > 0;
-    if (!hasIncomingParentAccess && existing?.parentAccessPassword) {
-      if (incoming?.parentAccessPassword === undefined || !hasNewerParentPwdTimestamp) {
-        merged.parentAccessPassword = existing.parentAccessPassword;
+    const hasIncomingParentAccessHash =
+      typeof incoming?.parentAccessPasswordHash === 'string' &&
+      incoming.parentAccessPasswordHash.length > 0;
+    if (!hasIncomingParentAccessHash) {
+      if (
+        existing?.parentAccessPasswordHash &&
+        (incoming?.parentAccessPasswordHash === undefined || !hasNewerParentPwdTimestamp)
+      ) {
+        merged.parentAccessPasswordHash = existing.parentAccessPasswordHash;
+      }
+      if (!hasIncomingParentAccess && existing?.parentAccessPassword) {
+        if (incoming?.parentAccessPassword === undefined || !hasNewerParentPwdTimestamp) {
+          merged.parentAccessPassword = existing.parentAccessPassword;
+        }
       }
     }
 
@@ -503,7 +642,7 @@ class ReactiveStore {
     if (merged.pin || merged.pinHash || existing?.hasPin) {
       merged.hasPin = true;
     }
-    if (merged.parentAccessPassword || existing?.hasParentPin) {
+    if (merged.parentAccessPassword || merged.parentAccessPasswordHash || existing?.hasParentPin) {
       merged.hasParentPin = true;
     }
 

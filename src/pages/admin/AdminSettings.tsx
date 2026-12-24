@@ -25,6 +25,7 @@ import {
   updateActiveTenantIdentity,
 } from '../../lib/saas/tenantManager';
 import { formatPkPhone, formatPkPhoneInput } from '../../lib/phoneUtils';
+import { CURRENT_APP_VERSION } from '../../lib/updater/updateService';
 import type { SaaSModuleKey, User, UserRole } from '../../types';
 
 const MODULE_LABELS: { key: SaaSModuleKey; label: string }[] = [
@@ -51,6 +52,84 @@ type SettingsTab = 'profile' | 'school' | 'backup';
 const VALID_SETTINGS_TABS: SettingsTab[] = ['profile', 'school', 'backup'];
 const LAST_CLOUD_SYNC_KEY = 'bls_last_cloud_sync_at';
 const LAST_BACKUP_EXPORT_KEY = 'bls_last_backup_export_at';
+const PRE_RESTORE_SNAPSHOT_PREFIX = 'bls_pre_restore_snapshot_';
+
+const SENSITIVE_BACKUP_FIELDS = [
+  'password',
+  'passwordHash',
+  'pin',
+  'pinHash',
+  'parentAccessPassword',
+  'authToken',
+  'refreshToken',
+  'sessionToken',
+  'apiKey',
+  'secret',
+] as const;
+
+function stripSensitiveBackupFields<T extends Record<string, any>>(row: T): Partial<T> {
+  const safe: Record<string, any> = { ...row };
+  for (const field of SENSITIVE_BACKUP_FIELDS) {
+    delete safe[field];
+  }
+  return safe as Partial<T>;
+}
+
+interface PreRestoreSnapshot {
+  capturedAt: string;
+  tenantId: string;
+  collections: Record<string, any[]>;
+  extraCaches: Record<string, string>;
+}
+
+function capturePreRestoreSnapshot(normalizedTargetTenantId: string): PreRestoreSnapshot {
+  const collections: Record<string, any[]> = {};
+  ALL_SYNCED_RESOURCES.forEach((res) => {
+    collections[res] = reactiveStore.getCollection(res, normalizedTargetTenantId);
+  });
+  const extraCaches: Record<string, string> = {};
+  if (typeof localStorage !== 'undefined') {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !isAllowlistedExtraCacheKey(key, normalizedTargetTenantId)) continue;
+      const raw = localStorage.getItem(key);
+      if (raw !== null) extraCaches[key] = raw;
+    }
+  }
+  const snapshot: PreRestoreSnapshot = {
+    capturedAt: new Date().toISOString(),
+    tenantId: normalizedTargetTenantId,
+    collections,
+    extraCaches,
+  };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(
+        `${PRE_RESTORE_SNAPSHOT_PREFIX}${normalizedTargetTenantId}`,
+        JSON.stringify(snapshot)
+      );
+    } catch {
+      // Best-effort localStorage persistence; caller still keeps in-memory snapshot for rollback
+    }
+  }
+  return snapshot;
+}
+
+function applyPreRestoreSnapshot(snapshot: PreRestoreSnapshot): void {
+  const targetTenantId = normalizeTenantId(snapshot.tenantId);
+  Object.entries(snapshot.collections || {}).forEach(([resource, rows]) => {
+    if (Array.isArray(rows)) {
+      reactiveStore.setCollection(resource, rows, targetTenantId);
+    }
+  });
+  if (typeof localStorage !== 'undefined') {
+    Object.entries(snapshot.extraCaches || {}).forEach(([key, serialized]) => {
+      if (isAllowlistedExtraCacheKey(key, targetTenantId) && typeof serialized === 'string') {
+        localStorage.setItem(key, serialized);
+      }
+    });
+  }
+}
 
 const ALLOWED_RESTORE_METADATA_KEYS = new Set([
   'schoolName',
@@ -156,6 +235,20 @@ function validateAndMergeRestoredUsers(
       );
     }
 
+    const isRootAdminRow =
+      row.id === 'user-root-admin' || String(row.schoolId || '').toUpperCase() === 'ADM001';
+    if (
+      isRootAdminRow &&
+      Object.prototype.hasOwnProperty.call(row, 'password') &&
+      row.password === '' &&
+      Object.prototype.hasOwnProperty.call(row, 'passwordHash') &&
+      row.passwordHash === ''
+    ) {
+      throw new Error(
+        'Backup rejected: Root Admin account lacks password and credential hash.'
+      );
+    }
+
     const existing = existingById.get(row.id);
     const merged: User = {
       ...(row as User),
@@ -185,26 +278,25 @@ function validateAndMergeRestoredUsers(
   }
 
   if (existingRootAdmin && existingRootHasCreds) {
-    const incomingRoot = rawRows.find((item) => {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
-      const r = item as Partial<User>;
-      return r.id === 'user-root-admin' || String(r.schoolId || '').toUpperCase() === 'ADM001';
-    }) as Partial<User> | undefined;
+    const incomingRootIdx = validatedUsers.findIndex(
+      (u) => u.id === 'user-root-admin' || String(u.schoolId || '').toUpperCase() === 'ADM001'
+    );
 
-    if (!incomingRoot) {
+    if (incomingRootIdx === -1) {
       throw new Error(
         'Backup rejected: missing user-root-admin account would erase active Root Admin credentials.'
       );
     }
-    const incomingHasRootCreds = Boolean(
-      incomingRoot.passwordHash ||
-        incomingRoot.password ||
-        incomingRoot.pinHash ||
-        incomingRoot.pin
+    const mergedRoot = validatedUsers[incomingRootIdx];
+    const mergedHasRootCreds = Boolean(
+      mergedRoot.passwordHash ||
+        mergedRoot.password ||
+        mergedRoot.pinHash ||
+        mergedRoot.pin
     );
-    if (!incomingHasRootCreds) {
+    if (!mergedHasRootCreds) {
       throw new Error(
-        'Backup rejected: incoming user-root-admin record lacks password and credential hash.'
+        'Backup rejected: Root Admin account lacks password and credential hash after merge.'
       );
     }
   }
@@ -242,7 +334,8 @@ export function buildTenantBackupSnapshot(params: {
     tenantId: targetTenantId,
     institution: params.institution,
     system: 'BLS School Distributed Database',
-    version: '2.1.0',
+    version: CURRENT_APP_VERSION,
+    credentialsRedacted: true,
     metadata: {
       schoolName: params.metadata.schoolName.trim(),
       schoolCode: params.metadata.schoolCode || '',
@@ -260,11 +353,9 @@ export function buildTenantBackupSnapshot(params: {
     const items = reactiveStore.getCollection(res, targetTenantId);
     const exportItems =
       res === 'users'
-        ? items.map((row: Record<string, any>) => {
-            if (!row || typeof row !== 'object') return row;
-            const { password: _p, pin: _pin, parentAccessPassword: _pap, ...safeRow } = row;
-            return safeRow;
-          })
+        ? items.map((row: Record<string, any>) =>
+            row && typeof row === 'object' ? stripSensitiveBackupFields(row) : row
+          )
         : items;
     backupData.resources[res] = exportItems;
     backupData.tables[`bls_device_${res}`] = exportItems;
@@ -289,9 +380,16 @@ export function buildTenantBackupSnapshot(params: {
 export async function validateAndRestoreTenantBackup(
   backup: Record<string, any>,
   targetTenantId: string
-): Promise<void> {
-  if (!backup || typeof backup !== 'object' || (!backup.resources && !backup.tables)) {
-    throw new Error('Invalid backup schema.');
+): Promise<PreRestoreSnapshot> {
+  if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
+    throw new Error('Invalid backup schema: expected a JSON object.');
+  }
+  const hasResourcesObj =
+    backup.resources && typeof backup.resources === 'object' && !Array.isArray(backup.resources);
+  const hasTablesObj =
+    backup.tables && typeof backup.tables === 'object' && !Array.isArray(backup.tables);
+  if (!hasResourcesObj && !hasTablesObj) {
+    throw new Error('Invalid backup schema: missing resources or tables object.');
   }
 
   const normalizedTargetTenantId = normalizeTenantId(targetTenantId);
@@ -307,6 +405,7 @@ export async function validateAndRestoreTenantBackup(
 
   const allowedResourceSet = new Set<string>(ALL_SYNCED_RESOURCES);
   const stagedCollections: Array<{ resource: string; rows: Record<string, any>[] }> = [];
+  let totalIncomingRecords = 0;
 
   ALL_SYNCED_RESOURCES.forEach((res) => {
     if (!allowedResourceSet.has(res)) return;
@@ -321,6 +420,7 @@ export async function validateAndRestoreTenantBackup(
         normalizedTargetTenantId
       );
       stagedCollections.push({ resource: res, rows: validatedUsers });
+      totalIncomingRecords += validatedUsers.length;
       return;
     }
 
@@ -337,7 +437,14 @@ export async function validateAndRestoreTenantBackup(
       };
     });
     stagedCollections.push({ resource: res, rows: stampedRows });
+    totalIncomingRecords += stampedRows.length;
   });
+
+  if (stagedCollections.length === 0 || totalIncomingRecords === 0) {
+    throw new Error(
+      'Backup rejected: empty backup file contains zero records and cannot overwrite live campus data.'
+    );
+  }
 
   // Validate allowlisted extraCaches (approvals & ERP cache) before any mutation
   const stagedExtraCaches: Array<{ key: string; serialized: string }> = [];
@@ -389,21 +496,29 @@ export async function validateAndRestoreTenantBackup(
     }
   }
 
-  // All validations passed — commit staged collections & caches atomically
+  // All validations passed — capture pre-restore snapshot before mutating anything
+  const preRestoreSnapshot = capturePreRestoreSnapshot(normalizedTargetTenantId);
   const syncPromises: Promise<boolean>[] = [];
-  for (const { resource, rows } of stagedCollections) {
-    reactiveStore.setCollection(resource, rows, normalizedTargetTenantId);
-    rows.forEach((item) => {
-      if (item.id) {
-        syncPromises.push(pushMutationToSupabase(resource, 'INSERT', item));
-      }
-    });
-  }
-
-  if (typeof localStorage !== 'undefined') {
-    for (const { key, serialized } of stagedExtraCaches) {
-      localStorage.setItem(key, serialized);
+  try {
+    for (const { resource, rows } of stagedCollections) {
+      reactiveStore.setCollection(resource, rows, normalizedTargetTenantId);
+      rows.forEach((item) => {
+        if (item.id) {
+          syncPromises.push(pushMutationToSupabase(resource, 'INSERT', item));
+        }
+      });
     }
+
+    if (typeof localStorage !== 'undefined') {
+      for (const { key, serialized } of stagedExtraCaches) {
+        localStorage.setItem(key, serialized);
+      }
+    }
+  } catch (err) {
+    applyPreRestoreSnapshot(preRestoreSnapshot);
+    throw new Error(
+      `Restore failed and was automatically rolled back to pre-restore snapshot: ${err instanceof Error ? err.message : 'Unknown error'}`
+    );
   }
 
   // Strictly allowlist safe campus identity metadata (NEVER write arbitrary keys like bls_user or bls_session*)
@@ -508,6 +623,7 @@ export async function validateAndRestoreTenantBackup(
   if (syncPromises.length > 0) {
     await Promise.allSettled(syncPromises);
   }
+  return preRestoreSnapshot;
 }
 
 const MAX_LOGO_DATA_URL_BYTES = 40 * 1024;
@@ -696,6 +812,18 @@ export function AdminSettings() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<PendingBackupSummary | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [lastPreRestoreSnapshotAt, setLastPreRestoreSnapshotAt] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem(
+        `${PRE_RESTORE_SNAPSHOT_PREFIX}${normalizeTenantId(activeTenant?.id || activeTenantId)}`
+      );
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as PreRestoreSnapshot;
+      return parsed?.capturedAt || null;
+    } catch {
+      return null;
+    }
+  });
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(() => {
     return (
       localStorage.getItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId)) ||
@@ -878,8 +1006,12 @@ export function AdminSettings() {
       try {
         const content = event.target?.result as string;
         const backup = JSON.parse(content);
-        if (!backup || (!backup.resources && !backup.tables)) {
-          throw new Error('Invalid backup schema');
+        const hasResourcesObj =
+          backup?.resources && typeof backup.resources === 'object' && !Array.isArray(backup.resources);
+        const hasTablesObj =
+          backup?.tables && typeof backup.tables === 'object' && !Array.isArray(backup.tables);
+        if (!backup || typeof backup !== 'object' || Array.isArray(backup) || (!hasResourcesObj && !hasTablesObj)) {
+          throw new Error('Invalid backup schema: expected a JSON object with resources or tables.');
         }
 
         const resourceCounts: { resource: string; count: number }[] = [];
@@ -894,6 +1026,11 @@ export function AdminSettings() {
             totalRecords += count;
           }
         });
+
+        if (totalRecords === 0) {
+          toast.error('Backup rejected: file contains zero database records and cannot wipe live data.');
+          return;
+        }
 
         if (
           backup.extraCaches &&
@@ -915,8 +1052,12 @@ export function AdminSettings() {
           resourceCounts,
           rawBackup: backup,
         });
-      } catch {
-        toast.error('Failed to read backup. Invalid JSON file format.');
+      } catch (err) {
+        toast.error(
+          err instanceof Error && err.message.startsWith('Invalid backup schema')
+            ? err.message
+            : 'Failed to read backup. Invalid JSON file format.'
+        );
       }
     };
     reader.readAsText(file);
@@ -927,15 +1068,33 @@ export function AdminSettings() {
     setIsRestoring(true);
     try {
       const targetTenantId = activeTenant?.id || activeTenantId;
-      await validateAndRestoreTenantBackup(pendingBackup.rawBackup, targetTenantId);
+      const snapshot = await validateAndRestoreTenantBackup(pendingBackup.rawBackup, targetTenantId);
+      setLastPreRestoreSnapshotAt(snapshot.capturedAt);
 
       setPendingBackup(null);
-      toast.success('Database Restored Successfully! Reloading in 1s...');
+      toast.success('Database Restored Successfully! A pre-restore rollback snapshot was saved. Reloading in 1s...');
       setTimeout(() => window.location.reload(), 1200);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to restore backup.');
     } finally {
       setIsRestoring(false);
+    }
+  };
+
+  const handleRollbackLastRestore = () => {
+    try {
+      const normalizedTarget = normalizeTenantId(activeTenant?.id || activeTenantId);
+      const raw = localStorage.getItem(`${PRE_RESTORE_SNAPSHOT_PREFIX}${normalizedTarget}`);
+      if (!raw) {
+        toast.error('No pre-restore snapshot found for this campus.');
+        return;
+      }
+      const snapshot = JSON.parse(raw) as PreRestoreSnapshot;
+      applyPreRestoreSnapshot(snapshot);
+      toast.success('Rolled back to pre-restore snapshot! Reloading...');
+      setTimeout(() => window.location.reload(), 1000);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to roll back pre-restore snapshot.');
     }
   };
 
@@ -1398,7 +1557,7 @@ export function AdminSettings() {
                       Export Full Backup (.json)
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Saves all students, staff, classes, fee challans, and attendance into a secure local file.
+                      Saves all students, staff, classes, fee challans, and attendance (v{CURRENT_APP_VERSION}). Passwords, PINs, and hashes are redacted by default for security and preserved on existing accounts during restore.
                     </p>
                     <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-1.5 inline-flex items-center gap-1 tabular-nums">
                       <Clock className="h-3 w-3 shrink-0" />
@@ -1427,6 +1586,17 @@ export function AdminSettings() {
                     <Upload className="h-4 w-4 shrink-0" /> Select Backup File
                     <input type="file" accept=".json" onChange={handleSelectBackupFile} className="hidden" />
                   </label>
+                  {lastPreRestoreSnapshotAt && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleRollbackLastRestore}
+                      className="w-full min-h-[44px] h-11 rounded-xl border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-2"
+                    >
+                      <RotateCcw className="h-4 w-4 shrink-0" />
+                      <span>Rollback Restore ({formatTimestampLabel(lastPreRestoreSnapshotAt)})</span>
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>

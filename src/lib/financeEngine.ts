@@ -53,6 +53,47 @@ export const EXPENSE_CATEGORIES: { value: Expense['category']; label: string }[]
 ];
 
 /**
+ * Maximum single fee collection/charge amount accepted (PKR 10,000,000).
+ * Prevents accidental typo entries (e.g. phone number pasted into amount box).
+ */
+export const MAX_FEE_AMOUNT = 10_000_000;
+
+/**
+ * Validates a fee amount against non-finite, negative, zero (optional), and MAX_FEE_AMOUNT bounds.
+ */
+export function validateFeeAmount(
+  val: unknown,
+  options: { allowZero?: boolean; label?: string; max?: number } = {}
+): { valid: boolean; value: number; error?: string } {
+  const { allowZero = false, label = 'Amount', max = MAX_FEE_AMOUNT } = options;
+  if (val === '' || val === null || val === undefined) {
+    return {
+      valid: allowZero,
+      value: 0,
+      error: allowZero ? undefined : `${label} is required.`,
+    };
+  }
+  const n = typeof val === 'number' ? val : Number(String(val).replace(/,/g, '').trim());
+  if (!Number.isFinite(n)) {
+    return { valid: false, value: 0, error: `${label} must be a valid finite number.` };
+  }
+  if (n < 0) {
+    return { valid: false, value: 0, error: `${label} cannot be negative.` };
+  }
+  if (!allowZero && n <= 0) {
+    return { valid: false, value: 0, error: `Please enter a valid positive ${label.toLowerCase()}.` };
+  }
+  if (n > max) {
+    return {
+      valid: false,
+      value: 0,
+      error: `${label} cannot exceed Rs ${max.toLocaleString()} PKR.`,
+    };
+  }
+  return { valid: true, value: roundMoney(n) };
+}
+
+/**
  * Sanitizes a monetary input: rejects NaN, Infinity, and negative values, and bounds to [0, max].
  */
 export function sanitizeMoney(val: unknown, max: number = 1e12): number {
@@ -202,13 +243,29 @@ export function isFeeOverdue(
 }
 
 /**
+ * Parses a signed payment amount (supporting negative refund entries) while rejecting NaN/Infinity.
+ */
+function parseSignedPaymentAmount(val: unknown, maxAbs: number = 1e12): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-maxAbs, Math.min(maxAbs, n));
+}
+
+/**
  * Returns actual cash/bank collected on a fee record, excluding internal 'advance' credit transfers.
+ * Supports signed negative refund entries appended to preserve immutable historical receipts.
  */
 export function getNonAdvancePaidAmount(fee: FeeRecord): number {
   if (!fee || fee.isDeleted) return 0;
   if (fee.payments && fee.payments.length > 0) {
     return roundMoney(
-      fee.payments.reduce((sum, p) => (p.method === 'advance' ? sum : sum + sanitizeMoney(p.amount)), 0)
+      Math.max(
+        0,
+        fee.payments.reduce(
+          (sum, p) => (p.method === 'advance' ? sum : sum + parseSignedPaymentAmount(p.amount)),
+          0
+        )
+      )
     );
   }
   return roundMoney(sanitizeMoney(fee.paid));
@@ -362,14 +419,161 @@ const MONTH_NAMES = [
  * Returns total amount received/credited against a specific fee record,
  * reconciling stored `paid` with the sum of `payments[]` so stale `paid`
  * fields never cause balance/received mismatches.
+ * When `payments[]` contains immutable negative refund entries, computes the net signed sum (floored at 0).
  */
 export function resolveReceivedAmount(fee: Partial<FeeRecord> | null | undefined): number {
   if (!fee || fee.isDeleted) return 0;
-  const storedPaid = sanitizeMoney(fee.paid);
-  const paymentsSum = Array.isArray(fee.payments)
-    ? fee.payments.reduce((sum, p) => sum + sanitizeMoney(p.amount), 0)
-    : 0;
-  return roundMoney(Math.max(storedPaid, paymentsSum));
+  const payments = Array.isArray(fee.payments) ? fee.payments : [];
+  if (payments.length > 0) {
+    // Payments ledger is the single source of truth whenever entries exist (handles refunds & prevents stale fee.paid drift).
+    const paymentsSum = payments.reduce((sum, p) => sum + parseSignedPaymentAmount(p?.amount), 0);
+    return roundMoney(Math.max(0, paymentsSum));
+  }
+  return roundMoney(sanitizeMoney(fee.paid));
+}
+
+export interface ReconciledFeeTotals {
+  totalInvoiced: number;
+  totalCollected: number;
+  totalPending: number;
+  totalAdvanceCredit: number;
+  totalAdvanceSettled: number;
+  totalCashAndBankCollected: number;
+  variance: number;
+  isReconciled: boolean;
+}
+
+/**
+ * Single source of truth for school / class / student fee reconciliation.
+ * Guarantees: totalInvoiced === totalCollected + totalPending (variance === 0),
+ * while keeping Advance Wallet Credit cleanly tracked as a separate liability.
+ */
+export function reconcileFeeTotals(records: FeeRecord[]): ReconciledFeeTotals {
+  const active = Array.isArray(records) ? records.filter((f) => !f.isDeleted) : [];
+  const billable = active.filter((f) => !isAdvanceFeeRecord(f));
+  const byStudent = new Map<string, FeeRecord[]>();
+
+  let totalInvoiced = 0;
+  let totalCollected = 0;
+  let totalPending = 0;
+  let totalAdvanceSettled = 0;
+
+  for (const fee of active) {
+    const list = byStudent.get(fee.studentId) || [];
+    list.push(fee);
+    byStudent.set(fee.studentId, list);
+  }
+
+  for (const fee of billable) {
+    const invoiced = roundMoney(sanitizeMoney(fee.totalFee));
+    const receivedRaw = resolveReceivedAmount(fee);
+    // Cap applied collection to invoiced amount so Invoiced = Collected + Pending holds exactly;
+    // any excess belongs in Advance Credit liability.
+    const appliedToInvoice = roundMoney(Math.min(invoiced, receivedRaw));
+    const pending = roundMoney(Math.max(0, invoiced - appliedToInvoice));
+
+    totalInvoiced = roundMoney(totalInvoiced + invoiced);
+    totalCollected = roundMoney(totalCollected + appliedToInvoice);
+    totalPending = roundMoney(totalPending + pending);
+
+    const payments = Array.isArray(fee.payments) ? fee.payments : [];
+    for (const p of payments) {
+      if (p.method === 'advance') {
+        totalAdvanceSettled = roundMoney(totalAdvanceSettled + parseSignedPaymentAmount(p.amount));
+      }
+    }
+  }
+
+  let totalAdvanceCredit = 0;
+  for (const stuFees of byStudent.values()) {
+    totalAdvanceCredit = roundMoney(
+      totalAdvanceCredit + calculateStudentAdvanceWallet(stuFees).advanceBalance
+    );
+  }
+
+  const totalCashAndBankCollected = roundMoney(
+    Math.max(0, totalCollected - totalAdvanceSettled) + totalAdvanceCredit
+  );
+  const variance = roundMoney(totalInvoiced - (totalCollected + totalPending));
+
+  return {
+    totalInvoiced,
+    totalCollected,
+    totalPending,
+    totalAdvanceCredit,
+    totalAdvanceSettled: roundMoney(Math.max(0, totalAdvanceSettled)),
+    totalCashAndBankCollected,
+    variance,
+    isReconciled: Math.abs(variance) < 0.01,
+  };
+}
+
+/**
+ * Returns chronological YYYYMM integer key for sorting months oldest-first.
+ */
+export function getMonthYearSortKey(month: string | undefined, year: string | number | undefined): number {
+  const idx = MONTH_NAMES.findIndex(
+    (m) => m.toLowerCase() === String(month || '').trim().toLowerCase()
+  );
+  const y = Number.parseInt(String(year ?? ''), 10);
+  if (!Number.isFinite(y) || y < 1900 || idx < 0) return Number.MAX_SAFE_INTEGER;
+  return y * 100 + (idx + 1);
+}
+
+/**
+ * Returns the next calendar month & year (e.g., December 2026 -> January 2027).
+ */
+export function getNextCalendarMonth(
+  month?: string,
+  year?: string | number
+): { month: string; year: string } {
+  const now = new Date();
+  const idx = MONTH_NAMES.findIndex(
+    (m) => m.toLowerCase() === String(month || '').trim().toLowerCase()
+  );
+  const baseIdx = idx >= 0 ? idx : now.getMonth();
+  const parsedY = Number.parseInt(String(year ?? ''), 10);
+  const baseYear = Number.isFinite(parsedY) && parsedY >= 2000 ? parsedY : now.getFullYear();
+  if (baseIdx === 11) {
+    return { month: MONTH_NAMES[0], year: String(baseYear + 1) };
+  }
+  return { month: MONTH_NAMES[baseIdx + 1], year: String(baseYear) };
+}
+
+/**
+ * Lists every unpaid/partial previous-month invoice for a student strictly oldest-first,
+ * preserving each month's real historical stored fee, fine, paid, and remaining balance.
+ */
+export function getStudentPreviousDuesInvoices(
+  studentFees: FeeRecord[],
+  excludeFeeId?: string
+): Array<{
+  fee: FeeRecord;
+  historicalTotal: number;
+  lateFine: number;
+  paid: number;
+  balance: number;
+  sortKey: number;
+}> {
+  const active = Array.isArray(studentFees) ? studentFees : [];
+  return active
+    .filter((f) => !f.isDeleted && !isAdvanceFeeRecord(f) && f.id !== excludeFeeId)
+    .map((fee) => {
+      const historicalTotal = roundMoney(sanitizeMoney(fee.totalFee));
+      const lateFine = roundMoney(sanitizeMoney(fee.lateFine));
+      const paid = resolveReceivedAmount(fee);
+      const balance = roundMoney(Math.max(0, historicalTotal - paid));
+      return {
+        fee,
+        historicalTotal,
+        lateFine,
+        paid,
+        balance,
+        sortKey: getMonthYearSortKey(fee.month, fee.year),
+      };
+    })
+    .filter((row) => row.balance > 0)
+    .sort((a, b) => a.sortKey - b.sortKey || String(a.fee.dueDate || '').localeCompare(String(b.fee.dueDate || '')));
 }
 
 /**
@@ -669,7 +873,11 @@ export function computeChallanChargeBreakdown(
     const balanceDue = rawRemaining <= 0.005 ? 0 : rawRemaining;
     const alreadyPaidForCycle = balanceDue === 0;
     const lateFine =
-      storedLateFine > 0 ? storedLateFine : alreadyPaidForCycle ? 0 : configuredFine;
+      storedLateFine > 0
+        ? storedLateFine
+        : alreadyPaidForCycle || baseTotalBeforeFine <= 0
+          ? 0
+          : configuredFine;
     const totalAfterFine = roundMoney(baseTotalBeforeFine + lateFine);
 
     return {
@@ -801,8 +1009,17 @@ export function computeChallanChargeBreakdown(
     arrearsRefDate
   );
 
+  const isZeroDueFreeStudent =
+    netTuitionFee <= 0 &&
+    annualCharges <= 0 &&
+    otherCharges <= 0 &&
+    arrearsInfo.arrearsAmount <= 0;
   const lateFine =
-    storedLateFine > 0 ? storedLateFine : alreadyPaidForCycle ? 0 : configuredFine;
+    storedLateFine > 0
+      ? storedLateFine
+      : alreadyPaidForCycle || isZeroDueFreeStudent
+        ? 0
+        : configuredFine;
 
   const totalBeforeFine = roundMoney(
     netTuitionFee + annualCharges + otherCharges + arrearsInfo.arrearsAmount
@@ -850,7 +1067,7 @@ export function calculateStudentAdvanceWallet(studentFeeRecords: FeeRecord[]): {
   for (const fee of active) {
     const descLower = (fee.description || '').toLowerCase();
     const isMarkedApplied = descLower.includes('[applied');
-    const safePaid = sanitizeMoney(fee.paid);
+    const safePaid = resolveReceivedAmount(fee);
     const safeTotalFee = sanitizeMoney(fee.totalFee);
     const excessOverTotal = isMarkedApplied
       ? 0
@@ -887,9 +1104,14 @@ export function computeLateFineSuggestion(
 ): { isPastDue: boolean; suggestedFine: number } {
   const safeRefDate = Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
   const safeFine = roundMoney(sanitizeMoney(defaultLateFine));
+  const lastDayOfRefMonth = new Date(
+    safeRefDate.getFullYear(),
+    safeRefDate.getMonth() + 1,
+    0
+  ).getDate();
   const safeDueDay = Number.isFinite(dueDayOfMonth)
-    ? Math.min(28, Math.max(1, Math.floor(dueDayOfMonth)))
-    : 8;
+    ? Math.min(lastDayOfRefMonth, Math.max(1, Math.floor(dueDayOfMonth)))
+    : Math.min(lastDayOfRefMonth, 8);
   const dayOfMonth = safeRefDate.getDate();
 
   if (dueDateStr) {
@@ -929,7 +1151,8 @@ export function recalculateFeeWithDiscountAndFine(params: {
   const safeBase = roundMoney(sanitizeMoney(params.baseFee));
   const discountedBase = roundMoney(calculateDiscountedFee(safeBase, params.discountType));
   const concessionAmount = roundMoney(Math.max(0, safeBase - discountedBase));
-  const safeFine = roundMoney(sanitizeMoney(params.lateFine));
+  // 100% discount / free scholarship students must never incur a late fee fine
+  const safeFine = discountedBase <= 0 ? 0 : roundMoney(sanitizeMoney(params.lateFine));
   const totalFee = roundMoney(discountedBase + safeFine);
   const safePaid = roundMoney(sanitizeMoney(params.paid));
   const rawDiff = totalFee - safePaid;
@@ -951,6 +1174,8 @@ export function recalculateFeeWithDiscountAndFine(params: {
 
 /**
  * Formats ISO YYYY-MM-DD due date anchored to configured cutoff day (default 08th).
+ * Clamps `dueDayOfMonth` to the actual last day of that month (e.g. Feb 28/29, Apr 30, Jan 31).
+ * Throws an explicit Error for unknown month names or invalid years instead of silently inventing a date.
  */
 export function getDueDateForMonth(
   monthName: string,
@@ -961,12 +1186,21 @@ export function getDueDateForMonth(
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December',
   ];
-  const mIdx = monthNames.findIndex((m) => m.toLowerCase() === monthName.trim().toLowerCase());
-  const yearNum = parseInt(yearStr, 10) || new Date().getFullYear();
-  const safeIdx = mIdx >= 0 ? mIdx : new Date().getMonth();
-  const paddedMonth = String(safeIdx + 1).padStart(2, '0');
-  const paddedDay = String(Math.min(28, Math.max(1, dueDayOfMonth))).padStart(2, '0');
-  return `${yearNum}-${paddedMonth}-${paddedDay}`;
+  const trimmedMonth = String(monthName ?? '').trim();
+  const mIdx = monthNames.findIndex((m) => m.toLowerCase() === trimmedMonth.toLowerCase());
+  if (mIdx < 0) {
+    throw new Error(`Invalid month name for due date: "${trimmedMonth}"`);
+  }
+  const parsedYear = Number(String(yearStr ?? '').trim());
+  if (!Number.isInteger(parsedYear) || parsedYear < 1900 || parsedYear > 2100) {
+    throw new Error(`Invalid year for due date: "${String(yearStr ?? '')}"`);
+  }
+  const lastDayOfMonth = new Date(parsedYear, mIdx + 1, 0).getDate();
+  const safeDueDay = Number.isFinite(dueDayOfMonth) ? Math.floor(dueDayOfMonth) : 8;
+  const clampedDay = Math.min(lastDayOfMonth, Math.max(1, safeDueDay));
+  const paddedMonth = String(mIdx + 1).padStart(2, '0');
+  const paddedDay = String(clampedDay).padStart(2, '0');
+  return `${parsedYear}-${paddedMonth}-${paddedDay}`;
 }
 
 export interface DualWalletStats {
@@ -1055,7 +1289,7 @@ export function computeDualWalletStats(fees: FeeRecord[], expenses: Expense[]): 
     if (fee.payments && fee.payments.length > 0) {
       for (const p of fee.payments) {
         if (p.method === 'advance') continue;
-        const amt = sanitizeMoney(p.amount);
+        const amt = parseSignedPaymentAmount(p.amount);
         if (p.method === 'cash') totalCashIncome += amt;
         else totalBankIncome += amt;
       }
@@ -1159,7 +1393,7 @@ export function calculateDailyClosingState(
       const parsedDate = parseLocalDate(p.date);
       if (!parsedDate) continue;
       const ts = parsedDate.getTime();
-      const amt = sanitizeMoney(p.amount);
+      const amt = parseSignedPaymentAmount(p.amount);
       const isCash = p.method === 'cash';
       if (ts < targetDayStart) {
         if (isCash) prevInCash += amt;

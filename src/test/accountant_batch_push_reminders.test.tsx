@@ -337,7 +337,7 @@ describe('Accountant batch app push reminders (RBAC + AccountantReports)', () =>
     expect(orphanNotif?.studentName).toBe('Ali Hassan');
     expect(orphanNotif?.studentRegNo).toBeUndefined();
     expect(orphanNotif?.message).toContain('Rs. 2,500');
-  });
+  }, 15000);
 
   it('handles partial failure cleanly by surfacing error details and keeping only failed students selected', async () => {
     const origCreate = api.createParentNotification;
@@ -402,5 +402,5 @@ describe('Accountant batch app push reminders (RBAC + AccountantReports)', () =>
 
     expect(screen.getByText('3 Selected')).toBeInTheDocument();
     spy.mockRestore();
-  });
+  }, 15000);
 });

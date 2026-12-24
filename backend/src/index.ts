@@ -25,13 +25,25 @@ const ALLOWED_ORIGINS: string[] = (process.env.CORS_ORIGINS || '')
   .filter(Boolean);
 const EFFECTIVE_ORIGINS = ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : DEFAULT_DEV_ORIGINS;
 
-const VALID_ROLES = ['superadmin', 'admin', 'principal', 'accountant', 'teacher', 'student', 'parent'] as const;
+const VALID_ROLES = [
+  'superadmin',
+  'admin',
+  'principal',
+  'vice_principal',
+  'accountant',
+  'teacher',
+  'student',
+  'parent',
+] as const;
 type Role = (typeof VALID_ROLES)[number];
+
+const TEACHER_ATTENDANCE_CLASS_ID = '__TEACHER_ATTENDANCE__';
 
 interface AuthTokenPayload extends JwtPayload {
   id: string;
   role: Role;
   schoolId: string;
+  tenantId?: string;
 }
 
 interface AuthenticatedRequest extends express.Request {
@@ -156,13 +168,13 @@ const RBAC_POLICY: Record<string, ResourceRBAC> = {
     delete: ['superadmin', 'admin', 'principal'],
   },
   homework: {
-    read: VALID_ROLES,
+    read: ['superadmin', 'admin', 'principal', 'teacher', 'student', 'parent'],
     create: ['superadmin', 'admin', 'principal', 'teacher'],
     update: ['superadmin', 'admin', 'principal', 'teacher'],
     delete: ['superadmin', 'admin', 'principal', 'teacher'],
   },
   submissions: {
-    read: VALID_ROLES, // student/parent/teacher scoped
+    read: ['superadmin', 'admin', 'principal', 'teacher', 'student', 'parent'], // student/parent/teacher scoped
     create: ['superadmin', 'admin', 'principal', 'teacher', 'student'],
     update: ['superadmin', 'admin', 'principal', 'teacher', 'student'],
     delete: ['superadmin', 'admin', 'principal', 'student'],
@@ -174,9 +186,9 @@ const RBAC_POLICY: Record<string, ResourceRBAC> = {
     delete: ['superadmin', 'admin', 'principal'],
   },
   feeRecords: {
-    read: ['superadmin', 'admin', 'principal', 'accountant', 'student', 'parent'], // student/parent scoped; teacher excluded
-    create: ['superadmin', 'admin', 'principal', 'accountant'],
-    update: ['superadmin', 'admin', 'principal', 'accountant'],
+    read: ['superadmin', 'admin', 'principal', 'vice_principal', 'accountant', 'student', 'parent'], // student/parent scoped; teacher excluded
+    create: ['superadmin', 'admin', 'principal', 'vice_principal', 'accountant'],
+    update: ['superadmin', 'admin', 'principal', 'vice_principal', 'accountant'],
     delete: ['superadmin', 'admin', 'principal', 'accountant'],
   },
   expenses: {
@@ -192,13 +204,13 @@ const RBAC_POLICY: Record<string, ResourceRBAC> = {
     delete: ['superadmin', 'admin', 'principal'],
   },
   attendance: {
-    read: VALID_ROLES, // student/parent/teacher scoped
-    create: ['superadmin', 'admin', 'principal', 'teacher'],
-    update: ['superadmin', 'admin', 'principal', 'teacher'],
+    read: VALID_ROLES, // student/parent/teacher scoped; accountant strictly scoped to __TEACHER_ATTENDANCE__
+    create: ['superadmin', 'admin', 'principal', 'vice_principal', 'accountant', 'teacher'],
+    update: ['superadmin', 'admin', 'principal', 'vice_principal', 'accountant', 'teacher'],
     delete: ['superadmin', 'admin', 'principal'],
   },
   examResults: {
-    read: VALID_ROLES, // student/parent/teacher scoped
+    read: ['superadmin', 'admin', 'principal', 'teacher', 'student', 'parent'], // student/parent/teacher scoped
     create: ['superadmin', 'admin', 'principal', 'teacher'],
     update: ['superadmin', 'admin', 'principal', 'teacher'],
     delete: ['superadmin', 'admin', 'principal'],
@@ -228,7 +240,7 @@ const RBAC_POLICY: Record<string, ResourceRBAC> = {
     delete: ['superadmin', 'admin', 'principal'],
   },
   diaries: {
-    read: VALID_ROLES, // student/parent/teacher scoped
+    read: ['superadmin', 'admin', 'principal', 'teacher', 'student', 'parent'], // student/parent/teacher scoped
     create: ['superadmin', 'admin', 'principal', 'teacher'],
     update: ['superadmin', 'admin', 'principal', 'teacher'],
     delete: ['superadmin', 'admin', 'principal', 'teacher'],
@@ -375,8 +387,72 @@ if (require.main === module && !process.env.BLS_TEST_MODE) {
   void checkDatabase();
 }
 
+// ─── ACTIVE USER & TENANT VERIFICATION HELPERS (R-11) ───
+async function verifyActiveTokenClaims(
+  payload: AuthTokenPayload
+): Promise<{ ok: true; user: AuthTokenPayload } | { ok: false; status: number; error: string }> {
+  if (!payload || typeof payload !== 'object' || !payload.id || !VALID_ROLES.includes(payload.role)) {
+    return { ok: false, status: 403, error: 'Invalid token claims.' };
+  }
+
+  let dbUser: Record<string, unknown> | null = null;
+  try {
+    dbUser = (await prisma.user.findUnique({
+      where: { id: payload.id },
+    })) as unknown as Record<string, unknown> | null;
+  } catch (err) {
+    console.error('[Auth Recheck Error]:', (err as Error).message);
+    return { ok: false, status: 503, error: 'Unable to verify active account status.' };
+  }
+
+  if (!dbUser) {
+    return { ok: false, status: 401, error: 'Account not found or removed.' };
+  }
+  if (dbUser.isArchived === true || String(dbUser.status || '').toLowerCase() !== 'active') {
+    return { ok: false, status: 403, error: 'Account is inactive, archived, or disabled.' };
+  }
+  const dbRole = String(dbUser.role || '');
+  if (!VALID_ROLES.includes(dbRole as Role) || dbRole !== payload.role) {
+    return { ok: false, status: 403, error: 'Account role has changed. Please sign in again.' };
+  }
+  const revokedBefore = Number(dbUser.sessionRevokedBefore || 0);
+  const tokenIssuedAtMs = typeof payload.iat === 'number' ? payload.iat * 1000 : 0;
+  if (Number.isFinite(revokedBefore) && revokedBefore > 0 && tokenIssuedAtMs < revokedBefore) {
+    return { ok: false, status: 401, error: 'Session has been revoked. Please sign in again.' };
+  }
+
+  const dbTenantId = typeof dbUser.tenantId === 'string' && dbUser.tenantId.trim()
+    ? dbUser.tenantId.trim()
+    : undefined;
+  if (dbTenantId && payload.tenantId && payload.tenantId !== dbTenantId) {
+    return { ok: false, status: 403, error: 'Tenant claim mismatch. Please sign in again.' };
+  }
+
+  return {
+    ok: true,
+    user: {
+      ...payload,
+      role: dbRole as Role,
+      schoolId: typeof dbUser.schoolId === 'string' ? dbUser.schoolId : payload.schoolId,
+      ...(dbTenantId || payload.tenantId ? { tenantId: dbTenantId || payload.tenantId } : {}),
+    },
+  };
+}
+
+function matchesTenantScope(record: Record<string, unknown>, user: AuthTokenPayload): boolean {
+  if (user.role === 'superadmin') return true;
+  if (!user.tenantId) return true;
+  const recordTenant = typeof record.tenantId === 'string' ? record.tenantId.trim() : '';
+  if (!recordTenant) return true;
+  return recordTenant === user.tenantId;
+}
+
+function disconnectUserSockets(userId: string) {
+  io.in(`user:${userId}`).disconnectSockets(true);
+}
+
 // ─── SOCKET.IO AUTHENTICATION & SYNC ───
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   const authToken =
     (typeof socket.handshake.auth?.token === 'string' && socket.handshake.auth.token) ||
     (typeof socket.handshake.headers?.authorization === 'string' &&
@@ -389,10 +465,11 @@ io.use((socket, next) => {
 
   try {
     const decoded = jwt.verify(authToken, JWT_SECRET, { algorithms: ['HS256'] }) as AuthTokenPayload;
-    if (!decoded || typeof decoded !== 'object' || !decoded.id || !decoded.role) {
-      return next(new Error('Unauthorized: Invalid token payload.'));
+    const verification = await verifyActiveTokenClaims(decoded);
+    if (!verification.ok) {
+      return next(new Error(`Unauthorized: ${verification.error}`));
     }
-    socket.data.user = decoded;
+    socket.data.user = verification.user;
     return next();
   } catch {
     return next(new Error('Unauthorized: Invalid or expired token.'));
@@ -404,6 +481,9 @@ io.on('connection', (socket) => {
   if (user) {
     void socket.join(`role:${user.role}`);
     void socket.join(`user:${user.id}`);
+    if (user.tenantId) {
+      void socket.join(`tenant:${user.tenantId}`);
+    }
   }
   console.log('[Socket] Authenticated peer connected:', socket.id);
   socket.on('disconnect', () => console.log('[Socket] Peer disconnected:', socket.id));
@@ -471,8 +551,16 @@ const broadcastSync = (resource: string, action: string, data?: Record<string, u
     return;
   }
   if (resource === 'feeRecords') {
-    const rooms = ['role:superadmin', 'role:admin', 'role:principal', 'role:accountant'];
+    const rooms = ['role:superadmin', 'role:admin', 'role:principal', 'role:vice_principal', 'role:accountant'];
     if (typeof data?.studentId === 'string') rooms.push(`user:${data.studentId}`);
+    io.to(rooms).emit('data-updated', payload);
+    return;
+  }
+  if (resource === 'attendance') {
+    const rooms =
+      data?.classId === TEACHER_ATTENDANCE_CLASS_ID
+        ? ['role:superadmin', 'role:admin', 'role:principal', 'role:vice_principal', 'role:accountant']
+        : ['role:superadmin', 'role:admin', 'role:principal', 'role:vice_principal', 'role:teacher'];
     io.to(rooms).emit('data-updated', payload);
     return;
   }
@@ -505,8 +593,9 @@ const generateSchoolId = (role: string): string => {
   const prefixes: Record<string, string> = {
     superadmin: 'SUP',
     admin: 'ADM',
-    accountant: 'ACC',
     principal: 'PRN',
+    vice_principal: 'VP',
+    accountant: 'ACC',
     teacher: 'TCH',
     student: 'STU',
     parent: 'PAR',
@@ -636,8 +725,11 @@ app.post('/auth/login', loginLimiter, async (req, res) => {
       },
     });
 
-    if (!user) {
+    if (!user || (user as unknown as Record<string, unknown>).isArchived === true) {
       return res.status(401).json({ error: 'Invalid credentials or account inactive.' });
+    }
+    if (!VALID_ROLES.includes(user.role as Role)) {
+      return res.status(403).json({ error: 'Account role is not authorized.' });
     }
 
     // Strict bcrypt verification only (no plaintext fallback)
@@ -650,9 +742,14 @@ app.post('/auth/login', loginLimiter, async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials or account inactive.' });
     }
 
-    const safeUser = sanitizeRecord('user', user as unknown as Record<string, unknown>);
+    const userRecord = user as unknown as Record<string, unknown>;
+    const tenantId =
+      typeof userRecord.tenantId === 'string' && userRecord.tenantId.trim()
+        ? userRecord.tenantId.trim()
+        : undefined;
+    const safeUser = sanitizeRecord('user', userRecord);
     const token = jwt.sign(
-      { id: user.id, role: user.role, schoolId: user.schoolId },
+      { id: user.id, role: user.role, schoolId: user.schoolId, ...(tenantId ? { tenantId } : {}) },
       JWT_SECRET,
       { algorithm: 'HS256', expiresIn: '7d' }
     );
@@ -738,7 +835,7 @@ const PUBLIC_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
   { method: 'POST', path: '/contactInquiries' },
 ];
 
-const authenticateToken = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+const authenticateToken = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const normalizedPath = req.path === '/' ? '/' : req.path.replace(/\/+$/, '');
   const isPublic = PUBLIC_ROUTES.some(
     (route) => route.method === req.method && route.path === normalizedPath
@@ -749,17 +846,23 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
   const token = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'No token provided. Access denied.' });
 
-  jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }, (err, decoded) => {
-    if (err || !decoded || typeof decoded !== 'object') {
+  let payload: AuthTokenPayload;
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+    if (!decoded || typeof decoded !== 'object') {
       return res.status(403).json({ error: 'Token is invalid or expired.' });
     }
-    const payload = decoded as AuthTokenPayload;
-    if (!payload.id || !VALID_ROLES.includes(payload.role)) {
-      return res.status(403).json({ error: 'Invalid token claims.' });
-    }
-    (req as AuthenticatedRequest).user = payload;
-    return next();
-  });
+    payload = decoded as AuthTokenPayload;
+  } catch {
+    return res.status(403).json({ error: 'Token is invalid or expired.' });
+  }
+
+  const verification = await verifyActiveTokenClaims(payload);
+  if (!verification.ok) {
+    return res.status(verification.status).json({ error: verification.error });
+  }
+  (req as AuthenticatedRequest).user = verification.user;
+  return next();
 };
 
 // Apply Global Protection to all remaining routes
@@ -827,14 +930,15 @@ app.get('/:resource', async (req, res) => {
   }
 
   let attendanceAllowedStudentIds: Set<string> | null = null;
+  let teacherUserScopeClassIds: Set<string> | null = null;
 
-  // Ownership & class scoping for student / parent / teacher
+  // Ownership & class scoping for student / parent / teacher / accountant
   if (user.role === 'student') {
     if (resource === 'users') {
       where['id'] = user.id;
     } else if (['submissions', 'feeRecords', 'examResults'].includes(resource)) {
       where['studentId'] = user.id;
-    } else if (['attendance', 'homework', 'diaries'].includes(resource)) {
+    } else if (['attendance', 'homework', 'diaries', 'teacherClasses'].includes(resource)) {
       const studentClassId = await getStudentClassId(user.id);
       if (!studentClassId) return res.json([]);
       if (typeof where.classId === 'string' && where.classId !== studentClassId) {
@@ -854,7 +958,7 @@ app.get('/:resource', async (req, res) => {
         if (linkedIds.length === 0) return res.json([]);
         where['studentId'] = { in: linkedIds };
       }
-    } else if (['attendance', 'homework', 'diaries'].includes(resource)) {
+    } else if (['attendance', 'homework', 'diaries', 'teacherClasses'].includes(resource)) {
       const { linkedIds, classIds } = await getParentScope(user.id);
       if (linkedIds.length === 0 || classIds.length === 0) return res.json([]);
       if (typeof where.classId === 'string' && !classIds.includes(where.classId)) {
@@ -867,8 +971,20 @@ app.get('/:resource', async (req, res) => {
         attendanceAllowedStudentIds = new Set(linkedIds);
       }
     }
+  } else if (user.role === 'accountant' && resource === 'attendance') {
+    if (typeof where.classId === 'string' && where.classId !== TEACHER_ATTENDANCE_CLASS_ID) {
+      return res.status(403).json({
+        error: 'Security Violation: Accountants can only access teaching staff attendance.',
+      });
+    }
+    where['classId'] = TEACHER_ATTENDANCE_CLASS_ID;
   } else if (user.role === 'teacher') {
-    if (['attendance', 'homework', 'diaries', 'examResults'].includes(resource)) {
+    if (resource === 'users') {
+      const assignedClassIds = await getTeacherAssignedClassIds(user.id);
+      teacherUserScopeClassIds = new Set(assignedClassIds);
+    } else if (resource === 'teacherClasses') {
+      where['teacherId'] = user.id;
+    } else if (['attendance', 'homework', 'diaries', 'examResults'].includes(resource)) {
       const assignedClassIds = await getTeacherAssignedClassIds(user.id);
       if (typeof where.classId === 'string') {
         if (!assignedClassIds.includes(where.classId)) {
@@ -902,7 +1018,7 @@ app.get('/:resource', async (req, res) => {
   }
 
   const useCache = !SENSITIVE_RESOURCES.has(resource);
-  const cacheKey = `/${resource}:${user.role}:${user.id}:${req.originalUrl}`;
+  const cacheKey = `/${resource}:${user.role}:${user.id}:${user.tenantId || 'default'}:${req.originalUrl}`;
   if (useCache) {
     const cachedData = getCached(cacheKey);
     if (cachedData) {
@@ -919,7 +1035,19 @@ app.get('/:resource', async (req, res) => {
       take,
       ...(skip !== undefined ? { skip } : {}),
     })) as Record<string, unknown>[];
-    let parsedItems = items.map((item) => sanitizeRecord(modelName, item));
+    let parsedItems = items
+      .filter((item) => matchesTenantScope(item, user))
+      .map((item) => sanitizeRecord(modelName, item));
+    if (teacherUserScopeClassIds) {
+      const allowedClasses = teacherUserScopeClassIds;
+      parsedItems = parsedItems.filter(
+        (item) =>
+          item.id === user.id ||
+          (item.role === 'student' &&
+            typeof item.classId === 'string' &&
+            allowedClasses.has(item.classId))
+      );
+    }
     if (attendanceAllowedStudentIds) {
       const allowedSet = attendanceAllowedStudentIds;
       parsedItems = parsedItems.map((item) => filterAttendanceRecordsForStudents(item, allowedSet));
@@ -953,10 +1081,13 @@ app.get('/:resource/:id', async (req, res) => {
   try {
     const item = (await model.findUnique({ where: { id: req.params.id } })) as Record<string, unknown> | null;
     if (!item) return res.status(404).json({ error: 'Not found' });
+    if (!matchesTenantScope(item, user)) {
+      return res.status(403).json({ error: 'Security Violation: Cross-tenant access denied.' });
+    }
 
     let attendanceAllowedStudentIds: Set<string> | null = null;
 
-    // Ownership & class checks for student, parent & teacher
+    // Ownership & class checks for student, parent, accountant & teacher
     if (user.role === 'student') {
       if (resource === 'users' && item.id !== user.id) {
         return res.status(403).json({ error: 'Security Violation: Access denied.' });
@@ -964,7 +1095,7 @@ app.get('/:resource/:id', async (req, res) => {
       if (['submissions', 'feeRecords', 'examResults'].includes(resource) && item.studentId !== user.id) {
         return res.status(403).json({ error: 'Security Violation: Access denied.' });
       }
-      if (['attendance', 'homework', 'diaries'].includes(resource)) {
+      if (['attendance', 'homework', 'diaries', 'teacherClasses'].includes(resource)) {
         const studentClassId = await getStudentClassId(user.id);
         if (!studentClassId || item.classId !== studentClassId) {
           return res.status(403).json({ error: 'Security Violation: Access denied.' });
@@ -981,7 +1112,7 @@ app.get('/:resource/:id', async (req, res) => {
         if (typeof targetId !== 'string' || !allowedIds.includes(targetId)) {
           return res.status(403).json({ error: 'Security Violation: Access denied.' });
         }
-      } else if (['attendance', 'homework', 'diaries'].includes(resource)) {
+      } else if (['attendance', 'homework', 'diaries', 'teacherClasses'].includes(resource)) {
         const { linkedIds, classIds } = await getParentScope(user.id);
         if (linkedIds.length === 0 || typeof item.classId !== 'string' || !classIds.includes(item.classId)) {
           return res.status(403).json({ error: 'Security Violation: Access denied.' });
@@ -990,8 +1121,25 @@ app.get('/:resource/:id', async (req, res) => {
           attendanceAllowedStudentIds = new Set(linkedIds);
         }
       }
+    } else if (user.role === 'accountant' && resource === 'attendance') {
+      if (item.classId !== TEACHER_ATTENDANCE_CLASS_ID) {
+        return res.status(403).json({
+          error: 'Security Violation: Accountants can only access teaching staff attendance.',
+        });
+      }
     } else if (user.role === 'teacher') {
-      if (['attendance', 'homework', 'diaries', 'examResults'].includes(resource)) {
+      if (resource === 'users') {
+        const assignedClassIds = await getTeacherAssignedClassIds(user.id);
+        const isAllowedStudent =
+          item.role === 'student' &&
+          typeof item.classId === 'string' &&
+          assignedClassIds.includes(item.classId);
+        if (item.id !== user.id && !isAllowedStudent) {
+          return res.status(403).json({ error: 'Security Violation: Access denied.' });
+        }
+      } else if (resource === 'teacherClasses' && item.teacherId !== user.id) {
+        return res.status(403).json({ error: 'Security Violation: Access denied.' });
+      } else if (['attendance', 'homework', 'diaries', 'examResults'].includes(resource)) {
         const assignedClassIds = await getTeacherAssignedClassIds(user.id);
         if (typeof item.classId !== 'string' || !assignedClassIds.includes(item.classId)) {
           return res.status(403).json({ error: 'Security Violation: Teacher is not assigned to this class.' });
@@ -1084,6 +1232,30 @@ app.post('/:resource', async (req, res) => {
       data.status = 'pending';
     }
 
+    if (
+      user.role !== 'superadmin' &&
+      user.tenantId &&
+      req.body &&
+      typeof req.body === 'object' &&
+      typeof (req.body as Record<string, unknown>).tenantId === 'string' &&
+      (req.body as Record<string, unknown>).tenantId !== user.tenantId
+    ) {
+      return res.status(403).json({ error: 'Security Violation: Cross-tenant write denied.' });
+    }
+
+    if (user.role === 'accountant' && resource === 'attendance') {
+      if (data.classId !== TEACHER_ATTENDANCE_CLASS_ID) {
+        return res.status(403).json({
+          error: 'Security Violation: Accountants can only record teaching staff attendance.',
+        });
+      }
+      data.markedBy = user.id;
+    }
+
+    if (user.role === 'vice_principal' && resource === 'attendance') {
+      data.markedBy = user.id;
+    }
+
     if (user.role === 'teacher') {
       if (['attendance', 'homework', 'diaries', 'examResults'].includes(resource)) {
         const assignedClassIds = await getTeacherAssignedClassIds(user.id);
@@ -1156,8 +1328,19 @@ app.patch('/:resource/:id', async (req, res) => {
   try {
     const existing = (await model.findUnique({ where: { id: req.params.id } })) as Record<string, unknown> | null;
     if (!existing) return res.status(404).json({ error: 'Not found' });
+    if (!matchesTenantScope(existing, user)) {
+      return res.status(403).json({ error: 'Security Violation: Cross-tenant modification denied.' });
+    }
 
     let allowedFields = ALLOWED_UPDATE_FIELDS[resource] || [];
+
+    if (user.role === 'accountant' && resource === 'attendance') {
+      if (existing.classId !== TEACHER_ATTENDANCE_CLASS_ID) {
+        return res.status(403).json({
+          error: 'Security Violation: Accountants can only update teaching staff attendance.',
+        });
+      }
+    }
 
     // Ownership & field-level restrictions
     if (resource === 'users' && !['superadmin', 'admin', 'principal'].includes(user.role)) {
@@ -1188,6 +1371,17 @@ app.patch('/:resource/:id', async (req, res) => {
     const data = pickAllowedFields(req.body, allowedFields);
     if (Object.keys(data).length === 0) {
       return res.status(400).json({ error: 'No valid updatable fields provided.' });
+    }
+
+    if (
+      user.role === 'accountant' &&
+      resource === 'attendance' &&
+      data.classId !== undefined &&
+      data.classId !== TEACHER_ATTENDANCE_CLASS_ID
+    ) {
+      return res.status(403).json({
+        error: 'Security Violation: Cannot reassign teaching staff attendance to another class.',
+      });
     }
 
     if (user.role === 'teacher') {
@@ -1247,7 +1441,18 @@ app.patch('/:resource/:id', async (req, res) => {
     serializeJsonFields(data);
     const updated = (await model.update({ where: { id: req.params.id }, data })) as Record<string, unknown>;
 
-    broadcastSync(resource, 'update', { id: req.params.id });
+    if (
+      resource === 'users' &&
+      ((data.status !== undefined && String(data.status).toLowerCase() !== 'active') ||
+        (data.role !== undefined && data.role !== existing.role))
+    ) {
+      disconnectUserSockets(req.params.id);
+    }
+
+    broadcastSync(resource, 'update', {
+      id: req.params.id,
+      ...(resource === 'attendance' ? { classId: updated.classId ?? existing.classId } : {}),
+    });
     return res.json(sanitizeRecord(modelName, updated));
   } catch (err) {
     console.error(`[PATCH Error] ${resource}:`, (err as Error).message);
@@ -1272,6 +1477,9 @@ app.delete('/:resource/:id', async (req, res) => {
   try {
     const existing = (await model.findUnique({ where: { id: req.params.id } })) as Record<string, unknown> | null;
     if (!existing) return res.status(404).json({ error: 'Not found' });
+    if (!matchesTenantScope(existing, user)) {
+      return res.status(403).json({ error: 'Security Violation: Cross-tenant delete denied.' });
+    }
 
     if (resource === 'users') {
       if (user.role === 'principal' && ['admin', 'superadmin'].includes(String(existing.role || ''))) {
@@ -1309,6 +1517,9 @@ app.delete('/:resource/:id', async (req, res) => {
     }
 
     await model.delete({ where: { id: req.params.id } });
+    if (resource === 'users') {
+      disconnectUserSockets(req.params.id);
+    }
     broadcastSync(resource, 'delete', { id: req.params.id });
     return res.json({});
   } catch (err) {

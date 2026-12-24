@@ -13,7 +13,7 @@ import {
   validatePasswordStrength,
 } from '@/lib/security/credentialCrypto';
 import { getActiveAuthenticatedUser, hasUserPermission } from '@/lib/security/rbacEngine';
-import { generateDefaultParentFourDigitPin, recordActivityLog } from '@/lib/api';
+import { generateDefaultParentFourDigitPin, recordActivityLog, updateUser } from '@/lib/api';
 
 export type BulkImportTemplateMode = 'student' | 'staff';
 export type BulkRowStatus = 'valid' | 'warning' | 'error';
@@ -604,13 +604,19 @@ export function validateBulkUserRows({
 
     // Phone & WhatsApp normalization (+923...)
     const normalizedPhone = formatPkPhone(row.phone);
-    if (row.phone && !isValidPkPhone(normalizedPhone)) {
+    const hasAlphaInPhone = /[a-z]/i.test(row.phone || '');
+    if (row.phone && hasAlphaInPhone) {
+      errors.push(`Phone "${row.phone}" contains invalid characters and cannot be imported.`);
+    } else if (row.phone && !isValidPkPhone(normalizedPhone)) {
       warnings.push(`Phone "${row.phone}" is not a standard +923xxxxxxxxx mobile number.`);
     }
 
     const rawWa = row.whatsappPhone || row.phone;
     const normalizedWhatsapp = formatPkPhone(rawWa) || normalizedPhone;
-    if (row.whatsappPhone && !isValidPkPhone(normalizedWhatsapp)) {
+    const hasAlphaInWa = /[a-z]/i.test(row.whatsappPhone || '');
+    if (row.whatsappPhone && hasAlphaInWa) {
+      errors.push(`WhatsApp "${row.whatsappPhone}" contains invalid characters and cannot be imported.`);
+    } else if (row.whatsappPhone && !isValidPkPhone(normalizedWhatsapp)) {
       warnings.push(
         `WhatsApp "${row.whatsappPhone}" is not a standard +923xxxxxxxxx mobile number.`
       );
@@ -619,7 +625,7 @@ export function validateBulkUserRows({
     // Numeric checks
     let monthlyFee = row.monthlyFee;
     if (row.monthlyFeeRaw && (monthlyFee === undefined || Number.isNaN(monthlyFee) || monthlyFee < 0)) {
-      warnings.push(`Monthly fee "${row.monthlyFeeRaw}" is invalid; skipped.`);
+      errors.push(`Monthly fee "${row.monthlyFeeRaw}" is invalid (must be a non-negative number).`);
       monthlyFee = undefined;
     }
 
@@ -628,7 +634,7 @@ export function validateBulkUserRows({
       row.monthlySalaryRaw &&
       (monthlySalary === undefined || Number.isNaN(monthlySalary) || monthlySalary < 0)
     ) {
-      warnings.push(`Monthly salary "${row.monthlySalaryRaw}" is invalid; skipped.`);
+      errors.push(`Monthly salary "${row.monthlySalaryRaw}" is invalid (must be a non-negative number).`);
       monthlySalary = undefined;
     }
 
@@ -1092,6 +1098,69 @@ export async function executeBulkUserImport({
         name: normalized.name || `Row ${row.rowNumber}`,
         error: message,
       });
+    }
+  }
+
+  // Link imported parent records to matching newly created or existing student rows
+  const normalizeLinkName = (val?: string): string =>
+    (val || '')
+      .normalize('NFKC')
+      .trim()
+      .toLowerCase()
+      .replace(/\s*\(parent\)\s*$/i, '')
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ');
+  const normalizeLinkPhoneTail = (val?: string): string => {
+    const digits = formatPkPhone(val).replace(/\D/g, '');
+    return digits.length >= 10 ? digits.slice(-10) : '';
+  };
+  const normalizeLinkCnic = (val?: string): string => {
+    const digits = (val || '').replace(/\D/g, '');
+    return digits.length === 13 ? digits : '';
+  };
+
+  const importedParents = created.filter((u) => u.role === 'parent');
+  if (importedParents.length > 0) {
+    const studentPool = new Map<string, User>();
+    for (const s of [...storeUsers, ...existingUsers, ...created]) {
+      if (s && s.id && s.role === 'student' && !s.isArchived && s.status !== 'inactive') {
+        studentPool.set(s.id, s);
+      }
+    }
+    const activeStudents = Array.from(studentPool.values());
+    for (let pIdx = 0; pIdx < importedParents.length; pIdx += 1) {
+      const parent = importedParents[pIdx];
+      const pName = normalizeLinkName(parent.name);
+      const pPhones = new Set(
+        [normalizeLinkPhoneTail(parent.phone), normalizeLinkPhoneTail(parent.whatsappPhone)].filter(Boolean)
+      );
+      const pCnic = normalizeLinkCnic(parent.fatherCnic || parent.cnic);
+
+      const matchedStudentIds = activeStudents
+        .filter((stu) => {
+          const sCnic = normalizeLinkCnic(stu.fatherCnic);
+          if (pCnic && sCnic && pCnic === sCnic) return true;
+          const sPhones = [
+            normalizeLinkPhoneTail(stu.phone),
+            normalizeLinkPhoneTail(stu.whatsappPhone),
+          ].filter(Boolean);
+          const phoneMatches = sPhones.some((sp) => pPhones.has(sp));
+          if (!phoneMatches) return false;
+          const sFather = normalizeLinkName(stu.fatherName);
+          return Boolean(pName && sFather && pName === sFather);
+        })
+        .map((stu) => stu.id);
+
+      if (matchedStudentIds.length > 0) {
+        const mergedIds = Array.from(new Set([...(parent.studentIds || []), ...matchedStudentIds]));
+        try {
+          const updatedParent = await updateUser(parent.id, { studentIds: mergedIds });
+          const createdIdx = created.findIndex((u) => u.id === parent.id);
+          if (createdIdx >= 0) created[createdIdx] = updatedParent;
+        } catch {
+          // Non-blocking link update failure
+        }
+      }
     }
   }
 

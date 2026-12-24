@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { sanitizeUrl, updateUser } from '../../lib/api';
+import * as api from '../../lib/api';
+import { changeOwnPassword, sanitizeUrl, updateUser } from '../../lib/api';
 import { reactiveStore } from '../../lib/reactiveStore';
 import { dispatchCustomEvent, EVENTS } from '../../lib/events';
 import { SUPERADMIN_TENANT_ID } from '../../lib/saas/tenantManager';
@@ -27,7 +28,7 @@ import { toast } from 'sonner';
 import { useTheme } from 'next-themes';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
-import { hashCredentialSecret, verifyCredentialSecret } from '@/lib/security/credentialCrypto';
+import { verifyCredentialSecret } from '@/lib/security/credentialCrypto';
 import {
   CURRENT_APP_VERSION,
   CURRENT_BUILD_NUMBER,
@@ -196,14 +197,25 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
       return;
     }
 
+    if (profileEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(profileEmail.trim())) {
+      toast.error('Please enter a valid email address.');
+      return;
+    }
+
     try {
       setIsUpdatingProfile(true);
       const normalizedPhone = formatPkPhone(profilePhone);
       const normalizedWhatsapp = formatPkPhone(profileWhatsappPhone) || normalizedPhone;
       setProfilePhone(normalizedPhone);
       setProfileWhatsappPhone(normalizedWhatsapp);
-      const safeProfilePic = sanitizeUrl(profilePic.trim());
-      if (profilePic.trim() && !safeProfilePic) {
+      const rawPic = profilePic.trim();
+      if (/^data:image\/svg/i.test(rawPic) || /\.svg(\?|$)/i.test(rawPic)) {
+        toast.error('SVG profile pictures are not allowed. Use a PNG, JPEG, or WebP image.');
+        setIsUpdatingProfile(false);
+        return;
+      }
+      const safeProfilePic = sanitizeUrl(rawPic);
+      if (rawPic && !safeProfilePic) {
         toast.error('Invalid profile picture URL. Use an https:// link or raster image.');
         setIsUpdatingProfile(false);
         return;
@@ -216,7 +228,16 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
         profilePic: safeProfilePic,
       };
       const targetUserId = persistedUser?.id || user.id;
-      if (user.role === 'superadmin') {
+      const updateOwnProfileFn = (
+        api as { updateOwnProfile?: (id: string, data: Partial<UserType>) => Promise<UserType> }
+      ).updateOwnProfile;
+      const canUseAdminUserUpdate = ['superadmin', 'admin', 'principal', 'vice_principal'].includes(
+        user.role
+      );
+
+      if (typeof updateOwnProfileFn === 'function') {
+        await updateOwnProfileFn(targetUserId, profileUpdates);
+      } else if (user.role === 'superadmin') {
         reactiveStore.mutate(
           'users',
           'UPDATE',
@@ -229,13 +250,33 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
           { superadminContext: true }
         );
         dispatchCustomEvent(EVENTS.USER_CHANGE);
-      } else {
+      } else if (canUseAdminUserUpdate) {
         await updateUser(targetUserId, profileUpdates);
+      } else {
+        // Self-service fallback strictly scoped to authenticated user's own safe profile fields
+        reactiveStore.mutate(
+          'users',
+          'UPDATE',
+          {
+            ...(persistedUser ?? {}),
+            name: profileUpdates.name,
+            email: profileUpdates.email,
+            phone: profileUpdates.phone,
+            whatsappPhone: profileUpdates.whatsappPhone,
+            profilePic: profileUpdates.profilePic,
+            id: targetUserId,
+            tenantId: user.tenantId || persistedUser?.tenantId,
+          },
+          { targetTenantId: user.tenantId || persistedUser?.tenantId }
+        );
+        dispatchCustomEvent(EVENTS.USER_CHANGE);
       }
       setIsProfileDirty(false);
       toast.success('Profile updated successfully.');
-    } catch {
-      toast.error('Failed to update profile. Please try again.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Failed to update profile. Please try again.'
+      );
     } finally {
       setIsUpdatingProfile(false);
     }
@@ -308,36 +349,14 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
 
     try {
       setIsUpdatingPassword(true);
-      const passwordHash = await hashCredentialSecret(trimmedNew);
-      const securityUpdates: Partial<UserType> = {
-        password: '',
-        passwordHash,
-        mustChangePassword: false,
-        passwordUpdatedAt: new Date().toISOString(),
-      };
       const targetUserId = freshUser?.id || user.id;
-      if (user.role === 'superadmin') {
-        reactiveStore.mutate(
-          'users',
-          'UPDATE',
-          {
-            ...(freshUser ?? {}),
-            ...securityUpdates,
-            id: targetUserId,
-            tenantId: SUPERADMIN_TENANT_ID,
-          },
-          { superadminContext: true }
-        );
-        dispatchCustomEvent(EVENTS.USER_CHANGE);
-      } else {
-        await updateUser(targetUserId, securityUpdates);
-      }
+      await changeOwnPassword(targetUserId, trimmedNew);
       toast.success('Account password updated successfully.');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-    } catch {
-      toast.error('Failed to update password.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update password.');
     } finally {
       setIsUpdatingPassword(false);
     }

@@ -159,22 +159,44 @@ export function PrincipalReports() {
     return activeOnly.filter((r) => (r.session || '').trim().toLowerCase() === norm);
   }, [examResults, selectedTerm, activeStudentIds]);
 
-  // Class-wise Attendance Compliance (today + overall)
+  // Class-wise Attendance Compliance (deduplicated deterministically per class + date)
   const attendanceSummaryRows = useMemo(() => {
+    const sortByFreshness = (a: AttendanceRecord, b: AttendanceRecord) => {
+      const ta = Date.parse(a.approvedAt || a.submittedAt || a.createdAt || '') || 0;
+      const tb = Date.parse(b.approvedAt || b.submittedAt || b.createdAt || '') || 0;
+      if (ta !== tb) return ta - tb;
+      if ((a.isLocked ? 1 : 0) !== (b.isLocked ? 1 : 0)) {
+        return (a.isLocked ? 1 : 0) - (b.isLocked ? 1 : 0);
+      }
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    };
+
     return classes.map((cls) => {
-      const clsRecords = attendanceRecords.filter(
-        (a) => !isTeacherAttendanceRecord(a) && a.classId === cls.id
-      );
-      const todayRec = clsRecords.find((a) => a.date === todayDate);
+      const rawClsRecords = attendanceRecords
+        .filter((a) => !isTeacherAttendanceRecord(a) && a.classId === cls.id && Boolean(a.date))
+        .sort(sortByFreshness);
+
+      // Dedupe same-day class registers so duplicate records never double-count attendance
+      const byDate = new Map<string, AttendanceRecord>();
+      rawClsRecords.forEach((rec) => {
+        byDate.set(rec.date, rec);
+      });
+      const clsRecords = Array.from(byDate.values());
+      const todayRec = byDate.get(todayDate);
       let presentOrLate = 0;
       let total = 0;
       clsRecords.forEach((rec) => {
+        // Also dedupe duplicate student entries within the same day's register
+        const studentStatus = new Map<string, string>();
         (rec.records || []).forEach((st) => {
+          if (st?.studentId) studentStatus.set(st.studentId, st.status);
+        });
+        studentStatus.forEach((status) => {
           total += 1;
-          if (st.status === 'present' || st.status === 'late') presentOrLate += 1;
+          if (status === 'present' || status === 'late') presentOrLate += 1;
         });
       });
-      const rate = total > 0 ? Math.round((presentOrLate / total) * 100) : 0;
+      const rate = total > 0 ? Math.min(100, Math.round((presentOrLate / total) * 100)) : 0;
       const todayStatus = todayRec
         ? todayRec.isLocked === false
           ? 'In Progress'
@@ -229,13 +251,17 @@ export function PrincipalReports() {
       let promoted = 0;
       byStudent.forEach((entry) => {
         if (entry.total <= 0) return;
-        const pct = (entry.obtained / entry.total) * 100;
+        const pct = Math.min(100, Math.max(0, (entry.obtained / entry.total) * 100));
         pcts.push(pct);
         if (entry.standing === 'PROMOTED' || pct >= 40) promoted += 1;
       });
 
-      const avgPct = pcts.length > 0 ? (pcts.reduce((a, b) => a + b, 0) / pcts.length).toFixed(1) : null;
-      const passRate = pcts.length > 0 ? Math.round((promoted / pcts.length) * 100) : null;
+      const avgPct =
+        pcts.length > 0
+          ? Math.min(100, pcts.reduce((a, b) => a + b, 0) / pcts.length).toFixed(1)
+          : null;
+      const passRate =
+        pcts.length > 0 ? Math.min(100, Math.round((promoted / pcts.length) * 100)) : null;
       return {
         classId: cls.id,
         className: `${cls.name} (${cls.section || 'A'})`,
@@ -309,8 +335,18 @@ export function PrincipalReports() {
     };
   }, [activeTenant?.id, activeTenant?.schoolName, alignedStats, attendanceSummaryRows, examSummaryRows, selectedTerm, docRef, printActor, printedTimestamp, todayDate]);
 
+  const activeTabHasExportRows = useMemo(() => {
+    if (activeTab === 'attendance') return attendanceSummaryRows.length > 0;
+    if (activeTab === 'exams') return examSummaryRows.length > 0;
+    return alignedStats.classBreakdown.length > 0;
+  }, [activeTab, attendanceSummaryRows.length, examSummaryRows.length, alignedStats.classBreakdown.length]);
+
   const handleExportCSV = () => {
     if (!report) return;
+    if (!activeTabHasExportRows) {
+      toast.warning('No rows available to export for this report tab.');
+      return;
+    }
     if (activeTab === 'attendance') {
       const headers = ['Class', 'Today Status', 'Today Present', 'Today Absent', 'Registers Logged', 'Attendance Rate %'];
       const rows = attendanceSummaryRows.map((r) => [
@@ -354,6 +390,14 @@ export function PrincipalReports() {
 
   const handleDownloadA4Pdf = async () => {
     if (!report) return;
+    if (
+      alignedStats.classBreakdown.length === 0 &&
+      attendanceSummaryRows.length === 0 &&
+      examSummaryRows.length === 0
+    ) {
+      toast.warning('No report data available to generate an A4 PDF.');
+      return;
+    }
     setIsDownloadingPdf(true);
     try {
       const downloaded = await downloadA4ReportViaPythonOrPrint(
@@ -426,8 +470,10 @@ export function PrincipalReports() {
 
           <Button
             variant="outline"
+            disabled={!activeTabHasExportRows}
             onClick={handleExportCSV}
-            className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
+            title={!activeTabHasExportRows ? 'No data available to export' : 'Export current tab to CSV'}
+            className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5 shrink-0" /> Export CSV
           </Button>

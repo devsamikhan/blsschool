@@ -93,19 +93,33 @@ fn admin_create_user(
     validity_days: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    {
+    let caller = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        activation::validate_admin_privilege(&conn)?;
+        activation::validate_admin_privilege(&conn)?
+    };
+    if school_id.trim().is_empty() || user_id.trim().is_empty() || name.trim().is_empty() {
+        return Err("Invalid user provisioning payload: name, school_id, and user_id are required.".to_string());
     }
-    let perms = permissions.unwrap_or_else(|| vec!["all".to_string()]);
-    let days = validity_days.unwrap_or(365);
-    activation::generate_activation_token(school_id, user_id, name, role, perms, days)
+    let raw_perms = permissions.unwrap_or_default();
+    let (capped_role, capped_perms) =
+        activation::validate_role_and_permissions_ceiling(&caller, &role, &raw_perms)?;
+    let days = validity_days
+        .unwrap_or(365)
+        .clamp(1, activation::MAX_LOCAL_TOKEN_VALIDITY_DAYS);
+    activation::generate_activation_token(
+        school_id.trim().to_string(),
+        user_id.trim().to_string(),
+        name.trim().to_string(),
+        capped_role,
+        capped_perms,
+        days,
+    )
 }
 
 #[command]
 fn admin_purge_all_mock_data(state: State<'_, AppState>) -> Result<String, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    activation::validate_admin_privilege(&conn)?;
+    activation::validate_root_admin_privilege(&conn)?;
     db::purge_all_mock_data(&conn).map_err(|e| e.to_string())?;
     Ok("Mock data wiped. Only Root Admin (ADM001) retained.".to_string())
 }
@@ -186,6 +200,33 @@ fn query_native_sqlite(
     let sql = format!("SELECT * FROM {} LIMIT {}", actual_table, lim);
 
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    // R-12: Require an activated session and enforce table-level role gates before exposing SQLite rows
+    let session = activation::validate_active_session(&conn)?;
+    let is_admin_or_principal =
+        session.role == "superadmin" || session.role == "admin" || session.role == "principal" || session.school_id == "ADM001";
+    let is_finance_role =
+        is_admin_or_principal || session.role == "vice_principal" || session.role == "accountant";
+    if (actual_table == "node_metadata" || actual_table == "sync_changelog") && !is_admin_or_principal {
+        return Err(format!(
+            "Security Violation: role '{}' cannot query internal table '{}'.",
+            session.role, actual_table
+        ));
+    }
+    if (actual_table == "ledger" || actual_table == "daily_closings" || actual_table == "fee_records")
+        && !is_finance_role
+    {
+        return Err(format!(
+            "Security Violation: role '{}' cannot query financial table '{}'.",
+            session.role, actual_table
+        ));
+    }
+    if actual_table == "activity_logs" && !is_admin_or_principal {
+        return Err(format!(
+            "Security Violation: role '{}' cannot query audit log table '{}'.",
+            session.role, actual_table
+        ));
+    }
+
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let column_names: Vec<String> = stmt.column_names().into_iter().map(|s| s.to_string()).collect();
 
@@ -271,19 +312,57 @@ fn record_mutation(
     state: State<'_, AppState>,
 ) -> Result<SyncMutation, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::record_mutation(&conn, &entity_type, &entity_id, &mutation_type, &payload_json)
+    let session = activation::validate_active_session(&conn)?;
+    let mt = mutation_type.trim().to_ascii_uppercase();
+    if mt != "INSERT" && mt != "UPDATE" && mt != "DELETE" {
+        return Err(format!("Invalid mutation_type '{}'", mutation_type));
+    }
+    if entity_type.trim().is_empty() || entity_id.trim().is_empty() {
+        return Err("entity_type and entity_id are required".to_string());
+    }
+    let et = entity_type.trim().to_ascii_lowercase();
+    let is_admin_or_principal =
+        session.role == "superadmin" || session.role == "admin" || session.role == "principal" || session.school_id == "ADM001";
+    let is_finance_role =
+        is_admin_or_principal || session.role == "vice_principal" || session.role == "accountant";
+    if (et == "users" || et == "classes" || et == "node_metadata") && !is_admin_or_principal {
+        return Err(format!(
+            "Security Violation: role '{}' cannot mutate '{}'.",
+            session.role, entity_type
+        ));
+    }
+    if (et == "expenses" || et == "ledger" || et == "dailyclosings" || et == "daily_closings")
+        && !(is_admin_or_principal || session.role == "accountant")
+    {
+        return Err(format!(
+            "Security Violation: role '{}' cannot mutate financial entity '{}'.",
+            session.role, entity_type
+        ));
+    }
+    if (et == "feerecords" || et == "fee_records") && !is_finance_role {
+        return Err(format!(
+            "Security Violation: role '{}' cannot mutate fee records.",
+            session.role
+        ));
+    }
+    db::record_mutation(&conn, &entity_type, &entity_id, &mt, &payload_json)
         .map_err(|e| e.to_string())
 }
 
 #[command]
 fn get_pending_sync_mutations(since_clock: i64, state: State<'_, AppState>) -> Result<Vec<SyncMutation>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_pending_sync_mutations(&conn, since_clock).map_err(|e| e.to_string())
+    activation::validate_active_session(&conn)?;
+    db::get_pending_sync_mutations(&conn, since_clock.max(0)).map_err(|e| e.to_string())
 }
 
 #[command]
 fn apply_remote_delta(mutations: Vec<SyncMutation>, state: State<'_, AppState>) -> Result<usize, String> {
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    activation::validate_active_session(&conn)?;
+    if mutations.len() > 2000 {
+        return Err("Remote delta batch exceeds maximum allowed size (2000 mutations).".to_string());
+    }
     db::apply_remote_delta(&mut conn, mutations).map_err(|e| e.to_string())
 }
 
@@ -291,24 +370,40 @@ fn apply_remote_delta(mutations: Vec<SyncMutation>, state: State<'_, AppState>) 
 fn compact_sync_changelog(keep_days: i64, state: State<'_, AppState>) -> Result<usize, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     activation::validate_admin_privilege(&conn)?;
+    if keep_days < 1 {
+        return Err("Invalid keep_days: must be at least 1.".to_string());
+    }
     db::compact_sync_changelog(&conn, keep_days).map_err(|e| e.to_string())
 }
 
 #[command]
 fn get_academic_report(state: State<'_, AppState>) -> Result<AcademicSummaryReport, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    activation::validate_active_session(&conn)?;
     reports::generate_academic_report(&conn)
 }
 
 #[command]
 fn get_financial_report(state: State<'_, AppState>) -> Result<FinancialAuditReport, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let session = activation::validate_active_session(&conn)?;
+    let is_allowed = matches!(
+        session.role.as_str(),
+        "superadmin" | "admin" | "principal" | "vice_principal" | "accountant"
+    ) || session.school_id == "ADM001";
+    if !is_allowed {
+        return Err(format!(
+            "Security Violation: role '{}' cannot access financial audit reports.",
+            session.role
+        ));
+    }
     reports::generate_financial_report(&conn)
 }
 
 #[command]
 fn get_student_card_report(student_id: String, state: State<'_, AppState>) -> Result<StudentProgressReport, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    activation::validate_active_session(&conn)?;
     reports::generate_student_card(&conn, &student_id)
 }
 

@@ -14,6 +14,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   buildWhatsAppReminderMessage,
+  calculateStudentAdvanceWallet,
   computeDualWalletStats,
   formatRs,
   isAdvanceFeeRecord,
@@ -45,6 +46,7 @@ import {
   CheckCircle2,
   FileDown,
   MessageCircle,
+  MessageSquareText,
   CreditCard,
   ChevronDown,
   Copy,
@@ -58,6 +60,7 @@ import { EVENTS, useEventListener } from '@/lib/events';
 import { toast } from 'sonner';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { getWhatsAppActionLabel, openWhatsApp } from '@/lib/whatsapp';
+import { openSms } from '@/lib/sms';
 import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
@@ -272,6 +275,15 @@ export function AccountantReports() {
       if (stu.id) studentsById.set(stu.id, stu);
     }
 
+    // Compute available advance wallet credit per student across ALL non-deleted records
+    const allFeesByStudent = new Map<string, FeeRecord[]>();
+    for (const f of fees) {
+      if (f.isDeleted || !f.studentId) continue;
+      const list = allFeesByStudent.get(f.studentId);
+      if (list) list.push(f);
+      else allFeesByStudent.set(f.studentId, [f]);
+    }
+
     const byStudent = new Map<
       string,
       {
@@ -282,6 +294,8 @@ export function AccountantReports() {
         regNo: string;
         className: string;
         phone: string;
+        grossDue: number;
+        advanceCredit: number;
         dueAmount: number;
         unpaidCount: number;
         hasStudentProfile: boolean;
@@ -301,17 +315,49 @@ export function AccountantReports() {
         regNo: stu?.regNo || stu?.schoolId || 'N/A',
         className: f.className || '',
         phone: normalizedPhone,
+        grossDue: 0,
+        advanceCredit: 0,
         dueAmount: 0,
         unpaidCount: 0,
         hasStudentProfile: Boolean(stu),
         hasLinkedParent: linkedParentStudentIds.has(f.studentId),
       };
-      current.dueAmount = roundMoney(current.dueAmount + sanitizeMoney(f.balance));
+      current.grossDue = roundMoney(current.grossDue + sanitizeMoney(f.balance));
       current.unpaidCount += 1;
       byStudent.set(f.studentId, current);
     }
-    return Array.from(byStudent.values()).sort((a, b) => b.dueAmount - a.dueAmount);
-  }, [billableFees, students, linkedParentStudentIds]);
+
+    const result: Array<{
+      studentId: string;
+      classId: string;
+      studentName: string;
+      fatherName?: string;
+      regNo: string;
+      className: string;
+      phone: string;
+      grossDue: number;
+      advanceCredit: number;
+      dueAmount: number;
+      unpaidCount: number;
+      hasStudentProfile: boolean;
+      hasLinkedParent: boolean;
+    }> = [];
+
+    for (const entry of byStudent.values()) {
+      const stuAllFees = allFeesByStudent.get(entry.studentId) || [];
+      const advBal = calculateStudentAdvanceWallet(stuAllFees).advanceBalance;
+      const netDue = roundMoney(Math.max(0, entry.grossDue - advBal));
+      // Exclude students whose entire due is covered by available advance wallet credit
+      if (netDue <= 0.005) continue;
+      result.push({
+        ...entry,
+        advanceCredit: roundMoney(Math.min(advBal, entry.grossDue)),
+        dueAmount: netDue,
+      });
+    }
+
+    return result.sort((a, b) => b.dueAmount - a.dueAmount);
+  }, [fees, billableFees, students, linkedParentStudentIds]);
 
   const classFilteredDefaulters = useMemo(() => {
     if (selectedClassId === '__ALL__') return defaultersList;
@@ -1099,52 +1145,86 @@ export function AccountantReports() {
                         </p>
                       </div>
                     </label>
-                    <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
-                      {formatRs(d.dueAmount)}
+                    <span className="text-right shrink-0 whitespace-nowrap">
+                      <span className="font-extrabold text-rose-600 dark:text-rose-400 tabular-nums block">
+                        {formatRs(d.dueAmount)}
+                      </span>
+                      {d.advanceCredit > 0 && (
+                        <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums block">
+                          Adv. -{formatRs(d.advanceCredit)}
+                        </span>
+                      )}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
                     <span className="font-mono truncate min-w-0 flex-1">{d.phone}</span>
                     <span className="font-semibold shrink-0 tabular-nums whitespace-nowrap">{d.unpaidCount} Unpaid Challans</span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="grid grid-cols-3 gap-2 pt-1">
                     <Button
                       asChild
                       size="sm"
-                      className={cn(
-                        'min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5',
-                        d.phone === 'N/A' && 'col-span-2'
-                      )}
+                      className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1"
                     >
                       <Link to={`/accountant/fees?student=${encodeURIComponent(d.studentId)}`}>
-                        <CreditCard className="h-4 w-4 shrink-0" /> Collect
+                        <CreditCard className="h-3.5 w-3.5 shrink-0" /> Collect
                       </Link>
                     </Button>
-                    {d.phone !== 'N/A' && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        aria-label={`Send WhatsApp fee reminder to ${d.studentName}`}
-                        title={getWhatsAppActionLabel('Send fee reminder via')}
-                        onClick={() =>
-                          void openWhatsApp({
-                            phone: d.phone,
-                            message: buildWhatsAppReminderMessage(
-                              d.studentName,
-                              d.fatherName,
-                              d.dueAmount,
-                              'Outstanding Dues'
-                            ),
-                            recipientName: d.studentName,
-                            requirePhone: true,
-                          })
-                        }
-                        className="min-h-[44px] rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
-                      >
-                        <MessageCircle className="h-4 w-4 shrink-0" /> WhatsApp
-                      </Button>
-                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={d.phone === 'N/A'}
+                      aria-label={`Send WhatsApp fee reminder to ${d.studentName}`}
+                      title={
+                        d.phone === 'N/A'
+                          ? 'No parent/student phone number on file'
+                          : getWhatsAppActionLabel('Send fee reminder via')
+                      }
+                      onClick={() =>
+                        void openWhatsApp({
+                          phone: d.phone,
+                          message: buildWhatsAppReminderMessage(
+                            d.studentName,
+                            d.fatherName,
+                            d.dueAmount,
+                            'Outstanding Dues'
+                          ),
+                          recipientName: d.studentName,
+                          requirePhone: true,
+                        })
+                      }
+                      className="min-h-[44px] rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1 disabled:opacity-50"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5 shrink-0" /> WA
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={d.phone === 'N/A'}
+                      aria-label={`Send SMS fee reminder to ${d.studentName}`}
+                      title={
+                        d.phone === 'N/A'
+                          ? 'No parent/student phone number on file'
+                          : 'Send SMS fee reminder fallback'
+                      }
+                      onClick={() =>
+                        void openSms({
+                          phone: d.phone,
+                          message: buildWhatsAppReminderMessage(
+                            d.studentName,
+                            d.fatherName,
+                            d.dueAmount,
+                            'Outstanding Dues'
+                          ),
+                          recipientName: d.studentName,
+                        })
+                      }
+                      className="min-h-[44px] rounded-xl border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-xs font-semibold flex items-center justify-center gap-1 disabled:opacity-50"
+                    >
+                      <MessageSquareText className="h-3.5 w-3.5 shrink-0" /> SMS
+                    </Button>
                   </div>
                 </div>
                 );
@@ -1228,11 +1308,18 @@ export function AccountantReports() {
                   <td className="p-3.5 text-right text-slate-700 dark:text-slate-200 print:text-slate-800 font-semibold tabular-nums">
                     {d.unpaidCount}
                   </td>
-                  <td className="p-3.5 text-right font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 tabular-nums whitespace-nowrap">
-                    {formatRs(d.dueAmount)}
+                  <td className="p-3.5 text-right tabular-nums whitespace-nowrap">
+                    <span className="font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 block">
+                      {formatRs(d.dueAmount)}
+                    </span>
+                    {d.advanceCredit > 0 && (
+                      <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 block">
+                        Adv. -{formatRs(d.advanceCredit)}
+                      </span>
+                    )}
                   </td>
                   <td className="p-3.5 text-right print:hidden">
-                    <div className="inline-flex items-center gap-1.5">
+                    <div className="inline-flex items-center gap-1">
                       <Button
                         asChild
                         size="sm"
@@ -1242,31 +1329,61 @@ export function AccountantReports() {
                           Collect
                         </Link>
                       </Button>
-                      {d.phone !== 'N/A' && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Send WhatsApp fee reminder to ${d.studentName}`}
-                          title={getWhatsAppActionLabel('Send fee reminder via')}
-                          onClick={() =>
-                            void openWhatsApp({
-                              phone: d.phone,
-                              message: buildWhatsAppReminderMessage(
-                                d.studentName,
-                                d.fatherName,
-                                d.dueAmount,
-                                'Outstanding Dues'
-                              ),
-                              recipientName: d.studentName,
-                              requirePhone: true,
-                            })
-                          }
-                          className="min-h-[32px] h-8 w-8 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                        >
-                          <MessageCircle className="h-4 w-4" />
-                        </Button>
-                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={d.phone === 'N/A'}
+                        aria-label={`Send WhatsApp fee reminder to ${d.studentName}`}
+                        title={
+                          d.phone === 'N/A'
+                            ? 'No parent/student phone number on file'
+                            : getWhatsAppActionLabel('Send fee reminder via')
+                        }
+                        onClick={() =>
+                          void openWhatsApp({
+                            phone: d.phone,
+                            message: buildWhatsAppReminderMessage(
+                              d.studentName,
+                              d.fatherName,
+                              d.dueAmount,
+                              'Outstanding Dues'
+                            ),
+                            recipientName: d.studentName,
+                            requirePhone: true,
+                          })
+                        }
+                        className="min-h-[32px] h-8 w-8 p-0 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-40"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={d.phone === 'N/A'}
+                        aria-label={`Send SMS fee reminder to ${d.studentName}`}
+                        title={
+                          d.phone === 'N/A'
+                            ? 'No parent/student phone number on file'
+                            : 'Send SMS fee reminder fallback'
+                        }
+                        onClick={() =>
+                          void openSms({
+                            phone: d.phone,
+                            message: buildWhatsAppReminderMessage(
+                              d.studentName,
+                              d.fatherName,
+                              d.dueAmount,
+                              'Outstanding Dues'
+                            ),
+                            recipientName: d.studentName,
+                          })
+                        }
+                        className="min-h-[32px] h-8 w-8 p-0 rounded-lg text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-40"
+                      >
+                        <MessageSquareText className="h-4 w-4" />
+                      </Button>
                     </div>
                   </td>
                 </tr>

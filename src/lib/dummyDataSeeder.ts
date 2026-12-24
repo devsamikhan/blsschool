@@ -17,12 +17,24 @@ import {
   pushMutationToSupabase,
 } from './supabase/supabaseSync';
 import { assertTenantIsolation, getActiveTenantId } from './saas/tenantManager';
+import { hashCredentialSecret } from './security/credentialCrypto';
+import { getActiveAuthenticatedUser } from './security/rbacEngine';
 import type { UserRole } from '../types';
 
 export interface CleanSlateResetOptions {
   confirmTenantId?: string;
   actorRole?: UserRole;
+  initialAdminPassword?: string;
 }
+
+const isDevOrTestRuntime = (): boolean => {
+  const metaEnv =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as { env?: { DEV?: boolean; MODE?: string } }).env
+      : undefined;
+  if (metaEnv?.DEV || metaEnv?.MODE === 'test') return true;
+  return typeof process !== 'undefined' && Boolean(process.env?.VITEST);
+};
 
 export const purgeAndBootstrapRootAdminOnly = async (
   opts?: CleanSlateResetOptions
@@ -33,13 +45,20 @@ export const purgeAndBootstrapRootAdminOnly = async (
     return;
   }
 
-  if (opts?.confirmTenantId !== undefined && opts.confirmTenantId !== activeTenantId) {
+  if (!opts?.confirmTenantId || opts.confirmTenantId !== activeTenantId) {
     throw new Error(
-      `[Clean Slate] Confirmation mismatch: expected tenant "${activeTenantId}", got "${opts.confirmTenantId}".`
+      `[Clean Slate] Confirmation required: pass confirmTenantId="${activeTenantId}" to perform a campus reset.`
     );
   }
 
-  if (opts?.actorRole !== undefined && opts.actorRole !== 'admin' && opts.actorRole !== 'superadmin') {
+  const activeUser = getActiveAuthenticatedUser();
+  const effectiveRole = activeUser?.role ?? opts?.actorRole;
+  if (effectiveRole !== 'admin' && effectiveRole !== 'superadmin') {
+    throw new Error(
+      `[Clean Slate] Unauthorized role "${effectiveRole ?? 'none'}": only Root Admin or SuperAdmin can perform a campus reset.`
+    );
+  }
+  if (opts?.actorRole && opts.actorRole !== 'admin' && opts.actorRole !== 'superadmin') {
     throw new Error(
       `[Clean Slate] Unauthorized role "${opts.actorRole}": only Root Admin or SuperAdmin can perform a campus reset.`
     );
@@ -139,14 +158,35 @@ export const purgeAndBootstrapRootAdminOnly = async (
       }
     }
 
-    // 2. Preserve existing campus Root Admin, or bootstrap default Root Admin only if none exists
+    // 2. Preserve existing campus Root Admin, or bootstrap Root Admin only with an explicit password / env var (never hardcoded in prod)
     if (!preservedCampusAdmin && activeTenantId === DEFAULT_TENANT_ID) {
+      const envBootstrapPassword =
+        typeof import.meta !== 'undefined'
+          ? (
+              (import.meta as { env?: { VITE_BOOTSTRAP_ADMIN_PASSWORD?: string } }).env
+                ?.VITE_BOOTSTRAP_ADMIN_PASSWORD || ''
+            ).trim()
+          : '';
+      const resolvedBootstrapPassword =
+        opts?.initialAdminPassword?.trim() ||
+        envBootstrapPassword ||
+        (isDevOrTestRuntime() ? 'welcome123' : '');
+      if (!resolvedBootstrapPassword) {
+        throw new Error(
+          '[Clean Slate] Cannot bootstrap a new Root Admin without a password. Provide initialAdminPassword or configure VITE_BOOTSTRAP_ADMIN_PASSWORD.'
+        );
+      }
+      const passwordHash = await hashCredentialSecret(resolvedBootstrapPassword);
       const defaultRootAdmin = {
         id: 'user-root-admin',
         name: 'Institutional Root Admin',
         role: 'admin' as const,
         schoolId: 'ADM001',
-        password: 'welcome123',
+        password: '',
+        passwordHash,
+        hasPassword: true,
+        mustChangePassword: true,
+        passwordUpdatedAt: new Date().toISOString(),
         email: 'admin@blsschool.edu.pk',
         phone: '+92 300 0000000',
         address: 'BLS Esakhel Campus Master Node',

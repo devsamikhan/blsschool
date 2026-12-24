@@ -259,25 +259,44 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   }, [fee, baseDisplayFee, concessionDisplay, appliedLateFine]);
   const issueDateLabel = useMemo(() => new Date().toLocaleDateString('en-GB'), []);
   const standardLateFine = appliedLateFine > 0 ? appliedLateFine : 300;
+  const challanStatusLower = (fee?.status || '').toLowerCase();
+  const isChallanStatusPaid = challanStatusLower === 'paid';
   const signedBalanceInfo = useMemo(
-    () => formatSignedChallanBalance(feeBreakdown.totalPayable, feeBreakdown.receivedAmount),
-    [feeBreakdown.totalPayable, feeBreakdown.receivedAmount]
+    () =>
+      isChallanStatusPaid
+        ? formatSignedChallanBalance(
+            feeBreakdown.totalPayable,
+            Math.max(feeBreakdown.totalPayable, feeBreakdown.receivedAmount)
+          )
+        : formatSignedChallanBalance(feeBreakdown.totalPayable, feeBreakdown.receivedAmount),
+    [isChallanStatusPaid, feeBreakdown.totalPayable, feeBreakdown.receivedAmount]
   );
-  const computedBalance = fee
+  const rawComputedBalance = fee
     ? fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0))
     : 0;
-  const printableAmount = fee ? (computedBalance > 0 ? computedBalance : fee.totalFee) : 0;
+  const computedBalance = isChallanStatusPaid ? 0 : Math.max(0, rawComputedBalance);
+  const printableAmount = fee
+    ? isChallanStatusPaid
+      ? 0
+      : computedBalance > 0
+        ? computedBalance
+        : fee.totalFee
+    : 0;
   const payableByDueDate = Math.max(0, printableAmount - appliedLateFine);
-  const payableAfterDueDate = payableByDueDate + standardLateFine;
-  const isAlreadyOverdue = fee
+  const payableAfterDueDate = isChallanStatusPaid
+    ? feeBreakdown.totalPayable
+    : payableByDueDate + standardLateFine;
+  const isAlreadyOverdue = fee && !isChallanStatusPaid
     ? fee.status === 'overdue' || appliedLateFine > 0 || isFeeOverdue(fee)
     : false;
   const primaryPayableAmount = fee
-    ? computedBalance > 0
-      ? isAlreadyOverdue
-        ? printableAmount
-        : payableByDueDate
-      : printableAmount
+    ? isChallanStatusPaid
+      ? 0
+      : computedBalance > 0
+        ? isAlreadyOverdue
+          ? printableAmount
+          : payableByDueDate
+        : printableAmount
     : 0;
   const challanAmountInWords = convertNumberToWords(feeBreakdown.totalPayable);
   const amountInWords = convertNumberToWords(primaryPayableAmount);
@@ -303,8 +322,6 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const contactLabel = formatPkPhone(rawContact) || rawContact || '';
   const printedTimestamp = new Date().toLocaleString('en-GB');
   const latestPayment = paymentsList[paymentsList.length - 1];
-  const challanStatusLower = (fee?.status || '').toLowerCase();
-  const isChallanStatusPaid = challanStatusLower === 'paid';
   const challanDaysOverdue = isChallanStatusPaid ? 0 : computeDaysOverdue(fee?.dueDate);
   const challanPaidMethodLabel = isChallanStatusPaid
     ? formatChallanPaymentMethodBadge(
@@ -361,11 +378,14 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           phone: contactLabel || undefined,
           monthlyFee: baseDisplayFee,
         } as User);
+      const normalizedFeeForPrint: FeeRecord = isChallanStatusPaid
+        ? { ...fee, balance: 0, status: 'paid' }
+        : fee;
       const html2Part = buildBulk3PartChallanHtml(
-        [{ student: studentObj, studentFees: studentFeeRecords, singleFee: fee }],
+        [{ student: studentObj, studentFees: studentFeeRecords, singleFee: normalizedFeeForPrint }],
         {
           monthYear: `${fee.month} ${fee.year}`.trim(),
-          lateFine: standardLateFine,
+          lateFine: isChallanStatusPaid ? 0 : standardLateFine,
           schoolName: schoolDisplayName,
           schoolPhone: schoolPhoneFormatted,
           schoolLogoUrl,
@@ -683,25 +703,25 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       annualAndOther: feeBreakdown.annualCharges + feeBreakdown.otherCharges,
       concessionAmount: concessionDisplay,
       concessionType: fee.concessionType || 'Policy',
-      lateFine: appliedLateFine,
+      lateFine: isChallanStatusPaid ? 0 : appliedLateFine,
       appliedLateFine,
-      standardLateFine,
+      standardLateFine: isChallanStatusPaid ? 0 : standardLateFine,
       totalFee: fee.totalFee,
       totalPayable: feeBreakdown.totalPayable,
       totalWithinDue: feeBreakdown.totalPayable,
       totalAfterDue:
-        computedBalance > 0 && appliedLateFine === 0
+        !isChallanStatusPaid && computedBalance > 0 && appliedLateFine === 0
           ? feeBreakdown.totalPayable + standardLateFine
           : feeBreakdown.totalPayable,
       receivedAmount: feeBreakdown.receivedAmount,
       paid: fee.paid || 0,
-      balance: computedBalance,
-      signedBalance: signedBalanceInfo.signedBalance,
+      balance: isChallanStatusPaid ? 0 : computedBalance,
+      signedBalance: isChallanStatusPaid ? Math.max(0, signedBalanceInfo.signedBalance) : signedBalanceInfo.signedBalance,
       issueDate: issueDateLabel,
-      primaryPayableAmount: printMode === 'challan3' ? feeBreakdown.totalPayable : primaryPayableAmount,
+      primaryPayableAmount: printMode === 'challan3' ? (isChallanStatusPaid ? 0 : feeBreakdown.totalPayable) : primaryPayableAmount,
       payableAfterDueDate:
         printMode === 'challan3'
-          ? computedBalance > 0 && appliedLateFine === 0
+          ? !isChallanStatusPaid && computedBalance > 0 && appliedLateFine === 0
             ? feeBreakdown.totalPayable + standardLateFine
             : feeBreakdown.totalPayable
           : payableAfterDueDate,
@@ -780,8 +800,8 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
                 year: 'numeric',
               })
             : undefined,
-          lateFine: appliedLateFine > 0 ? 0 : standardLateFine,
-          daysOverdue: fee.status === 'paid' ? 0 : computeDaysOverdue(fee.dueDate),
+          lateFine: isChallanStatusPaid || appliedLateFine > 0 ? 0 : standardLateFine,
+          daysOverdue: isChallanStatusPaid ? 0 : computeDaysOverdue(fee.dueDate),
           schoolPhone: schoolPhoneFormatted,
           plainText,
         })
@@ -1097,7 +1117,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
                     className="flex-1 text-right font-mono font-black text-xs tabular-nums whitespace-nowrap"
                     style={{ color: signedBalanceInfo.textColor }}
                   >
-                    {signedBalanceInfo.formatted}
+                    {isChallanStatusPaid && signedBalanceInfo.signedBalance <= 0 ? 'Rs 0' : signedBalanceInfo.formatted}
                   </span>
                 </div>
                 <div className="pl-[22px] mt-1.5 pt-1 border-t border-dashed border-slate-900/15 space-y-0.5">
@@ -1210,8 +1230,10 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
               <p className="text-sm font-black text-rose-600 uppercase italic">
                 {fee.dueDate ? new Date(fee.dueDate).toLocaleDateString() : '08th of Month'}
               </p>
-              <p className="text-[10px] font-bold uppercase text-slate-500 mt-0.5">Status: {fee.status}</p>
-              {fee.status !== 'paid' && (
+              <p className="text-[10px] font-bold uppercase text-slate-500 mt-0.5">
+                Status: {isChallanStatusPaid ? 'PAID' : fee.status}
+              </p>
+              {!isChallanStatusPaid && computedBalance > 0 && (
                 <p className="text-[9px] font-bold text-slate-500 mt-1 break-words tabular-nums">
                   After Due Date (+Rs {standardLateFine}): Rs {payableAfterDueDate.toLocaleString()}
                 </p>
@@ -1243,15 +1265,19 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             <div className="h-px bg-slate-200 mt-2" />
             <div className="flex justify-between items-baseline gap-2 text-base sm:text-lg font-black text-slate-950 pt-1 uppercase">
               <span className="min-w-0 break-words">
-                {computedBalance > 0
-                  ? isAlreadyOverdue
-                    ? 'Payable Now (Overdue)'
-                    : 'Payable By Due Date'
-                  : 'Total Settled'}
+                {isChallanStatusPaid
+                  ? 'Balance Payable (PAID)'
+                  : computedBalance > 0
+                    ? isAlreadyOverdue
+                      ? 'Payable Now (Overdue)'
+                      : 'Payable By Due Date'
+                    : 'Total Settled'}
               </span>
-              <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {primaryPayableAmount.toLocaleString()}</span>
+              <span className="shrink-0 whitespace-nowrap tabular-nums">
+                Rs {(isChallanStatusPaid ? 0 : primaryPayableAmount).toLocaleString()}
+              </span>
             </div>
-            {computedBalance > 0 && appliedLateFine === 0 && (
+            {!isChallanStatusPaid && computedBalance > 0 && appliedLateFine === 0 && (
               <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-rose-600 uppercase">
                 <span className="min-w-0 break-words">Payable After Due Date (Incl. Rs {standardLateFine} Fine)</span>
                 <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {payableAfterDueDate.toLocaleString()}</span>
@@ -1375,7 +1401,9 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </div>
         <div className="flex justify-between items-baseline gap-2 font-bold">
           <span className="min-w-0 break-words">Balance Due:</span>
-          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {computedBalance.toLocaleString()}</span>
+          <span className="shrink-0 whitespace-nowrap tabular-nums">
+            {isChallanStatusPaid ? 'Rs 0 (PAID)' : `Rs ${computedBalance.toLocaleString()}`}
+          </span>
         </div>
       </div>
       {paymentsList.length > 0 && (

@@ -179,6 +179,9 @@ async function syncRefundToOperationalFeeRecords(params: {
   studentId: string;
   refundNo: string;
   refundAmount: number;
+  refundDate: string;
+  refundMethod: 'cash' | 'bank';
+  approvedBy: string;
   refundFromAdvance: boolean;
   reason: string;
   linkedReceiptNo?: string | null;
@@ -226,6 +229,10 @@ async function syncRefundToOperationalFeeRecords(params: {
     return { matched: false, updatedCount: 0 };
   }
 
+  const safeRefundDate = /^\d{4}-\d{2}-\d{2}/.test((params.refundDate || '').trim())
+    ? `${params.refundDate.trim().slice(0, 10)}T12:00:00.000Z`
+    : new Date().toISOString();
+
   let remaining = roundMoney(sanitizeMoney(params.refundAmount));
   let updatedCount = 0;
   for (const target of candidates) {
@@ -237,22 +244,21 @@ async function syncRefundToOperationalFeeRecords(params: {
     const nextPaid = roundMoney(Math.max(0, currentPaid - deduct));
     remaining = roundMoney(remaining - deduct);
 
-    const updatedPayments = Array.isArray(target.payments)
+    // Keep all original historical payment entries IMMUTABLE and append a dated negative refund entry
+    const existingPayments = Array.isArray(target.payments)
       ? target.payments.map((p) => ({ ...p }))
-      : undefined;
-    if (updatedPayments && updatedPayments.length > 0) {
-      let toDeduct = deduct;
-      for (let i = updatedPayments.length - 1; i >= 0 && toDeduct > 0.005; i--) {
-        if (updatedPayments[i].method === 'advance') continue;
-        const pAmt = roundMoney(sanitizeMoney(updatedPayments[i].amount));
-        if (pAmt <= 0) continue;
-        const take = roundMoney(Math.min(toDeduct, pAmt));
-        updatedPayments[i].amount = roundMoney(pAmt - take);
-        toDeduct = roundMoney(toDeduct - take);
-      }
-    }
+      : [];
+    const refundEntry = {
+      id: `ref_${Date.now()}_${updatedCount}_${Math.random().toString(36).slice(2, 6)}`,
+      amount: -deduct,
+      date: safeRefundDate,
+      method: (params.refundMethod === 'bank' ? 'bank' : 'cash') as 'cash' | 'bank',
+      receiptNo: params.refundNo,
+      receivedBy: params.approvedBy || 'Accountant',
+    };
+    const updatedPayments = [...existingPayments, refundEntry];
 
-    const refundTag = `[Refund ${params.refundNo}: Rs. ${deduct.toLocaleString()} (${params.reason})]`;
+    const refundTag = `[Refund ${params.refundNo} (${params.refundDate}): -Rs. ${deduct.toLocaleString()} (${params.reason})]`;
     const nextDesc = target.description ? `${target.description} ${refundTag}` : refundTag;
 
     if (isAdvanceFeeRecord(target)) {
@@ -1226,6 +1232,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         studentId: selectedStudent.id,
         refundNo: rfd.refund_no,
         refundAmount: amount,
+        refundDate: refDate,
+        refundMethod: refMethod,
+        approvedBy: resolvedCurrentUserId,
         refundFromAdvance: refFromAdvance,
         reason: refReason.trim(),
         linkedReceiptNo: linkedErpPayment?.receipt_no ?? null,
