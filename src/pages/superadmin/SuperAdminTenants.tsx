@@ -1086,16 +1086,12 @@ export function SuperAdminTenants() {
       {/* Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div className="space-y-1 min-w-0">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
-              <Building2 className="h-3.5 w-3.5" />
-              Campus Tenant Directory
-            </span>
+          <div className="space-y-0.5 min-w-0">
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Schools &amp; Multi-Tenant Governance
+              Schools
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              Onboard campuses, manage feature flags &amp; quotas, or impersonate any school admin workspace.
+              Onboard campuses, manage quotas, or impersonate admins.
             </p>
           </div>
 

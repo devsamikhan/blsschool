@@ -722,7 +722,7 @@ export function AdminQrAttendance() {
             </div>
 
             {/* Desktop Table (>=768px) */}
-            <div className="hidden md:block overflow-x-auto">
+            <div className="hidden md:block overflow-x-auto overscroll-x-contain">
               <table className="w-full text-xs text-left">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px]">

@@ -426,7 +426,7 @@ export function UserBulkToolbar({
         </div>
 
         {/* Status, Select-All & Smart Audit Filter Chips */}
-        <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-2 pb-0.5 sm:pb-0">
+        <div className="flex flex-nowrap overflow-x-auto overscroll-x-contain no-scrollbar sm:flex-wrap items-center gap-2 pb-0.5 sm:pb-0">
           {onToggleSelectAllVisible && visibleSelectableIds.length > 0 && (
             <label className="min-h-[44px] sm:min-h-[38px] shrink-0 whitespace-nowrap px-3 py-1 rounded-full text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
               <input
@@ -540,7 +540,7 @@ export function UserBulkToolbar({
         <div
           role="region"
           aria-label="Bulk user actions"
-          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-5xl z-40 rounded-2xl border border-slate-700/80 bg-slate-900/95 dark:bg-slate-950/95 text-white px-4 py-3 shadow-2xl backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-5xl z-40 rounded-2xl border border-slate-700/80 bg-slate-900 dark:bg-slate-950 text-white px-4 py-3 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="flex items-center gap-2.5">
             <span className="inline-flex h-7 px-2.5 items-center justify-center rounded-full bg-indigo-500 text-xs font-bold tabular-nums whitespace-nowrap">

@@ -224,8 +224,10 @@ export function PrincipalNewsManage() {
         toast.success('Article updated successfully.');
       } else {
         await createNews({
-          ...payload as Omit<NewsItem, 'id' | 'publishedAt' | 'author'>,
-          author: user?.name || 'Principal Office',
+          ...(payload as Omit<NewsItem, 'id' | 'publishedAt' | 'author'>),
+          author:
+            user?.name ||
+            (user?.role === 'vice_principal' ? 'Vice Principal Office' : 'Principal Office'),
           publishedAt: new Date().toISOString(),
         });
         toast.success('Article published live to school portal.');
@@ -368,19 +370,11 @@ export function PrincipalNewsManage() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Academic Leadership
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Public Relations &amp; Media
-            </span>
-          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Institutional News &amp; Media
+            School News
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Publish official school press releases, academic achievements, and campus activities.
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Publish news, achievements, and campus updates.
           </p>
         </div>
 
@@ -388,12 +382,12 @@ export function PrincipalNewsManage() {
           <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
             <Link
               to="/principal/announcements"
-              className="flex-1 sm:flex-initial min-h-[38px] px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Megaphone className="h-3.5 w-3.5 shrink-0" /> Notices &amp; Circulars
+              <Megaphone className="h-3.5 w-3.5 shrink-0" /> Notices
             </Link>
-            <span className="flex-1 sm:flex-initial min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
-              <Newspaper className="h-3.5 w-3.5 shrink-0" /> Public News &amp; Media
+            <span className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
+              <Newspaper className="h-3.5 w-3.5 shrink-0" /> School News
             </span>
           </div>
 
@@ -443,33 +437,29 @@ export function PrincipalNewsManage() {
       {/* Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Articles</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Articles</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{news.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Published stories</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Live on Portal</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Live</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {news.filter((n) => n.isActive).length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Publicly visible</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Campus Events</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Events</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
             {news.filter((n) => n.category === 'event').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Events coverage</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Academic News</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Academic</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
             {news.filter((n) => n.category === 'academic').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Achievements &amp; updates</p>
         </div>
       </div>
 

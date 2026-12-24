@@ -1,20 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
+  ArrowLeftRight,
   ArrowRight,
   Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
   CreditCard,
+  ExternalLink,
   FileDown,
   FileText,
-  Info,
+  Phone,
   Plus,
   Printer,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   User as UserIcon,
   Wallet,
@@ -24,7 +27,7 @@ import { cn } from '@/lib/utils';
 import { fetchAPI, getFeeRecordsByStudent, updateFeeRecord } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { reactiveStore } from '@/lib/reactiveStore';
-import { resolveStudentFatherName } from '@/lib/studentIdentity';
+import { resolveStudentFatherName, resolveStudentRegNo } from '@/lib/studentIdentity';
 import {
   calculateStudentAdvanceWallet,
   convertNumberToWords,
@@ -63,7 +66,7 @@ import type { Class, FeeRecord, User, UserRole } from '@/types';
 import type { UseAccountingErpResult } from './useAccountingErp';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
@@ -142,14 +145,34 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function getStudentInitials(name?: string | null): string {
+  const parts = (name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'ST';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
+}
+
+function parseSignedMoney(val: unknown): number {
+  if (val === null || val === undefined || val === '') return 0;
+  const n = typeof val === 'number' ? val : Number(String(val).replace(/,/g, '').trim());
+  if (!Number.isFinite(n)) return 0;
+  return roundMoney(Math.max(-1e12, Math.min(1e12, n)));
+}
+
 function formatCurrency(amount: number, currency: string): string {
-  const safe = roundMoney(sanitizeMoney(amount));
-  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
+  const safe = parseSignedMoney(amount);
+  const isNeg = safe < 0;
+  const abs = Math.abs(safe);
+  const isWhole = Math.abs(abs - Math.round(abs)) < 0.005;
   const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
-  return `${displayCurrency} ${safe.toLocaleString('en-US', {
+  const formatted = abs.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
-  })}`;
+  });
+  return isNeg ? `-${displayCurrency} ${formatted}` : `${displayCurrency} ${formatted}`;
 }
 
 async function syncRefundToOperationalFeeRecords(params: {
@@ -161,7 +184,7 @@ async function syncRefundToOperationalFeeRecords(params: {
   linkedReceiptNo?: string | null;
   linkedPaymentId?: string | null;
 }): Promise<{ matched: boolean; updatedCount: number }> {
-  const opFees = (await getFeeRecordsByStudent(params.studentId).catch(() => []))
+  const opFees = (await getFeeRecordsByStudent(params.studentId))
     .filter((f) => !f.isDeleted);
   if (opFees.length === 0) return { matched: false, updatedCount: 0 };
 
@@ -287,12 +310,33 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   currency,
   initialStudentId,
 }) => {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const resolvedBundle = bundle ?? erp?.bundle;
   const resolvedTenantId = tenantId || erp?.tenantId || 'bls-esakhel-main';
   const resolvedCurrentUserId = currentUserId || erp?.user?.schoolId || erp?.user?.id || 'ADM001';
   const resolvedOnRefresh = onRefresh ?? erp?.refresh ?? (async () => {});
   const activeCurrency = currency || resolvedBundle?.settings?.base_currency || 'PKR';
   const resolvedRole = erp?.user?.role ?? currentUserRole;
+  const roleLower = (resolvedRole || '').toLowerCase();
+  const roleBasePath =
+    roleLower === 'vice_principal'
+      ? 'vice_principal'
+      : roleLower === 'admin'
+        ? 'admin'
+        : 'accountant';
+  const feeCollectionBase =
+    roleLower === 'admin' ? '/admin/accounting-erp?tab=student_fees' : `/${roleBasePath}/fees`;
+  const buildFeeCollectionUrl = (studentIdParam?: string) => {
+    if (roleLower === 'admin') {
+      return studentIdParam
+        ? `/admin/accounting-erp?tab=student_fees&student=${encodeURIComponent(studentIdParam)}`
+        : '/admin/accounting-erp?tab=student_fees';
+    }
+    return studentIdParam
+      ? `/${roleBasePath}/fees?student=${encodeURIComponent(studentIdParam)}`
+      : `/${roleBasePath}/fees`;
+  };
   const canIssueRefund = erp?.user
     ? hasUserPermission(erp.user, 'fees.waive') ||
       hasUserPermission(erp.user, 'approvals.review') ||
@@ -339,11 +383,13 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const [classesList, setClassesList] = useState<Class[]>([]);
   const [feeRecordsTick, setFeeRecordsTick] = useState<number>(0);
   const [loadingStudents, setLoadingStudents] = useState<boolean>(false);
+  const [studentsError, setStudentsError] = useState<string | null>(null);
   const [studentSearch, setStudentSearch] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudentId || '');
   const [isStudentDropdownOpen, setIsStudentDropdownOpen] = useState<boolean>(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
   const comboboxRef = useRef<HTMLDivElement>(null);
+  const listboxRef = useRef<HTMLDivElement>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   // Date range state
@@ -403,9 +449,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     [resolvedBundle?.bankAccounts]
   );
 
-  // Load students list and class labels
+  // Load students list and class labels (without blindly auto-selecting first student)
   const loadStudents = useCallback(async () => {
     setLoadingStudents(true);
+    setStudentsError(null);
     try {
       const [users, fetchedClasses] = await Promise.all([
         fetchAPI<User[]>('/users'),
@@ -420,15 +467,15 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       setStudents(filtered);
       if (initialStudentId && filtered.some((s) => s.id === initialStudentId)) {
         setSelectedStudentId(initialStudentId);
-      } else if (filtered.length > 0 && !selectedStudentId) {
-        setSelectedStudentId(filtered[0].id);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load students.');
+      const msg = err instanceof Error ? err.message : 'Failed to load students.';
+      setStudentsError(msg);
+      toast.error(msg);
     } finally {
       setLoadingStudents(false);
     }
-  }, [resolvedTenantId, selectedStudentId, initialStudentId]);
+  }, [resolvedTenantId, initialStudentId]);
 
   const classNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -452,13 +499,63 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     [classNameById]
   );
 
+  const openStudentProfile = useCallback(
+    (studentId: string) => {
+      const safeId = (studentId || '').trim();
+      if (!safeId) return;
+      setIsStudentDropdownOpen(false);
+      setStudentSearch('');
+      navigate(`/${roleBasePath}/student-ledger/${encodeURIComponent(safeId)}`);
+    },
+    [navigate, roleBasePath]
+  );
+
+  const handleSwitchStudent = useCallback(() => {
+    setSelectedStudentId('');
+    setStudentSearch('');
+    setHistory(null);
+    setHistoryError(null);
+    setIsStudentDropdownOpen(false);
+    if (searchParams.has('student')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('student');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const getStudentMeta = useCallback(
+    (st: User) => {
+      const lookupUsers = allUsersDirectory.length > 0 ? allUsersDirectory : students;
+      const regNo = resolveStudentRegNo({
+        student: st,
+        allUsers: lookupUsers,
+        fallback: st.schoolId || st.id,
+      });
+      const fatherName = resolveStudentFatherName({
+        student: st,
+        allUsers: lookupUsers,
+        fallback: '',
+      });
+      const rawPhone = (st.whatsappPhone || st.phone || '').trim();
+      const phone = formatPkPhone(rawPhone) || rawPhone;
+      const classLabel = resolveClassLabel(st.classId);
+      const initials = getStudentInitials(st.name);
+      return { regNo, fatherName, phone, classLabel, initials };
+    },
+    [allUsersDirectory, students, resolveClassLabel]
+  );
+
   useEffect(() => {
     void loadStudents();
   }, [loadStudents]);
 
   useEffect(() => {
-    if (initialStudentId && students.some((s) => s.id === initialStudentId)) {
-      setSelectedStudentId(initialStudentId);
+    if (initialStudentId) {
+      if (students.length === 0 || students.some((s) => s.id === initialStudentId)) {
+        setSelectedStudentId(initialStudentId);
+      }
+    } else {
+      setSelectedStudentId('');
     }
   }, [initialStudentId, students]);
 
@@ -485,6 +582,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     [students, selectedStudentId]
   );
 
+  const selectedStudentMeta = useMemo(
+    () => (selectedStudent ? getStudentMeta(selectedStudent) : null),
+    [selectedStudent, getStudentMeta]
+  );
+
   const operationalStudentFees = useMemo(() => {
     if (!selectedStudentId) return [];
     const allOps = reactiveStore.getCollection<FeeRecord>('feeRecords', resolvedTenantId);
@@ -496,9 +598,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
   const operationalSummary = useMemo(() => {
     const billable = operationalStudentFees.filter((f) => !isAdvanceFeeRecord(f));
-    const totalBilled = roundMoney(billable.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0));
+    const totalBilled = roundMoney(billable.reduce((s, f) => s + parseSignedMoney(f.totalFee), 0));
     const totalCollected = roundMoney(billable.reduce((s, f) => s + resolveReceivedAmount(f), 0));
-    const totalPending = roundMoney(billable.reduce((s, f) => s + sanitizeMoney(f.balance), 0));
+    const totalPending = roundMoney(billable.reduce((s, f) => s + parseSignedMoney(f.balance), 0));
     const advanceBalance = calculateStudentAdvanceWallet(operationalStudentFees).advanceBalance;
     return {
       count: billable.length,
@@ -533,8 +635,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const loadHistory = useCallback(async () => {
     if (!selectedStudentId) {
       setHistory(null);
+      setHistoryError(null);
       return;
     }
+    setHistory(null);
     setLoadingHistory(true);
     setHistoryError(null);
     try {
@@ -682,7 +786,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
     const resolvedFatherName = resolveStudentFatherName({
       student: selectedStudent,
-      allUsers: reactiveStore.getCollection<User>('users', resolvedTenantId || undefined),
+      allUsers:
+        allUsersDirectory.length > 0
+          ? allUsersDirectory
+          : reactiveStore.getCollection<User>('users', resolvedTenantId || undefined),
       fallback: '—',
     });
 
@@ -990,7 +1097,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       .filter((a) => a.amount > 0);
 
     const sumAlloc = roundMoney(allocations.reduce((s, a) => s + a.amount, 0));
-    if (sumAlloc > amount) {
+    if (sumAlloc > amount + 0.005) {
       toast.error('Total allocated amount cannot exceed the payment amount.');
       return;
     }
@@ -1014,7 +1121,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         receivedBy: resolvedCurrentUserId,
         idempotencyKey,
       });
-      const unallocAmt = roundMoney(sanitizeMoney(res.unallocated_amount ?? 0));
+      const unallocAmt = parseSignedMoney(res.unallocated_amount ?? 0);
       toast.success(
         `Receipt ${res.receipt_no} saved. Allocated: ${formatCurrency(res.allocated_amount ?? 0, activeCurrency)}` +
           (unallocAmt > 0
@@ -1083,8 +1190,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     }
     if (refFromAdvance) {
       const maxAdvance = linkedErpPayment
-        ? roundMoney(sanitizeMoney(linkedErpPayment.unallocated_amount))
-        : roundMoney(sanitizeMoney(history?.summary?.advance_credit ?? 0));
+        ? parseSignedMoney(linkedErpPayment.unallocated_amount)
+        : parseSignedMoney(history?.summary?.advance_credit ?? 0);
       if (amount > maxAdvance + 0.005) {
         toast.error(
           `Refund amount (${formatCurrency(amount, activeCurrency)}) exceeds available advance credit (${formatCurrency(maxAdvance, activeCurrency)}).`
@@ -1147,10 +1254,51 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!isStudentDropdownOpen || !listboxRef.current) return;
+    const activeOption = listboxRef.current.querySelector<HTMLElement>(
+      `#student-option-${highlightedIndex}`
+    );
+    if (activeOption && typeof activeOption.scrollIntoView === 'function') {
+      activeOption.scrollIntoView({ block: 'nearest' });
+    }
+  }, [highlightedIndex, isStudentDropdownOpen]);
+
+  const paymentOverAllocated =
+    paymentAllocationSummary.totalAllocated > paymentAllocationSummary.totalPay + 0.005;
+
+  const refundMaxHint = useMemo(() => {
+    const linked = refPaymentId
+      ? history?.payments?.find((p) => p.id === refPaymentId)
+      : undefined;
+    if (refFromAdvance) {
+      return {
+        label: 'Available advance credit',
+        amount: linked
+          ? parseSignedMoney(linked.unallocated_amount)
+          : parseSignedMoney(history?.summary?.advance_credit ?? 0),
+      };
+    }
+    if (linked) {
+      return {
+        label: `Max from receipt ${linked.receipt_no}`,
+        amount: parseSignedMoney(linked.amount),
+      };
+    }
+    return null;
+  }, [refPaymentId, refFromAdvance, history]);
+
   const printedTimestamp = new Date().toLocaleString('en-GB');
+  const printFatherName = selectedStudent
+    ? resolveStudentFatherName({
+        student: selectedStudent,
+        allUsers: allUsersDirectory.length > 0 ? allUsersDirectory : students,
+        fallback: '—',
+      })
+    : '—';
 
   return (
-    <div className="space-y-6 sfh-a4-printable">
+    <div className="space-y-4 sm:space-y-5 sfh-a4-printable">
       <style>
         {`
           @media print {
@@ -1186,8 +1334,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <p className="text-xs font-bold uppercase tracking-widest text-slate-600">{schoolName}</p>
               <h1 className="text-xl font-bold uppercase mt-0.5">Student Financial Statement</h1>
               <p className="text-xs text-slate-700 mt-1">
-                Student: <strong>{selectedStudent.name}</strong> ({selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) | Class:{' '}
-                {resolveClassLabel(selectedStudent.classId)} | Father: {selectedStudent.fatherName || 'N/A'}
+                Student: <strong>{selectedStudent.name}</strong> ({selectedStudentMeta?.regNo || selectedStudent.schoolId || selectedStudent.id}) | Class:{' '}
+                {resolveClassLabel(selectedStudent.classId)} | Father: {printFatherName}
                 {(selectedStudent.whatsappPhone || selectedStudent.phone) ? ` | Contact: ${formatPkPhone(selectedStudent.whatsappPhone || selectedStudent.phone)}` : ''}
               </p>
               <p className="text-[11px] text-slate-600 mt-0.5">
@@ -1204,91 +1352,53 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         </div>
       )}
 
-      {/* Unified Fee Counter Clarity Banner */}
-      <div className="print:hidden rounded-2xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-3 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed min-w-0">
-          <Info className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-          <p className="min-w-0">
-            Fee collection &amp; 2&times;A5 challans are managed in <strong>Fee Collection</strong> (<code>/accountant/fees</code>) &mdash; your single counter for Cash/Bank, discounts, family bundles &amp; advance wallets. This view shows your <strong>GL Ledger &amp; Payment Audit History</strong> (including legacy ERP invoices/payments).
-          </p>
-        </div>
-        <Link
-          to={
-            selectedStudentId
-              ? `/accountant/fees?student=${encodeURIComponent(selectedStudentId)}`
-              : '/accountant/fees'
-          }
-          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] md:min-h-[34px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors shrink-0"
-        >
-          <span>Open Fee Collection</span>
-          <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-        </Link>
+      {/* Sleek 1-Line GL Audit Strip */}
+      <div className="print:hidden rounded-xl border border-indigo-200/80 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <span className="text-xs font-medium text-indigo-950 dark:text-indigo-100 truncate">
+          {roleLower === 'admin'
+            ? 'GL Audit History · Select a student to open their dedicated fee ledger'
+            : 'GL Audit History · Use Fee Collection for daily receipts'}
+        </span>
+        {roleLower !== 'admin' && (
+          <Link
+            to={buildFeeCollectionUrl(selectedStudentId || undefined)}
+            className="inline-flex items-center justify-center gap-1 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors shrink-0 w-fit"
+          >
+            <span>Fee Collection</span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+          </Link>
+        )}
       </div>
 
-      {/* Top Bar: Student Search/Select & Actions */}
-      <Card className="print:hidden">
-        <CardHeader className="pb-4">
-          <div className="flex flex-col gap-3">
-            <div className="min-w-0">
-              <CardTitle className="flex items-center gap-2 text-lg">
-                <UserIcon className="h-5 w-5 text-primary" />
-                Student Fees
-              </CardTitle>
-              <CardDescription>
-                Invoices, payments &amp; balance
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => void loadHistory()} disabled={!selectedStudentId || loadingHistory}>
-                <RefreshCw className={`mr-1.5 h-4 w-4 ${loadingHistory ? 'animate-spin' : ''}`} />
-                Refresh
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="min-h-[44px] md:min-h-[32px]"
-                onClick={() => void handleDownloadStatementPythonPdf()}
-                disabled={!selectedStudent || exportingPdf}
-              >
-                <FileDown className="mr-1.5 h-4 w-4" />
-                {exportingPdf ? 'Generating...' : 'A4 PDF'}
-              </Button>
-              <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => window.print()} disabled={!selectedStudent}>
-                <Printer className="mr-1.5 h-4 w-4" />
-                Print A4
-              </Button>
-              <Button size="sm" variant="secondary" className="min-h-[44px] md:min-h-[32px]" onClick={() => openRefundModal()} disabled={!selectedStudent}>
-                <RotateCcw className="mr-1.5 h-4 w-4" />
-                Refund
-              </Button>
-              <Button size="sm" variant="outline" className="min-h-[44px] md:min-h-[32px]" onClick={openIssueInvoiceModal} disabled={!selectedStudent}>
-                <Plus className="mr-1.5 h-4 w-4" />
-                New Invoice
-              </Button>
-              <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openCollectPaymentModal} disabled={!selectedStudent}>
-                <CreditCard className="mr-1.5 h-4 w-4" />
-                Collect Payment
-              </Button>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
+      {/* Find & Select Student Card */}
+      <Card className="print:hidden border-slate-200/80 dark:border-slate-800 shadow-none">
+        <CardContent className="p-4 sm:p-5 space-y-3">
           {/* Unified Instant Searchable Student Combobox */}
           <div ref={comboboxRef} className="relative space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="student-combobox-input">
-                Find &amp; Select Student ({filteredStudents.length}{' '}
-                {loadingStudents ? 'loading...' : 'matching'})
-              </Label>
-              {selectedStudent && (
-                <span className="text-[11px] text-muted-foreground font-mono truncate">
-                  Active: {selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="student-combobox-input" className="text-sm font-semibold flex items-center gap-1.5">
+                <Search className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Find &amp; Select Student</span>
+                <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                  ({loadingStudents ? 'loading...' : `${filteredStudents.length} matching`})
                 </span>
-              )}
+              </Label>
+              <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                Click or Enter to open ledger
+              </span>
             </div>
             <div className="flex items-center gap-2">
               <div
                 className="flex-1 min-w-0"
+                role="combobox"
+                aria-expanded={isStudentDropdownOpen}
+                aria-haspopup="listbox"
+                aria-controls="student-combobox-listbox"
+                aria-activedescendant={
+                  isStudentDropdownOpen && filteredStudents.length > 0
+                    ? `student-option-${highlightedIndex}`
+                    : undefined
+                }
                 onFocus={() => {
                   setIsStudentDropdownOpen(true);
                   setHighlightedIndex(0);
@@ -1320,13 +1430,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     setHighlightedIndex(0);
                   }}
                   onEnter={() => {
-                    if (!isStudentDropdownOpen) return;
                     const visibleList = filteredStudents.slice(0, 60);
-                    const picked = visibleList[highlightedIndex];
+                    const picked = visibleList[highlightedIndex] ?? visibleList[0];
                     if (picked) {
-                      setSelectedStudentId(picked.id);
-                      setStudentSearch('');
-                      setIsStudentDropdownOpen(false);
+                      openStudentProfile(picked.id);
                     }
                   }}
                   clearOnEscape
@@ -1337,9 +1444,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   placeholder={
                     loadingStudents
                       ? 'Loading students...'
-                      : selectedStudent
-                        ? `${selectedStudent.name} (${selectedStudent.regNo || selectedStudent.schoolId || selectedStudent.id}) — type to switch...`
-                        : 'Search Name, RegNo, Father Name, Phone, or Class...'
+                      : 'Search by Name, Reg No, Father Name, Phone, or Class...'
                   }
                   ariaLabel="Find and select student"
                 />
@@ -1363,9 +1468,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
             {isStudentDropdownOpen && (
               <div
+                ref={listboxRef}
                 id="student-combobox-listbox"
                 role="listbox"
-                className="absolute left-0 right-0 top-full z-50 mt-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
+                className="absolute left-0 right-0 top-full z-50 mt-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl max-h-80 overflow-y-auto overscroll-y-contain divide-y divide-slate-100 dark:divide-slate-800"
               >
                 {filteredStudents.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-muted-foreground">
@@ -1376,43 +1482,50 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     {filteredStudents.slice(0, 60).map((st, idx) => {
                       const isSelected = st.id === selectedStudentId;
                       const isHighlighted = idx === highlightedIndex;
+                      const meta = getStudentMeta(st);
                       return (
                         <button
                           key={st.id}
+                          id={`student-option-${idx}`}
                           type="button"
                           role="option"
                           aria-selected={isSelected}
                           onMouseEnter={() => setHighlightedIndex(idx)}
-                          onClick={() => {
-                            setSelectedStudentId(st.id);
-                            setStudentSearch('');
-                            setIsStudentDropdownOpen(false);
-                          }}
+                          onClick={() => openStudentProfile(st.id)}
                           className={cn(
-                            'w-full min-h-[44px] px-3.5 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors',
+                            'w-full min-h-[52px] px-3.5 py-2.5 text-left flex items-center justify-between gap-3 text-xs transition-colors',
                             isHighlighted
                               ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-950 dark:text-emerald-100'
                               : 'hover:bg-slate-50 dark:hover:bg-slate-800/60',
                             isSelected && 'font-semibold'
                           )}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 truncate">
-                              <span className="font-semibold text-slate-900 dark:text-white truncate">
-                                {st.name}
-                              </span>
-                              <span className="font-mono text-[11px] text-muted-foreground shrink-0">
-                                ({st.regNo || st.schoolId || st.id})
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-muted-foreground truncate">
-                              Class {resolveClassLabel(st.classId)}
-                              {st.fatherName ? ` • S/D of ${st.fatherName}` : ''}
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <span className="h-9 w-9 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] flex items-center justify-center shrink-0">
+                              {meta.initials}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="font-semibold text-slate-900 dark:text-white truncate">
+                                  {st.name}
+                                </span>
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                                  {meta.regNo}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-muted-foreground truncate mt-0.5">
+                                Class {meta.classLabel}
+                                {meta.fatherName ? ` · S/D of ${meta.fatherName}` : ''}
+                                {meta.phone ? ` · ${meta.phone}` : ''}
+                              </div>
                             </div>
                           </div>
-                          {isSelected && (
-                            <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isSelected && (
+                              <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                            )}
+                            <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                          </div>
                         </button>
                       );
                     })}
@@ -1426,112 +1539,363 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
             )}
           </div>
-
-          {/* Date Range Presets */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground mr-1">
-              <Calendar className="h-3.5 w-3.5" />
-              History Range:
-            </span>
-            {(
-              [
-                { key: '1m', label: '1 Month' },
-                { key: '6m', label: '6 Months' },
-                { key: '1y', label: '1 Year' },
-                { key: '2y', label: '2 Years' },
-                { key: 'all', label: 'All History' },
-                { key: 'custom', label: 'Custom Dates' },
-              ] as const
-            ).map((preset) => (
-              <Button
-                key={preset.key}
-                type="button"
-                size="sm"
-                variant={rangePreset === preset.key ? 'default' : 'outline'}
-                className="min-h-[44px] md:min-h-[32px] md:h-8 text-xs"
-                onClick={() => setRangePreset(preset.key)}
-              >
-                {preset.label}
-              </Button>
-            ))}
-
-            {rangePreset === 'custom' && (
-              <div className="flex flex-wrap items-center gap-2 ml-2">
-                <Input
-                  type="date"
-                  value={customFromDate}
-                  onChange={(e) => setCustomFromDate(e.target.value)}
-                  className="min-h-[44px] md:min-h-[32px] md:h-8 w-36 text-xs"
-                />
-                <span className="text-xs text-muted-foreground">to</span>
-                <Input
-                  type="date"
-                  value={customToDate}
-                  onChange={(e) => setCustomToDate(e.target.value)}
-                  className="min-h-[44px] md:min-h-[32px] md:h-8 w-36 text-xs"
-                />
-              </div>
-            )}
-          </div>
         </CardContent>
       </Card>
 
+      {/* Clean Compact Student Directory when NO student is selected */}
+      {!selectedStudent && (
+        <div className="print:hidden space-y-3">
+          {loadingStudents || (Boolean(selectedStudentId) && !studentsError) ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {[1, 2, 3, 4, 5, 6].map((i) => (
+                <div
+                  key={i}
+                  className="h-[92px] rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/50 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : studentsError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive/40 bg-destructive/10 p-6 text-center space-y-3"
+            >
+              <AlertCircle className="h-7 w-7 text-destructive mx-auto" />
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-destructive">Failed to load students</p>
+                <p className="text-xs text-muted-foreground">{studentsError}</p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-[40px]"
+                onClick={() => void loadStudents()}
+              >
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                Retry
+              </Button>
+            </div>
+          ) : filteredStudents.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/30 p-8 text-center space-y-3">
+              <UserIcon className="h-8 w-8 text-muted-foreground/60 mx-auto" />
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-slate-900 dark:text-white">
+                  No matching students found
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {studentSearch
+                    ? `Try a different name, registration number, or phone than "${studentSearch}".`
+                    : 'No students are enrolled in this campus yet.'}
+                </p>
+              </div>
+              {studentSearch && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[40px]"
+                  onClick={() => setStudentSearch('')}
+                >
+                  Clear Search
+                </Button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <p className="text-xs font-medium text-muted-foreground tabular-nums">
+                  {studentSearch.trim()
+                    ? `Matching Students (${filteredStudents.length})`
+                    : `Student Directory (${Math.min(24, filteredStudents.length)} of ${filteredStudents.length})`}
+                </p>
+                <p className="text-[11px] text-muted-foreground hidden sm:block">
+                  Select a card to open their isolated Fee Profile &amp; Ledger
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
+                {filteredStudents.slice(0, 24).map((st) => {
+                  const meta = getStudentMeta(st);
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => openStudentProfile(st.id)}
+                      className="group w-full text-left rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20 p-3.5 transition-all flex items-start gap-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    >
+                      <span className="h-10 w-10 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center shrink-0 border border-emerald-200/60 dark:border-emerald-800/60">
+                        {meta.initials}
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            {st.name}
+                          </span>
+                          <ArrowRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-emerald-600 dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0 mt-0.5" />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                            {meta.regNo}
+                          </span>
+                          <span className="text-muted-foreground truncate">
+                            Class {meta.classLabel}
+                          </span>
+                        </div>
+                        {(meta.fatherName || meta.phone) && (
+                          <div className="text-[11px] text-muted-foreground space-y-0.5 pt-0.5">
+                            {meta.fatherName && (
+                              <p className="truncate">S/D of {meta.fatherName}</p>
+                            )}
+                            {meta.phone && (
+                              <p className="font-mono flex items-center gap-1 truncate tabular-nums">
+                                <Phone className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{meta.phone}</span>
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {filteredStudents.length > 24 && (
+                <p className="text-[11px] text-center text-muted-foreground tabular-nums">
+                  Showing first 24 of {filteredStudents.length} students. Type in the search box above to filter.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Dedicated Selected Student Profile + Inline GL History (e.g. via ?student=<id>) */}
+      {selectedStudent && selectedStudentMeta && (
+        <>
+          <Card className="print:hidden border-emerald-200/80 dark:border-emerald-800/70 bg-gradient-to-br from-emerald-50/70 via-white to-white dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 shadow-none">
+            <CardContent className="p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl bg-emerald-600 text-white font-bold text-base sm:text-lg flex items-center justify-center shrink-0 shadow-sm">
+                    {selectedStudentMeta.initials}
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+                        {selectedStudent.name}
+                      </h2>
+                      <Badge variant="outline" className="font-mono text-[11px] bg-white/80 dark:bg-slate-900 border-slate-300 dark:border-slate-700">
+                        {selectedStudentMeta.regNo}
+                      </Badge>
+                      <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-900/50 dark:text-emerald-200 text-[11px] font-medium">
+                        Class {selectedStudentMeta.classLabel}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                      <span>
+                        Father: <strong className="font-medium text-slate-800 dark:text-slate-200">{selectedStudentMeta.fatherName || '—'}</strong>
+                      </span>
+                      {selectedStudentMeta.phone && (
+                        <span className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          <Phone className="h-3 w-3 shrink-0" />
+                          {selectedStudentMeta.phone}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Link
+                    to={`/${roleBasePath}/student-ledger/${encodeURIComponent(selectedStudent.id)}`}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                    <span>Open Full Fee Ledger</span>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                  </Link>
+                  {roleLower !== 'admin' && (
+                    <Link
+                      to={buildFeeCollectionUrl(selectedStudent.id)}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold transition-colors"
+                    >
+                      <span>Fee Collection</span>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                    </Link>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSwitchStudent}
+                    className="min-h-[40px] px-3 rounded-xl text-xs font-semibold"
+                  >
+                    <ArrowLeftRight className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+                    Switch Student
+                  </Button>
+                </div>
+              </div>
+
+              {/* Action Toolbar + Date Range Presets */}
+              <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground mr-1">
+                    <Calendar className="h-3.5 w-3.5" />
+                    Range:
+                  </span>
+                  {(
+                    [
+                      { key: '1m', label: '1M' },
+                      { key: '6m', label: '6M' },
+                      { key: '1y', label: '1Y' },
+                      { key: '2y', label: '2Y' },
+                      { key: 'all', label: 'All' },
+                      { key: 'custom', label: 'Custom' },
+                    ] as const
+                  ).map((preset) => (
+                    <Button
+                      key={preset.key}
+                      type="button"
+                      size="sm"
+                      variant={rangePreset === preset.key ? 'default' : 'outline'}
+                      className="min-h-[38px] md:min-h-[30px] md:h-7 px-2.5 text-xs"
+                      onClick={() => setRangePreset(preset.key)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+
+                  {rangePreset === 'custom' && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1 sm:mt-0 sm:ml-1">
+                      <Input
+                        type="date"
+                        value={customFromDate}
+                        onChange={(e) => setCustomFromDate(e.target.value)}
+                        className="min-h-[38px] md:min-h-[30px] md:h-7 w-36 text-xs"
+                      />
+                      <span className="text-xs text-muted-foreground">to</span>
+                      <Input
+                        type="date"
+                        value={customToDate}
+                        onChange={(e) => setCustomToDate(e.target.value)}
+                        className="min-h-[38px] md:min-h-[30px] md:h-7 w-36 text-xs"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button variant="outline" size="sm" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={() => void loadHistory()} disabled={loadingHistory}>
+                    <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', loadingHistory && 'animate-spin')} />
+                    Refresh
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs"
+                    onClick={() => void handleDownloadStatementPythonPdf()}
+                    disabled={exportingPdf}
+                  >
+                    <FileDown className="mr-1.5 h-3.5 w-3.5" />
+                    {exportingPdf ? 'Generating...' : 'A4 PDF'}
+                  </Button>
+                  <Button variant="outline" size="sm" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={() => window.print()}>
+                    <Printer className="mr-1.5 h-3.5 w-3.5" />
+                    Print
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs"
+                    onClick={() => openRefundModal()}
+                    disabled={!canIssueRefund}
+                    title={!canIssueRefund ? 'Requires fees.waive or approval permission' : undefined}
+                  >
+                    <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                    Refund
+                  </Button>
+                  <Button size="sm" variant="outline" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={openIssueInvoiceModal}>
+                    <Plus className="mr-1.5 h-3.5 w-3.5" />
+                    New Invoice
+                  </Button>
+                  <Button size="sm" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={openCollectPaymentModal}>
+                    <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+                    Collect Payment
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
       {historyError && (
-        <div className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{historyError}</span>
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs sm:text-sm text-destructive"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span className="break-words">{historyError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-[36px] shrink-0"
+            onClick={() => void loadHistory()}
+          >
+            Retry
+          </Button>
         </div>
       )}
 
-      {!selectedStudent && !loadingStudents && (
-        <div className="rounded-md border border-dashed bg-muted/20 p-6 text-center text-sm text-muted-foreground">
-          Select a student to view fee invoices and payments.
-        </div>
-      )}
-
-      {selectedStudent && operationalStudentFees.length > 0 && (
-        <Card className="border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20">
-          <CardHeader className="p-4 sm:p-5 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      {operationalStudentFees.length > 0 && (
+        <Card className="border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20 shadow-none">
+          <CardHeader className="p-3.5 sm:p-4 pb-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="min-w-0">
-              <CardTitle className="text-sm sm:text-base flex items-center gap-2 text-emerald-950 dark:text-emerald-100">
+              <CardTitle className="text-sm flex items-center gap-2 text-emerald-950 dark:text-emerald-100">
                 <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>Fee Collection Counter Summary ({operationalSummary.count} Active Challan{operationalSummary.count === 1 ? '' : 's'})</span>
+                <span>Counter Summary ({operationalSummary.count} Challan{operationalSummary.count === 1 ? '' : 's'})</span>
               </CardTitle>
-              <CardDescription className="text-xs text-emerald-900/75 dark:text-emerald-200/75 mt-0.5">
-                Live operational totals from Fee Collection for {selectedStudent.name} ({resolveClassLabel(selectedStudent.classId)})
-              </CardDescription>
             </div>
             <Link
-              to={`/accountant/fees?student=${encodeURIComponent(selectedStudent.id)}`}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold shrink-0 print:hidden"
+              to={roleLower === 'admin' ? `/${roleBasePath}/student-ledger/${encodeURIComponent(selectedStudent.id)}` : feeCollectionBase + `?student=${encodeURIComponent(selectedStudent.id)}`}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold shrink-0 print:hidden w-fit"
             >
-              <span>Collect / Print Challan</span>
+              <span>{roleLower === 'admin' ? 'Open Fee Ledger' : 'Collect / Print Challan'}</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           </CardHeader>
-          <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
-                <span className="text-[11px] text-muted-foreground block">Operational Billed</span>
-                <span className="font-bold text-sm sm:text-base tabular-nums text-slate-900 dark:text-white">
+          <CardContent className="p-3.5 pt-0 sm:p-4 sm:pt-0">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+                <span className="text-[11px] text-muted-foreground block truncate">Counter Billed</span>
+                <span className="font-bold text-sm sm:text-base tabular-nums truncate block text-slate-900 dark:text-white">
                   {formatCurrency(operationalSummary.totalBilled, activeCurrency)}
                 </span>
               </div>
-              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
-                <span className="text-[11px] text-muted-foreground block">Operational Collected</span>
-                <span className="font-bold text-sm sm:text-base tabular-nums text-emerald-600 dark:text-emerald-400">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+                <span className="text-[11px] text-muted-foreground block truncate">Counter Collected</span>
+                <span className="font-bold text-sm sm:text-base tabular-nums truncate block text-emerald-600 dark:text-emerald-400">
                   {formatCurrency(operationalSummary.totalCollected, activeCurrency)}
                 </span>
               </div>
-              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
-                <span className="text-[11px] text-muted-foreground block">Operational Due</span>
-                <span className="font-bold text-sm sm:text-base tabular-nums text-amber-600 dark:text-amber-400">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+                <span className="text-[11px] text-muted-foreground block truncate">Counter Due</span>
+                <span
+                  className={cn(
+                    'font-bold text-sm sm:text-base tabular-nums truncate block',
+                    operationalSummary.totalPending < 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : operationalSummary.totalPending > 0
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-slate-900 dark:text-white'
+                  )}
+                >
                   {formatCurrency(operationalSummary.totalPending, activeCurrency)}
                 </span>
               </div>
-              <div className="rounded-xl bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-3">
-                <span className="text-[11px] text-muted-foreground block">Advance Wallet</span>
-                <span className="font-bold text-sm sm:text-base tabular-nums text-blue-600 dark:text-blue-400">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+                <span className="text-[11px] text-muted-foreground block truncate">Advance Wallet</span>
+                <span className="font-bold text-sm sm:text-base tabular-nums truncate block text-blue-600 dark:text-blue-400">
                   {formatCurrency(operationalSummary.advanceBalance, activeCurrency)}
                 </span>
               </div>
@@ -1540,90 +1904,125 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         </Card>
       )}
 
-      {/* 4 KPI Cards */}
+      {/* 4 GL KPI Cards */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
-            <CardDescription className="flex items-center justify-between text-xs">
-              <span>Total Invoiced</span>
+        <Card className="min-w-0 overflow-hidden shadow-none border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4 min-w-0">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="truncate font-medium">Total Invoiced</span>
               <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
-            </CardDescription>
-            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl tabular-nums whitespace-nowrap">
-              {formatCurrency(history?.summary?.total_invoiced ?? 0, activeCurrency)}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
-            All billed fees
+            </div>
+            <p
+              title={formatCurrency(history?.summary?.total_invoiced ?? 0, activeCurrency)}
+              className="mt-1.5 text-sm min-[380px]:text-base sm:text-xl font-bold tabular-nums truncate text-slate-900 dark:text-white"
+            >
+              {loadingHistory ? (
+                <span className="inline-block h-6 w-24 rounded bg-muted animate-pulse align-middle" />
+              ) : (
+                formatCurrency(history?.summary?.total_invoiced ?? 0, activeCurrency)
+              )}
+            </p>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
-            <CardDescription className="flex items-center justify-between text-xs">
-              <span>Total Paid</span>
+        <Card className="min-w-0 overflow-hidden shadow-none border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4 min-w-0">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="truncate font-medium">Total Paid</span>
               <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            </CardDescription>
-            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-              {formatCurrency(history?.summary?.total_paid ?? 0, activeCurrency)}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
-            Received payments
+            </div>
+            <p
+              title={formatCurrency(history?.summary?.total_paid ?? 0, activeCurrency)}
+              className="mt-1.5 text-sm min-[380px]:text-base sm:text-xl font-bold tabular-nums truncate text-emerald-600 dark:text-emerald-400"
+            >
+              {loadingHistory ? (
+                <span className="inline-block h-6 w-24 rounded bg-muted animate-pulse align-middle" />
+              ) : (
+                formatCurrency(history?.summary?.total_paid ?? 0, activeCurrency)
+              )}
+            </p>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
-            <CardDescription className="flex items-center justify-between text-xs">
-              <span>Balance Due</span>
+        <Card className="min-w-0 overflow-hidden shadow-none border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4 min-w-0">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="truncate font-medium">Balance Due</span>
               <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            </CardDescription>
-            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-amber-600 dark:text-amber-400 tabular-nums whitespace-nowrap">
-              {formatCurrency(history?.summary?.outstanding_balance ?? 0, activeCurrency)}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
-            Unpaid invoices
+            </div>
+            {(() => {
+              const bal = parseSignedMoney(history?.summary?.outstanding_balance ?? 0);
+              return (
+                <p
+                  title={formatCurrency(bal, activeCurrency)}
+                  className={cn(
+                    'mt-1.5 text-sm min-[380px]:text-base sm:text-xl font-bold tabular-nums truncate',
+                    bal < 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : bal > 0
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-slate-900 dark:text-white'
+                  )}
+                >
+                  {loadingHistory ? (
+                    <span className="inline-block h-6 w-24 rounded bg-muted animate-pulse align-middle" />
+                  ) : (
+                    formatCurrency(bal, activeCurrency)
+                  )}
+                </p>
+              );
+            })()}
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="p-3 sm:p-6 pb-1.5 sm:pb-2">
-            <CardDescription className="flex items-center justify-between text-xs">
-              <span>Advance Credit</span>
+        <Card className="min-w-0 overflow-hidden shadow-none border-slate-200/80 dark:border-slate-800">
+          <CardContent className="p-3.5 sm:p-4 min-w-0">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="truncate font-medium">Advance Credit</span>
               <Wallet className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            </CardDescription>
-            <CardTitle className="text-sm min-[380px]:text-base sm:text-2xl text-blue-600 dark:text-blue-400 tabular-nums whitespace-nowrap">
-              {formatCurrency(history?.summary?.advance_credit ?? 0, activeCurrency)}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-3 pt-0 sm:p-6 sm:pt-0 text-[11px] sm:text-xs text-muted-foreground">
-            Overpaid balance
+            </div>
+            <p
+              title={formatCurrency(history?.summary?.advance_credit ?? 0, activeCurrency)}
+              className="mt-1.5 text-sm min-[380px]:text-base sm:text-xl font-bold tabular-nums truncate text-blue-600 dark:text-blue-400"
+            >
+              {loadingHistory ? (
+                <span className="inline-block h-6 w-24 rounded bg-muted animate-pulse align-middle" />
+              ) : (
+                formatCurrency(history?.summary?.advance_credit ?? 0, activeCurrency)
+              )}
+            </p>
           </CardContent>
         </Card>
       </div>
 
       {/* Chronological Fee Invoices Table */}
-      <Card>
-        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="text-base">Fee Invoices</CardTitle>
-            <CardDescription>
-              Bills for {selectedStudent?.name || 'selected student'}
-            </CardDescription>
-          </div>
-          <Badge variant="outline" className="w-fit">{sortedInvoices.length} invoices</Badge>
+      <Card className="shadow-none border-slate-200/80 dark:border-slate-800">
+        <CardHeader className="p-4 sm:p-5 pb-3 flex flex-row items-center justify-between gap-2">
+          <CardTitle className="text-base">Fee Invoices</CardTitle>
+          <Badge variant="outline" className="w-fit tabular-nums">{sortedInvoices.length} invoices</Badge>
         </CardHeader>
         <CardContent>
           {/* Mobile Cards */}
           <div className="md:hidden print:hidden space-y-2.5">
-            {sortedInvoices.length === 0 ? (
-              <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg">
-                {!selectedStudent
-                  ? 'Select a student above to view fee invoices.'
-                  : loadingHistory
-                    ? 'Loading invoices...'
+            {loadingHistory ? (
+              <div className="space-y-2.5">
+                {[1, 2].map((i) => (
+                  <div key={i} className="h-24 rounded-xl border bg-muted/40 animate-pulse" />
+                ))}
+              </div>
+            ) : sortedInvoices.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg space-y-2">
+                <p>
+                  {!selectedStudent
+                    ? 'Select a student above to view fee invoices.'
                     : 'No fee invoices found for this period.'}
+                </p>
+                {selectedStudent && (
+                  <Button size="sm" variant="outline" className="min-h-[40px]" onClick={openIssueInvoiceModal}>
+                    <Plus className="mr-1.5 h-3.5 w-3.5" />
+                    New Invoice
+                  </Button>
+                )}
               </div>
             ) : (
               sortedInvoices.map((inv) => (
@@ -1658,7 +2057,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
             )}
           </div>
 
-          <div className="hidden md:block print:block rounded-md border overflow-x-auto">
+          <div className="hidden md:block print:block rounded-md border overflow-x-auto overscroll-x-contain">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1673,14 +2072,30 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sortedInvoices.length === 0 ? (
+                {loadingHistory ? (
+                  [1, 2, 3].map((i) => (
+                    <TableRow key={`inv-skel-${i}`}>
+                      <TableCell colSpan={8}>
+                        <div className="h-5 rounded bg-muted animate-pulse" />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ) : sortedInvoices.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
-                      {!selectedStudent
-                        ? 'Select a student above to view fee invoices.'
-                        : loadingHistory
-                          ? 'Loading invoices...'
-                          : 'No fee invoices found for this period.'}
+                      <div className="space-y-2">
+                        <p>
+                          {!selectedStudent
+                            ? 'Select a student above to view fee invoices.'
+                            : 'No fee invoices found for this period.'}
+                        </p>
+                        {selectedStudent && (
+                          <Button size="sm" variant="outline" className="min-h-[34px]" onClick={openIssueInvoiceModal}>
+                            <Plus className="mr-1.5 h-3.5 w-3.5" />
+                            New Invoice
+                          </Button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -1710,26 +2125,33 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       </Card>
 
       {/* Chronological Payment & Receipt History Table */}
-      <Card>
-        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="text-base">Payment History</CardTitle>
-            <CardDescription>
-              Receipts, allocations &amp; advance credits
-            </CardDescription>
-          </div>
-          <Badge variant="outline" className="w-fit">{sortedPayments.length} receipts</Badge>
+      <Card className="shadow-none border-slate-200/80 dark:border-slate-800">
+        <CardHeader className="p-4 sm:p-5 pb-3 flex flex-row items-center justify-between gap-2">
+          <CardTitle className="text-base">Payment History</CardTitle>
+          <Badge variant="outline" className="w-fit tabular-nums">{sortedPayments.length} receipts</Badge>
         </CardHeader>
         <CardContent>
           {/* Mobile Cards */}
           <div className="md:hidden print:hidden space-y-2.5">
-            {sortedPayments.length === 0 ? (
-              <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg">
-                {!selectedStudent
-                  ? 'Select a student above to view payment receipts.'
-                  : loadingHistory
-                    ? 'Loading payments...'
+            {loadingHistory ? (
+              <div className="space-y-2.5">
+                {[1, 2].map((i) => (
+                  <div key={i} className="h-28 rounded-xl border bg-muted/40 animate-pulse" />
+                ))}
+              </div>
+            ) : sortedPayments.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg space-y-2">
+                <p>
+                  {!selectedStudent
+                    ? 'Select a student above to view payment receipts.'
                     : 'No payments recorded for this period.'}
+                </p>
+                {selectedStudent && (
+                  <Button size="sm" variant="outline" className="min-h-[40px]" onClick={openCollectPaymentModal}>
+                    <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+                    Collect Payment
+                  </Button>
+                )}
               </div>
             ) : (
               sortedPayments.map((pmt) => (
@@ -1769,6 +2191,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       variant="outline"
                       className="min-h-[44px] text-xs"
                       onClick={() => openRefundModal(pmt)}
+                      disabled={!canIssueRefund}
+                      title={!canIssueRefund ? 'Requires fees.waive or approval permission' : undefined}
                     >
                       <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
                       Refund
@@ -1779,7 +2203,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
             )}
           </div>
 
-          <div className="hidden md:block print:block rounded-md border overflow-x-auto">
+          <div className="hidden md:block print:block rounded-md border overflow-x-auto overscroll-x-contain">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1794,14 +2218,30 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sortedPayments.length === 0 ? (
+                {loadingHistory ? (
+                  [1, 2, 3].map((i) => (
+                    <TableRow key={`pmt-skel-${i}`}>
+                      <TableCell colSpan={8}>
+                        <div className="h-5 rounded bg-muted animate-pulse" />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ) : sortedPayments.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
-                      {!selectedStudent
-                        ? 'Select a student above to view payment receipts.'
-                        : loadingHistory
-                          ? 'Loading payments...'
-                          : 'No payments recorded for this period.'}
+                      <div className="space-y-2">
+                        <p>
+                          {!selectedStudent
+                            ? 'Select a student above to view payment receipts.'
+                            : 'No payments recorded for this period.'}
+                        </p>
+                        {selectedStudent && (
+                          <Button size="sm" variant="outline" className="min-h-[34px]" onClick={openCollectPaymentModal}>
+                            <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+                            Collect Payment
+                          </Button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -1860,6 +2300,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                             variant="ghost"
                             className="min-h-[32px] h-8 text-xs"
                             onClick={() => openRefundModal(pmt)}
+                            disabled={!canIssueRefund}
+                            title={!canIssueRefund ? 'Requires fees.waive or approval permission' : undefined}
                           >
                             <RotateCcw className="mr-1 h-3.5 w-3.5" />
                             Refund
@@ -1885,10 +2327,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <span>{schoolName} &bull; Official Fee Statement</span>
         </div>
       )}
+        </>
+      )}
 
       {/* Modal 1: Issue New Fee Invoice */}
       <Dialog open={invoiceModalOpen} onOpenChange={setInvoiceModalOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>New Fee Invoice</DialogTitle>
             <DialogDescription>
@@ -2014,7 +2458,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                         type="button"
                         variant="ghost"
                         size="icon"
+                        className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px]"
                         disabled={invItems.length <= 1}
+                        aria-label={`Remove line item ${idx + 1}`}
                         onClick={() => setInvItems((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         <Trash2 className="h-4 w-4 text-destructive" />
@@ -2082,7 +2528,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
       {/* Modal 2: Collect Fee Payment */}
       <Dialog open={paymentModalOpen} onOpenChange={setPaymentModalOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>Collect Payment — {selectedStudent?.name}</DialogTitle>
             <DialogDescription>
@@ -2109,11 +2555,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     type="number"
                     min="0.01"
                     step="0.01"
+                    className="tabular-nums"
                     value={payAmount}
                     onChange={(e) => setPayAmount(e.target.value)}
                     required
                   />
-                  <Button type="button" variant="outline" size="sm" onClick={() => handleAutoAllocateFifo()}>
+                  <Button type="button" variant="outline" size="sm" className="min-h-[40px] sm:min-h-[36px] shrink-0" onClick={() => handleAutoAllocateFifo()}>
                     Auto-Allocate
                   </Button>
                 </div>
@@ -2125,10 +2572,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="cash">Cash</SelectItem>
-                    <SelectItem value="bank">Bank Transfer</SelectItem>
-                    <SelectItem value="online">Online Payment</SelectItem>
-                    <SelectItem value="cheque">Cheque</SelectItem>
+                    <SelectItem value="cash">Cash Box</SelectItem>
+                    <SelectItem value="bank">Bank Deposit</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -2171,14 +2616,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
             <div className="space-y-2">
               <Label>Multi-Invoice Allocation ({openInvoicesForSelected.length} open invoices)</Label>
-              <div className="rounded-md border max-h-56 overflow-y-auto overflow-x-auto">
+              <div className="rounded-md border overflow-x-auto overscroll-x-contain">
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Invoice</TableHead>
                       <TableHead>Month</TableHead>
                       <TableHead className="text-right">Balance Due</TableHead>
-                      <TableHead className="text-right w-24 sm:w-36">Allocate</TableHead>
+                      <TableHead className="text-right w-28 sm:w-36">Allocate</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -2202,7 +2647,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                               min="0"
                               max={inv.balance_amount}
                               step="0.01"
-                              className="h-7 w-24 sm:w-full ml-auto text-right text-xs tabular-nums"
+                              className="h-9 sm:h-8 w-24 sm:w-full ml-auto text-right text-xs tabular-nums"
                               value={payAllocations[inv.id] ?? '0'}
                               onChange={(e) =>
                                 setPayAllocations((prev) => ({ ...prev, [inv.id]: e.target.value }))
@@ -2217,7 +2662,16 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
             </div>
 
-            <div className="rounded-md bg-muted p-3 text-sm flex flex-wrap items-center justify-between gap-2">
+            {paymentOverAllocated && (
+              <div role="alert" className="flex items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>
+                  Allocated total ({formatCurrency(paymentAllocationSummary.totalAllocated, activeCurrency)}) exceeds amount received ({formatCurrency(paymentAllocationSummary.totalPay, activeCurrency)}).
+                </span>
+              </div>
+            )}
+
+            <div className="rounded-md bg-muted p-3 text-sm flex flex-wrap items-center justify-between gap-2 tabular-nums">
               <span>Total Paid: {formatCurrency(paymentAllocationSummary.totalPay, activeCurrency)}</span>
               <span className="text-emerald-700 dark:text-emerald-400">
                 Allocated: {formatCurrency(paymentAllocationSummary.totalAllocated, activeCurrency)}
@@ -2228,10 +2682,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
             </div>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setPaymentModalOpen(false)}>
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" onClick={() => setPaymentModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingPayment}>
+              <Button
+                type="submit"
+                className="min-h-[44px] md:min-h-[36px]"
+                disabled={submittingPayment || paymentOverAllocated || paymentAllocationSummary.totalPay <= 0}
+              >
                 {submittingPayment ? 'Collecting...' : 'Post Payment & Receipt'}
               </Button>
             </DialogFooter>
@@ -2312,15 +2770,25 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               )}
             </div>
 
-            <div className="flex items-center space-x-2">
-              <Checkbox
-                id="ref-from-adv"
-                checked={refFromAdvance}
-                onCheckedChange={(checked) => setRefFromAdvance(Boolean(checked))}
-              />
-              <Label htmlFor="ref-from-adv" className="text-sm font-normal cursor-pointer">
-                Refund from student advance credit
-              </Label>
+            <div className="space-y-1.5">
+              <div className="flex items-center space-x-2">
+                <Checkbox
+                  id="ref-from-adv"
+                  checked={refFromAdvance}
+                  onCheckedChange={(checked) => setRefFromAdvance(Boolean(checked))}
+                />
+                <Label htmlFor="ref-from-adv" className="text-sm font-normal cursor-pointer">
+                  Refund from student advance credit
+                </Label>
+              </div>
+              {refundMaxHint && (
+                <p className="text-xs text-muted-foreground pl-6 tabular-nums">
+                  {refundMaxHint.label}:{' '}
+                  <strong className={cn(refundMaxHint.amount < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-foreground')}>
+                    {formatCurrency(refundMaxHint.amount, activeCurrency)}
+                  </strong>
+                </p>
+              )}
             </div>
 
             <div className="space-y-1.5">

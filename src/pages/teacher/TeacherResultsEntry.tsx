@@ -20,6 +20,7 @@ import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Save, ArrowLeft, Trophy, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
+import { cn } from '../../lib/utils';
 
 export default function TeacherResultsEntry() {
   const { user } = useAuth();
@@ -35,6 +36,54 @@ export default function TeacherResultsEntry() {
   const [existingResults, setExistingResults] = useState<ExamResult[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+
+  // Match MobileBottomNav soft-keyboard visibility so sticky submit bar has zero floating gap
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isTextInputElement = (el: Element | null): boolean => {
+      if (!el || !(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = (el as HTMLInputElement).type?.toLowerCase() || 'text';
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'hidden'].includes(type);
+      }
+      return false;
+    };
+    let blurTimer: number | undefined;
+    const evaluateKeyboard = () => {
+      if (window.innerWidth >= 1024) {
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const isCoarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const vv = window.visualViewport;
+      const viewportShrunk = vv ? window.innerHeight - vv.height > 140 : false;
+      setIsKeyboardOpen(viewportShrunk || (isCoarse && isTextInputElement(document.activeElement)));
+    };
+    const onFocusIn = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      evaluateKeyboard();
+    };
+    const onFocusOut = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(evaluateKeyboard, 100);
+    };
+    window.addEventListener('resize', evaluateKeyboard);
+    window.visualViewport?.addEventListener('resize', evaluateKeyboard);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    evaluateKeyboard();
+    return () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      window.removeEventListener('resize', evaluateKeyboard);
+      window.visualViewport?.removeEventListener('resize', evaluateKeyboard);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+    };
+  }, []);
 
   const mobileObtainedRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const desktopObtainedRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -607,7 +656,14 @@ export default function TeacherResultsEntry() {
 
           {/* Sticky Mobile Bottom Submit Bar */}
           {students.length > 0 && (
-            <div className="md:hidden sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-30 p-3.5 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-[0_-4px_20px_rgba(15,23,42,0.08)] rounded-b-2xl">
+            <div
+              className={cn(
+                'md:hidden sticky z-30 p-3.5 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-[0_-4px_20px_rgba(15,23,42,0.08)] rounded-b-2xl',
+                isKeyboardOpen
+                  ? 'bottom-2'
+                  : 'bottom-[calc(3.5625rem+env(safe-area-inset-bottom,0px))]'
+              )}
+            >
               <Button
                 onClick={handleSaveResults}
                 disabled={isLoading || isSaving || students.length === 0}
@@ -627,7 +683,7 @@ export default function TeacherResultsEntry() {
           )}
 
           {/* Fast Desktop Table (md and up) */}
-          <div className="hidden md:block overflow-x-auto">
+          <div className="hidden md:block overflow-x-auto overscroll-x-contain">
             <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800">
               <thead className="bg-slate-50/50 dark:bg-slate-800/30">
                 <tr>

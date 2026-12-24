@@ -251,7 +251,7 @@ export function ClassManagement() {
       }
       toast.success(`Class ${deleteTarget.name} (${deleteTarget.section}) deleted`);
       setDeleteTarget(null);
-      await fetchData();
+      await fetchData(true);
     } catch {
       toast.error('Failed to delete class');
     } finally {
@@ -339,7 +339,7 @@ export function ClassManagement() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Class Management</h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">Manage school classes, capacities, and annual session promotions.</p>
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">Manage classes, capacities, and fee defaults.</p>
         </div>
         <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full xl:w-auto">
           <Button
@@ -347,7 +347,7 @@ export function ClassManagement() {
             onClick={() => openRolloverModal('promote')}
             className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-4 w-full sm:w-auto border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-semibold"
           >
-            <ArrowRightLeft className="h-4 w-4 shrink-0" /> Session Rollover (Promote / Demote)
+            <ArrowRightLeft className="h-4 w-4 shrink-0" /> Session Rollover
           </Button>
           <Button
             onClick={() => handleOpenModal()}
@@ -415,12 +415,14 @@ export function ClassManagement() {
                     <div className="min-w-0">
                       <h3 className="text-xl font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
                         <span>{cls.name}</span>
-                        <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
-                          {cls.section}
-                        </span>
+                        {cls.section && (
+                          <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                            {cls.section}
+                          </span>
+                        )}
                       </h3>
-                      <p className="text-xs text-slate-500 mt-1 dark:text-slate-400">
-                        Created: {cls.createdAt && !Number.isNaN(new Date(cls.createdAt).getTime()) ? new Date(cls.createdAt).toLocaleDateString() : '—'}
+                      <p className="text-xs text-slate-500 mt-1 dark:text-slate-400 tabular-nums">
+                        {cls.createdAt && !Number.isNaN(new Date(cls.createdAt).getTime()) ? new Date(cls.createdAt).toLocaleDateString() : '—'}
                       </p>
                     </div>
                     <div className="flex bg-slate-50 rounded-xl border border-slate-200 p-0.5 dark:bg-slate-800/60 dark:border-slate-700 shrink-0">
@@ -584,7 +586,7 @@ export function ClassManagement() {
 
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700 space-y-3">
             <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-              Class Fee Structure Template (Auto-fills Admissions &amp; Challans)
+              Default Fee Structure
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -849,7 +851,7 @@ export function ClassManagement() {
                       : `Promoted ${count} students successfully!`
                   );
                   setIsPromoteOpen(false);
-                  fetchData();
+                  void fetchData(true);
                 } catch {
                   toast.error(isDemote ? 'Bulk demotion failed.' : 'Bulk promotion failed.');
                 } finally {

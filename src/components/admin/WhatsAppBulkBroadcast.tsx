@@ -348,7 +348,7 @@ export function WhatsAppBulkBroadcast({
           <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500">
             Target Parents ({recipients.length})
           </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto flex-1">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto flex-1 min-h-0">
             {recipients.length === 0 ? (
               <p className="p-4 text-xs text-slate-500 text-center">
                 No active parents/students with valid WhatsApp numbers in this selection.

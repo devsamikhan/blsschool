@@ -1796,13 +1796,13 @@ export function PrincipalAttendance() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div className="min-w-0">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 mb-2">
-            Live Principal Oversight
+            {actorRole === 'vice_principal' ? 'Vice Principal' : 'Principal'}
           </span>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            School Attendance &amp; Absentee Control
+            Attendance
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Real-time classroom registers, absentee parent contacts, WhatsApp alerts, and App Push notifications.
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Class registers, absentee alerts, and parent messaging.
           </p>
         </div>
 
@@ -2087,7 +2087,7 @@ export function PrincipalAttendance() {
           </div>
 
           {allAbsentForDate.length > 0 && (
-            <div className="sticky top-2 z-10 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-3 sm:p-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="sticky top-2 z-10 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-slate-900 p-3 sm:p-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-bold tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
@@ -2326,7 +2326,7 @@ export function PrincipalAttendance() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto scroll-touch pb-1 sm:pb-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-1 sm:pb-0">
             {[
               { id: 'all' as const, label: `All (${classes.length})` },
               { id: 'unsubmitted' as const, label: `Pending Approval (${unsubmittedClassesCount})` },

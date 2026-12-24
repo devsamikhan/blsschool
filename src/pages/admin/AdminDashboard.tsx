@@ -22,6 +22,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { toast } from 'sonner';
 import { getTenantUsageMetrics, hasModuleEnabled } from '../../lib/saas/tenantManager';
 import { listApprovalRequests } from '../../lib/security/rbacEngine';
+import { formatRoleLabel } from '../../lib/pdf/pythonPrintClient';
 
 const SENSITIVE_EXPORT_FIELDS = new Set([
   'password',
@@ -157,7 +158,7 @@ export function AdminDashboard() {
   const students = activeUsers.filter((u) => u.role === 'student');
   const teachers = activeUsers.filter((u) => u.role === 'teacher');
   const parents = activeUsers.filter((u) => u.role === 'parent');
-  const staff = activeUsers.filter((u) => ['admin', 'principal', 'accountant'].includes(u.role));
+  const staff = activeUsers.filter((u) => ['admin', 'principal', 'vice_principal', 'accountant'].includes(u.role));
 
   const activeFees = fees.filter((f) => !f.isDeleted);
   const pendingFeesCount = activeFees.filter((f) => f.status !== 'paid').length;
@@ -176,7 +177,7 @@ export function AdminDashboard() {
   );
   const unassignedClassesCount = classes.filter((c) => !assignedClassIds.has(c.id)).length;
 
-  const pendingApprovalsCount = listApprovalRequests(user?.tenantId).filter(
+  const pendingApprovalsCount = listApprovalRequests(resolvedTenantId).filter(
     (req) => req.status === 'pending'
   ).length;
 
@@ -189,13 +190,13 @@ export function AdminDashboard() {
   const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
 
   const classData = classes.map((c) => ({
-    name: `${c.name} (${c.section})`,
+    name: c.section ? `${c.name} (${c.section})` : c.name,
     students: activeUsers.filter((u) => u.role === 'student' && u.classId === c.id).length,
   }));
   const hasManyClasses = classData.length > 8;
 
   const recentUsers = [...activeUsers]
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .sort((a, b) => (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0))
     .slice(0, 5);
 
   const usageMetrics = getTenantUsageMetrics();
@@ -214,24 +215,18 @@ export function AdminDashboard() {
       {/* Clean Page Header Card (always visible during load) */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col gap-4">
-          <div className="space-y-1.5 min-w-0 w-full">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
-                System Administration
-              </span>
-              <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                Device Storage Active
-              </span>
-              <span className="px-2.5 py-0.5 bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300 text-xs font-semibold rounded-md border border-violet-200 dark:border-violet-800 tabular-nums">
-                {usageMetrics.tier.name} &bull; {usageMetrics.activeStudents}/{usageMetrics.tier.maxStudents} Students ({usageMetrics.studentUtilizationPct}%)
-              </span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0 w-full">
+            <div className="space-y-0.5 min-w-0">
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                Admin Dashboard
+              </h1>
+              <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
+                Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>.
+              </p>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Administrative Executive Center
-            </h1>
-            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
-              Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Real-time school overview, academic enrollment, and operations.
-            </p>
+            <span className="self-start sm:self-center px-2.5 py-1 bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300 text-xs font-semibold rounded-md border border-violet-200 dark:border-violet-800 tabular-nums shrink-0">
+              {usageMetrics.tier.name} &bull; {usageMetrics.activeStudents}/{usageMetrics.tier.maxStudents} ({usageMetrics.studentUtilizationPct}%)
+            </span>
           </div>
 
           {/* Action Toolbar */}
@@ -301,11 +296,11 @@ export function AdminDashboard() {
               <AlertTriangle className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100">
-                Pending Maker-Checker Approvals ({pendingApprovalsCount})
+              <h2 className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100 tabular-nums">
+                Pending Approvals ({pendingApprovalsCount})
               </h2>
               <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
-                Staff-submitted credential or financial actions are waiting for administrative sign-off.
+                Actions waiting for review.
               </p>
             </div>
           </div>
@@ -314,7 +309,7 @@ export function AdminDashboard() {
             className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
           >
             <Link to="/admin/users?tab=approvals" className="inline-flex items-center gap-1.5">
-              <span>Review Approvals Queue</span>
+              <span>Review Queue</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           </Button>
@@ -331,9 +326,8 @@ export function AdminDashboard() {
           className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-blue-300 dark:hover:border-blue-700 hover:shadow-md transition-all min-h-[44px] group"
         >
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Enrolled Students</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Students</p>
             <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">{students.length}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active pupils</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold shrink-0">
             <GraduationCap className="h-5 w-5" />
@@ -345,9 +339,8 @@ export function AdminDashboard() {
           className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-emerald-300 dark:hover:border-emerald-700 hover:shadow-md transition-all min-h-[44px] group"
         >
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Teaching Faculty</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Teachers</p>
             <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{teachers.length}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Subject teachers</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
             <Users className="h-5 w-5" />
@@ -359,9 +352,8 @@ export function AdminDashboard() {
           className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-amber-300 dark:hover:border-amber-700 hover:shadow-md transition-all min-h-[44px] group"
         >
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Active Classrooms</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Classes</p>
             <h3 className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Class sections</p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
             <BookOpen className="h-5 w-5" />
@@ -373,10 +365,10 @@ export function AdminDashboard() {
           className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-3 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-md transition-all min-h-[44px] group"
         >
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Fee Challans</p>
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Fees</p>
             <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{pendingFeesCount}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              Rs. {pendingFeesAmount.toLocaleString()} due &bull; {activeFees.length} invoices
+              Rs. {pendingFeesAmount.toLocaleString()} due
             </p>
           </div>
           <div className="h-11 w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
@@ -391,8 +383,7 @@ export function AdminDashboard() {
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
           <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6">
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class Enrollment Distribution</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Number of enrolled students per classroom</p>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class Enrollment</h2>
             </div>
             <div className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-xl shrink-0">
               <TrendingUp className="h-4 w-4" />
@@ -413,7 +404,7 @@ export function AdminDashboard() {
               }
             />
           ) : (
-            <div className={cn(hasManyClasses && 'w-full overflow-x-auto scroll-touch pb-1')}>
+            <div className={cn(hasManyClasses && 'w-full overflow-x-auto overscroll-x-contain pb-1')}>
               <div
                 className="h-72 w-full"
                 style={hasManyClasses ? { minWidth: `${Math.max(480, classData.length * 52)}px` } : undefined}
@@ -456,8 +447,7 @@ export function AdminDashboard() {
         {/* User Roles Donut Chart */}
         <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between min-w-0">
           <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">User Directory Composition</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Breakdown by account roles</p>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Directory Breakdown</h2>
           </div>
 
           {activeUsers.length === 0 ? (
@@ -485,14 +475,14 @@ export function AdminDashboard() {
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="text-center">
+                  <div className="text-center tabular-nums">
                     <p className="text-2xl font-bold text-slate-900 dark:text-white">{activeUsers.length}</p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Total Users</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Users</p>
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 tabular-nums">
                 {roleData.map((role, i) => (
                   <div key={i} className="flex items-center justify-between gap-2 text-xs p-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -514,8 +504,7 @@ export function AdminDashboard() {
         <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Actionable Operational Queues</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Live campus hygiene checks and rapid dispatch shortcuts</p>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Action Queues</h2>
             </div>
           </div>
 
@@ -529,8 +518,8 @@ export function AdminDashboard() {
                   <MessageSquareOff className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Missing Guardian / WhatsApp</p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Students without a parent WhatsApp number</p>
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Missing WhatsApp</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">No guardian number on file</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -557,8 +546,8 @@ export function AdminDashboard() {
                   <UserX className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Classes Without Assigned Teachers</p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Sections awaiting subject faculty allocation</p>
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Unassigned Classes</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">No teacher assigned yet</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -585,9 +574,9 @@ export function AdminDashboard() {
                   <ReceiptText className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Unpaid / Overdue Fee Accounts</p>
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Unpaid Fees</p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    Rs. {pendingFeesAmount.toLocaleString()} total receivable balance
+                    Rs. {pendingFeesAmount.toLocaleString()} due
                   </p>
                 </div>
               </div>
@@ -649,8 +638,7 @@ export function AdminDashboard() {
         <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recently Registered Members</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest additions to the school directory</p>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Members</h2>
             </div>
             <Button asChild variant="ghost" size="sm" className="text-xs text-indigo-600 dark:text-indigo-400 min-h-[44px] shrink-0">
               <Link to="/admin/users">View All</Link>
@@ -662,7 +650,7 @@ export function AdminDashboard() {
               icon={Users}
               topic="users"
               title="No Registered Members"
-              description="Newly created student, teacher, and staff accounts will appear here."
+              description="Newly created accounts will appear here."
               className="py-6"
             />
           ) : (
@@ -674,15 +662,15 @@ export function AdminDashboard() {
                 >
                   <div className="flex items-center gap-3 flex-1 min-w-0">
                     <div className="h-8 w-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                      {u.name.charAt(0).toUpperCase()}
+                      {(u.name || '?').charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{u.name}</p>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">{u.schoolId || 'ID'}</p>
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-300 shrink-0">
-                    {u.role}
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-300 shrink-0">
+                    {formatRoleLabel(u.role)}
                   </span>
                 </div>
               ))}

@@ -4,7 +4,7 @@ import { Announcement } from '../../types';
 import { getAllAnnouncements } from '../../lib/api';
 import { 
   Megaphone, AlertTriangle, Calendar, FileText, 
-  Users, Bell, Sparkles, BookOpen 
+  Users, Sparkles, BookOpen 
 } from 'lucide-react';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { cn } from '../../lib/utils';
@@ -14,6 +14,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
 import { SearchBar } from '@/components/common/SearchBar';
 import { matchesSmartSearch } from '@/lib/search/smartSearch';
+import { toast } from 'sonner';
 
 const TYPE_CONFIG = {
   general: { label: 'General Notice', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800' },
@@ -58,7 +59,7 @@ export function StudentAnnouncements() {
 
       setAnnouncements(relevant);
     } catch {
-      // Ignore
+      toast.error('Failed to load notices.');
     } finally {
       setIsLoading(false);
     }
@@ -108,50 +109,40 @@ export function StudentAnnouncements() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div className="flex items-center gap-4">
-          <ModuleSpotSvg topic="announcements" className="hidden sm:block" />
-          <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <ModuleSpotSvg topic="announcements" className="hidden sm:block shrink-0" />
+          <div className="min-w-0">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              School Notices & Circulars
+              Notices
             </h1>
-            <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-              Important circulars, exam schedules, campus activities, and official notices.
+            <p className="text-slate-600 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+              School notices, events, and exam updates.
             </p>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span className="px-3 py-1 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 text-xs font-semibold rounded-xl border border-indigo-200 dark:border-indigo-800 flex items-center gap-1.5">
-            <Bell className="h-3.5 w-3.5" /> Official Bulletin
-          </span>
         </div>
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Notices</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{announcements.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Active circulars</p>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">{announcements.length}</h3>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Campus Events</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{eventsCount}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Upcoming activities</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Events</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">{eventsCount}</h3>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-purple-600 dark:text-purple-400 uppercase tracking-wider">Exam Schedules</p>
-          <h3 className="text-2xl font-bold text-purple-600 dark:text-purple-400 mt-1">{examCount}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Assessment schedules</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-purple-600 dark:text-purple-400 uppercase tracking-wider">Exams</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-purple-600 dark:text-purple-400 mt-1 tabular-nums">{examCount}</h3>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Urgent Alerts</p>
-          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">High priority notices</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Urgent</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">{urgentCount}</h3>
         </div>
       </div>
 
@@ -262,13 +253,13 @@ export function StudentAnnouncements() {
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-bold uppercase text-slate-400">Target Audience:</span>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">For:</span>
                       {(ann.targetRoles || []).map((r) => (
                         <span
                           key={r}
                           className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] rounded-md font-semibold capitalize border border-slate-200 dark:border-slate-700"
                         >
-                          {r}s
+                          {r === 'all' ? 'Everyone' : `${r}s`}
                         </span>
                       ))}
                     </div>

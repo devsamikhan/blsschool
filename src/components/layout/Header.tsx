@@ -110,7 +110,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const settingsPath = effectiveRole === 'admin' ? '/admin/settings' : '/settings';
 
   return (
-    <header className="sticky top-0 z-30 min-h-[4rem] pt-safe pl-safe pr-safe print:hidden border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md transition-all select-none">
+    <header className="sticky top-0 z-30 min-h-[4rem] pt-safe pl-safe pr-safe print:hidden border-b border-slate-200/80 dark:border-slate-800/80 bg-white/[0.97] dark:bg-slate-950/[0.97] backdrop-blur-sm select-none">
       <div className="min-h-[4rem] px-2 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4 max-w-full min-w-0 overflow-hidden">
 
         {/* Left Section: Mobile Menu (student-only) & School Identity */}

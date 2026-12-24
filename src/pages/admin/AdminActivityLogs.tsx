@@ -14,9 +14,12 @@ import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { SearchBar } from '../../components/common/SearchBar';
 import { matchesSmartSearch } from '../../lib/search/smartSearch';
+import { formatRoleLabel } from '../../lib/pdf/pythonPrintClient';
+import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { toast } from 'sonner';
 
 export function AdminActivityLogs() {
+  const { user } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
   const [recycleSearch, setRecycleSearch] = useState('');
   const [filterType, setFilterType] = useState<string>('all');
@@ -33,7 +36,7 @@ export function AdminActivityLogs() {
       ]);
       setLogs(
         [...activity].sort(
-          (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          (a, b) => (new Date(b.timestamp || 0).getTime() || 0) - (new Date(a.timestamp || 0).getTime() || 0)
         )
       );
       setDeletedFees(allFees.filter((f) => f.isDeleted));
@@ -54,9 +57,9 @@ export function AdminActivityLogs() {
   const handleRestoreFee = async (fee: FeeRecord) => {
     await restoreFeeRecord(fee.id);
     await recordActivityLog({
-      action: `Admin restored soft-deleted Fee Voucher ${fee.voucherNo || fee.id} (${fee.studentName})`,
-      user: 'Root Administrator',
-      role: 'admin',
+      action: `Restored soft-deleted Fee Voucher ${fee.voucherNo || fee.id} (${fee.studentName})`,
+      user: user?.name || 'Admin',
+      role: user?.role || 'admin',
       type: 'security',
     });
     toast.success(`Restored fee record for ${fee.studentName}`);
@@ -66,9 +69,9 @@ export function AdminActivityLogs() {
   const handleRestoreExpense = async (exp: Expense) => {
     await restoreExpense(exp.id);
     await recordActivityLog({
-      action: `Admin restored soft-deleted Expense ${exp.receiptNo || exp.id} (${exp.description})`,
-      user: 'Root Administrator',
-      role: 'admin',
+      action: `Restored soft-deleted Expense ${exp.receiptNo || exp.id} (${exp.description})`,
+      user: user?.name || 'Admin',
+      role: user?.role || 'admin',
       type: 'security',
     });
     toast.success(`Restored expense voucher ${exp.receiptNo}`);
@@ -144,10 +147,10 @@ export function AdminActivityLogs() {
     <div className="space-y-6 pb-16">
       <div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-          System Audit Logs &amp; Financial Restore Center
+          Activity Logs
         </h1>
-        <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-          Append-only security trail, financial actions, and Admin soft-delete recovery.
+        <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+          Audit trail and deleted record recovery.
         </p>
       </div>
 
@@ -155,7 +158,7 @@ export function AdminActivityLogs() {
         <div className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="text-sm font-bold text-amber-900 dark:text-amber-300 flex items-center gap-2">
-              <RotateCcw className="h-4 w-4 shrink-0" /> Soft-Deleted Financial Records (Admin Restore)
+              <RotateCcw className="h-4 w-4 shrink-0" /> Deleted Financial Records
             </h2>
             <SearchBar
               value={recycleSearch}
@@ -257,7 +260,7 @@ export function AdminActivityLogs() {
                     <span className="font-bold text-slate-700 dark:text-slate-300 uppercase text-[10px] tracking-wider truncate">
                       {log.user}
                     </span>
-                    <span className="text-[10px] text-slate-400 font-mono italic">{log.role}</span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">{formatRoleLabel(log.role)}</span>
                   </div>
                   <span
                     className={cn(
@@ -271,8 +274,10 @@ export function AdminActivityLogs() {
                     {log.type.replace('_', ' ')}
                   </span>
                 </div>
-                <div className="text-[11px] text-slate-400 font-mono">
-                  {new Date(log.timestamp).toLocaleString()}
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  {log.timestamp && !Number.isNaN(new Date(log.timestamp).getTime())
+                    ? new Date(log.timestamp).toLocaleString()
+                    : '—'}
                 </div>
               </div>
             ))
@@ -281,7 +286,7 @@ export function AdminActivityLogs() {
 
         {/* Desktop Table (>= md) */}
         <div className="hidden md:block overflow-hidden border border-slate-100 dark:border-slate-800 rounded-xl">
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overscroll-x-contain">
             <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800">
               <thead className="bg-slate-50 dark:bg-slate-800/50">
                 <tr>
@@ -310,24 +315,26 @@ export function AdminActivityLogs() {
                       <td className="px-6 py-4">
                         <div className="flex flex-col">
                           <span className="font-bold text-slate-700 dark:text-slate-300 uppercase text-[10px] tracking-widest">{log.user}</span>
-                          <span className="text-[10px] text-slate-400 font-mono italic">{log.role}</span>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400">{formatRoleLabel(log.role)}</span>
                         </div>
                       </td>
                       <td className="px-6 py-4">
                         <span
                           className={cn(
                             'px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border',
-                            log.type === 'security' ? 'bg-red-50 text-red-700 border-red-100' :
-                            log.type === 'finance' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' :
-                            log.type === 'user_management' ? 'bg-blue-50 text-blue-700 border-blue-100' :
-                            'bg-purple-50 text-purple-700 border-purple-100'
+                            log.type === 'security' ? 'bg-red-50 text-red-700 border-red-100 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/50' :
+                            log.type === 'finance' ? 'bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900/50' :
+                            log.type === 'user_management' ? 'bg-blue-50 text-blue-700 border-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900/50' :
+                            'bg-purple-50 text-purple-700 border-purple-100 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-900/50'
                           )}
                         >
                           {log.type.replace('_', ' ')}
                         </span>
                       </td>
-                      <td className="px-6 py-4 text-right text-slate-400 text-xs font-mono">
-                        {new Date(log.timestamp).toLocaleString()}
+                      <td className="px-6 py-4 text-right text-slate-500 dark:text-slate-400 text-xs font-mono tabular-nums">
+                        {log.timestamp && !Number.isNaN(new Date(log.timestamp).getTime())
+                          ? new Date(log.timestamp).toLocaleString()
+                          : '—'}
                       </td>
                     </tr>
                   ))

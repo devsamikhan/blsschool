@@ -397,7 +397,10 @@ export function TeacherHomeworkCreate() {
       );
       setFileAttachment(nonImgDoc || '');
 
-      if (typeof window !== 'undefined') {
+      const mainEl = typeof document !== 'undefined' ? document.querySelector('main') : null;
+      if (mainEl) {
+        mainEl.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (typeof window !== 'undefined') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     },
@@ -791,24 +794,21 @@ export function TeacherHomeworkCreate() {
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800">
-                Principal Approval Pipeline
-              </span>
-              {selectedClass && (
+            {selectedClass && (
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800">
                   Class {selectedClass.name}
                   {selectedClass.section ? ` (${selectedClass.section})` : ''}
                 </span>
-              )}
-            </div>
+              </div>
+            )}
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1 break-words">
-              {classId ? 'Create Class Diary' : 'Select Class for Class Diary'}
+              {classId ? 'Class Diary' : 'Select Class'}
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm mt-0.5 break-words">
+            <p className="text-slate-600 dark:text-slate-400 text-xs sm:text-sm mt-0.5 break-words">
               {classId
-                ? 'Choose a subject, enter Class Diary details, and attach an optional worksheet or photo (Gemini AI auto-summarizes images).'
-                : 'Choose the class you want to log a Class Diary entry for. Submissions go to the Principal before reaching Parents.'}
+                ? 'Pick a subject and add today\u2019s diary. Photos can be summarized with AI.'
+                : 'Pick a class. Entries go to the Principal before parents see them.'}
             </p>
           </div>
         </div>
@@ -907,7 +907,7 @@ export function TeacherHomeworkCreate() {
                   )}
                 </div>
                 <p className="text-slate-500 dark:text-slate-400 text-xs">
-                  Submitted entries go to Principal for daily school-wide subject compilation.
+                  Sent to Principal before publishing to parents.
                 </p>
               </div>
             </div>
@@ -1168,10 +1168,10 @@ export function TeacherHomeworkCreate() {
                   <FileText className="w-3.5 h-3.5 text-slate-400" /> Class Diary Details *
                 </label>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  1-tap starter templates
+                  Quick templates
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scroll-touch">
+              <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-1">
                 {DIARY_QUICK_TEMPLATES.map((tpl) => (
                   <button
                     key={tpl.label}
@@ -1452,8 +1452,8 @@ export function TeacherHomeworkCreate() {
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                   Today&apos;s Submitted Diary Entries ({classEntriesForDate.length})
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Entries for Class {selectedClass?.name} on {diaryDate}. Pending or returned entries can be edited or deleted.
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                  Class {selectedClass?.name} &bull; {diaryDate}
                 </p>
               </div>
               {classEntriesForDate.length > 0 && (

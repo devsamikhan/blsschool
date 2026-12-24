@@ -292,6 +292,12 @@ describe('Accountant batch app push reminders (RBAC + AccountantReports)', () =>
       </MemoryRouter>
     );
 
+    // Starts collapsed as a dropdown; expand it first
+    const toggleBtn = await screen.findByRole('button', { name: /Defaulters Master List/i });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+
     // Wait for defaulters to render
     await screen.findByLabelText('Select all visible defaulters');
 
@@ -348,6 +354,8 @@ describe('Accountant batch app push reminders (RBAC + AccountantReports)', () =>
       </MemoryRouter>
     );
 
+    const toggleBtn = await screen.findByRole('button', { name: /Defaulters Master List/i });
+    fireEvent.click(toggleBtn);
     await screen.findByLabelText('Select all visible defaulters');
     fireEvent.click(screen.getByLabelText('Select all visible defaulters'));
     fireEvent.click(screen.getByRole('button', { name: /Queue Batch App Push Reminder/i }));
@@ -380,6 +388,8 @@ describe('Accountant batch app push reminders (RBAC + AccountantReports)', () =>
       </MemoryRouter>
     );
 
+    const toggleBtn = await screen.findByRole('button', { name: /Defaulters Master List/i });
+    fireEvent.click(toggleBtn);
     await screen.findByLabelText('Select all visible defaulters');
     fireEvent.click(screen.getByLabelText('Select all visible defaulters'));
     fireEvent.click(screen.getByRole('button', { name: /Queue Batch App Push Reminder/i }));

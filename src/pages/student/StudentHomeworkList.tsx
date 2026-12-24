@@ -17,6 +17,7 @@ import { smartSearchFilter } from '@/lib/search/smartSearch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ModuleSpotSvg } from '@/components/ui/RoleIllustration';
+import { toast } from 'sonner';
 
 interface HomeworkWithStatus extends Homework {
   submission?: Submission;
@@ -56,7 +57,7 @@ export function StudentHomeworkList() {
       );
       setSubmissions(s);
     } catch {
-      // Ignore
+      toast.error('Failed to load homework.');
     } finally {
       setIsLoading(false);
     }
@@ -247,41 +248,45 @@ export function StudentHomeworkList() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div className="flex items-center gap-4">
-          <ModuleSpotSvg topic="homework" className="hidden sm:block" />
-          <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <ModuleSpotSvg topic="homework" className="hidden sm:block shrink-0" />
+          <div className="min-w-0">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              My Homework & Tasks
+              My Homework
             </h1>
-            <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-              View assigned classroom tasks, submit answer documents, and review evaluation feedback.
+            <p className="text-slate-600 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+              Track assignments, submit work, and view marks.
             </p>
           </div>
         </div>
 
         {/* View Mode Switcher */}
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
           <button
+            type="button"
             onClick={() => setViewMode('grid')}
             className={cn(
-              'p-1.5 rounded-lg transition-all',
+              'min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-all',
               viewMode === 'grid'
                 ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                : 'text-slate-400 hover:text-slate-600'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
             )}
+            aria-label="Grid View"
             title="Grid View"
           >
             <LayoutGrid className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={() => setViewMode('table')}
             className={cn(
-              'p-1.5 rounded-lg transition-all',
+              'min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-all',
               viewMode === 'table'
                 ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                : 'text-slate-400 hover:text-slate-600'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
             )}
+            aria-label="Table View"
             title="Table View"
           >
             <TableIcon className="h-4 w-4" />
@@ -290,29 +295,25 @@ export function StudentHomeworkList() {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Tasks</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{homeworks.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Assigned lessons</p>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">{homeworks.length}</h3>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">To Do / Pending</p>
-          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{pending.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Awaiting submission</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Pending</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">{pending.length}</h3>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-blue-600 dark:text-blue-400 uppercase tracking-wider">Submitted</p>
-          <h3 className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">{submitted.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Under evaluation</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-blue-600 dark:text-blue-400 uppercase tracking-wider">Submitted</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1 tabular-nums">{submitted.length}</h3>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Graded Tasks</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{checked.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Checked & returned</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Graded</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">{checked.length}</h3>
         </div>
       </div>
 
@@ -331,47 +332,51 @@ export function StudentHomeworkList() {
 
       {/* Status Filter Tabs (For Grid View) */}
       {viewMode === 'grid' && (
-        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto overscroll-x-contain">
           <button
+            type="button"
             onClick={() => setActiveTab('all')}
             className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              'min-h-[44px] shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold tabular-nums transition-all',
               activeTab === 'all'
                 ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             )}
           >
-            All Tasks ({enrichedHomeworks.length})
+            All ({enrichedHomeworks.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('pending')}
             className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              'min-h-[44px] shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold tabular-nums transition-all',
               activeTab === 'pending'
                 ? 'bg-rose-600 text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             )}
           >
             Pending ({pending.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('submitted')}
             className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              'min-h-[44px] shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold tabular-nums transition-all',
               activeTab === 'submitted'
                 ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             )}
           >
             Submitted ({submitted.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('checked')}
             className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all',
+              'min-h-[44px] shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold tabular-nums transition-all',
               activeTab === 'checked'
                 ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             )}
           >
             Graded ({checked.length})

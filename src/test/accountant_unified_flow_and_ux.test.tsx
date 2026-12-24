@@ -695,10 +695,10 @@ describe('Accountant Unified Flow & ERP Sub-Panels UX Regression Suite', () => {
       });
 
       // Verify all 4 KPI cards specifically reflect billable totals (excluding Rs 5,000 advance)
-      expect(screen.getByText(/Total Assessed/i).parentElement?.textContent).toContain('Rs 8,000');
-      expect(screen.getByText(/Total Cleared/i).parentElement?.textContent).toContain('Rs 5,000');
-      expect(screen.getByText(/Outstanding Due/i).parentElement?.textContent).toContain('Rs 3,000');
-      expect(screen.getByText(/Voucher Status/i).parentElement?.textContent).toContain('1 / 2');
+      expect(screen.getByText(/^Total Fee$/i).parentElement?.textContent).toContain('Rs 8,000');
+      expect(screen.getAllByText(/^Paid$/i)[0].parentElement?.textContent).toContain('Rs 5,000');
+      expect(screen.getByText(/^Balance Due$/i).parentElement?.textContent).toContain('Rs 3,000');
+      expect(screen.getByText(/^Paid Vouchers$/i).parentElement?.textContent).toContain('1 / 2');
       expect(screen.queryByText(/Rs 13,000/)).not.toBeInTheDocument();
       expect(screen.queryByText(/Rs 10,000/)).not.toBeInTheDocument();
     });

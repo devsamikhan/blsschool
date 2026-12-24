@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeftRight,
   Building2,
   CheckCircle2,
@@ -13,10 +14,11 @@ import {
   TrendingDown,
   TrendingUp,
   UserPlus,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { formatRs, roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import {
   approveExpenseEntry,
@@ -95,14 +97,71 @@ function addDaysIso(days: number): string {
   return todayLocalYmd(d);
 }
 
+function parseSignedMoney(val: unknown): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return 0;
+  return roundMoney(Math.max(-1e12, Math.min(1e12, n)));
+}
+
+function isValidIsoDate(val: string | null | undefined): boolean {
+  if (!val || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+function resolveTxDate(val: string | null | undefined): string {
+  return isValidIsoDate(val) ? (val as string) : todayIso();
+}
+
+function formatPaymentMethod(method: string | null | undefined): string {
+  const key = String(method ?? '').toLowerCase().trim();
+  switch (key) {
+    case 'cash':
+      return 'Cash Box';
+    case 'bank':
+      return 'Bank Deposit';
+    case 'payable':
+      return 'Pay Later (Unpaid)';
+    case 'cheque':
+      return 'Cheque';
+    case 'online':
+      return 'Online';
+    default:
+      return key ? key.charAt(0).toUpperCase() + key.slice(1) : '—';
+  }
+}
+
+function isBankInflow(txType: string | null | undefined): boolean {
+  return txType === 'deposit' || txType === 'transfer_in' || txType === 'fee_receipt';
+}
+
+function renderInlineError(msg: string | null): React.ReactNode {
+  if (!msg) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+    >
+      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <span>{msg}</span>
+    </div>
+  );
+}
+
 function formatCurrency(amount: number, currency: string): string {
-  const safe = roundMoney(sanitizeMoney(amount));
-  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
-  return `${displayCurrency} ${safe.toLocaleString('en-US', {
+  if (!currency || currency.toUpperCase() === 'PKR') {
+    return formatRs(amount);
+  }
+  const safe = parseSignedMoney(amount);
+  const isNeg = safe < 0;
+  const abs = Math.abs(safe);
+  const isWhole = Math.abs(abs - Math.round(abs)) < 0.005;
+  const formatted = abs.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
-  })}`;
+  });
+  return isNeg ? `-${currency} ${formatted}` : `${currency} ${formatted}`;
 }
 
 function approvalBadge(status: ApprovalStatus): React.ReactNode {
@@ -198,6 +257,85 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
     () => resolvedBundle?.vendorPayments ?? [],
     [resolvedBundle?.vendorPayments]
   );
+  const safeJournalEntries = useMemo(
+    () => resolvedBundle?.journalEntries ?? [],
+    [resolvedBundle?.journalEntries]
+  );
+  const safeJournalLines = useMemo(
+    () => resolvedBundle?.journalLines ?? [],
+    [resolvedBundle?.journalLines]
+  );
+
+  // Executive KPIs computed without clamping legally negative values (net flow, overdraft, payables)
+  const todayStr = todayIso();
+
+  const totalOtherIncome = useMemo(
+    () => roundMoney(safeIncomeEntries.reduce((sum, inc) => sum + parseSignedMoney(inc.amount), 0)),
+    [safeIncomeEntries]
+  );
+
+  const totalNonRejectedExpenses = useMemo(
+    () =>
+      roundMoney(
+        safeExpenseEntries
+          .filter((e) => e.approval_status !== 'rejected')
+          .reduce((sum, e) => sum + parseSignedMoney(e.amount), 0)
+      ),
+    [safeExpenseEntries]
+  );
+
+  const netIncomeExpenseFlow = useMemo(
+    () => roundMoney(totalOtherIncome - totalNonRejectedExpenses),
+    [totalOtherIncome, totalNonRejectedExpenses]
+  );
+
+  const cashInHandBalance = useMemo(() => {
+    const cashAcc = safeAccounts.find((a) => a.code === '1110');
+    if (!cashAcc) return 0;
+    const postedIds = new Set(
+      safeJournalEntries.filter((je) => je.status === 'posted').map((je) => je.id)
+    );
+    let bal = 0;
+    for (const line of safeJournalLines) {
+      if (line.account_id !== cashAcc.id || !postedIds.has(line.journal_entry_id)) continue;
+      bal = roundMoney(bal + parseSignedMoney(line.debit) - parseSignedMoney(line.credit));
+    }
+    return bal;
+  }, [safeAccounts, safeJournalEntries, safeJournalLines]);
+
+  const unreconciledTxCount = useMemo(
+    () => safeBankTransactions.filter((t) => !t.is_reconciled).length,
+    [safeBankTransactions]
+  );
+
+  const openVendorBills = useMemo(
+    () => safeVendorBills.filter((b) => b.status !== 'cancelled' && parseSignedMoney(b.balance_amount) > 0),
+    [safeVendorBills]
+  );
+
+  const totalVendorPayables = useMemo(
+    () => roundMoney(openVendorBills.reduce((sum, b) => sum + parseSignedMoney(b.balance_amount), 0)),
+    [openVendorBills]
+  );
+
+  const overdueBillCount = useMemo(
+    () => openVendorBills.filter((b) => isValidIsoDate(b.due_date) && b.due_date < todayStr).length,
+    [openVendorBills, todayStr]
+  );
+
+  const totalVendorPayments = useMemo(
+    () => roundMoney(safeVendorPayments.reduce((sum, vp) => sum + parseSignedMoney(vp.amount), 0)),
+    [safeVendorPayments]
+  );
+
+  const vendorOpenBalanceMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const bill of openVendorBills) {
+      const prev = map.get(bill.vendor_id) ?? 0;
+      map.set(bill.vendor_id, roundMoney(prev + parseSignedMoney(bill.balance_amount)));
+    }
+    return map;
+  }, [openVendorBills]);
 
   // Lookup maps
   const accountMap = useMemo(() => {
@@ -274,7 +412,17 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
     [safeExpenseEntries]
   );
 
+  const pendingExpenseTotal = useMemo(
+    () => roundMoney(pendingExpenses.reduce((sum, e) => sum + parseSignedMoney(e.amount), 0)),
+    [pendingExpenses]
+  );
+
+  const [incomeError, setIncomeError] = useState<string | null>(null);
+  const [expenseError, setExpenseError] = useState<string | null>(null);
+  const [rejectError, setRejectError] = useState<string | null>(null);
+
   const openIncomeModal = () => {
+    setIncomeError(null);
     setIncDate(todayIso());
     setIncAccountId(incomeAccounts.find((a) => a.code === '4400')?.id || incomeAccounts[0]?.id || '');
     setIncPayerName('');
@@ -287,23 +435,60 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handleRecordIncome = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amount = roundMoney(sanitizeMoney(incAmount));
-    if (amount <= 0) {
-      toast.error('Income amount must be greater than zero.');
+    if (submittingIncome) return;
+    setIncomeError(null);
+    const rawAmount = parseSignedMoney(incAmount);
+    if (!incAmount.trim() || !Number.isFinite(Number(incAmount))) {
+      const msg = 'Please enter a valid income amount.';
+      setIncomeError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount < 0) {
+      const msg = 'Income amount cannot be negative.';
+      setIncomeError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount <= 0) {
+      const msg = 'Income amount must be greater than zero.';
+      setIncomeError(msg);
+      toast.error(msg);
       return;
     }
     if (!incAccountId) {
-      toast.error('Please select an income head.');
+      const msg = 'Please select an income head.';
+      setIncomeError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!incPayerName.trim()) {
+      const msg = 'Payer name is required.';
+      setIncomeError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (incMethod === 'bank' && !incBankId) {
+      const msg = 'Please select a bank account (or add one under Cash & Banks first).';
+      setIncomeError(msg);
+      toast.error(msg);
+      return;
+    }
+    const safeDate = resolveTxDate(incDate);
+    if (safeDate > todayIso()) {
+      const msg = 'Income date cannot be in the future.';
+      setIncomeError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingIncome(true);
     try {
       const entry = await recordOtherIncome(resolvedTenantId, {
-        incomeDate: incDate,
+        incomeDate: safeDate,
         incomeAccountId: incAccountId,
-        amount,
+        amount: rawAmount,
         paymentMethod: incMethod,
-        bankAccountId: incMethod === 'bank' ? incBankId || null : null,
+        bankAccountId: incMethod === 'bank' ? incBankId : null,
         payerName: incPayerName.trim(),
         description: incDescription.trim() || `Other income from ${incPayerName.trim()}`,
         createdBy: resolvedCurrentUserId,
@@ -312,13 +497,16 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       setIncomeModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to record income.');
+      const msg = err instanceof Error ? err.message : 'Failed to record income.';
+      setIncomeError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingIncome(false);
     }
   };
 
   const openExpenseModal = () => {
+    setExpenseError(null);
     setExpDate(todayIso());
     setExpAccountId(expenseAccounts.find((a) => a.code === '5200')?.id || expenseAccounts[0]?.id || '');
     setExpTitle('');
@@ -332,24 +520,55 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handleRecordExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amount = roundMoney(sanitizeMoney(expAmount));
-    if (amount <= 0) {
-      toast.error('Expense amount must be greater than zero.');
+    if (submittingExpense) return;
+    setExpenseError(null);
+    const rawAmount = parseSignedMoney(expAmount);
+    if (!expAmount.trim() || !Number.isFinite(Number(expAmount))) {
+      const msg = 'Please enter a valid expense amount.';
+      setExpenseError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount < 0) {
+      const msg = 'Expense amount cannot be negative.';
+      setExpenseError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount <= 0) {
+      const msg = 'Expense amount must be greater than zero.';
+      setExpenseError(msg);
+      toast.error(msg);
       return;
     }
     if (!expAccountId || !expTitle.trim()) {
-      toast.error('Expense head and title are required.');
+      const msg = 'Expense head and title are required.';
+      setExpenseError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (expMethod === 'bank' && !expBankId) {
+      const msg = 'Please select a bank account (or add one under Cash & Banks first).';
+      setExpenseError(msg);
+      toast.error(msg);
+      return;
+    }
+    const safeDate = resolveTxDate(expDate);
+    if (safeDate > todayIso()) {
+      const msg = 'Expense date cannot be in the future.';
+      setExpenseError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingExpense(true);
     try {
       const entry = await recordExpenseWithJournal(resolvedTenantId, {
-        expenseDate: expDate,
+        expenseDate: safeDate,
         expenseAccountId: expAccountId,
         vendorId: expVendorId === '__none__' ? null : expVendorId,
-        amount,
+        amount: rawAmount,
         paymentMethod: expMethod,
-        bankAccountId: expMethod === 'bank' ? expBankId || null : null,
+        bankAccountId: expMethod === 'bank' ? expBankId : null,
         title: expTitle.trim(),
         description: expDescription.trim(),
         createdBy: resolvedCurrentUserId,
@@ -363,13 +582,16 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       setExpenseModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to record expense.');
+      const msg = err instanceof Error ? err.message : 'Failed to record expense.';
+      setExpenseError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingExpense(false);
     }
   };
 
   const handleApproveExpense = async (expenseId: string) => {
+    if (approvingId || rejectingId) return;
     setApprovingId(expenseId);
     try {
       const updated = await approveExpenseEntry(resolvedTenantId, expenseId, resolvedCurrentUserId);
@@ -384,14 +606,19 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handleConfirmRejectExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectTarget) return;
+    if (!rejectTarget || rejectingId) return;
+    setRejectError(null);
     if (!canApproveExpenses) {
-      toast.error('Permission denied: Only Admin, Principal, or SuperAdmin can reject expenses.');
+      const msg = 'Permission denied: Only Admin, Principal, or SuperAdmin can reject expenses.';
+      setRejectError(msg);
+      toast.error(msg);
       return;
     }
     const reason = rejectReason.trim();
     if (!reason) {
-      toast.error('Please enter a rejection reason.');
+      const msg = 'Please enter a rejection reason.';
+      setRejectError(msg);
+      toast.error(msg);
       return;
     }
     setRejectingId(rejectTarget.id);
@@ -407,7 +634,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       setRejectReason('');
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to reject expense.');
+      const msg = err instanceof Error ? err.message : 'Failed to reject expense.';
+      setRejectError(msg);
+      toast.error(msg);
     } finally {
       setRejectingId(null);
     }
@@ -443,22 +672,42 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   const [rcSelectedTxIds, setRcSelectedTxIds] = useState<string[]>([]);
   const [submittingRecon, setSubmittingRecon] = useState<boolean>(false);
 
+  const [bankError, setBankError] = useState<string | null>(null);
+  const [contraError, setContraError] = useState<string | null>(null);
+  const [reconError, setReconError] = useState<string | null>(null);
+
   const computeBookBalanceForBank = (bankId: string): number => {
     const bank = safeBankAccounts.find((b) => b.id === bankId);
     if (!bank) return 0;
-    let bal = roundMoney(sanitizeMoney(bank.opening_balance));
+    let bal = parseSignedMoney(bank.opening_balance);
     for (const tx of safeBankTransactions) {
       if (tx.bank_account_id !== bankId) continue;
-      if (tx.tx_type === 'deposit' || tx.tx_type === 'transfer_in' || tx.tx_type === 'fee_receipt') {
-        bal = roundMoney(bal + tx.amount);
+      const amt = sanitizeMoney(tx.amount);
+      if (isBankInflow(tx.tx_type)) {
+        bal = roundMoney(bal + amt);
       } else {
-        bal = roundMoney(bal - tx.amount);
+        bal = roundMoney(bal - amt);
       }
     }
     return bal;
   };
 
+  const totalBankBookBalance = useMemo(
+    () =>
+      roundMoney(
+        activeBankAccounts.reduce((sum, bk) => sum + computeBookBalanceForBank(bk.id), 0)
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeBankAccounts, safeBankTransactions]
+  );
+
+  const totalLiquidity = useMemo(
+    () => roundMoney(cashInHandBalance + totalBankBookBalance),
+    [cashInHandBalance, totalBankBookBalance]
+  );
+
   const openAddBankModal = () => {
+    setBankError(null);
     setBkAccountName('');
     setBkBankName('');
     setBkAccountNumber('');
@@ -471,8 +720,25 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handleCreateBank = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingBank) return;
+    setBankError(null);
     if (!bkAccountName.trim() || !bkBankName.trim() || !bkAccountNumber.trim()) {
-      toast.error('Account name, bank name, and account number are required.');
+      const msg = 'Account title, bank name, and account number are required.';
+      setBankError(msg);
+      toast.error(msg);
+      return;
+    }
+    const rawOpening = bkOpeningBal.trim() === '' ? 0 : Number(bkOpeningBal);
+    if (!Number.isFinite(rawOpening)) {
+      const msg = 'Please enter a valid opening balance.';
+      setBankError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawOpening < 0) {
+      const msg = 'Negative opening balances are not supported when adding a new bank account yet. Enter 0 or a positive amount.';
+      setBankError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingBank(true);
@@ -483,14 +749,16 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
         accountNumber: bkAccountNumber.trim(),
         iban: bkIban.trim(),
         coaAccountId: bkCoaId || undefined,
-        openingBalance: roundMoney(sanitizeMoney(bkOpeningBal)),
+        openingBalance: parseSignedMoney(rawOpening),
         isDefault: bkIsDefault,
       });
       toast.success('Bank account added.');
       setBankModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create bank account.');
+      const msg = err instanceof Error ? err.message : 'Failed to create bank account.';
+      setBankError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingBank(false);
     }
@@ -501,6 +769,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       toast.error('Please add a bank account first.');
       return;
     }
+    setContraError(null);
     setCtBankId(defaultBankId);
     setCtDate(todayIso());
     setCtDirection('cash_to_bank');
@@ -512,18 +781,47 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handleContraSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amount = roundMoney(sanitizeMoney(ctAmount));
-    if (amount <= 0) {
-      toast.error('Transfer amount must be greater than zero.');
+    if (submittingContra) return;
+    setContraError(null);
+    if (!ctBankId) {
+      const msg = 'Please select a bank account.';
+      setContraError(msg);
+      toast.error(msg);
+      return;
+    }
+    const rawAmount = parseSignedMoney(ctAmount);
+    if (!ctAmount.trim() || !Number.isFinite(Number(ctAmount))) {
+      const msg = 'Please enter a valid transfer amount.';
+      setContraError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount < 0) {
+      const msg = 'Transfer amount cannot be negative.';
+      setContraError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount <= 0) {
+      const msg = 'Transfer amount must be greater than zero.';
+      setContraError(msg);
+      toast.error(msg);
+      return;
+    }
+    const safeDate = resolveTxDate(ctDate);
+    if (safeDate > todayIso()) {
+      const msg = 'Transfer date cannot be in the future.';
+      setContraError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingContra(true);
     try {
       await recordBankContraTransfer(resolvedTenantId, {
         bankAccountId: ctBankId,
-        txDate: ctDate,
+        txDate: safeDate,
         direction: ctDirection,
-        amount,
+        amount: rawAmount,
         reference: ctReference.trim(),
         description: ctDescription.trim() || undefined,
         createdBy: resolvedCurrentUserId,
@@ -532,7 +830,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       setContraModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to post contra transfer.');
+      const msg = err instanceof Error ? err.message : 'Failed to post contra transfer.';
+      setContraError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingContra(false);
     }
@@ -549,6 +849,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       .filter((t) => t.bank_account_id === targetBankId && !t.is_reconciled)
       .map((t) => t.id);
 
+    setReconError(null);
     setRcBankId(targetBankId);
     setRcDate(todayIso());
     setRcBookBal(String(bookBal));
@@ -563,20 +864,47 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   );
 
   const reconDiff = useMemo(() => {
-    const stmt = roundMoney(sanitizeMoney(rcStatementBal));
-    const book = roundMoney(sanitizeMoney(rcBookBal));
+    const stmt = parseSignedMoney(rcStatementBal);
+    const book = parseSignedMoney(rcBookBal);
     return roundMoney(stmt - book);
   }, [rcStatementBal, rcBookBal]);
 
   const handleCompleteRecon = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRecon) return;
+    setReconError(null);
+    if (!rcBankId) {
+      const msg = 'Please select a bank account to reconcile.';
+      setReconError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rcStatementBal.trim() === '' || !Number.isFinite(Number(rcStatementBal))) {
+      const msg = 'Please enter a valid statement ending balance.';
+      setReconError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rcBookBal.trim() === '' || !Number.isFinite(Number(rcBookBal))) {
+      const msg = 'Please enter a valid book balance.';
+      setReconError(msg);
+      toast.error(msg);
+      return;
+    }
+    const safeDate = resolveTxDate(rcDate);
+    if (safeDate > todayIso()) {
+      const msg = 'Statement date cannot be in the future.';
+      setReconError(msg);
+      toast.error(msg);
+      return;
+    }
     setSubmittingRecon(true);
     try {
       const rec = await completeBankReconciliation(resolvedTenantId, {
         bankAccountId: rcBankId,
-        statementDate: rcDate,
-        statementEndingBalance: roundMoney(sanitizeMoney(rcStatementBal)),
-        bookBalance: roundMoney(sanitizeMoney(rcBookBal)),
+        statementDate: safeDate,
+        statementEndingBalance: parseSignedMoney(rcStatementBal),
+        bookBalance: parseSignedMoney(rcBookBal),
         reconciledTransactionIds: rcSelectedTxIds,
         reconciledBy: resolvedCurrentUserId,
       });
@@ -586,7 +914,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       setReconModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to complete reconciliation.');
+      const msg = err instanceof Error ? err.message : 'Failed to complete reconciliation.';
+      setReconError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingRecon(false);
     }
@@ -623,7 +953,12 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   const [vpReference, setVpReference] = useState<string>('');
   const [submittingPayBill, setSubmittingPayBill] = useState<boolean>(false);
 
+  const [vendorError, setVendorError] = useState<string | null>(null);
+  const [billError, setBillError] = useState<string | null>(null);
+  const [payBillError, setPayBillError] = useState<string | null>(null);
+
   const openVendorModal = () => {
+    setVendorError(null);
     setVnName('');
     setVnCategory('Supplies');
     setVnPhone('');
@@ -636,8 +971,25 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handleCreateVendor = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingVendor) return;
+    setVendorError(null);
     if (!vnName.trim()) {
-      toast.error('Vendor name is required.');
+      const msg = 'Vendor name is required.';
+      setVendorError(msg);
+      toast.error(msg);
+      return;
+    }
+    const rawOpening = vnOpeningBal.trim() === '' ? 0 : Number(vnOpeningBal);
+    if (!Number.isFinite(rawOpening)) {
+      const msg = 'Please enter a valid opening balance.';
+      setVendorError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawOpening < 0) {
+      const msg = 'Vendor opening balance cannot be negative.';
+      setVendorError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingVendor(true);
@@ -649,13 +1001,15 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
         email: vnEmail.trim(),
         address: vnAddress.trim(),
         ntnCnic: vnNtn.trim(),
-        openingBalance: roundMoney(sanitizeMoney(vnOpeningBal)),
+        openingBalance: roundMoney(sanitizeMoney(rawOpening)),
       });
       toast.success(`Vendor ${v.name} (${v.vendor_code}) added.`);
       setVendorModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create vendor.');
+      const msg = err instanceof Error ? err.message : 'Failed to create vendor.';
+      setVendorError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingVendor(false);
     }
@@ -666,6 +1020,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       toast.error('Please register a vendor first.');
       return;
     }
+    setBillError(null);
     setBlVendorId(safeVendors[0].id);
     setBlDate(todayIso());
     setBlDueDate(addDaysIso(15));
@@ -677,37 +1032,66 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handleCreateBill = async (e: React.FormEvent) => {
     e.preventDefault();
-    const totalAmount = roundMoney(sanitizeMoney(blTotalAmount));
-    if (totalAmount <= 0) {
-      toast.error('Bill amount must be greater than zero.');
+    if (submittingBill) return;
+    setBillError(null);
+    const rawAmount = parseSignedMoney(blTotalAmount);
+    if (!blTotalAmount.trim() || !Number.isFinite(Number(blTotalAmount))) {
+      const msg = 'Please enter a valid bill amount.';
+      setBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount < 0) {
+      const msg = 'Bill amount cannot be negative.';
+      setBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount <= 0) {
+      const msg = 'Bill amount must be greater than zero.';
+      setBillError(msg);
+      toast.error(msg);
       return;
     }
     if (!blVendorId || !blExpenseAccountId || !blDescription.trim()) {
-      toast.error('Vendor, expense head, and description are required.');
+      const msg = 'Vendor, expense head, and description are required.';
+      setBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    const safeBillDate = resolveTxDate(blDate);
+    const safeDueDate = isValidIsoDate(blDueDate) ? blDueDate : safeBillDate;
+    if (safeDueDate < safeBillDate) {
+      const msg = 'Due date cannot be earlier than the bill date.';
+      setBillError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingBill(true);
     try {
       const bill = await createVendorBill(resolvedTenantId, {
         vendorId: blVendorId,
-        billDate: blDate,
-        dueDate: blDueDate,
+        billDate: safeBillDate,
+        dueDate: safeDueDate,
         expenseAccountId: blExpenseAccountId,
         description: blDescription.trim(),
-        totalAmount,
+        totalAmount: rawAmount,
         createdBy: resolvedCurrentUserId,
       });
       toast.success(`Vendor Bill ${bill.bill_no} created.`);
       setBillModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create vendor bill.');
+      const msg = err instanceof Error ? err.message : 'Failed to create vendor bill.';
+      setBillError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingBill(false);
     }
   };
 
   const openPayBillModal = (bill: VendorBill) => {
+    setPayBillError(null);
     setSelectedBill(bill);
     setVpDate(todayIso());
     setVpAmount(String(bill.balance_amount));
@@ -719,10 +1103,45 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
   const handlePayBill = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBill) return;
-    const amount = roundMoney(sanitizeMoney(vpAmount));
-    if (amount <= 0 || amount > selectedBill.balance_amount) {
-      toast.error(`Payment must be between 0.01 and ${selectedBill.balance_amount}.`);
+    if (!selectedBill || submittingPayBill) return;
+    setPayBillError(null);
+    const rawAmount = parseSignedMoney(vpAmount);
+    const billBalance = roundMoney(sanitizeMoney(selectedBill.balance_amount));
+    if (billBalance <= 0) {
+      const msg = 'This bill has no remaining balance.';
+      setPayBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!vpAmount.trim() || !Number.isFinite(Number(vpAmount))) {
+      const msg = 'Please enter a valid payment amount.';
+      setPayBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount < 0) {
+      const msg = 'Payment amount cannot be negative.';
+      setPayBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (rawAmount <= 0 || rawAmount > billBalance) {
+      const msg = `Payment must be between 0.01 and ${formatCurrency(billBalance, activeCurrency)}.`;
+      setPayBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (vpMethod === 'bank' && !vpBankId) {
+      const msg = 'Please select a bank account (or add one under Cash & Banks first).';
+      setPayBillError(msg);
+      toast.error(msg);
+      return;
+    }
+    const safeDate = resolveTxDate(vpDate);
+    if (safeDate > todayIso()) {
+      const msg = 'Payment date cannot be in the future.';
+      setPayBillError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingPayBill(true);
@@ -730,10 +1149,10 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       const pay = await payVendorBill(resolvedTenantId, {
         vendorId: selectedBill.vendor_id,
         billId: selectedBill.id,
-        paymentDate: vpDate,
-        amount,
+        paymentDate: safeDate,
+        amount: rawAmount,
         paymentMethod: vpMethod,
-        bankAccountId: vpMethod === 'bank' ? vpBankId || null : null,
+        bankAccountId: vpMethod === 'bank' ? vpBankId : null,
         reference: vpReference.trim(),
         createdBy: resolvedCurrentUserId,
       });
@@ -741,7 +1160,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       setPayBillModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to pay vendor bill.');
+      const msg = err instanceof Error ? err.message : 'Failed to pay vendor bill.';
+      setPayBillError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingPayBill(false);
     }
@@ -776,9 +1197,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-semibold">Income &amp; Expenses</h3>
-              <p className="text-sm text-muted-foreground">
-                Record non-fee income and expenses
-              </p>
+              <p className="text-xs text-muted-foreground">Track non-fee income, campus expenses, and approval queue</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openIncomeModal}>
@@ -792,6 +1211,68 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </div>
           </div>
 
+          {/* Executive Summary Strip — Income & Expenses */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Other Income</span>
+                <TrendingUp className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <p className="mt-1.5 text-base sm:text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400 truncate">
+                {formatCurrency(totalOtherIncome, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">{safeIncomeEntries.length} entries</p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Expenses</span>
+                <TrendingDown className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+              </div>
+              <p className="mt-1.5 text-base sm:text-lg font-bold tabular-nums text-foreground truncate">
+                {formatCurrency(totalNonRejectedExpenses, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">Excl. rejected vouchers</p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Net Flow</span>
+                <Scale className="h-3.5 w-3.5 text-muted-foreground" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  netIncomeExpenseFlow >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {formatCurrency(netIncomeExpenseFlow, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {netIncomeExpenseFlow >= 0 ? 'Net surplus' : 'Net outflow'}
+              </p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Pending Approvals</span>
+                <Clock className="h-3.5 w-3.5 text-amber-500" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  pendingExpenses.length > 0
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-muted-foreground'
+                }`}
+              >
+                {pendingExpenses.length}
+              </p>
+              <p className="text-[11px] text-muted-foreground tabular-nums truncate">
+                {pendingExpenses.length > 0
+                  ? formatCurrency(pendingExpenseTotal, activeCurrency)
+                  : 'All caught up'}
+              </p>
+            </Card>
+          </div>
+
           {/* Pending Approval Queue */}
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3">
@@ -801,7 +1282,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                   Pending Approvals
                 </CardTitle>
                 <CardDescription>
-                  Expenses over {formatCurrency(resolvedBundle?.settings?.expense_approval_threshold ?? 25000, activeCurrency)} need admin approval
+                  Over {formatCurrency(resolvedBundle?.settings?.expense_approval_threshold ?? 25000, activeCurrency)} requires approval
                 </CardDescription>
               </div>
               <Badge variant={pendingExpenses.length > 0 ? 'destructive' : 'secondary'}>
@@ -812,7 +1293,10 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               {/* Mobile Pending Cards */}
               <div className="md:hidden space-y-2.5">
                 {pendingExpenses.length === 0 ? (
-                  <p className="py-5 text-center text-xs text-muted-foreground">No expenses waiting for approval.</p>
+                  <div className="py-5 text-center space-y-1">
+                    <CheckCircle2 className="mx-auto h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                    <p className="text-xs text-muted-foreground">All caught up — no expenses waiting for approval.</p>
+                  </div>
                 ) : (
                   pendingExpenses.map((exp) => (
                     <div key={exp.id} className="rounded-xl border p-3 space-y-2 text-xs">
@@ -822,8 +1306,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             {exp.expense_no} &bull; {exp.expense_date}
                           </span>
                           <p className="font-semibold text-sm">{exp.title}</p>
-                          <p className="text-[11px] text-muted-foreground capitalize">
-                            {accountMap.get(exp.expense_account_id) || exp.expense_account_id} &bull; {exp.payment_method}
+                          <p className="text-[11px] text-muted-foreground">
+                            {accountMap.get(exp.expense_account_id) || exp.expense_account_id} &bull; {formatPaymentMethod(exp.payment_method)}
                           </p>
                         </div>
                         <span className="font-bold tabular-nums whitespace-nowrap">
@@ -847,6 +1331,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             className="min-h-[44px] text-xs border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/40"
                             disabled={approvingId === exp.id || rejectingId === exp.id}
                             onClick={() => {
+                              setRejectError(null);
                               setRejectTarget(exp);
                               setRejectReason('');
                             }}
@@ -856,14 +1341,14 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                           </Button>
                         </div>
                       ) : (
-                        <p className="text-[11px] text-muted-foreground pt-1">Admin approval required</p>
+                        <p className="text-[11px] text-muted-foreground pt-1">Admin / Principal required</p>
                       )}
                     </div>
                   ))
                 )}
               </div>
 
-              <div className="hidden md:block rounded-md border overflow-x-auto">
+              <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -880,19 +1365,20 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     {pendingExpenses.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
-                          No expenses waiting for approval.
+                          <CheckCircle2 className="mx-auto mb-1 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                          All caught up — no expenses waiting for approval.
                         </TableCell>
                       </TableRow>
                     ) : (
                       pendingExpenses.map((exp) => (
                         <TableRow key={exp.id}>
                           <TableCell className="font-mono text-xs">{exp.expense_no}</TableCell>
-                          <TableCell>{exp.expense_date}</TableCell>
+                          <TableCell className="whitespace-nowrap">{exp.expense_date}</TableCell>
                           <TableCell className="font-medium">{exp.title}</TableCell>
                           <TableCell className="text-xs">
                             {accountMap.get(exp.expense_account_id) || exp.expense_account_id}
                           </TableCell>
-                          <TableCell className="capitalize">{exp.payment_method}</TableCell>
+                          <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(exp.payment_method)}</TableCell>
                           <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                             {formatCurrency(exp.amount, activeCurrency)}
                           </TableCell>
@@ -914,6 +1400,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                                   className="min-h-[32px] h-8 text-xs border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/40"
                                   disabled={approvingId === exp.id || rejectingId === exp.id}
                                   onClick={() => {
+                                    setRejectError(null);
                                     setRejectTarget(exp);
                                     setRejectReason('');
                                   }}
@@ -923,7 +1410,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                                 </Button>
                               </div>
                             ) : (
-                              <span className="text-xs text-muted-foreground">Admin Required</span>
+                              <span className="text-xs text-muted-foreground">Admin / Principal Required</span>
                             )}
                           </TableCell>
                         </TableRow>
@@ -938,21 +1425,28 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Recent Other Income */}
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-base">Other Income</CardTitle>
-                <CardDescription>Donations, grants &amp; other receipts</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="md:hidden space-y-2">
                   {safeIncomeEntries.length === 0 ? (
-                    <p className="py-5 text-center text-xs text-muted-foreground">No other income entries recorded.</p>
+                    <div className="py-5 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">No other income entries recorded.</p>
+                      <Button variant="outline" size="sm" className="min-h-[40px] text-xs" onClick={openIncomeModal}>
+                        <Plus className="mr-1 h-3.5 w-3.5" />
+                        Record Income
+                      </Button>
+                    </div>
                   ) : (
                     safeIncomeEntries.slice(0, 20).map((inc) => (
                       <div key={inc.id} className="rounded-xl border p-3 flex items-center justify-between gap-2 text-xs">
                         <div className="min-w-0">
                           <span className="font-mono text-[11px] text-muted-foreground block">{inc.income_no} &bull; {inc.income_date}</span>
                           <p className="font-medium truncate">{inc.payer_name}</p>
-                          <p className="text-[11px] text-muted-foreground truncate">{accountMap.get(inc.income_account_id) || inc.income_account_id}</p>
+                          <p className="text-[11px] text-muted-foreground truncate">
+                            {accountMap.get(inc.income_account_id) || inc.income_account_id} &bull; {formatPaymentMethod(inc.payment_method)}
+                          </p>
                         </div>
                         <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                           {formatCurrency(inc.amount, activeCurrency)}
@@ -961,7 +1455,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     ))
                   )}
                 </div>
-                <div className="hidden md:block rounded-md border overflow-x-auto">
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -969,25 +1463,31 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         <TableHead>Date</TableHead>
                         <TableHead>Income Head</TableHead>
                         <TableHead>Payer</TableHead>
+                        <TableHead>Method</TableHead>
                         <TableHead className="text-right">Amount</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {safeIncomeEntries.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
-                            No other income entries recorded.
+                          <TableCell colSpan={6} className="py-6 text-center space-y-2">
+                            <p className="text-muted-foreground text-xs">No other income entries recorded.</p>
+                            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={openIncomeModal}>
+                              <Plus className="mr-1 h-3.5 w-3.5" />
+                              Record Income
+                            </Button>
                           </TableCell>
                         </TableRow>
                       ) : (
                         safeIncomeEntries.slice(0, 20).map((inc) => (
                           <TableRow key={inc.id}>
                             <TableCell className="font-mono text-xs">{inc.income_no}</TableCell>
-                            <TableCell className="text-xs">{inc.income_date}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{inc.income_date}</TableCell>
                             <TableCell className="text-xs">
                               {accountMap.get(inc.income_account_id) || inc.income_account_id}
                             </TableCell>
                             <TableCell className="text-xs">{inc.payer_name}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(inc.payment_method)}</TableCell>
                             <TableCell className="text-right font-medium text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                               {formatCurrency(inc.amount, activeCurrency)}
                             </TableCell>
@@ -1002,14 +1502,19 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
             {/* Recent Expenses */}
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-base">Expenses</CardTitle>
-                <CardDescription>Recorded expenses by category</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="md:hidden space-y-2">
                   {safeExpenseEntries.length === 0 ? (
-                    <p className="py-5 text-center text-xs text-muted-foreground">No expenses recorded yet.</p>
+                    <div className="py-5 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">No expenses recorded yet.</p>
+                      <Button size="sm" className="min-h-[40px] text-xs" onClick={openExpenseModal}>
+                        <Plus className="mr-1 h-3.5 w-3.5" />
+                        Record Expense
+                      </Button>
+                    </div>
                   ) : (
                     safeExpenseEntries.slice(0, 20).map((exp) => (
                       <div key={exp.id} className="rounded-xl border p-3 space-y-1.5 text-xs">
@@ -1017,18 +1522,22 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                           <div className="min-w-0">
                             <span className="font-mono text-[11px] text-muted-foreground block">{exp.expense_no} &bull; {exp.expense_date}</span>
                             <p className="font-medium">{exp.title}</p>
-                            <p className="text-[11px] text-muted-foreground truncate">{accountMap.get(exp.expense_account_id) || exp.expense_account_id}</p>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              {accountMap.get(exp.expense_account_id) || exp.expense_account_id} &bull; {formatPaymentMethod(exp.payment_method)}
+                            </p>
                           </div>
                           <span className="font-semibold tabular-nums whitespace-nowrap">
                             {formatCurrency(exp.amount, activeCurrency)}
                           </span>
                         </div>
-                        <div>{approvalBadge(exp.approval_status)}</div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {approvalBadge(exp.approval_status)}
+                        </div>
                       </div>
                     ))
                   )}
                 </div>
-                <div className="hidden md:block rounded-md border overflow-x-auto">
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1036,6 +1545,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         <TableHead>Date</TableHead>
                         <TableHead>Expense Head</TableHead>
                         <TableHead>Title</TableHead>
+                        <TableHead>Method</TableHead>
                         <TableHead className="text-right">Amount</TableHead>
                         <TableHead>Status</TableHead>
                       </TableRow>
@@ -1043,19 +1553,24 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     <TableBody>
                       {safeExpenseEntries.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
-                            No expenses recorded yet.
+                          <TableCell colSpan={7} className="py-6 text-center space-y-2">
+                            <p className="text-muted-foreground text-xs">No expenses recorded yet.</p>
+                            <Button size="sm" className="h-8 text-xs" onClick={openExpenseModal}>
+                              <Plus className="mr-1 h-3.5 w-3.5" />
+                              Record Expense
+                            </Button>
                           </TableCell>
                         </TableRow>
                       ) : (
                         safeExpenseEntries.slice(0, 20).map((exp) => (
                           <TableRow key={exp.id}>
                             <TableCell className="font-mono text-xs">{exp.expense_no}</TableCell>
-                            <TableCell className="text-xs">{exp.expense_date}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{exp.expense_date}</TableCell>
                             <TableCell className="text-xs">
                               {accountMap.get(exp.expense_account_id) || exp.expense_account_id}
                             </TableCell>
                             <TableCell className="text-xs font-medium">{exp.title}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(exp.payment_method)}</TableCell>
                             <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
                               {formatCurrency(exp.amount, activeCurrency)}
                             </TableCell>
@@ -1078,9 +1593,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-semibold">Cash &amp; Banks</h3>
-              <p className="text-sm text-muted-foreground">
-                Bank accounts, transfers &amp; reconciliation
-              </p>
+              <p className="text-xs text-muted-foreground">Monitor cash box, bank balances, contra transfers, and statement reconciliation</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openAddBankModal}>
@@ -1089,7 +1602,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </Button>
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openContraModal}>
                 <ArrowLeftRight className="mr-1.5 h-4 w-4" />
-                Cash / Bank Transfer
+                Transfer Funds
               </Button>
               <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={() => openReconModal()}>
                 <Scale className="mr-1.5 h-4 w-4" />
@@ -1098,59 +1611,141 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </div>
           </div>
 
+          {/* Executive Summary Strip — Cash & Banks */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Cash in Hand</span>
+                <Wallet className="h-3.5 w-3.5 text-muted-foreground" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  cashInHandBalance < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'
+                }`}
+              >
+                {formatCurrency(cashInHandBalance, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">GL 1110 balance</p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Total Bank Balance</span>
+                <Landmark className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  totalBankBookBalance < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'
+                }`}
+              >
+                {formatCurrency(totalBankBookBalance, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {activeBankAccounts.length} active {activeBankAccounts.length === 1 ? 'bank' : 'banks'}
+              </p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Combined Liquidity</span>
+                <DollarSign className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  totalLiquidity < 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {formatCurrency(totalLiquidity, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {totalLiquidity < 0 ? 'Overdraft alert' : 'Cash + Bank book'}
+              </p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Unreconciled</span>
+                <Scale className="h-3.5 w-3.5 text-amber-500" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  unreconciledTxCount > 0
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {unreconciledTxCount}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {unreconciledTxCount > 0 ? 'Transactions pending' : 'All matched'}
+              </p>
+            </Card>
+          </div>
+
           {/* Bank Accounts Table */}
           <Card>
-            <CardHeader>
+            <CardHeader className="pb-3">
               <CardTitle className="text-base">Bank Accounts</CardTitle>
-              <CardDescription>School bank accounts &amp; balances</CardDescription>
             </CardHeader>
             <CardContent>
               {/* Mobile Bank Accounts Cards */}
               <div className="md:hidden space-y-2.5">
                 {safeBankAccounts.length === 0 ? (
-                  <p className="py-5 text-center text-xs text-muted-foreground">
-                    No bank accounts configured yet. Click &quot;Add Bank&quot; to get started.
-                  </p>
+                  <div className="py-5 text-center space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      No bank accounts configured yet.
+                    </p>
+                    <Button variant="outline" size="sm" className="min-h-[40px] text-xs" onClick={openAddBankModal}>
+                      <Plus className="mr-1 h-3.5 w-3.5" />
+                      Add Bank
+                    </Button>
+                  </div>
                 ) : (
-                  safeBankAccounts.map((bk) => (
-                    <div key={bk.id} className="rounded-xl border p-3 space-y-2 text-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="font-semibold">
-                            {bk.bank_name}{' '}
-                            {bk.is_default && (
-                              <Badge variant="secondary" className="ml-1 text-[10px]">
-                                Default
-                              </Badge>
-                            )}
+                  safeBankAccounts.map((bk) => {
+                    const bookBal = computeBookBalanceForBank(bk.id);
+                    return (
+                      <div key={bk.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold">
+                              {bk.bank_name}{' '}
+                              {bk.is_default && (
+                                <Badge variant="secondary" className="ml-1 text-[10px]">
+                                  Default
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="text-muted-foreground">{bk.account_name}</p>
+                            <p className="font-mono text-[11px] text-muted-foreground">
+                              {bk.account_number}
+                              {bk.iban ? ` (${bk.iban})` : ''}
+                            </p>
                           </div>
-                          <p className="text-muted-foreground">{bk.account_name}</p>
-                          <p className="font-mono text-[11px] text-muted-foreground">
-                            {bk.account_number}
-                            {bk.iban ? ` (${bk.iban})` : ''}
-                          </p>
+                          <div className="text-right shrink-0">
+                            <span className="text-[10px] text-muted-foreground block">Book Balance</span>
+                            <span
+                              className={`font-bold tabular-nums whitespace-nowrap ${
+                                bookBal < 0 ? 'text-rose-600 dark:text-rose-400' : ''
+                              }`}
+                            >
+                              {formatCurrency(bookBal, activeCurrency)}
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-right shrink-0">
-                          <span className="text-[10px] text-muted-foreground block">Book Balance</span>
-                          <span className="font-bold tabular-nums whitespace-nowrap">
-                            {formatCurrency(computeBookBalanceForBank(bk.id), activeCurrency)}
-                          </span>
-                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="w-full min-h-[44px] text-xs"
+                          onClick={() => openReconModal(bk.id)}
+                        >
+                          <Scale className="mr-1.5 h-3.5 w-3.5" /> Reconcile
+                        </Button>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="w-full min-h-[44px] text-xs"
-                        onClick={() => openReconModal(bk.id)}
-                      >
-                        <Scale className="mr-1.5 h-3.5 w-3.5" /> Reconcile
-                      </Button>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 
-              <div className="hidden md:block rounded-md border overflow-x-auto">
+              <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1165,44 +1760,55 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                   <TableBody>
                     {safeBankAccounts.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
-                          No bank accounts configured yet. Click "Add Bank Account" to get started.
+                        <TableCell colSpan={6} className="py-6 text-center space-y-2">
+                          <p className="text-muted-foreground text-xs">No bank accounts configured yet.</p>
+                          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={openAddBankModal}>
+                            <Plus className="mr-1 h-3.5 w-3.5" />
+                            Add Bank
+                          </Button>
                         </TableCell>
                       </TableRow>
                     ) : (
-                      safeBankAccounts.map((bk) => (
-                        <TableRow key={bk.id}>
-                          <TableCell className="font-medium">
-                            {bk.bank_name}{' '}
-                            {bk.is_default && (
-                              <Badge variant="secondary" className="ml-1 text-[10px]">
-                                Default
-                              </Badge>
-                            )}
-                          </TableCell>
-                          <TableCell>{bk.account_name}</TableCell>
-                          <TableCell className="font-mono text-xs">
-                            {bk.account_number}
-                            {bk.iban ? ` (${bk.iban})` : ''}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums whitespace-nowrap">
-                            {formatCurrency(bk.opening_balance, activeCurrency)}
-                          </TableCell>
-                          <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
-                            {formatCurrency(computeBookBalanceForBank(bk.id), activeCurrency)}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="min-h-[32px] h-8 text-xs"
-                              onClick={() => openReconModal(bk.id)}
+                      safeBankAccounts.map((bk) => {
+                        const bookBal = computeBookBalanceForBank(bk.id);
+                        return (
+                          <TableRow key={bk.id}>
+                            <TableCell className="font-medium">
+                              {bk.bank_name}{' '}
+                              {bk.is_default && (
+                                <Badge variant="secondary" className="ml-1 text-[10px]">
+                                  Default
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell>{bk.account_name}</TableCell>
+                            <TableCell className="font-mono text-xs">
+                              {bk.account_number}
+                              {bk.iban ? ` (${bk.iban})` : ''}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums whitespace-nowrap">
+                              {formatCurrency(bk.opening_balance, activeCurrency)}
+                            </TableCell>
+                            <TableCell
+                              className={`text-right font-semibold tabular-nums whitespace-nowrap ${
+                                bookBal < 0 ? 'text-rose-600 dark:text-rose-400' : ''
+                              }`}
                             >
-                              Reconcile
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))
+                              {formatCurrency(bookBal, activeCurrency)}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="min-h-[32px] h-8 text-xs"
+                                onClick={() => openReconModal(bk.id)}
+                              >
+                                Reconcile
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
                     )}
                   </TableBody>
                 </Table>
@@ -1213,48 +1819,63 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Bank Transactions */}
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-base">Bank Transactions</CardTitle>
-                <CardDescription>Deposits, withdrawals &amp; transfers</CardDescription>
               </CardHeader>
               <CardContent>
                 {/* Mobile Bank Transactions Cards */}
                 <div className="md:hidden space-y-2.5">
                   {safeBankTransactions.length === 0 ? (
-                    <p className="py-5 text-center text-xs text-muted-foreground">
-                      No bank transactions recorded.
-                    </p>
+                    <div className="py-5 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">No bank transactions recorded.</p>
+                      {activeBankAccounts.length > 0 && (
+                        <Button variant="outline" size="sm" className="min-h-[40px] text-xs" onClick={openContraModal}>
+                          <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />
+                          Transfer Funds
+                        </Button>
+                      )}
+                    </div>
                   ) : (
-                    safeBankTransactions.slice(0, 20).map((tx) => (
-                      <div key={tx.id} className="rounded-xl border p-3 space-y-1.5 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="font-mono text-[11px] text-muted-foreground block">
-                              {tx.tx_date} &bull; <span className="capitalize">{(tx.tx_type ?? '').replace(/_/g, ' ')}</span>
+                    safeBankTransactions.slice(0, 20).map((tx) => {
+                      const inflow = isBankInflow(tx.tx_type);
+                      return (
+                        <div key={tx.id} className="rounded-xl border p-3 space-y-1.5 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-mono text-[11px] text-muted-foreground block">
+                                {tx.tx_date} &bull; <span className="capitalize">{(tx.tx_type ?? '').replace(/_/g, ' ')}</span>
+                              </span>
+                              <p className="font-medium break-words">{tx.description || '—'}</p>
+                            </div>
+                            <span
+                              className={`font-semibold font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                                inflow
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {inflow ? '+' : '−'}
+                              {formatCurrency(Math.abs(parseSignedMoney(tx.amount)), activeCurrency)}
                             </span>
-                            <p className="font-medium break-words">{tx.description || '—'}</p>
                           </div>
-                          <span className="font-semibold font-mono tabular-nums whitespace-nowrap shrink-0">
-                            {formatCurrency(tx.amount, activeCurrency)}
-                          </span>
+                          <div className="flex items-center justify-between pt-1">
+                            {tx.is_reconciled ? (
+                              <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]">
+                                Reconciled
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px]">
+                                Pending
+                              </Badge>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex items-center justify-between pt-1">
-                          {tx.is_reconciled ? (
-                            <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]">
-                              Reconciled
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="text-[10px]">
-                              Pending
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
-                <div className="hidden md:block rounded-md border overflow-x-auto">
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1268,32 +1889,48 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     <TableBody>
                       {safeBankTransactions.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
-                            No bank transactions recorded.
+                          <TableCell colSpan={5} className="py-6 text-center space-y-2">
+                            <p className="text-muted-foreground text-xs">No bank transactions recorded.</p>
+                            {activeBankAccounts.length > 0 && (
+                              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={openContraModal}>
+                                <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />
+                                Transfer Funds
+                              </Button>
+                            )}
                           </TableCell>
                         </TableRow>
                       ) : (
-                        safeBankTransactions.slice(0, 20).map((tx) => (
-                          <TableRow key={tx.id}>
-                            <TableCell className="text-xs whitespace-nowrap">{tx.tx_date}</TableCell>
-                            <TableCell className="capitalize text-xs">{(tx.tx_type ?? '').replace(/_/g, ' ')}</TableCell>
-                            <TableCell className="text-xs">{tx.description}</TableCell>
-                            <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
-                              {formatCurrency(tx.amount, activeCurrency)}
-                            </TableCell>
-                            <TableCell>
-                              {tx.is_reconciled ? (
-                                <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]">
-                                  Yes
-                                </Badge>
-                              ) : (
-                                <Badge variant="outline" className="text-[10px]">
-                                  Pending
-                                </Badge>
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        ))
+                        safeBankTransactions.slice(0, 20).map((tx) => {
+                          const inflow = isBankInflow(tx.tx_type);
+                          return (
+                            <TableRow key={tx.id}>
+                              <TableCell className="text-xs whitespace-nowrap">{tx.tx_date}</TableCell>
+                              <TableCell className="capitalize text-xs whitespace-nowrap">{(tx.tx_type ?? '').replace(/_/g, ' ')}</TableCell>
+                              <TableCell className="text-xs">{tx.description}</TableCell>
+                              <TableCell
+                                className={`text-right font-medium tabular-nums whitespace-nowrap ${
+                                  inflow
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {inflow ? '+' : '−'}
+                                {formatCurrency(Math.abs(parseSignedMoney(tx.amount)), activeCurrency)}
+                              </TableCell>
+                              <TableCell>
+                                {tx.is_reconciled ? (
+                                  <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]">
+                                    Yes
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="outline" className="text-[10px]">
+                                    Pending
+                                  </Badge>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
                       )}
                     </TableBody>
                   </Table>
@@ -1303,17 +1940,22 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
             {/* Completed Bank Reconciliations */}
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-base">Reconciliation History</CardTitle>
-                <CardDescription>Matched bank statement records</CardDescription>
               </CardHeader>
               <CardContent>
                 {/* Mobile Reconciliation History Cards */}
                 <div className="md:hidden space-y-2.5">
                   {safeBankReconciliations.length === 0 ? (
-                    <p className="py-5 text-center text-xs text-muted-foreground">
-                      No bank reconciliations completed yet.
-                    </p>
+                    <div className="py-5 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">No bank reconciliations completed yet.</p>
+                      {activeBankAccounts.length > 0 && (
+                        <Button variant="outline" size="sm" className="min-h-[40px] text-xs" onClick={() => openReconModal()}>
+                          <Scale className="mr-1 h-3.5 w-3.5" />
+                          Reconcile
+                        </Button>
+                      )}
+                    </div>
                   ) : (
                     safeBankReconciliations.map((rec) => (
                       <div key={rec.id} className="rounded-xl border p-3 space-y-2 text-xs">
@@ -1350,7 +1992,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                   )}
                 </div>
 
-                <div className="hidden md:block rounded-md border overflow-x-auto">
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1364,8 +2006,14 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     <TableBody>
                       {safeBankReconciliations.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
-                            No bank reconciliations completed yet.
+                          <TableCell colSpan={5} className="py-6 text-center space-y-2">
+                            <p className="text-muted-foreground text-xs">No bank reconciliations completed yet.</p>
+                            {activeBankAccounts.length > 0 && (
+                              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => openReconModal()}>
+                                <Scale className="mr-1 h-3.5 w-3.5" />
+                                Reconcile
+                              </Button>
+                            )}
                           </TableCell>
                         </TableRow>
                       ) : (
@@ -1410,9 +2058,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-semibold">Vendors &amp; Bills</h3>
-              <p className="text-sm text-muted-foreground">
-                Suppliers, unpaid bills &amp; payments
-              </p>
+              <p className="text-xs text-muted-foreground">Manage supplier accounts, unpaid bills, due dates, and payments</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openVendorModal}>
@@ -1421,59 +2067,145 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </Button>
               <Button size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openBillModal}>
                 <FilePlus2 className="mr-1.5 h-4 w-4" />
-                New Vendor Bill
+                Record Bill
               </Button>
             </div>
           </div>
 
+          {/* Executive Summary Strip — Vendors & Payables */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Total Payables</span>
+                <Receipt className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  totalVendorPayables > 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {formatCurrency(totalVendorPayables, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {totalVendorPayables > 0 ? 'Unpaid bill balances' : 'No dues pending'}
+              </p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Open Bills</span>
+                <Clock className="h-3.5 w-3.5 text-amber-500" />
+              </div>
+              <p
+                className={`mt-1.5 text-base sm:text-lg font-bold tabular-nums truncate ${
+                  overdueBillCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'
+                }`}
+              >
+                {openVendorBills.length}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {overdueBillCount > 0 ? `${overdueBillCount} overdue` : 'None overdue'}
+              </p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Paid to Vendors</span>
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <p className="mt-1.5 text-base sm:text-lg font-bold tabular-nums text-foreground truncate">
+                {formatCurrency(totalVendorPayments, activeCurrency)}
+              </p>
+              <p className="text-[11px] text-muted-foreground">{safeVendorPayments.length} payments</p>
+            </Card>
+            <Card className="p-3.5 sm:p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Vendors</span>
+                <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
+              </div>
+              <p className="mt-1.5 text-base sm:text-lg font-bold tabular-nums text-foreground truncate">
+                {safeVendors.length}
+              </p>
+              <p className="text-[11px] text-muted-foreground">Registered suppliers</p>
+            </Card>
+          </div>
+
           {/* Vendor Bills Table */}
           <Card>
-            <CardHeader>
+            <CardHeader className="pb-3">
               <CardTitle className="text-base">Vendor Bills</CardTitle>
-              <CardDescription>Open and paid supplier bills</CardDescription>
             </CardHeader>
             <CardContent>
               {/* Mobile Vendor Bills Cards */}
               <div className="md:hidden space-y-2.5">
                 {safeVendorBills.length === 0 ? (
-                  <p className="py-5 text-center text-xs text-muted-foreground">No vendor bills created yet.</p>
+                  <div className="py-5 text-center space-y-2">
+                    <p className="text-xs text-muted-foreground">No vendor bills created yet.</p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="min-h-[40px] text-xs"
+                      onClick={safeVendors.length === 0 ? openVendorModal : openBillModal}
+                    >
+                      <Plus className="mr-1 h-3.5 w-3.5" />
+                      {safeVendors.length === 0 ? 'Add Vendor' : 'Record Bill'}
+                    </Button>
+                  </div>
                 ) : (
-                  safeVendorBills.map((bill) => (
-                    <div key={bill.id} className="rounded-xl border p-3 space-y-2 text-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="font-mono font-semibold block">{bill.bill_no}</span>
-                          <p className="font-medium">{vendorMap.get(bill.vendor_id) || bill.vendor_id}</p>
-                          <p className="text-[11px] text-muted-foreground">
-                            {bill.bill_date} &rarr; {bill.due_date}
-                          </p>
+                  safeVendorBills.map((bill) => {
+                    const isOverdue =
+                      bill.balance_amount > 0 &&
+                      bill.status !== 'cancelled' &&
+                      isValidIsoDate(bill.due_date) &&
+                      bill.due_date < todayStr;
+                    return (
+                      <div key={bill.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-mono font-semibold block">{bill.bill_no}</span>
+                            <p className="font-medium">{vendorMap.get(bill.vendor_id) || bill.vendor_id}</p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {bill.bill_date} &rarr; {bill.due_date}
+                              {isOverdue && (
+                                <span className="ml-1.5 font-semibold text-rose-600 dark:text-rose-400">
+                                  Overdue
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                          {billStatusBadge(bill.status)}
                         </div>
-                        {billStatusBadge(bill.status)}
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t tabular-nums">
+                          <span className="text-muted-foreground">
+                            Total: <strong className="text-foreground whitespace-nowrap">{formatCurrency(bill.total_amount, activeCurrency)}</strong>
+                          </span>
+                          <span
+                            className={`font-bold whitespace-nowrap ${
+                              bill.balance_amount > 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            Bal: {formatCurrency(bill.balance_amount, activeCurrency)}
+                          </span>
+                        </div>
+                        {bill.balance_amount > 0 && bill.status !== 'cancelled' && (
+                          <Button
+                            size="sm"
+                            className="w-full min-h-[44px] text-xs"
+                            onClick={() => openPayBillModal(bill)}
+                          >
+                            <DollarSign className="mr-1 h-3.5 w-3.5" />
+                            Pay Bill
+                          </Button>
+                        )}
                       </div>
-                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t tabular-nums">
-                        <span className="text-muted-foreground">
-                          Total: <strong className="text-foreground whitespace-nowrap">{formatCurrency(bill.total_amount, activeCurrency)}</strong>
-                        </span>
-                        <span className="font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                          Bal: {formatCurrency(bill.balance_amount, activeCurrency)}
-                        </span>
-                      </div>
-                      {bill.balance_amount > 0 && bill.status !== 'cancelled' && (
-                        <Button
-                          size="sm"
-                          className="w-full min-h-[44px] text-xs"
-                          onClick={() => openPayBillModal(bill)}
-                        >
-                          <DollarSign className="mr-1 h-3.5 w-3.5" />
-                          Pay Bill
-                        </Button>
-                      )}
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 
-              <div className="hidden md:block rounded-md border overflow-x-auto">
+              <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1490,46 +2222,71 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                   <TableBody>
                     {safeVendorBills.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={8} className="py-6 text-center text-muted-foreground">
-                          No vendor bills created yet.
+                        <TableCell colSpan={8} className="py-6 text-center space-y-2">
+                          <p className="text-muted-foreground text-xs">No vendor bills created yet.</p>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs"
+                            onClick={safeVendors.length === 0 ? openVendorModal : openBillModal}
+                          >
+                            <Plus className="mr-1 h-3.5 w-3.5" />
+                            {safeVendors.length === 0 ? 'Add Vendor' : 'Record Bill'}
+                          </Button>
                         </TableCell>
                       </TableRow>
                     ) : (
-                      safeVendorBills.map((bill) => (
-                        <TableRow key={bill.id}>
-                          <TableCell className="font-mono text-xs font-medium">{bill.bill_no}</TableCell>
-                          <TableCell className="font-medium">
-                            {vendorMap.get(bill.vendor_id) || bill.vendor_id}
-                          </TableCell>
-                          <TableCell className="text-xs">
-                            {accountMap.get(bill.expense_account_id) || bill.expense_account_id}
-                          </TableCell>
-                          <TableCell className="text-xs">
-                            {bill.bill_date} → {bill.due_date}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums whitespace-nowrap">
-                            {formatCurrency(bill.total_amount, activeCurrency)}
-                          </TableCell>
-                          <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
-                            {formatCurrency(bill.balance_amount, activeCurrency)}
-                          </TableCell>
-                          <TableCell>{billStatusBadge(bill.status)}</TableCell>
-                          <TableCell className="text-right">
-                            {bill.balance_amount > 0 && bill.status !== 'cancelled' ? (
-                              <Button
-                                size="sm"
-                                className="min-h-[32px] h-8 text-xs"
-                                onClick={() => openPayBillModal(bill)}
-                              >
-                                <DollarSign className="mr-1 h-3.5 w-3.5" />
-                                Pay Bill
-                              </Button>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">Settled</span>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))
+                      safeVendorBills.map((bill) => {
+                        const isOverdue =
+                          bill.balance_amount > 0 &&
+                          bill.status !== 'cancelled' &&
+                          isValidIsoDate(bill.due_date) &&
+                          bill.due_date < todayStr;
+                        return (
+                          <TableRow key={bill.id}>
+                            <TableCell className="font-mono text-xs font-medium">{bill.bill_no}</TableCell>
+                            <TableCell className="font-medium">
+                              {vendorMap.get(bill.vendor_id) || bill.vendor_id}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              {accountMap.get(bill.expense_account_id) || bill.expense_account_id}
+                            </TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">
+                              {bill.bill_date} → {bill.due_date}
+                              {isOverdue && (
+                                <Badge variant="destructive" className="ml-1.5 text-[10px]">
+                                  Overdue
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums whitespace-nowrap">
+                              {formatCurrency(bill.total_amount, activeCurrency)}
+                            </TableCell>
+                            <TableCell
+                              className={`text-right font-semibold tabular-nums whitespace-nowrap ${
+                                bill.balance_amount > 0 ? 'text-rose-600 dark:text-rose-400' : ''
+                              }`}
+                            >
+                              {formatCurrency(bill.balance_amount, activeCurrency)}
+                            </TableCell>
+                            <TableCell>{billStatusBadge(bill.status)}</TableCell>
+                            <TableCell className="text-right">
+                              {bill.balance_amount > 0 && bill.status !== 'cancelled' ? (
+                                <Button
+                                  size="sm"
+                                  className="min-h-[32px] h-8 text-xs"
+                                  onClick={() => openPayBillModal(bill)}
+                                >
+                                  <DollarSign className="mr-1 h-3.5 w-3.5" />
+                                  Pay Bill
+                                </Button>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">Settled</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
                     )}
                   </TableBody>
                 </Table>
@@ -1540,40 +2297,53 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Vendors Directory */}
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-base">Vendors ({safeVendors.length})</CardTitle>
-                <CardDescription>Registered suppliers</CardDescription>
               </CardHeader>
               <CardContent>
                 {/* Mobile Vendors Cards */}
                 <div className="md:hidden space-y-2.5">
                   {safeVendors.length === 0 ? (
-                    <p className="py-5 text-center text-xs text-muted-foreground">
-                      No vendors registered.
-                    </p>
+                    <div className="py-5 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">No vendors registered.</p>
+                      <Button variant="outline" size="sm" className="min-h-[40px] text-xs" onClick={openVendorModal}>
+                        <Plus className="mr-1 h-3.5 w-3.5" />
+                        Add Vendor
+                      </Button>
+                    </div>
                   ) : (
-                    safeVendors.map((v) => (
-                      <div key={v.id} className="rounded-xl border p-3 space-y-1 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="font-mono text-[11px] text-muted-foreground block">
-                              {v.vendor_code}
-                            </span>
-                            <p className="font-semibold text-sm">{v.name}</p>
+                    safeVendors.map((v) => {
+                      const openBal = vendorOpenBalanceMap.get(v.id) ?? 0;
+                      return (
+                        <div key={v.id} className="rounded-xl border p-3 space-y-1 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-mono text-[11px] text-muted-foreground block">
+                                {v.vendor_code}
+                              </span>
+                              <p className="font-semibold text-sm">{v.name}</p>
+                            </div>
+                            <Badge variant="outline" className="text-[10px] shrink-0">
+                              {v.category}
+                            </Badge>
                           </div>
-                          <Badge variant="outline" className="text-[10px] shrink-0">
-                            {v.category}
-                          </Badge>
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {v.phone ? formatPkPhone(v.phone) : '—'}
+                            </span>
+                            {openBal > 0 && (
+                              <span className="font-semibold text-[11px] text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
+                                Due: {formatCurrency(openBal, activeCurrency)}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="font-mono text-[11px] text-muted-foreground pt-0.5">
-                          {v.phone ? formatPkPhone(v.phone) : '—'}
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
-                <div className="hidden md:block rounded-md border overflow-x-auto">
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1581,26 +2351,41 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         <TableHead>Vendor Name</TableHead>
                         <TableHead>Category</TableHead>
                         <TableHead>Phone</TableHead>
+                        <TableHead className="text-right">Open Due</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {safeVendors.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
-                            No vendors registered.
+                          <TableCell colSpan={5} className="py-6 text-center space-y-2">
+                            <p className="text-muted-foreground text-xs">No vendors registered.</p>
+                            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={openVendorModal}>
+                              <Plus className="mr-1 h-3.5 w-3.5" />
+                              Add Vendor
+                            </Button>
                           </TableCell>
                         </TableRow>
                       ) : (
-                        safeVendors.map((v) => (
-                          <TableRow key={v.id}>
-                            <TableCell className="font-mono text-xs">{v.vendor_code}</TableCell>
-                            <TableCell className="font-medium">{v.name}</TableCell>
-                            <TableCell className="text-xs">{v.category}</TableCell>
-                            <TableCell className="font-mono text-xs whitespace-nowrap">
-                              {v.phone ? formatPkPhone(v.phone) : '—'}
-                            </TableCell>
-                          </TableRow>
-                        ))
+                        safeVendors.map((v) => {
+                          const openBal = vendorOpenBalanceMap.get(v.id) ?? 0;
+                          return (
+                            <TableRow key={v.id}>
+                              <TableCell className="font-mono text-xs">{v.vendor_code}</TableCell>
+                              <TableCell className="font-medium">{v.name}</TableCell>
+                              <TableCell className="text-xs">{v.category}</TableCell>
+                              <TableCell className="font-mono text-xs whitespace-nowrap">
+                                {v.phone ? formatPkPhone(v.phone) : '—'}
+                              </TableCell>
+                              <TableCell
+                                className={`text-right text-xs font-semibold tabular-nums whitespace-nowrap ${
+                                  openBal > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-muted-foreground'
+                                }`}
+                              >
+                                {openBal > 0 ? formatCurrency(openBal, activeCurrency) : '—'}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
                       )}
                     </TableBody>
                   </Table>
@@ -1610,9 +2395,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
             {/* Recent Vendor Payments */}
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-base">Vendor Payments</CardTitle>
-                <CardDescription>Payments made to suppliers</CardDescription>
               </CardHeader>
               <CardContent>
                 {/* Mobile Vendor Payments Cards */}
@@ -1631,8 +2415,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                           <p className="font-medium truncate">
                             {vendorMap.get(vp.vendor_id) || vp.vendor_id}
                           </p>
-                          <p className="text-[11px] text-muted-foreground capitalize">
-                            {vp.payment_method}
+                          <p className="text-[11px] text-muted-foreground">
+                            {formatPaymentMethod(vp.payment_method)}
+                            {vp.reference ? ` • ${vp.reference}` : ''}
                           </p>
                         </div>
                         <span className="font-semibold font-mono tabular-nums whitespace-nowrap shrink-0">
@@ -1643,7 +2428,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                   )}
                 </div>
 
-                <div className="hidden md:block rounded-md border overflow-x-auto">
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1669,7 +2454,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             <TableCell className="text-xs">
                               {vendorMap.get(vp.vendor_id) || vp.vendor_id}
                             </TableCell>
-                            <TableCell className="capitalize text-xs">{vp.payment_method}</TableCell>
+                            <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(vp.payment_method)}</TableCell>
                             <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                               {formatCurrency(vp.amount, activeCurrency)}
                             </TableCell>
@@ -1690,19 +2475,17 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       {/* =================================================================== */}
 
       {/* Record Other Income Modal */}
-      <Dialog open={incomeModalOpen} onOpenChange={setIncomeModalOpen}>
-        <DialogContent>
+      <Dialog open={incomeModalOpen} onOpenChange={(open) => { if (!submittingIncome) setIncomeModalOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Record Other Income</DialogTitle>
-            <DialogDescription>
-              Add non-fee cash or bank receipt.
-            </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleRecordIncome} className="space-y-4">
+            {renderInlineError(incomeError)}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="inc-date">Date</Label>
-                <Input id="inc-date" type="date" value={incDate} onChange={(e) => setIncDate(e.target.value)} required />
+                <Input id="inc-date" type="date" max={todayStr} value={incDate} onChange={(e) => setIncDate(e.target.value)} required />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="inc-amt">Amount ({activeCurrency})</Label>
@@ -1750,8 +2533,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="cash">Cash</SelectItem>
-                    <SelectItem value="bank">Bank Account</SelectItem>
+                    <SelectItem value="cash">Cash Box</SelectItem>
+                    <SelectItem value="bank">Bank Deposit</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1782,11 +2565,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 onChange={(e) => setIncDescription(e.target.value)}
               />
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setIncomeModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingIncome} onClick={() => setIncomeModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingIncome}>
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingIncome || incomeAccounts.length === 0}>
                 {submittingIncome ? 'Saving...' : 'Record Income'}
               </Button>
             </DialogFooter>
@@ -1795,19 +2578,17 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Record Expense Modal */}
-      <Dialog open={expenseModalOpen} onOpenChange={setExpenseModalOpen}>
-        <DialogContent>
+      <Dialog open={expenseModalOpen} onOpenChange={(open) => { if (!submittingExpense) setExpenseModalOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Record Expense</DialogTitle>
-            <DialogDescription>
-              Select an expense category and payment method.
-            </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleRecordExpense} className="space-y-4">
+            {renderInlineError(expenseError)}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="exp-date">Date</Label>
-                <Input id="exp-date" type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} required />
+                <Input id="exp-date" type="date" max={todayStr} value={expDate} onChange={(e) => setExpDate(e.target.value)} required />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="exp-amt">Amount ({activeCurrency})</Label>
@@ -1855,8 +2636,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="cash">Cash</SelectItem>
-                    <SelectItem value="bank">Bank Account</SelectItem>
+                    <SelectItem value="cash">Cash Box</SelectItem>
+                    <SelectItem value="bank">Bank Deposit</SelectItem>
                     <SelectItem value="payable">Pay Later (Unpaid)</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1904,11 +2685,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 onChange={(e) => setExpDescription(e.target.value)}
               />
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setExpenseModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingExpense} onClick={() => setExpenseModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingExpense}>
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingExpense || expenseAccounts.length === 0}>
                 {submittingExpense ? 'Posting...' : 'Record Expense'}
               </Button>
             </DialogFooter>
@@ -1917,12 +2698,13 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Add Bank Account Modal */}
-      <Dialog open={bankModalOpen} onOpenChange={setBankModalOpen}>
-        <DialogContent>
+      <Dialog open={bankModalOpen} onOpenChange={(open) => { if (!submittingBank) setBankModalOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add Bank Account</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateBank} className="space-y-4">
+            {renderInlineError(bankError)}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="bk-bank">Bank Name</Label>
@@ -1998,11 +2780,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 Set as default bank account
               </Label>
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setBankModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingBank} onClick={() => setBankModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingBank}>
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingBank}>
                 {submittingBank ? 'Saving...' : 'Create Bank Account'}
               </Button>
             </DialogFooter>
@@ -2011,15 +2793,13 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Cash <-> Bank Contra Transfer Modal */}
-      <Dialog open={contraModalOpen} onOpenChange={setContraModalOpen}>
-        <DialogContent>
+      <Dialog open={contraModalOpen} onOpenChange={(open) => { if (!submittingContra) setContraModalOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Cash &amp; Bank Transfer</DialogTitle>
-            <DialogDescription>
-              Move funds between cash and bank.
-            </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleContraSubmit} className="space-y-4">
+            {renderInlineError(contraError)}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="ct-dir">Transfer Direction</Label>
@@ -2031,8 +2811,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="cash_to_bank">Cash → Bank (Deposit)</SelectItem>
-                    <SelectItem value="bank_to_cash">Bank → Cash (Withdrawal)</SelectItem>
+                    <SelectItem value="cash_to_bank">Cash Box → Bank (Deposit)</SelectItem>
+                    <SelectItem value="bank_to_cash">Bank → Cash Box (Withdrawal)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -2055,7 +2835,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="ct-date">Date</Label>
-                <Input id="ct-date" type="date" value={ctDate} onChange={(e) => setCtDate(e.target.value)} required />
+                <Input id="ct-date" type="date" max={todayStr} value={ctDate} onChange={(e) => setCtDate(e.target.value)} required />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="ct-amt">Amount ({activeCurrency})</Label>
@@ -2083,12 +2863,12 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 onChange={(e) => setCtDescription(e.target.value)}
               />
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setContraModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingContra} onClick={() => setContraModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingContra}>
-                {submittingContra ? 'Posting...' : 'Post Contra Transfer'}
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingContra}>
+                {submittingContra ? 'Posting...' : 'Transfer Funds'}
               </Button>
             </DialogFooter>
           </form>
@@ -2096,15 +2876,13 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Bank Reconciliation Modal */}
-      <Dialog open={reconModalOpen} onOpenChange={setReconModalOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <Dialog open={reconModalOpen} onOpenChange={(open) => { if (!submittingRecon) setReconModalOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Reconcile Bank Statement</DialogTitle>
-            <DialogDescription>
-              Match statement ending balance with book balance.
-            </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCompleteRecon} className="space-y-4">
+            {renderInlineError(reconError)}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="rc-bank">Bank Account</Label>
@@ -2114,6 +2892,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     setRcBankId(val);
                     const b = computeBookBalanceForBank(val);
                     setRcBookBal(String(b));
+                    setRcStatementBal(String(b));
                     setRcSelectedTxIds(
                       safeBankTransactions
                         .filter((t) => t.bank_account_id === val && !t.is_reconciled)
@@ -2135,7 +2914,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="rc-date">Statement Date</Label>
-                <Input id="rc-date" type="date" value={rcDate} onChange={(e) => setRcDate(e.target.value)} required />
+                <Input id="rc-date" type="date" max={todayStr} value={rcDate} onChange={(e) => setRcDate(e.target.value)} required />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="rc-stmt">Statement Ending Balance</Label>
@@ -2161,16 +2940,49 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </div>
             </div>
 
-            <div className="rounded-md bg-muted p-3 flex items-center justify-between text-sm">
-              <span>Difference (Statement − Book):</span>
-              <span className={`font-bold ${reconDiff === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+            <div className="rounded-md bg-muted p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="flex items-center gap-2">
+                <span>Difference (Statement − Book):</span>
+                <Badge
+                  className={
+                    reconDiff === 0
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]'
+                      : 'bg-amber-500 text-white hover:bg-amber-500 text-[10px]'
+                  }
+                >
+                  {reconDiff === 0 ? 'Balanced' : 'Variance'}
+                </Badge>
+              </div>
+              <span className={`font-bold tabular-nums ${reconDiff === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
                 {formatCurrency(reconDiff, activeCurrency)}
               </span>
             </div>
 
             <div className="space-y-2">
               <Label>Unreconciled Bank Transactions ({unreconciledForReconBank.length})</Label>
-              <div className="rounded-md border max-h-48 overflow-x-auto overflow-y-auto">
+              {unreconciledForReconBank.length > 0 && (
+                <div className="flex items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setRcSelectedTxIds(unreconciledForReconBank.map((t) => t.id))}
+                  >
+                    Select All
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setRcSelectedTxIds([])}
+                  >
+                    Clear All
+                  </Button>
+                </div>
+              )}
+              <div className="rounded-md border max-h-48 overflow-x-auto overscroll-x-contain overflow-y-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -2190,6 +3002,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     ) : (
                       unreconciledForReconBank.map((tx) => {
                         const checked = rcSelectedTxIds.includes(tx.id);
+                        const inflow = isBankInflow(tx.tx_type);
                         return (
                           <TableRow key={tx.id}>
                             <TableCell className="p-2">
@@ -2206,8 +3019,15 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             </TableCell>
                             <TableCell className="text-xs whitespace-nowrap">{tx.tx_date}</TableCell>
                             <TableCell className="text-xs">{tx.description}</TableCell>
-                            <TableCell className="text-right text-xs font-medium tabular-nums whitespace-nowrap">
-                              {formatCurrency(tx.amount, activeCurrency)}
+                            <TableCell
+                              className={`text-right text-xs font-medium tabular-nums whitespace-nowrap ${
+                                inflow
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {inflow ? '+' : '−'}
+                              {formatCurrency(Math.abs(parseSignedMoney(tx.amount)), activeCurrency)}
                             </TableCell>
                           </TableRow>
                         );
@@ -2219,7 +3039,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </div>
 
             <DialogFooter className="gap-2">
-              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" onClick={() => setReconModalOpen(false)}>
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingRecon} onClick={() => setReconModalOpen(false)}>
                 Cancel
               </Button>
               <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingRecon}>
@@ -2231,12 +3051,13 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Register Vendor Modal */}
-      <Dialog open={vendorModalOpen} onOpenChange={setVendorModalOpen}>
-        <DialogContent>
+      <Dialog open={vendorModalOpen} onOpenChange={(open) => { if (!submittingVendor) setVendorModalOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Register Vendor</DialogTitle>
+            <DialogTitle>Add Vendor</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateVendor} className="space-y-4">
+            {renderInlineError(vendorError)}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vn-name">Vendor Name</Label>
@@ -2250,7 +3071,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vn-phone">Phone</Label>
-                <Input id="vn-phone" value={vnPhone} onChange={(e) => setVnPhone(e.target.value)} />
+                <Input id="vn-phone" placeholder="0300-1234567" value={vnPhone} onChange={(e) => setVnPhone(e.target.value)} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="vn-email">Email</Label>
@@ -2278,12 +3099,12 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               <Label htmlFor="vn-addr">Address</Label>
               <Input id="vn-addr" value={vnAddress} onChange={(e) => setVnAddress(e.target.value)} />
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setVendorModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingVendor} onClick={() => setVendorModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingVendor}>
-                {submittingVendor ? 'Saving...' : 'Register Vendor'}
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingVendor}>
+                {submittingVendor ? 'Saving...' : 'Add Vendor'}
               </Button>
             </DialogFooter>
           </form>
@@ -2291,15 +3112,13 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Create Vendor Bill Modal */}
-      <Dialog open={billModalOpen} onOpenChange={setBillModalOpen}>
-        <DialogContent>
+      <Dialog open={billModalOpen} onOpenChange={(open) => { if (!submittingBill) setBillModalOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>New Vendor Bill</DialogTitle>
-            <DialogDescription>
-              Record an unpaid bill from a supplier.
-            </DialogDescription>
+            <DialogTitle>Record Vendor Bill</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateBill} className="space-y-4">
+            {renderInlineError(billError)}
             <div className="space-y-1.5">
               <Label htmlFor="bl-vendor">Vendor</Label>
               <Select value={blVendorId || undefined} onValueChange={setBlVendorId}>
@@ -2322,7 +3141,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="bl-due">Due Date</Label>
-                <Input id="bl-due" type="date" value={blDueDate} onChange={(e) => setBlDueDate(e.target.value)} required />
+                <Input id="bl-due" type="date" min={blDate || undefined} value={blDueDate} onChange={(e) => setBlDueDate(e.target.value)} required />
               </div>
             </div>
             <div className="space-y-1.5">
@@ -2364,12 +3183,12 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 />
               </div>
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setBillModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingBill} onClick={() => setBillModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingBill}>
-                {submittingBill ? 'Posting...' : 'Create Vendor Bill'}
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingBill || expenseAccounts.length === 0}>
+                {submittingBill ? 'Posting...' : 'Record Bill'}
               </Button>
             </DialogFooter>
           </form>
@@ -2377,8 +3196,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Pay Vendor Bill Modal */}
-      <Dialog open={payBillModalOpen} onOpenChange={setPayBillModalOpen}>
-        <DialogContent>
+      <Dialog open={payBillModalOpen} onOpenChange={(open) => { if (!submittingPayBill) setPayBillModalOpen(open); }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Pay Bill — {selectedBill?.bill_no}</DialogTitle>
             <DialogDescription>
@@ -2386,10 +3205,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handlePayBill} className="space-y-4">
+            {renderInlineError(payBillError)}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="vp-date">Payment Date</Label>
-                <Input id="vp-date" type="date" value={vpDate} onChange={(e) => setVpDate(e.target.value)} required />
+                <Input id="vp-date" type="date" max={todayStr} value={vpDate} onChange={(e) => setVpDate(e.target.value)} required />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="vp-amt">Amount ({activeCurrency})</Label>
@@ -2413,8 +3233,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="cash">Cash</SelectItem>
-                    <SelectItem value="bank">Bank Account</SelectItem>
+                    <SelectItem value="cash">Cash Box</SelectItem>
+                    <SelectItem value="bank">Bank Deposit</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -2437,15 +3257,15 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               )}
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="vp-ref">Reference / Cheque No</Label>
+              <Label htmlFor="vp-ref">Reference / Slip No</Label>
               <Input id="vp-ref" value={vpReference} onChange={(e) => setVpReference(e.target.value)} />
             </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setPayBillModalOpen(false)}>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" disabled={submittingPayBill} onClick={() => setPayBillModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingPayBill}>
-                {submittingPayBill ? 'Paying...' : 'Post Vendor Payment'}
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingPayBill}>
+                {submittingPayBill ? 'Paying...' : 'Pay Bill'}
               </Button>
             </DialogFooter>
           </form>
@@ -2453,8 +3273,8 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
       </Dialog>
 
       {/* Reject Pending Expense Modal */}
-      <Dialog open={Boolean(rejectTarget)} onOpenChange={(open) => !open && setRejectTarget(null)}>
-        <DialogContent>
+      <Dialog open={Boolean(rejectTarget)} onOpenChange={(open) => { if (!open && !rejectingId) { setRejectTarget(null); setRejectError(null); } }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Reject Expense — {rejectTarget?.expense_no}</DialogTitle>
             <DialogDescription>
@@ -2462,6 +3282,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleConfirmRejectExpense} className="space-y-4">
+            {renderInlineError(rejectError)}
             <div className="space-y-1.5">
               <Label htmlFor="reject-reason">Rejection Reason *</Label>
               <Input
@@ -2472,16 +3293,20 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 required
               />
             </div>
-            <DialogFooter>
+            <DialogFooter className="gap-2">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setRejectTarget(null)}
+                className="min-h-[44px] md:min-h-[36px]"
+                onClick={() => {
+                  setRejectTarget(null);
+                  setRejectError(null);
+                }}
                 disabled={Boolean(rejectingId)}
               >
                 Cancel
               </Button>
-              <Button type="submit" variant="destructive" disabled={Boolean(rejectingId)}>
+              <Button type="submit" variant="destructive" className="min-h-[44px] md:min-h-[36px]" disabled={Boolean(rejectingId)}>
                 {rejectingId ? 'Rejecting...' : 'Confirm Rejection'}
               </Button>
             </DialogFooter>

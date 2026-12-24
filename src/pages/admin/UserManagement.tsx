@@ -1527,8 +1527,8 @@ export function UserManagement() {
                 )}
                 <span>{row.schoolId}</span>
                 {variant === 'universal' && (
-                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-sans font-semibold capitalize">
-                    {row.role}
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-sans font-semibold">
+                    {formatRoleLabel(row.role)}
                   </span>
                 )}
                 {cls && (
@@ -2143,7 +2143,7 @@ export function UserManagement() {
             User Accounts &amp; Directory
           </h1>
           <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm">
-            BLS Admission Wizard, 4-Digit PIN Account Generator, class rosters &amp; staff directory.
+            Admissions, PIN accounts, class rosters &amp; staff.
           </p>
         </div>
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap xl:flex-nowrap items-stretch sm:items-center gap-2 w-full xl:w-auto xl:shrink-0">
@@ -2390,7 +2390,7 @@ export function UserManagement() {
             <div
               role="tablist"
               aria-label="User Directory Sections"
-              className="flex flex-nowrap xl:flex-wrap overflow-x-auto xl:overflow-visible scroll-touch gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pe-8 xl:pe-0 no-scrollbar"
+              className="flex flex-nowrap xl:flex-wrap overflow-x-auto xl:overflow-visible overscroll-x-contain gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pe-8 xl:pe-0 no-scrollbar"
             >
               {directoryTabs.map((tab) => {
                 const Icon = tab.icon;

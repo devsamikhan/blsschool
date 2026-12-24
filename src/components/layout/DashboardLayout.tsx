@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
@@ -7,7 +7,7 @@ import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext/LanguageContext';
 import { getEffectiveTenantStatus, SUPERADMIN_TENANT_ID } from '../../lib/saas/tenantManager';
 import { cn } from '../../lib/utils';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { CommandPalette } from '../ui/CommandPalette';
 import { GlobalUserProfileHost } from '../common/GlobalUserProfileHost';
 import { AlertTriangle, ArrowLeft, ShieldAlert, X } from 'lucide-react';
@@ -17,6 +17,7 @@ export function DashboardLayout() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [graceBannerDismissed, setGraceBannerDismissed] = useState(false);
   const [isExitingImpersonation, setIsExitingImpersonation] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
   const { user, activeTenant, impersonatedTenantId, exitImpersonation } = useAuth();
   const { dir, language } = useLanguage();
   const location = useLocation();
@@ -29,6 +30,13 @@ export function DashboardLayout() {
   useEffect(() => {
     setGraceBannerDismissed(false);
   }, [activeTenant?.id]);
+
+  // Reset the <main> scroll container instantly whenever the route changes
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [location.pathname]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -97,7 +105,7 @@ export function DashboardLayout() {
         {showImpersonationBanner && (
           <div
             role="status"
-            className="sticky top-0 z-20 shrink-0 pl-safe pr-safe print:hidden bg-gradient-to-r from-amber-500/15 via-indigo-500/10 to-amber-500/15 dark:from-amber-950/80 dark:via-indigo-950/70 dark:to-amber-950/80 border-b border-amber-300/80 dark:border-amber-700/70 backdrop-blur-md"
+            className="sticky top-0 z-20 shrink-0 pl-safe pr-safe print:hidden bg-gradient-to-r from-amber-500/15 via-indigo-500/10 to-amber-500/15 dark:from-amber-950/90 dark:via-indigo-950/85 dark:to-amber-950/90 border-b border-amber-300/80 dark:border-amber-700/70 backdrop-blur-sm"
           >
             <div className="px-3 sm:px-5 lg:px-6 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0 text-xs font-semibold text-amber-950 dark:text-amber-200">
@@ -149,7 +157,10 @@ export function DashboardLayout() {
           </div>
         )}
 
-        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-clip print:h-auto print:overflow-visible scroll-touch pl-safe pr-safe bg-slate-50 dark:bg-slate-950 transition-colors">
+        <main
+          ref={mainRef}
+          className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-y-contain print:h-auto print:overflow-visible scroll-touch pl-safe pr-safe bg-slate-50 dark:bg-slate-950"
+        >
           <div
             className={cn(
               'mx-auto w-full max-w-[1440px] px-3 pt-3 sm:px-5 sm:pt-5 lg:px-6 lg:pt-6 print:p-0',
@@ -158,17 +169,15 @@ export function DashboardLayout() {
                 : 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
             )}
           >
-            <AnimatePresence initial={false}>
-              <motion.div
-                key={location.pathname}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-                className="min-w-0 w-full"
-              >
-                <Outlet />
-              </motion.div>
-            </AnimatePresence>
+            <motion.div
+              key={location.pathname}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.14, ease: 'easeOut' }}
+              className="min-w-0 w-full"
+            >
+              <Outlet />
+            </motion.div>
           </div>
         </main>
       </div>

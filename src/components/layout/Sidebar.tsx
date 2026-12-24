@@ -203,7 +203,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     <>
       {isOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden transition-opacity print:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/60 touch-none lg:hidden transition-opacity print:hidden"
           onClick={() => setIsOpen(false)}
           aria-hidden="true"
         />
@@ -266,7 +266,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
             </div>
           </div>
 
-          <nav className={cn('flex-1 overflow-y-auto px-4 py-2 space-y-1 scroll-touch', isCollapsed && 'lg:px-2.5')}>
+          <nav className={cn('flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 py-2 space-y-1 scroll-touch', isCollapsed && 'lg:px-2.5')}>
             {currentNav.map((item, idx) => {
               const prevSection = idx > 0 ? currentNav[idx - 1]?.section : undefined;
               const showSectionHeader = Boolean(item.section && item.section !== prevSection);

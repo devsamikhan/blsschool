@@ -11,7 +11,6 @@ import {
   RefreshCw,
   Rocket,
   Layers,
-  ShieldCheck,
   AlertTriangle,
   CheckCircle2,
   ArrowUpRight,
@@ -327,7 +326,7 @@ export function SuperAdminDashboard() {
     return [...tenants]
       .sort(
         (a, b) =>
-          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0)
       )
       .slice(0, 5);
   }, [tenants]);
@@ -336,7 +335,7 @@ export function SuperAdminDashboard() {
     return [...invoices]
       .sort(
         (a, b) =>
-          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0)
       )
       .slice(0, 5);
   }, [invoices]);
@@ -424,31 +423,25 @@ export function SuperAdminDashboard() {
       {/* Executive Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Platform SuperAdmin
-              </span>
-            </div>
+          <div className="space-y-0.5 min-w-0">
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              SaaS Multi-Tenant Command Center
+              Platform Overview
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
-              Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name || 'Platform Admin'}</span>. Monitor campus tenants, recurring billing, AI quotas, and cross-platform OTA builds.
+              Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name || 'Platform Admin'}</span>.
             </p>
           </div>
         </div>
 
         {/* Quick Action Strip */}
-        <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex sm:flex-wrap gap-2">
+        <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex sm:flex-wrap gap-2">
           <Button
             type="button"
             onClick={() => navigate('/superadmin/tenants?action=onboard')}
             className="min-h-[44px] h-auto px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm justify-center whitespace-normal text-center"
           >
             <Plus className="h-4 w-4 mr-1.5 shrink-0" />
-            <span>Onboard New School</span>
+            <span>Onboard School</span>
           </Button>
           <Button
             type="button"
@@ -457,7 +450,7 @@ export function SuperAdminDashboard() {
             className="min-h-[44px] h-auto px-3.5 py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center"
           >
             <Layers className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400 shrink-0" />
-            <span>Manage Plans &amp; Billing</span>
+            <span>Plans &amp; Billing</span>
           </Button>
           <Button
             type="button"
@@ -466,7 +459,7 @@ export function SuperAdminDashboard() {
             className="min-h-[44px] h-auto px-3.5 py-2 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 justify-center whitespace-normal text-center"
           >
             <Rocket className="h-4 w-4 mr-1.5 text-slate-500 dark:text-slate-400 shrink-0" />
-            <span>Publish App Release</span>
+            <span>Publish Release</span>
           </Button>
           <Button
             type="button"
@@ -481,7 +474,7 @@ export function SuperAdminDashboard() {
                 isRefreshing && 'animate-spin'
               )}
             />
-            <span>Refresh Platform Data</span>
+            <span>Refresh</span>
           </Button>
           <span className="min-[420px]:col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 self-center tabular-nums">
             <span className="relative flex h-2 w-2 shrink-0">
@@ -502,7 +495,7 @@ export function SuperAdminDashboard() {
               <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
                 Registered Schools
               </p>
-              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
+              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-slate-900 dark:text-white mt-1 tabular-nums">
                 {metrics.totalTenants}
               </h3>
             </div>
@@ -583,7 +576,7 @@ export function SuperAdminDashboard() {
               <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
                 AI Calls / Health
               </p>
-              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
+              <h3 className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-slate-900 dark:text-white mt-1 tabular-nums">
                 {metrics.totalAiCalls.toLocaleString()}
               </h3>
             </div>
@@ -1034,7 +1027,7 @@ export function SuperAdminDashboard() {
                       </p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                      <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
                         PKR {Number(inv.amountPkr || 0).toLocaleString()}
                       </p>
                       <span

@@ -146,7 +146,7 @@ export function AppModal({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-[99999] flex items-end sm:items-center justify-center bg-slate-950/70 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto overscroll-contain animate-in fade-in duration-200"
+      className="fixed inset-0 z-[99999] flex items-end sm:items-center justify-center bg-slate-950/65 p-0 sm:p-4 overflow-hidden animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -158,7 +158,7 @@ export function AppModal({
         aria-labelledby={titleId}
         tabIndex={-1}
         className={cn(
-          'bg-white dark:bg-slate-900 w-full min-w-0 rounded-t-2xl sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200 max-h-[90vh] max-h-[92dvh] flex flex-col sm:my-auto relative z-[100000] outline-none',
+          'bg-white dark:bg-slate-900 w-full min-w-0 rounded-t-2xl sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200 max-h-[92dvh] flex flex-col sm:my-auto relative z-[100000] outline-none',
           maxWidthClasses[resolvedMaxWidth]
         )}
         onClick={(e) => e.stopPropagation()}
@@ -193,7 +193,7 @@ export function AppModal({
         {/* Modal Body */}
         <div
           className={cn(
-            'p-3.5 sm:p-6 overflow-y-auto overflow-x-hidden overscroll-contain scroll-touch flex-1 min-h-0 min-w-0',
+            'p-3.5 sm:p-6 overflow-y-auto overflow-x-hidden overscroll-y-contain scroll-touch flex-1 min-h-0 min-w-0',
             !footer && 'pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-6'
           )}
         >
@@ -202,7 +202,7 @@ export function AppModal({
 
         {/* Optional Anchored Modal Footer */}
         {footer && (
-          <div className="shrink-0 border-t border-slate-100 dark:border-slate-800 px-3.5 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md">
+          <div className="shrink-0 border-t border-slate-100 dark:border-slate-800 px-3.5 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-900">
             {footer}
           </div>
         )}

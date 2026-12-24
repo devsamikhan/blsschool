@@ -403,19 +403,15 @@ export function SuperAdminReleases() {
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
-                <Rocket className="h-3.5 w-3.5" />
-                OTA Release Manager
-              </span>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 text-xs font-semibold rounded-md">
-                Bundled v{CURRENT_APP_VERSION} ({CURRENT_BUILD_NUMBER})
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                App Releases
+              </h1>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 text-xs font-semibold rounded-md tabular-nums">
+                v{CURRENT_APP_VERSION} ({CURRENT_BUILD_NUMBER})
               </span>
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              App Releases &amp; OTA Distribution
-            </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              Publish signed Windows EXE, Android APK, and Web/PWA builds with in-browser SHA-256 verification.
+              Publish signed Windows, Android, and Web builds.
             </p>
           </div>
 

@@ -526,7 +526,7 @@ export function BulkUserImportModal({
             </div>
 
             {/* Desktop Preview Table */}
-            <div className="hidden md:block overflow-x-auto">
+            <div className="hidden md:block overflow-x-auto overscroll-x-contain">
               <table className="w-full min-w-[720px] text-left border-collapse text-xs">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase text-[10px] tracking-wider">
                   <tr>

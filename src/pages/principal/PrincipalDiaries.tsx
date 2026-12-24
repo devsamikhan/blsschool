@@ -293,17 +293,17 @@ export function PrincipalDiaries() {
   const handlePublishClassDiary = async (
     pipeline: (typeof classPipelines)[number],
     options?: { allowPartial?: boolean; skipFetch?: boolean; silentToast?: boolean }
-  ) => {
-    if (!user) return;
+  ): Promise<boolean> => {
+    if (!user) return false;
     if (pipeline.activeEntries.length === 0) {
       if (!options?.silentToast) {
         toast.error(`No active subject homework entries available for Class ${pipeline.cls.name}.`);
       }
-      return;
+      return false;
     }
     if (!pipeline.allSubjectsCollected && !options?.allowPartial) {
       setPartialPublishTarget(pipeline.cls.id);
-      return;
+      return false;
     }
 
     const isAlreadyNotified = (hw: Homework) =>
@@ -315,10 +315,12 @@ export function PrincipalDiaries() {
       if (!options?.silentToast) {
         toast.info(`All entries for Class ${pipeline.cls.name} are already approved and published.`);
       }
-      return;
+      return false;
     }
 
     const hadPreviouslyNotifiedSubjects = pipeline.activeEntries.some(isAlreadyNotified);
+    const actorLabel = user.role === 'vice_principal' ? 'Vice Principal' : 'Principal';
+    const actorRole = user.role === 'vice_principal' ? 'vice_principal' : 'principal';
 
     setPublishingIds((prev) => {
       const next = new Set(prev);
@@ -362,10 +364,10 @@ export function PrincipalDiaries() {
               classId: pipeline.cls.id,
               className: classLabel,
               title: `Daily Home Diary Published (${selectedDate})`,
-              message: `Principal ${user.name} approved & compiled ${entriesToPublish.length} subject(s) for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
+              message: `${actorLabel} ${user.name} approved & compiled ${entriesToPublish.length} subject(s) for Class ${classLabel}. Open Home Diary to read or download subject-wise PDF.`,
               type: 'homework',
               senderName: user.name,
-              senderRole: 'principal',
+              senderRole: actorRole,
               channel: 'push',
               isRead: false,
               createdAt: nowIso,
@@ -385,10 +387,12 @@ export function PrincipalDiaries() {
       if (!options?.skipFetch) {
         await fetchData();
       }
+      return true;
     } catch {
       if (!options?.silentToast) {
         toast.error('Failed to publish compiled daily diary.');
       }
+      return false;
     } finally {
       setPublishingIds((prev) => {
         const next = new Set(prev);
@@ -406,11 +410,19 @@ export function PrincipalDiaries() {
     }
     setIsPublishingAll(true);
     try {
-      await Promise.all(
+      const results = await Promise.all(
         readyList.map((p) => handlePublishClassDiary(p, { skipFetch: true, silentToast: true }))
       );
+      const succeeded = results.filter(Boolean).length;
+      const failed = results.length - succeeded;
       await fetchData();
-      toast.success(`Published ${readyList.length} ready class diar${readyList.length === 1 ? 'y' : 'ies'} to Parents!`);
+      if (failed === 0 && succeeded > 0) {
+        toast.success(`Published ${succeeded} ready class diar${succeeded === 1 ? 'y' : 'ies'} to Parents!`);
+      } else if (succeeded > 0) {
+        toast.warning(`Published ${succeeded} class diar${succeeded === 1 ? 'y' : 'ies'}; ${failed} failed.`);
+      } else {
+        toast.error('Failed to publish ready class diaries.');
+      }
     } finally {
       setIsPublishingAll(false);
     }
@@ -490,19 +502,11 @@ export function PrincipalDiaries() {
       {/* Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-              Principal Daily Gatekeeper
-            </span>
-            <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-              Gemini Photo-to-Text Integrated
-            </span>
-          </div>
-          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1.5">
-            Daily Home Diary Compilation
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Daily Diaries
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-0.5">
-            Teachers submit classwork/homework (images auto-summarized via Gemini AI in text format). Approve &amp; send to Parents once all subjects are collected.
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Review, approve &amp; publish daily homework to parents.
           </p>
         </div>
 
@@ -580,7 +584,7 @@ export function PrincipalDiaries() {
 
       {/* Filter Chips, Class Selector & Hide Approved Toggle */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto scroll-touch pb-1 lg:pb-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-1 lg:pb-0">
           {[
             { id: 'all' as const, label: `All (${classPipelines.length})` },
             { id: 'ready' as const, label: `Ready to Publish (${schoolWideSummary.readyToPublishCount})` },

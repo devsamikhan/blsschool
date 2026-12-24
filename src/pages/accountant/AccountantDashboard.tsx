@@ -283,7 +283,7 @@ export function AccountantDashboard() {
   const cashSharePct = positiveSum > 0 ? Math.round((cashPositive / positiveSum) * 100) : 50;
   const bankSharePct = positiveSum > 0 ? 100 - cashSharePct : 50;
 
-  const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
+  const billableFees = useMemo(() => fees.filter((f) => !f.isDeleted && !isAdvanceFeeRecord(f)), [fees]);
   const totalProjected = useMemo(
     () => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.totalFee), 0),
     [billableFees]
@@ -387,7 +387,11 @@ export function AccountantDashboard() {
   const todayNetCashFlow = useMemo(() => todayInflow - todayOutflow, [todayInflow, todayOutflow]);
 
   const pendingApprovalStats = useMemo(() => {
-    const pending = expenses.filter((e) => e.approvedBy === 'Pending Approval');
+    const pending = expenses.filter((e) => {
+      if (e.isDeleted) return false;
+      const status = String(e.approvedBy || '').trim().toLowerCase();
+      return status === 'pending approval' || status === 'pending';
+    });
     return {
       count: pending.length,
       amount: pending.reduce((sum, e) => sum + sanitizeMoney(e.amount), 0),
@@ -426,7 +430,11 @@ export function AccountantDashboard() {
     }
 
     for (const exp of expenses) {
-      if (exp.isDeleted || exp.approvedBy === 'Rejected' || sanitizeMoney(exp.amount) <= 0) continue;
+      if (
+        exp.isDeleted ||
+        String(exp.approvedBy || '').trim().toLowerCase() === 'rejected' ||
+        sanitizeMoney(exp.amount) <= 0
+      ) continue;
       const key = `op-exp-${exp.receiptNo || exp.id}`;
       if (!postedKeys.has(key) && !syncedOpExpenseIds.has(exp.id)) {
         unposted += 1;
@@ -456,15 +464,17 @@ export function AccountantDashboard() {
 
   const recentPayments = useMemo(() => {
     return fees
-      .filter((f) => f.status === 'paid' || f.status === 'partial')
+      .filter((f) => !f.isDeleted && (f.status === 'paid' || f.status === 'partial'))
       .flatMap((f) =>
-        (f.payments || []).map((p) => ({
-          ...p,
-          studentId: f.studentId,
-          studentName: f.studentName,
-          feeType: f.feeType,
-          className: f.className,
-        }))
+        (f.payments || [])
+          .filter((p) => p.method !== 'advance' && sanitizeMoney(p.amount) > 0)
+          .map((p) => ({
+            ...p,
+            studentId: f.studentId,
+            studentName: f.studentName,
+            feeType: f.feeType,
+            className: f.className,
+          }))
       )
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
       .slice(0, 6);
@@ -718,7 +728,7 @@ export function AccountantDashboard() {
               Finance Command Center
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              Welcome back, <strong className="text-slate-700 dark:text-slate-200">{user?.name}</strong> — live treasury, cashflow &amp; fee recovery.
+              Welcome back, <strong className="text-slate-700 dark:text-slate-200">{user?.name}</strong>
             </p>
           </div>
 
@@ -766,11 +776,11 @@ export function AccountantDashboard() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
           <div className="lg:col-span-5 space-y-2 min-w-0">
             <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-emerald-300">
-              Total Liquid Balance (Cash + Bank)
+              Total Liquid Balance
             </p>
             <h2
               title={formatRs(totalLiquidity)}
-              className="text-3xl sm:text-4xl font-black tracking-tight tabular-nums truncate"
+              className="text-2xl sm:text-4xl font-black tracking-tight tabular-nums break-words"
             >
               {formatRs(totalLiquidity)}
             </h2>
@@ -879,7 +889,7 @@ export function AccountantDashboard() {
             />
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-            of {formatRs(totalProjected)} projected
+            of {formatRs(totalProjected)}
           </p>
         </div>
 
@@ -902,7 +912,7 @@ export function AccountantDashboard() {
             {formatRs(wallet.totalExpense)}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
-            <span className="truncate">Payroll &amp; campus bills</span>
+            <span className="truncate">Payroll &amp; bills</span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" />
           </p>
         </Link>
@@ -926,7 +936,7 @@ export function AccountantDashboard() {
             {formatRs(overdueArrearsTotal)}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-            {overdueAlerts.length} past-due &bull; All pending {formatRs(totalPending)}
+            {overdueAlerts.length} overdue &bull; {formatRs(totalPending)} pending
           </p>
         </Link>
 
@@ -1000,7 +1010,7 @@ export function AccountantDashboard() {
                 7-Day Cashflow Trend
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Daily fee collections vs. campus expenses (excluding contra transfers)
+                Collections vs. expenses (excl. contra)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
@@ -1185,7 +1195,7 @@ export function AccountantDashboard() {
                 Recent Payment Receipts
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Click any student to open their isolated Fee &amp; History Ledger
+                Select a student to open their fee ledger
               </p>
             </div>
             <Button asChild variant="ghost" className="min-h-[40px] px-3 text-xs text-emerald-600 dark:text-emerald-400 font-bold">
@@ -1245,7 +1255,7 @@ export function AccountantDashboard() {
                   Priority Overdue
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Highest pending balances first
+                  Highest due first
                 </p>
               </div>
               <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800 shrink-0 tabular-nums">
@@ -1253,11 +1263,11 @@ export function AccountantDashboard() {
               </span>
             </div>
 
-            <div className="space-y-2 max-h-80 overflow-y-auto custom-scrollbar pr-0.5">
+            <div className="space-y-2">
               {overdueAlerts.length === 0 ? (
                 <div className="py-10 text-center text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex flex-col items-center justify-center gap-2">
                   <CheckCircle2 className="h-7 w-7" />
-                  <span>All past-due fee accounts settled!</span>
+                  <span>No overdue fees.</span>
                 </div>
               ) : (
                 overdueAlerts.slice(0, 5).map((record) => {
@@ -1347,7 +1357,7 @@ export function AccountantDashboard() {
         isOpen={isCloseConfirmOpen}
         onClose={() => setIsCloseConfirmOpen(false)}
         title="Sign & Close Daily Ledger"
-        subtitle={`Confirm verified wallet balances for ${todayStr}`}
+        subtitle={`Verify balances for ${todayStr}`}
         maxWidth="sm"
       >
         <div className="space-y-4">
@@ -1374,7 +1384,7 @@ export function AccountantDashboard() {
 
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              Pre-Closing Readiness Checklist
+              Readiness Checklist
             </p>
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
@@ -1383,7 +1393,7 @@ export function AccountantDashboard() {
                 ) : (
                   <AlertCircle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                 )}
-                Pending Expense Approvals
+                Pending Approvals
               </span>
               <span
                 className={cn(
@@ -1401,7 +1411,7 @@ export function AccountantDashboard() {
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                Today Net Flow (In &minus; Out)
+                Today Net Flow
               </span>
               <span className="font-semibold tabular-nums text-slate-900 dark:text-white">
                 {todayNetCashFlow >= 0 ? '+' : ''}
@@ -1415,7 +1425,7 @@ export function AccountantDashboard() {
                 ) : (
                   <AlertCircle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                 )}
-                ERP GL Sync Status
+                GL Sync
               </span>
               {unpostedGlCount === 0 ? (
                 <span className="font-semibold text-emerald-600 dark:text-emerald-400">Synced</span>
@@ -1466,7 +1476,7 @@ export function AccountantDashboard() {
         isOpen={isClosingHistoryOpen}
         onClose={() => setIsClosingHistoryOpen(false)}
         title="Saved Daily Closing Logs"
-        subtitle="Verified daily cash & bank closing records with JSON backup export"
+        subtitle="Cash & bank closing history"
         maxWidth="lg"
       >
         <div className="space-y-3">
@@ -1475,7 +1485,7 @@ export function AccountantDashboard() {
               No daily closing snapshots have been saved yet.
             </div>
           ) : (
-            <div className="max-h-[55dvh] overflow-y-auto space-y-2.5 pr-1">
+            <div className="space-y-2.5">
               {sortedClosings.map((closing) => {
                 const liveState = calculateDailyClosingState(
                   closing.dateString,
@@ -1551,8 +1561,8 @@ export function AccountantDashboard() {
       <AppModal
         isOpen={isContraOpen}
         onClose={() => setIsContraOpen(false)}
-        title="Dual-Wallet Contra Transfer"
-        subtitle="Move funds between Physical Cash Box and Bank Account"
+        title="Cash ↔ Bank Transfer"
+        subtitle="Move funds between Cash Box and Bank"
         maxWidth="sm"
       >
         <form onSubmit={handleContraSubmit} className="space-y-4">
@@ -1615,7 +1625,7 @@ export function AccountantDashboard() {
 
           <div>
             <label htmlFor="contra-remarks" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-              Deposit Slip / Cheque Reference
+              Deposit Slip / Reference
             </label>
             <input
               id="contra-remarks"

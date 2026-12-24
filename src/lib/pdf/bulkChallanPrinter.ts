@@ -7,9 +7,15 @@ import {
   hasAnnualChargeBilledForYear,
   hasOtherChargeBilledForCycle,
   resolveReceivedAmount,
+  roundMoney,
   sanitizeMoney,
 } from '../financeEngine';
 import { printHtmlContentSafely, type PrintBridgeResult } from './printBridge';
+import {
+  BUNDLED_DEFAULT_LOGO_PATH,
+  getTenantInitials,
+  sanitizeCardAssetUri,
+} from './idCardSpec';
 import {
   resolveChallanReference,
   resolveStudentFatherName,
@@ -32,6 +38,347 @@ export interface BulkChallanStudentInput {
   singleFee?: FeeRecord;
 }
 
+export interface ChallanPaymentHistoryItem {
+  id?: string;
+  date: string;
+  method: string;
+  receiptNo: string;
+  amount: number;
+}
+
+export interface SignedChallanBalanceInfo {
+  signedBalance: number;
+  direction: 'credit' | 'due' | 'settled';
+  formatted: string;
+  shortTag: string;
+  textColor: string;
+  bgColor: string;
+}
+
+/**
+ * Canonical signed balance calculation for 2xA5 Fee Challan Row 11:
+ *   signedBalance = roundMoney(received - total)
+ *   > 0 => BLS owes money back (Advance / Credit)  => "+ Rs <amount>" (emerald)
+ *   < 0 => Student/Parent owes BLS (Due)           => "- Rs <amount>" (rose/crimson)
+ *   = 0 => Exact settled                           => "Rs 0"          (emerald/slate)
+ */
+export function formatSignedChallanBalance(
+  totalPayable: number,
+  receivedAmount: number
+): SignedChallanBalanceInfo {
+  const safeTotal = Number.isFinite(Number(totalPayable)) ? Number(totalPayable) : 0;
+  const safeReceived = Number.isFinite(Number(receivedAmount)) ? Number(receivedAmount) : 0;
+  const signedBalance = roundMoney(safeReceived - safeTotal);
+  const absVal = Math.abs(signedBalance);
+  const absStr = Number.isInteger(absVal)
+    ? absVal.toLocaleString('en-US')
+    : absVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  if (signedBalance > 0) {
+    return {
+      signedBalance,
+      direction: 'credit',
+      formatted: `+ Rs ${absStr}`,
+      shortTag: 'Credit',
+      textColor: '#047857',
+      bgColor: '#ECFDF5',
+    };
+  }
+  if (signedBalance < 0) {
+    return {
+      signedBalance,
+      direction: 'due',
+      formatted: `- Rs ${absStr}`,
+      shortTag: 'Due',
+      textColor: '#BE123C',
+      bgColor: '#FFF1F2',
+    };
+  }
+  return {
+    signedBalance: 0,
+    direction: 'settled',
+    formatted: 'Rs 0',
+    shortTag: 'Settled',
+    textColor: '#047857',
+    bgColor: '#F1F5F9',
+  };
+}
+
+/**
+ * Resolves the campus BLS helpline phone number strictly from explicit prop/options,
+ * tenant-scoped/global localStorage keys, or fallback string (never invents fake numbers).
+ */
+export function resolveChallanSchoolPhone(opts: {
+  schoolPhone?: string | null;
+  tenantId?: string | null;
+  tenantPhone?: string | null;
+} = {}): string {
+  const readLs = (key: string): string => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return (localStorage.getItem(key) || '').trim();
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return '';
+  };
+  const tid = (opts.tenantId || '').trim();
+  const candidates = [
+    (opts.schoolPhone || '').trim(),
+    tid ? readLs(`bls_school_phone_${tid}`) : '',
+    readLs('bls_school_phone'),
+    tid ? readLs(`bls_accounts_helpline_${tid}`) : '',
+    (opts.tenantPhone || '').trim(),
+  ].filter(Boolean);
+
+  for (const raw of candidates) {
+    const formatted = formatPkPhone(raw);
+    if (formatted) return formatted;
+    if (raw.length >= 5) return raw;
+  }
+  return '';
+}
+
+/**
+ * Resolves the campus BLS school logo URL strictly from explicit prop/options,
+ * tenant-scoped/global localStorage keys, tenant logoUrl, or bundled `/assets/logo.png`.
+ */
+export function resolveChallanSchoolLogoUrl(opts: {
+  schoolLogoUrl?: string | null;
+  schoolLogoDataUrl?: string | null;
+  tenantId?: string | null;
+  tenantLogoUrl?: string | null;
+} = {}): string {
+  const readLs = (key: string): string => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return (localStorage.getItem(key) || '').trim();
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return '';
+  };
+  const tid = (opts.tenantId || '').trim();
+  const candidates = [
+    opts.schoolLogoDataUrl,
+    opts.schoolLogoUrl,
+    tid ? readLs(`bls_school_logo_${tid}`) : '',
+    readLs('bls_school_logo'),
+    opts.tenantLogoUrl,
+    BUNDLED_DEFAULT_LOGO_PATH,
+  ];
+  for (const raw of candidates) {
+    const clean = sanitizeCardAssetUri(raw);
+    if (clean) return clean;
+  }
+  return BUNDLED_DEFAULT_LOGO_PATH;
+}
+
+/**
+ * Extracts a student's last 5 real payments across all active fee records,
+ * deduplicated by (id, receiptNo, date, amount) and sorted newest-first.
+ */
+export function extractLastFivePayments(
+  studentFees: FeeRecord[] = [],
+  singleFee?: FeeRecord
+): ChallanPaymentHistoryItem[] {
+  const pool: FeeRecord[] = [];
+  if (Array.isArray(studentFees)) {
+    pool.push(...studentFees);
+  }
+  if (singleFee) {
+    pool.push(singleFee);
+  }
+
+  const seen = new Set<string>();
+  const collected: Array<ChallanPaymentHistoryItem & { ts: number; order: number }> = [];
+  let order = 0;
+
+  for (const record of pool) {
+    if (!record || record.isDeleted) continue;
+    const payments = Array.isArray(record.payments) ? record.payments : [];
+    for (const p of payments) {
+      if (!p) continue;
+      const amt = Number(p.amount) || 0;
+      const dateStr = String(p.date || '').trim();
+      const recStr = String(p.receiptNo || '').trim();
+      const idStr = String(p.id || '').trim();
+      const methodStr = String(p.method || 'cash').trim().toUpperCase();
+      const dedupeKey = `${idStr}|${recStr}|${dateStr}|${roundMoney(amt)}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const parsedTs = dateStr ? Date.parse(dateStr) : NaN;
+      collected.push({
+        id: idStr || undefined,
+        date: dateStr,
+        method: methodStr || 'CASH',
+        receiptNo: recStr || 'REC',
+        amount: amt,
+        ts: Number.isFinite(parsedTs) ? parsedTs : 0,
+        order,
+      });
+      order += 1;
+    }
+  }
+
+  collected.sort((a, b) => {
+    if (b.ts !== a.ts) return b.ts - a.ts;
+    return b.order - a.order;
+  });
+
+  return collected.slice(0, 5).map(({ id, date, method, receiptNo, amount }) => ({
+    id,
+    date,
+    method,
+    receiptNo,
+    amount,
+  }));
+}
+
+function formatPaymentHistoryDate(rawDate: string): string {
+  if (!rawDate) return '-';
+  const parsed = new Date(rawDate);
+  if (Number.isNaN(parsed.getTime())) {
+    return rawDate.slice(0, 10);
+  }
+  return parsed.toLocaleDateString('en-GB');
+}
+
+/**
+ * Returns positive whole days when dueDateStr is strictly before local today; 0 otherwise.
+ * Parses YYYY-MM-DD as local midnight to avoid UTC off-by-one shifts.
+ */
+export function computeDaysOverdue(dueDateStr?: string, refDate?: Date): number {
+  if (!dueDateStr || typeof dueDateStr !== 'string') return 0;
+  const trimmed = dueDateStr.trim();
+  if (!trimmed) return 0;
+
+  let dueLocal: Date | null = null;
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (ymdMatch) {
+    const y = Number(ymdMatch[1]);
+    const m = Number(ymdMatch[2]) - 1;
+    const d = Number(ymdMatch[3]);
+    dueLocal = new Date(y, m, d);
+  } else {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      dueLocal = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+    }
+  }
+  if (!dueLocal || Number.isNaN(dueLocal.getTime())) return 0;
+
+  const ref = refDate instanceof Date && !Number.isNaN(refDate.getTime()) ? refDate : new Date();
+  const todayLocal = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+  const diffMs = todayLocal.getTime() - dueLocal.getTime();
+  const wholeDays = Math.floor(diffMs / 86_400_000);
+  return wholeDays > 0 ? wholeDays : 0;
+}
+
+/**
+ * Formats a fee payment method string into a crisp uppercase challan badge label.
+ */
+export function formatChallanPaymentMethodBadge(method?: string): string {
+  const norm = String(method || '').trim().toLowerCase();
+  if (!norm) return '';
+  if (norm === 'cash') return 'CASH';
+  if (norm === 'bank') return 'BANK DEPOSIT';
+  if (norm === 'online') return 'ONLINE PAY';
+  if (norm === 'cheque') return 'CHEQUE';
+  return norm.toUpperCase();
+}
+
+/**
+ * Returns the concise 1-line status-matched note for the challan helpline strip.
+ */
+export function getChallanStatusNote(status: string): string {
+  const norm = String(status || '').trim().toLowerCase();
+  if (norm === 'paid') return 'Official payment proof — please keep this copy.';
+  if (norm === 'overdue') return 'Please clear dues immediately at school office or bank.';
+  if (norm === 'partial') return 'Please clear the remaining balance before the due date.';
+  return 'Please deposit fees by the due date to avoid late fine.';
+}
+
+/**
+ * Resolves optional school bank account hint strictly from explicit option or
+ * tenant-scoped localStorage key `bls_school_bank_info_<tenantId>` (never invents numbers).
+ */
+export function resolveChallanBankInfo(opts: {
+  bankInfo?: string | null;
+  tenantId?: string | null;
+} = {}): string {
+  const explicit = (opts.bankInfo || '').trim();
+  if (explicit) return explicit;
+  const tid = (opts.tenantId || '').trim();
+  if (!tid) return '';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return (localStorage.getItem(`bls_school_bank_info_${tid}`) || '').trim();
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return '';
+}
+
+function formatPaidBadgeDate(rawDate?: string): string {
+  if (!rawDate) return '';
+  const trimmed = rawDate.trim();
+  if (!trimmed) return '';
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  const parsed = ymdMatch
+    ? new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]))
+    : new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return trimmed.slice(0, 12);
+  return parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function getChallanStatusPalette(statusLower: string): {
+  pillBg: string;
+  pillColor: string;
+  noteColor: string;
+  wmText: string;
+  wmColor: string;
+} {
+  if (statusLower === 'paid') {
+    return {
+      pillBg: '#047857',
+      pillColor: '#ffffff',
+      noteColor: '#047857',
+      wmText: 'PAID',
+      wmColor: 'rgba(4,120,87,0.06)',
+    };
+  }
+  if (statusLower === 'overdue') {
+    return {
+      pillBg: '#BE123C',
+      pillColor: '#ffffff',
+      noteColor: '#BE123C',
+      wmText: 'OVERDUE',
+      wmColor: 'rgba(190,18,60,0.07)',
+    };
+  }
+  if (statusLower === 'partial') {
+    return {
+      pillBg: '#B45309',
+      pillColor: '#ffffff',
+      noteColor: '#B45309',
+      wmText: 'PARTIAL',
+      wmColor: 'rgba(180,83,9,0.06)',
+    };
+  }
+  return {
+    pillBg: '#0f172a',
+    pillColor: '#ffffff',
+    noteColor: '#475569',
+    wmText: '',
+    wmColor: '',
+  };
+}
+
 export interface BulkChallanPrintOptions {
   monthYear: string;
   dueDayOfMonth?: number;
@@ -43,6 +390,12 @@ export interface BulkChallanPrintOptions {
   /** Explicit toggle for Other Charges on bulk monthly challans (overrides includeAnnualAndOther). Default false. */
   includeOtherCharges?: boolean;
   schoolName?: string;
+  schoolPhone?: string;
+  schoolLogoUrl?: string;
+  schoolLogoDataUrl?: string;
+  /** Optional bank account deposit info line shown inside the helpline strip when configured. */
+  bankInfo?: string;
+  tenantId?: string;
   printedByName?: string;
   printedByRole?: string;
   receivedByName?: string;
@@ -97,9 +450,15 @@ interface ResolvedChallanData {
   totalAfterDue: number;
   receivedAmount: number;
   balance: number;
+  signedBalanceInfo: SignedChallanBalanceInfo;
   amountInWords: string;
   receivedBy: string | null;
+  daysOverdue: number;
+  paidMethodLabel: string;
+  paidDateLabel: string;
+  statusNote: string;
   singlePayments: FeeRecord['payments'];
+  paymentHistory: ChallanPaymentHistoryItem[];
   useSingle: boolean;
 }
 
@@ -406,6 +765,38 @@ function resolveChallanData(
     useSingle && singleFee!.dueDate
       ? new Date(singleFee!.dueDate).toLocaleDateString('en-GB')
       : `${dueDayOrdinal} ${monthYear}`;
+  const matchedCycleForMeta = useSingle ? singleFee : findMatchingCycleFee(studentFees, monthYear);
+  const dueDateIsoForOverdue = matchedCycleForMeta?.dueDate
+    ? matchedCycleForMeta.dueDate
+    : (() => {
+        const y = referenceDate.getFullYear();
+        const m = String(referenceDate.getMonth() + 1).padStart(2, '0');
+        const d = String(Math.min(31, Math.max(1, Math.floor(dueDayOfMonth) || 8))).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      })();
+  const statusLower = (status || '').toLowerCase();
+  const daysOverdue =
+    statusLower === 'paid' ? 0 : computeDaysOverdue(dueDateIsoForOverdue);
+  const paymentHistory = extractLastFivePayments(studentFees, singleFee);
+  const latestPoolPayments =
+    singlePayments && singlePayments.length > 0 ? singlePayments : [];
+  const latestSinglePayment = latestPoolPayments[latestPoolPayments.length - 1];
+  const latestHistPayment = paymentHistory[0];
+  const rawPaidMethod =
+    latestSinglePayment?.method ||
+    matchedCycleForMeta?.paymentMode ||
+    latestHistPayment?.method ||
+    '';
+  const rawPaidDate =
+    latestSinglePayment?.date ||
+    matchedCycleForMeta?.paidAt ||
+    latestHistPayment?.date ||
+    '';
+  const paidMethodLabel =
+    statusLower === 'paid' ? formatChallanPaymentMethodBadge(rawPaidMethod) : '';
+  const paidDateLabel =
+    statusLower === 'paid' ? formatPaidBadgeDate(rawPaidDate) : '';
+  const statusNote = getChallanStatusNote(statusLower || 'pending');
   const receivedBy = resolveStudentMonthReceivedBy(
     studentFees,
     monthYear,
@@ -444,18 +835,24 @@ function resolveChallanData(
     totalAfterDue,
     receivedAmount,
     balance,
+    signedBalanceInfo: formatSignedChallanBalance(totalWithinDue, receivedAmount),
     amountInWords: convertNumberToWords(totalWithinDue),
     receivedBy,
+    daysOverdue,
+    paidMethodLabel,
+    paidDateLabel,
+    statusNote,
     singlePayments,
+    paymentHistory,
     useSingle,
   };
 }
 
 /**
- * Generates HTML matching BLS Cash Record's Landscape A4 2-Part (2 × A5 Portrait) Challan layout
+ * Generates HTML matching the modern Landscape A4 2-Part (2 x A5 Portrait) Fee Challan layout
  * with the exact 11-field order inside each A5 copy:
  *   1. Reg No  2. Date  3. Name  4. Father Name  5. Class  6. Tuition Fee
- *   7. Annual Charges  8. Other  9. Total  10. Received  11. Received By
+ *   7. Annual Charges  8. Other  9. Total  10. Received  11. Balance (+ / -)
  *
  * Split cleanly at center into:
  *   - Left A5:  SCHOOL COPY (A5) (#1B5E20)
@@ -470,7 +867,21 @@ export function buildBulk3PartChallanHtml(
   const printedByRole = formatRoleLabel(options.printedByRole || actor.role);
   const printedByLabel = formatActorLabel(printedByName, printedByRole, actor);
 
-  const schoolName = options.schoolName || 'BISMILLAH LOGICAL SCHOOL (BLS)';
+  const schoolName = options.schoolName || 'BLS School System';
+  const schoolInitials = getTenantInitials(schoolName) || 'BLS';
+  const schoolLogoUrl = resolveChallanSchoolLogoUrl({
+    schoolLogoDataUrl: options.schoolLogoDataUrl,
+    schoolLogoUrl: options.schoolLogoUrl,
+    tenantId: options.tenantId,
+  });
+  const schoolPhone = resolveChallanSchoolPhone({
+    schoolPhone: options.schoolPhone,
+    tenantId: options.tenantId,
+  });
+  const bankInfo = resolveChallanBankInfo({
+    bankInfo: options.bankInfo,
+    tenantId: options.tenantId,
+  });
   const monthYear = options.monthYear;
   const referenceDate = parseMonthYearToDate(monthYear);
   const issueDate = new Date().toLocaleDateString('en-GB');
@@ -479,34 +890,81 @@ export function buildBulk3PartChallanHtml(
   const pagesHtml = items
     .map((item) => {
       const data = resolveChallanData(item, options, actor, issueDate, referenceDate);
+      const statusLower = (data.status || '').toLowerCase();
+      const palette = getChallanStatusPalette(statusLower);
       const isPaid = data.receivedAmount > 0;
+      const isStatusPaid = statusLower === 'paid';
       const hasDiscount = data.discountAmount > 0 && data.tuitionFee > 0;
       const hasHelperLines = data.arrearsAmount > 0 || data.appliedLateFine > 0;
-      const showAfterDue = !data.useSingle || (data.balance > 0 && data.appliedLateFine === 0);
+      const showAfterDue =
+        !isStatusPaid &&
+        data.balance > 0 &&
+        data.lateFine > 0 &&
+        (!data.useSingle || data.appliedLateFine === 0);
+      const paidBadgeText = [data.paidMethodLabel, data.paidDateLabel]
+        .filter(Boolean)
+        .join(' \u2022 ');
+      const sb = data.signedBalanceInfo;
 
       const columnsHtml = TWO_PART_A5_COPIES.map((copy) => {
+        const historyRowsHtml =
+          data.paymentHistory.length > 0
+            ? data.paymentHistory
+                .map(
+                  (p) => `
+                    <tr>
+                      <td class="ph-date mono">${escapeHtml(formatPaymentHistoryDate(p.date))}</td>
+                      <td class="ph-method">${escapeHtml(p.method)} <span class="ph-rec mono">${escapeHtml(p.receiptNo)}</span></td>
+                      <td class="ph-amt mono">Rs ${Number(p.amount).toLocaleString()}</td>
+                    </tr>`
+                )
+                .join('')
+            : `<tr><td colspan="3" class="ph-empty">No previous payments</td></tr>`;
+
         return `
           <div class="challan-col">
-            <div class="col-top">
+            ${
+              palette.wmText
+                ? `<div class="challan-watermark" style="color:${palette.wmColor};">${escapeHtml(palette.wmText)}</div>`
+                : ''
+            }
+            <div class="col-top col-content">
               <div class="col-banner" style="background:${copy.color};">
-                <div class="school-title">${escapeHtml(schoolName)}</div>
-                <div class="school-sub">BLS Cash Record &bull; Official A5 Fee Challan (${escapeHtml(data.monthYear)})</div>
+                <div class="logo-box">
+                  <img class="school-logo" src="${escapeHtml(schoolLogoUrl)}" alt="${escapeHtml(schoolInitials)}" />
+                </div>
+                <div class="banner-text">
+                  <div class="school-title">${escapeHtml(schoolName)}</div>
+                  <div class="school-period">Fee Challan &bull; ${escapeHtml(data.monthYear)}</div>
+                </div>
               </div>
 
               <div class="copy-badge-row">
-                <div class="copy-badge" style="background:${copy.softBg};color:${copy.color};border:1px solid ${copy.color}33;">
+                <div class="copy-badge" style="background:${copy.softBg};color:${copy.color};border:1px solid ${copy.color}38;">
                   ${copy.label} (A5)
                 </div>
                 ${
                   data.status
-                    ? `<span class="status-pill">${escapeHtml(data.status)}</span>`
+                    ? `<span class="status-pill" style="background:${palette.pillBg};color:${palette.pillColor};">${escapeHtml(data.status)}</span>`
                     : ''
                 }
               </div>
 
               <div class="challan-submeta">
                 <span><strong>Challan #:</strong> <span class="mono">${escapeHtml(data.challanNo)}</span></span>
-                <span class="due-text">DUE: ${escapeHtml(data.displayDueLabel)}</span>
+                <span class="due-group">
+                  <span class="due-text">DUE: ${escapeHtml(data.displayDueLabel)}</span>
+                  ${
+                    statusLower === 'overdue' && data.daysOverdue > 0
+                      ? `<span class="overdue-pill">${data.daysOverdue}d Overdue</span>`
+                      : ''
+                  }
+                  ${
+                    isStatusPaid && paidBadgeText
+                      ? `<span class="paid-meta-pill">${escapeHtml(paidBadgeText)}</span>`
+                      : ''
+                  }
+                </span>
               </div>
 
               <table class="ledger-11-table">
@@ -585,50 +1043,61 @@ export function buildBulk3PartChallanHtml(
                     <td class="f-lbl">Received</td>
                     <td class="f-val right mono ${isPaid ? 'received-val' : 'muted-val'}">Rs ${data.receivedAmount.toLocaleString()}</td>
                   </tr>
-                  <tr>
-                    <td class="f-idx">11.</td>
-                    <td class="f-lbl">Received By</td>
-                    <td class="f-val ${data.receivedBy ? 'received-by-val' : 'pending-line'}">${
-                      data.receivedBy ? escapeHtml(data.receivedBy) : '_________________'
-                    }</td>
+                  <tr class="balance-row" style="background:${sb.bgColor};">
+                    <td class="f-idx bal-top-cell" style="color:${sb.textColor};">11.</td>
+                    <td class="f-lbl balance-lbl bal-top-cell" style="color:${sb.textColor};">
+                      Balance
+                      <span class="bal-tag" style="color:${sb.textColor};border-color:${sb.textColor}44;">${escapeHtml(sb.shortTag)}</span>
+                    </td>
+                    <td class="f-val right mono balance-val bal-top-cell" style="color:${sb.textColor};">${escapeHtml(sb.formatted)}</td>
+                  </tr>
+                  <tr class="balance-meta-row" style="background:${sb.bgColor};">
+                    <td colspan="3" class="bal-meta-cell">
+                      <div class="bal-meta-inner">
+                        ${
+                          showAfterDue
+                            ? `<div class="bal-after-due"><span>After Due (+Rs ${data.lateFine.toLocaleString()} Fine):</span> <strong class="mono">Rs ${data.totalAfterDue.toLocaleString()}</strong></div>`
+                            : ''
+                        }
+                        <div class="bal-status-note" style="color:${palette.noteColor};">${escapeHtml(data.statusNote)}</div>
+                      </div>
+                    </td>
                   </tr>
                 </tbody>
               </table>
 
-              <div class="helper-strip">
-                <div class="words-line"><strong>In Words:</strong> ${escapeHtml(data.amountInWords)}</div>
-                ${
-                  data.balance > 0 && data.receivedAmount > 0
-                    ? `<div class="helper-kv"><span>Balance Due:</span><strong class="mono">Rs ${data.balance.toLocaleString()}</strong></div>`
-                    : ''
-                }
-                ${
-                  showAfterDue
-                    ? `<div class="helper-kv due-text"><span>After Due (+Rs ${data.lateFine.toLocaleString()} Fine):</span><strong class="mono">Rs ${data.totalAfterDue.toLocaleString()}</strong></div>`
-                    : ''
-                }
-                <div class="helper-contact">Contact: <span class="mono">${escapeHtml(data.contact)}</span></div>
+              <div class="helpline-bar" style="border-left-color:${copy.color};">
+                <div class="helpline-main">
+                  <div class="helpline-left">
+                    <span class="helpline-lbl">BLS Helpline:</span>
+                    <span class="helpline-num mono">${escapeHtml(schoolPhone || 'N/A')}</span>
+                  </div>
+                  ${
+                    bankInfo
+                      ? `<div class="helpline-bank" title="${escapeHtml(bankInfo)}">${escapeHtml(bankInfo)}</div>`
+                      : ''
+                  }
+                </div>
               </div>
 
-              ${
-                data.singlePayments.length > 0
-                  ? `<div class="receipt-history">
-                      <div class="rh-title">Payment History (${data.singlePayments.length})</div>
-                      ${data.singlePayments
-                        .map(
-                          (p) =>
-                            `<div class="rh-row">
-                              <span class="mono">${escapeHtml(p.receiptNo || 'REC')} &bull; ${escapeHtml(new Date(p.date).toLocaleDateString('en-GB'))} &bull; ${escapeHtml((p.method || 'cash').toUpperCase())}</span>
-                              <strong>Rs ${Number(p.amount).toLocaleString()}</strong>
-                            </div>`
-                        )
-                        .join('')}
-                    </div>`
-                  : ''
-              }
+              <div class="receipt-history">
+                <div class="rh-title">Payment History (Last 5)</div>
+                <table class="ph-table">
+                  <thead>
+                    <tr>
+                      <th class="ph-date">Date</th>
+                      <th class="ph-method">Method / Receipt</th>
+                      <th class="ph-amt">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${historyRowsHtml}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
-            <div class="col-bottom">
+            <div class="col-bottom col-content">
               <div class="sig-row">
                 <div class="sig-line">Accounts / Office Signature</div>
                 <div class="sig-line">Cashier Stamp</div>
@@ -702,43 +1171,101 @@ export function buildBulk3PartChallanHtml(
             white-space: nowrap;
           }
           .challan-col {
+            position: relative;
             border: 1.5px solid #cbd5e1;
-            border-radius: 9px;
-            padding: 11px 12px;
+            border-radius: 10px;
+            padding: 9px 11px;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            min-height: 196mm;
+            height: 196mm;
+            max-height: 198mm;
+            overflow: hidden;
             page-break-inside: avoid;
             break-inside: avoid;
           }
+          .challan-watermark {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%) rotate(-30deg);
+            font-size: 86px;
+            font-weight: 900;
+            letter-spacing: 10px;
+            text-transform: uppercase;
+            white-space: nowrap;
+            pointer-events: none;
+            user-select: none;
+            z-index: 0;
+          }
+          .col-content {
+            position: relative;
+            z-index: 1;
+          }
           .col-banner {
             color: #ffffff;
-            border-radius: 7px;
-            padding: 9px 10px;
-            text-align: center;
+            border-radius: 8px;
+            padding: 8px 11px;
+            display: flex;
+            align-items: center;
+            gap: 11px;
           }
-          .school-title { font-size: 13.5px; font-weight: 800; letter-spacing: 0.4px; }
-          .school-sub { font-size: 8.6px; opacity: 0.94; margin-top: 2px; }
+          .logo-box {
+            width: 44px;
+            height: 44px;
+            border-radius: 9px;
+            background: #ffffff;
+            padding: 3px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+          }
+          .school-logo {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+          }
+          .banner-text {
+            flex: 1;
+            min-width: 0;
+          }
+          .school-title {
+            font-size: 18px;
+            font-weight: 900;
+            letter-spacing: 0.2px;
+            line-height: 1.1;
+            word-break: break-word;
+          }
+          .school-period {
+            font-size: 9px;
+            font-weight: 700;
+            opacity: 0.92;
+            margin-top: 2px;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+          }
           .copy-badge-row {
             display: flex;
             align-items: center;
             gap: 6px;
-            margin: 6px 0 5px 0;
+            margin: 5px 0 4px 0;
           }
           .copy-badge {
             flex: 1;
             text-align: center;
-            font-size: 10px;
+            font-size: 9.5px;
             font-weight: 800;
-            padding: 4px 8px;
+            padding: 3.5px 8px;
             border-radius: 5px;
             letter-spacing: 0.7px;
           }
           .status-pill {
-            font-size: 8.5px;
+            font-size: 8.2px;
             font-weight: 800;
-            padding: 4px 7px;
+            padding: 3.5px 7px;
             border-radius: 5px;
             background: #0f172a;
             color: #fff;
@@ -748,30 +1275,103 @@ export function buildBulk3PartChallanHtml(
           .challan-submeta {
             display: flex;
             justify-content: space-between;
-            gap: 8px;
-            font-size: 9px;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 4px 8px;
+            font-size: 8.8px;
             color: #475569;
-            margin-bottom: 6px;
+            margin-bottom: 5px;
+          }
+          .due-group {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
           }
           .due-text { color: #B71C1C; font-weight: 800; }
-          .mono { font-family: monospace; }
+          .overdue-pill {
+            display: inline-block;
+            padding: 1px 5px;
+            border-radius: 4px;
+            background: #FFF1F2;
+            color: #BE123C;
+            border: 1px solid #FECDD3;
+            font-size: 7.4px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            white-space: nowrap;
+          }
+          .paid-meta-pill {
+            display: inline-block;
+            padding: 1px 5px;
+            border-radius: 4px;
+            background: #ECFDF5;
+            color: #047857;
+            border: 1px solid #A7F3D0;
+            font-size: 7.2px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.25px;
+            white-space: nowrap;
+          }
+          .bal-top-cell {
+            border-bottom: none !important;
+            padding-top: 5.5px !important;
+            padding-bottom: 2px !important;
+          }
+          .bal-meta-cell {
+            border-bottom: none !important;
+            padding: 0 7px 6px 26px !important;
+          }
+          .bal-meta-inner {
+            border-top: 1px dashed rgba(15, 23, 42, 0.14);
+            padding-top: 3px;
+          }
+          .bal-after-due {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 6px;
+            font-size: 7.7px;
+            font-weight: 700;
+            color: #BE123C;
+            line-height: 1.25;
+            margin-bottom: 1.5px;
+          }
+          .bal-status-note {
+            font-size: 7.3px;
+            font-weight: 700;
+            line-height: 1.25;
+          }
+          .helpline-bank {
+            font-size: 7.1px;
+            font-weight: 600;
+            color: #334155;
+            text-align: right;
+            max-width: 55%;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .mono { font-family: monospace; font-variant-numeric: tabular-nums; }
           .ledger-11-table {
             width: 100%;
             border-collapse: collapse;
             border: 1.5px solid #cbd5e1;
-            border-radius: 6px;
-            font-size: 10.2px;
-            margin-bottom: 7px;
+            font-size: 9.8px;
+            margin-bottom: 6px;
           }
           .ledger-11-table td {
-            padding: 5.5px 7px;
+            padding: 4.5px 7px;
             border-bottom: 1px solid #e2e8f0;
             vertical-align: middle;
           }
           .ledger-11-table tr:last-child td { border-bottom: none; }
           .f-idx {
             width: 22px;
-            font-size: 9px;
+            font-size: 8.8px;
             font-weight: 800;
             color: #64748b;
             text-align: right;
@@ -781,84 +1381,145 @@ export function buildBulk3PartChallanHtml(
             width: 44%;
             font-weight: 700;
             color: #334155;
-            font-size: 9.8px;
+            font-size: 9.5px;
           }
           .f-val {
             font-weight: 600;
             color: #0f172a;
-            font-size: 10.2px;
+            font-size: 9.8px;
           }
-          .reg-val { font-size: 11px; font-weight: 800; letter-spacing: 0.3px; }
-          .stu-name-val { font-size: 11px; font-weight: 800; text-transform: uppercase; }
+          .reg-val { font-size: 10.6px; font-weight: 800; letter-spacing: 0.3px; }
+          .stu-name-val { font-size: 10.5px; font-weight: 800; text-transform: uppercase; }
           .section-sep td { border-bottom: 1.5px solid #94a3b8 !important; }
-          .sub-note { font-size: 8px; font-weight: 700; color: #2E7D32; margin-top: 1px; }
-          .sub-note-dark { font-size: 8px; font-weight: 600; color: #475569; margin-top: 1px; }
-          .total-lbl { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; }
-          .total-amt { font-size: 13px; font-weight: 800; }
-          .received-highlight { background: #E8F5E9; }
-          .received-val { color: #1B5E20; font-weight: 800; }
-          .received-by-val { color: #1B5E20; font-weight: 700; }
-          .muted-val { color: #64748b; }
-          .pending-line { color: #94a3b8; font-weight: 400; letter-spacing: 0.6px; }
-          .right { text-align: right !important; }
-          .helper-strip {
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 6px;
-            padding: 6px 8px;
-            font-size: 8.6px;
-            color: #334155;
-            line-height: 1.45;
-            margin-bottom: 6px;
+          .sub-note { font-size: 7.6px; font-weight: 700; color: #2E7D32; margin-top: 1px; }
+          .sub-note-dark { font-size: 7.6px; font-weight: 600; color: #475569; margin-top: 1px; }
+          .total-lbl { font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; }
+          .total-amt { font-size: 12.5px; font-weight: 900; }
+          .received-highlight { background: #ECFDF5; }
+          .received-val { color: #047857; font-weight: 800; }
+          .balance-lbl { font-size: 10px; font-weight: 800; }
+          .bal-tag {
+            display: inline-block;
+            margin-left: 4px;
+            padding: 0.5px 4px;
+            border: 1px solid;
+            border-radius: 3px;
+            font-size: 7px;
+            font-weight: 800;
+            text-transform: uppercase;
+            vertical-align: middle;
+            letter-spacing: 0.3px;
           }
-          .words-line { font-style: italic; color: #334155; }
-          .helper-kv {
+          .balance-val { font-size: 11.5px; font-weight: 900; }
+          .muted-val { color: #64748b; }
+          .right { text-align: right !important; }
+          .helpline-bar {
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-left-width: 4px;
+            border-radius: 6px;
+            padding: 4.5px 9px;
+            margin-bottom: 7px;
+          }
+          .helpline-main {
             display: flex;
+            align-items: center;
             justify-content: space-between;
             gap: 8px;
-            margin-top: 2px;
+            flex-wrap: wrap;
           }
-          .helper-contact { margin-top: 2px; color: #475569; font-size: 8.2px; }
+          .helpline-left {
+            display: inline-flex;
+            align-items: baseline;
+            gap: 5px;
+            white-space: nowrap;
+          }
+          .helpline-lbl {
+            font-size: 8.2px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            color: #475569;
+          }
+          .helpline-num {
+            font-size: 11px;
+            font-weight: 900;
+            color: #0f172a;
+            letter-spacing: 0.25px;
+          }
           .receipt-history {
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
             border-radius: 6px;
-            padding: 5px 8px;
-            margin-bottom: 6px;
-            font-size: 8.5px;
+            overflow: hidden;
+            margin-bottom: 4px;
           }
-          .rh-title { font-weight: 800; text-transform: uppercase; color: #475569; margin-bottom: 2px; font-size: 8px; }
-          .rh-row { display: flex; justify-content: space-between; gap: 6px; padding: 1px 0; }
+          .rh-title {
+            background: #f1f5f9;
+            padding: 3px 7px;
+            font-weight: 800;
+            text-transform: uppercase;
+            color: #334155;
+            font-size: 7.6px;
+            letter-spacing: 0.4px;
+            border-bottom: 1px solid #cbd5e1;
+          }
+          .ph-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 7.9px;
+          }
+          .ph-table th {
+            text-align: left;
+            padding: 2.5px 6px;
+            background: #f8fafc;
+            color: #64748b;
+            font-size: 7.2px;
+            font-weight: 800;
+            text-transform: uppercase;
+            border-bottom: 1px solid #e2e8f0;
+          }
+          .ph-table td {
+            padding: 2.8px 6px;
+            border-bottom: 1px solid #f1f5f9;
+            color: #334155;
+          }
+          .ph-table tr:last-child td { border-bottom: none; }
+          .ph-date { width: 64px; white-space: nowrap; }
+          .ph-method { font-weight: 600; }
+          .ph-rec { color: #64748b; font-size: 7.2px; margin-left: 3px; }
+          .ph-amt { text-align: right !important; font-weight: 800; color: #047857; white-space: nowrap; }
+          .ph-empty { text-align: center; color: #94a3b8; font-style: italic; padding: 5px 6px !important; }
           .sig-row {
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 14px;
-            margin-top: 22px;
+            margin-top: 16px;
           }
           .sig-line {
             border-top: 1px solid #94a3b8;
-            padding-top: 4px;
+            padding-top: 3px;
             text-align: center;
-            font-size: 8.5px;
+            font-size: 8px;
             color: #475569;
             text-transform: uppercase;
             font-weight: 700;
           }
           .audit-footer {
-            margin-top: 8px;
-            padding-top: 5px;
+            margin-top: 6px;
+            padding-top: 4px;
             border-top: 1px dashed #cbd5e1;
             display: flex;
             justify-content: space-between;
             align-items: center;
             gap: 8px;
-            font-size: 8px;
+            font-size: 7.6px;
             color: #475569;
           }
           .audit-ts {
             font-family: monospace;
             color: #64748b;
-            font-size: 7.8px;
+            font-size: 7.4px;
           }
         </style>
       </head>
@@ -873,10 +1534,10 @@ export function buildBulk3PartChallanHtml(
 }
 
 /**
- * Builds a structured payload for the Python & Client A4 Landscape 2-Part (2 × A5) Challan PDF engines.
+ * Builds a structured payload for the Python & Client A4 Landscape 2-Part (2 x A5) Challan PDF engines.
  * Explicitly includes all 11 fields (`regNo`, `issueDate`, `studentName`, `fatherName`, `className`,
- * `tuitionFee`, `annualCharges`, `otherCharges`, `totalPayable`, `receivedAmount`, `receivedBy`)
- * plus legacy compatibility fields (`grossMonthly`, `annualAndOther`, `totalWithinDue`, `paid`).
+ * `tuitionFee`, `annualCharges`, `otherCharges`, `totalPayable`, `receivedAmount`, `signedBalance`)
+ * plus `schoolPhone`, `schoolLogoUrl`, `schoolLogoDataUrl`, and `paymentHistory` (last 5).
  */
 export function buildBulkChallanPythonPayload(
   items: BulkChallanStudentInput[],
@@ -886,7 +1547,20 @@ export function buildBulkChallanPythonPayload(
   const printedByName = (options.printedByName || '').trim() || actor.name;
   const printedByRole = formatRoleLabel(options.printedByRole || actor.role);
   const printedBy = formatActorLabel(printedByName, printedByRole, actor);
-  const schoolName = options.schoolName || 'BISMILLAH LOGICAL SCHOOL (BLS)';
+  const schoolName = options.schoolName || 'BLS School System';
+  const schoolPhone = resolveChallanSchoolPhone({
+    schoolPhone: options.schoolPhone,
+    tenantId: options.tenantId,
+  });
+  const bankInfo = resolveChallanBankInfo({
+    bankInfo: options.bankInfo,
+    tenantId: options.tenantId,
+  });
+  const schoolLogoUrl = resolveChallanSchoolLogoUrl({
+    schoolLogoDataUrl: options.schoolLogoDataUrl,
+    schoolLogoUrl: options.schoolLogoUrl,
+    tenantId: options.tenantId,
+  });
   const monthYear = options.monthYear;
   const dueDayOfMonth = options.dueDayOfMonth ?? 8;
   const referenceDate = parseMonthYearToDate(monthYear);
@@ -906,6 +1580,8 @@ export function buildBulkChallanPythonPayload(
       fatherName: data.fatherName,
       className: data.className,
       contact: data.contact,
+      schoolPhone,
+      schoolLogoUrl,
       feeType: data.feeType,
       status: data.status || undefined,
       tuitionFee: data.tuitionFee,
@@ -925,7 +1601,15 @@ export function buildBulkChallanPythonPayload(
       receivedAmount: data.receivedAmount,
       paid: data.receivedAmount,
       balance: data.balance,
+      signedBalance: data.signedBalanceInfo.signedBalance,
       amountInWords: data.amountInWords,
+      daysOverdue: data.daysOverdue,
+      paidMethodLabel: data.paidMethodLabel || undefined,
+      paidDateLabel: data.paidDateLabel || undefined,
+      statusNote: data.statusNote,
+      bankInfo: bankInfo || undefined,
+      paymentHistory: data.paymentHistory,
+      payments: data.paymentHistory,
       printedBy,
       receivedBy: data.receivedBy,
     };
@@ -933,6 +1617,10 @@ export function buildBulkChallanPythonPayload(
 
   return {
     schoolName,
+    schoolPhone,
+    schoolLogoUrl,
+    ...(bankInfo ? { bankInfo } : {}),
+    ...(options.schoolLogoDataUrl ? { logoDataUrl: options.schoolLogoDataUrl, schoolLogoDataUrl: options.schoolLogoDataUrl } : {}),
     monthYear,
     dueDayOfMonth,
     orientation: 'landscape',
@@ -1010,4 +1698,128 @@ export function openBulk3PartChallanPrintWindow(
   options: BulkChallanPrintOptions
 ): boolean {
   return printBulk3PartChallanSafely(items, options).ok;
+}
+
+export interface OfficialFeeMessageParams {
+  kind: 'challan' | 'receipt';
+  schoolName: string;
+  studentName: string;
+  regNo?: string;
+  className?: string;
+  fatherName?: string;
+  periodLabel: string;
+  referenceNo: string;
+  status: string;
+  totalFee: number;
+  paidAmount: number;
+  dueDate?: string;
+  lateFine?: number;
+  daysOverdue?: number;
+  schoolPhone?: string;
+  /** Strip WhatsApp bold `*` markers for clean mobile SMS delivery. */
+  plainText?: boolean;
+}
+
+/**
+ * Builds a respectful, official school Fee Challan / Receipt message
+ * suitable for both WhatsApp and standard mobile SMS.
+ */
+export function buildOfficialFeeMessage(params: OfficialFeeMessageParams): string {
+  const b = (text: string) => (params.plainText ? text : `*${text}*`);
+  const docTitle = params.kind === 'receipt' ? 'Official Fee Receipt' : 'Official Fee Challan';
+  const refLabel = params.kind === 'receipt' ? 'Receipt #' : 'Challan #';
+  const statusUpper = (params.status || 'pending').toUpperCase();
+  const statusLower = statusUpper.toLowerCase();
+  const signed = formatSignedChallanBalance(params.totalFee, params.paidAmount);
+  const balanceTag =
+    signed.kind === 'credit'
+      ? `${signed.text} (Credit)`
+      : signed.kind === 'due'
+        ? `${signed.text} (Due)`
+        : 'Rs 0 (Settled)';
+
+  const cleanReg = (params.regNo || '').trim();
+  const studentLine = cleanReg && cleanReg !== 'N/A'
+    ? `${params.studentName} (${cleanReg})`
+    : params.studentName;
+  const cleanFather = (params.fatherName || '').trim();
+  const hasRealFather =
+    Boolean(cleanFather) &&
+    cleanFather !== '—' &&
+    cleanFather !== 'N/A' &&
+    cleanFather.toLowerCase() !== 'guardian';
+
+  const lines: string[] = [
+    'Assalam-o-Alaikum,',
+    '',
+    b(`${params.schoolName} — ${docTitle}`),
+    `• Student: ${studentLine}`,
+  ];
+  if (hasRealFather) {
+    lines.push(`• Father Name: ${cleanFather}`);
+  }
+  if (params.className && params.className.trim()) {
+    lines.push(`• Class: ${params.className.trim()}`);
+  }
+  lines.push(
+    `• Period: ${params.periodLabel}`,
+    `• ${refLabel}: ${params.referenceNo}`,
+    `• Status: ${statusUpper}${params.daysOverdue && params.daysOverdue > 0 && statusLower !== 'paid' ? ` (${params.daysOverdue}d Overdue)` : ''}`,
+    `• Total Fee: Rs ${Math.round(sanitizeMoney(params.totalFee)).toLocaleString()}`,
+    `• Received: Rs ${Math.round(sanitizeMoney(params.paidAmount)).toLocaleString()}`,
+    `• Balance: ${balanceTag}`
+  );
+
+  if (statusLower !== 'paid' && params.dueDate) {
+    lines.push(`• Due Date: ${params.dueDate}`);
+    if (params.lateFine && params.lateFine > 0) {
+      lines.push(`• After Due (+Rs ${Math.round(params.lateFine).toLocaleString()} Fine): Rs ${Math.round(sanitizeMoney(params.totalFee) + params.lateFine).toLocaleString()}`);
+    }
+  }
+
+  lines.push('', getChallanStatusNote(statusLower));
+
+  if (params.schoolPhone && params.schoolPhone.trim() && params.schoolPhone.trim() !== 'N/A') {
+    lines.push('', `Helpline: ${params.schoolPhone.trim()}`);
+  }
+  lines.push('JazakAllah Khair,', `${params.schoolName} Accounts Office`);
+
+  return lines.join('\n');
+}
+
+export function formatPdfShareFeedback(
+  method: string | undefined,
+  filename: string,
+  hasPhone: boolean
+): { tone: 'success' | 'info'; message: string } {
+  switch (method) {
+    case 'android_native_share':
+    case 'web_share_api':
+      return {
+        tone: 'success',
+        message: `PDF "${filename}" attached and ready to send!`,
+      };
+    case 'tauri_saved_folder_and_wa':
+      return {
+        tone: 'info',
+        message: hasPhone
+          ? `PDF "${filename}" saved in Downloads & WhatsApp Web opened. Please attach the PDF file in chat (WhatsApp Web cannot auto-attach local files).`
+          : `PDF "${filename}" saved in Downloads & message copied to clipboard. Open WhatsApp and attach the PDF.`,
+      };
+    case 'download_and_wa_link':
+      return {
+        tone: 'info',
+        message: `PDF "${filename}" downloaded & WhatsApp opened. Please attach the downloaded PDF in chat.`,
+      };
+    case 'download':
+      return {
+        tone: 'info',
+        message: `PDF "${filename}" downloaded & official message copied! Share it on WhatsApp manually.`,
+      };
+    default:
+      return {
+        tone: 'success',
+        message: `PDF "${filename}" prepared for sharing.`,
+      };
+  }
 }

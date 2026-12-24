@@ -1361,7 +1361,7 @@ export function TeacherAttendancePage() {
       <section className="relative overflow-hidden rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 text-white shadow-lg p-3.5 sm:p-5">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-20 -right-16 h-56 w-56 rounded-full bg-emerald-500/15 blur-3xl"
+          className="pointer-events-none absolute -top-20 -right-16 h-56 w-56 rounded-full bg-[radial-gradient(circle,rgba(16,185,129,0.22)_0%,transparent_70%)]"
         />
 
         <div className="relative z-10 space-y-3">
@@ -1466,7 +1466,7 @@ export function TeacherAttendancePage() {
           </div>
 
           {/* Compact Segmented Tabs */}
-          <div className="flex w-full sm:inline-flex sm:w-auto rounded-xl bg-slate-950/50 p-1 border border-white/10 gap-1 overflow-x-auto">
+          <div className="flex w-full sm:inline-flex sm:w-auto rounded-xl bg-slate-950/50 p-1 border border-white/10 gap-1 overflow-x-auto overscroll-x-contain">
             <button
               type="button"
               onClick={() => setActiveTab('daily')}
@@ -2030,7 +2030,7 @@ export function TeacherAttendancePage() {
             ) : (
               <>
                 {/* Desktop Table */}
-                <div className="hidden lg:block overflow-x-auto">
+                <div className="hidden lg:block overflow-x-auto overscroll-x-contain">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/50 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -2432,7 +2432,7 @@ export function TeacherAttendancePage() {
             ) : (
               <>
                 {/* Desktop Table */}
-                <div className="hidden xl:block overflow-x-auto">
+                <div className="hidden xl:block overflow-x-auto overscroll-x-contain">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/50 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">

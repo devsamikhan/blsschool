@@ -444,7 +444,7 @@ export function TeacherAnnouncements() {
                 </div>
               )}
             </div>
-            <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-2 space-y-1 max-h-40 overflow-y-auto bg-slate-50 dark:bg-slate-800/50">
+            <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-2 space-y-1 bg-slate-50 dark:bg-slate-800/50">
               {assignedClasses.length === 0 ? (
                 <p className="text-xs text-slate-400 italic p-2">No assigned classes found.</p>
               ) : (

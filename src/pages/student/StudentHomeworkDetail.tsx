@@ -199,7 +199,7 @@ export function StudentHomeworkDetail() {
             variant="outline" 
             size="icon" 
             onClick={() => navigate('/student/homework')} 
-            className="h-10 w-10 rounded-xl border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[44px] min-w-[44px] rounded-xl border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
           >
             <ArrowLeft className="h-4 w-4" />
           </Button>
@@ -392,7 +392,7 @@ export function StudentHomeworkDetail() {
                         variant="ghost" 
                         size="icon" 
                         onClick={handleRemoveFile}
-                        className="h-8 w-8 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg shrink-0"
+                        className="min-h-[44px] min-w-[44px] text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg shrink-0"
                       >
                         <X className="h-4 w-4" />
                       </Button>
@@ -444,8 +444,8 @@ export function StudentHomeworkDetail() {
                   <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 mb-1">
                     Score Received
                   </p>
-                  <div className="text-3xl font-extrabold text-emerald-700 dark:text-emerald-400">
-                    {submission.marks} <span className="text-base font-medium text-slate-400">/ {homework.totalMarks}</span>
+                  <div className="text-3xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {submission.marks} <span className="text-base font-medium text-slate-500 dark:text-slate-400">/ {homework.totalMarks}</span>
                   </div>
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400/80 mt-1">
                     Graded on {new Date(submission.checkedAt || submission.submittedAt).toLocaleDateString()}

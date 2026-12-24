@@ -857,21 +857,188 @@ def _resolve_challan_due_label(data: Dict[str, Any]) -> str:
     return "08th of Month"
 
 
+def _extract_last_five_payments(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    raw_list = data.get("paymentHistory")
+    if not isinstance(raw_list, list) or len(raw_list) == 0:
+        raw_list = data.get("payments")
+    if not isinstance(raw_list, list) or len(raw_list) == 0:
+        return []
+
+    seen: set[str] = set()
+    collected: List[Tuple[float, int, Dict[str, Any]]] = []
+    for order, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            continue
+        amt = _safe_num(item.get("amount"), 0.0)
+        date_raw = _safe_str(item.get("date"), "")
+        rec_no = _safe_str(item.get("receiptNo"), "REC")
+        p_id = _safe_str(item.get("id"), "")
+        method = _safe_str(item.get("method"), "CASH").upper()
+        dedupe_key = f"{p_id}|{rec_no}|{date_raw}|{round(amt, 2)}"
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+
+        ts = 0.0
+        if date_raw:
+            try:
+                ts = datetime.fromisoformat(date_raw.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                ts = 0.0
+        collected.append(
+            (
+                ts,
+                order,
+                {
+                    "date": _fmt_date(date_raw, "-"),
+                    "method": method,
+                    "receiptNo": rec_no,
+                    "amount": amt,
+                },
+            )
+        )
+
+    collected.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    return [entry for _, _, entry in collected[:5]]
+
+
+def _format_challan_payment_method_badge(method: Any) -> str:
+    norm = _safe_str(method, "").lower()
+    if not norm:
+        return ""
+    if norm == "cash":
+        return "CASH"
+    if norm == "bank":
+        return "BANK DEPOSIT"
+    if norm == "online":
+        return "ONLINE PAY"
+    if norm == "cheque":
+        return "CHEQUE"
+    return norm.upper()
+
+
+def _get_challan_status_note(status_lower: str, explicit: Any = None) -> str:
+    exp = _safe_str(explicit, "")
+    if exp:
+        return exp
+    if status_lower == "paid":
+        return "Official payment proof - please keep this copy."
+    if status_lower == "overdue":
+        return "Please clear dues immediately at school office or bank."
+    if status_lower == "partial":
+        return "Please clear the remaining balance before the due date."
+    return "Please deposit fees by the due date to avoid late fine."
+
+
+def _compute_days_overdue_py(due_date_raw: Any) -> int:
+    raw = _safe_str(due_date_raw, "")
+    if not raw:
+        return 0
+    try:
+        m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", raw)
+        if m:
+            due_dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+        else:
+            due_dt = datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+        diff = (datetime.now().date() - due_dt).days
+        return diff if diff > 0 else 0
+    except ValueError:
+        return 0
+
+
+def _get_challan_status_style(status_lower: str) -> Dict[str, Any]:
+    if status_lower == "paid":
+        return {
+            "pill_bg": "#047857",
+            "note_color": "#047857",
+            "wm_text": "PAID",
+            "wm_rgba": (4, 120, 87, 16),
+        }
+    if status_lower == "overdue":
+        return {
+            "pill_bg": "#BE123C",
+            "note_color": "#BE123C",
+            "wm_text": "OVERDUE",
+            "wm_rgba": (190, 18, 60, 18),
+        }
+    if status_lower == "partial":
+        return {
+            "pill_bg": "#B45309",
+            "note_color": "#B45309",
+            "wm_text": "PARTIAL",
+            "wm_rgba": (180, 83, 9, 16),
+        }
+    return {
+        "pill_bg": SLATE_900,
+        "note_color": SLATE_700,
+        "wm_text": "",
+        "wm_rgba": (0, 0, 0, 0),
+    }
+
+
+def _composite_diagonal_watermark(
+    base_img: Image.Image,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    text: str,
+    rgba_color: Tuple[int, int, int, int],
+) -> None:
+    """Composite a subtle rotated semi-transparent watermark onto a region of base_img."""
+    if not text or rgba_color[3] <= 0:
+        return
+    region_w = max(1, x1 - x0)
+    region_h = max(1, y1 - y0)
+    font_size = 112 if len(text) >= 7 else 138
+    wm_font = _load_font(font_size, bold=True)
+
+    # Render text onto a generously padded transparent RGBA tile and rotate cleanly
+    tmp = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
+    tmp_draw = ImageDraw.Draw(tmp)
+    tb = tmp_draw.textbbox((0, 0), text, font=wm_font)
+    tw = max(10, tb[2] - tb[0])
+    th = max(10, tb[3] - tb[1])
+    pad = 40
+    txt_layer = Image.new("RGBA", (tw + pad * 2, th + pad * 2), (0, 0, 0, 0))
+    txt_draw = ImageDraw.Draw(txt_layer)
+    txt_draw.text((pad - tb[0], pad - tb[1]), text, fill=rgba_color, font=wm_font)
+    rotated = txt_layer.rotate(30, resample=Image.Resampling.BICUBIC, expand=True)
+
+    # Scale down slightly only if rotated text exceeds box width
+    max_w = int(region_w * 0.92)
+    max_h = int(region_h * 0.92)
+    if rotated.width > max_w or rotated.height > max_h:
+        scale = min(max_w / max(1, rotated.width), max_h / max(1, rotated.height))
+        new_sz = (max(1, int(rotated.width * scale)), max(1, int(rotated.height * scale)))
+        rotated = rotated.resize(new_sz, Image.Resampling.LANCZOS)
+
+    overlay = Image.new("RGBA", (region_w, region_h), (0, 0, 0, 0))
+    px = (region_w - rotated.width) // 2
+    py = (region_h - rotated.height) // 2
+    overlay.paste(rotated, (px, py), rotated)
+
+    base_crop = base_img.crop((x0, y0, x1, y1)).convert("RGBA")
+    composited = Image.alpha_composite(base_crop, overlay).convert("RGB")
+    base_img.paste(composited, (x0, y0))
+
+
 def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
-    """Render one Landscape A4 2-part (2 × A5 Portrait) BLS Cash Record 11-field challan page."""
+    """Render one Landscape A4 2-part (2 x A5 Portrait) modern 11-field Fee Challan page."""
     data = item_data if isinstance(item_data, dict) else {}
     img = Image.new("RGB", A4_LANDSCAPE_SIZE, WHITE)
     draw = ImageDraw.Draw(img)
 
     w, h = A4_LANDSCAPE_SIZE
-    outer_pad = 30
-    col_gap = 40
+    outer_pad = 26
+    col_gap = 38
     col_w = (w - outer_pad * 2 - col_gap) // 2
-    card_top = 26
-    card_bottom = h - 26
+    card_top = 22
+    card_bottom = h - 22
 
     school_name = _safe_str(data.get("schoolName") or data.get("institutionName"), "BLS School System")
-    school_sub = _safe_str(data.get("schoolSubtitle"), "BLS Cash Record • Official A5 Fee Challan")
+    raw_school_phone = _safe_str(data.get("schoolPhone") or data.get("helpline"), "")
+    school_phone = _format_pk_phone_py(raw_school_phone) if raw_school_phone else "N/A"
     voucher_no = _safe_str(data.get("voucherNo") or data.get("challanNo"), "CH-0001")
     issue_date = _safe_str(data.get("issueDate"), datetime.now().strftime("%d/%m/%Y"))
     student_name = _safe_str(data.get("studentName"), "Student Name")
@@ -888,21 +1055,66 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         data.get("concessionType") or data.get("discountPolicy"), "Policy"
     )
     due_date = _resolve_challan_due_label(data)
-    contact_str = _format_pk_phone_py(
-        data.get("contact") or data.get("whatsappPhone") or data.get("phone")
-    )
     currency = _safe_str(data.get("currency"), "Rs")
     logo_path = _safe_str(data.get("logoPath"), "") or None
+    logo_data_url = _safe_str(data.get("schoolLogoDataUrl") or data.get("logoDataUrl"), "") or None
 
     nums = _resolve_challan_numbers(data)
     audit = _extract_audit_info(data)
     is_paid = nums["received_amount"] > 0
-    has_receiver = bool(audit["receivedStamp"]) or (nums["status"] == "paid" and bool(audit["printedStamp"]))
-    received_by_display = (
-        audit["receivedStamp"]
-        if audit["receivedStamp"]
-        else (audit["printedStamp"] if nums["status"] == "paid" else "")
-    )
+    status_lower = nums["status"].lower()
+    is_status_paid = status_lower == "paid"
+    status_style = _get_challan_status_style(status_lower)
+
+    payment_history = _extract_last_five_payments(data)
+
+    raw_days_overdue = data.get("daysOverdue")
+    if is_status_paid:
+        days_overdue = 0
+    elif raw_days_overdue is not None and not isinstance(raw_days_overdue, bool):
+        days_overdue = max(0, int(_safe_num(raw_days_overdue, 0)))
+    else:
+        days_overdue = _compute_days_overdue_py(data.get("dueDate"))
+
+    latest_hist = payment_history[0] if payment_history else None
+    paid_method_label = ""
+    paid_date_label = ""
+    if is_status_paid:
+        paid_method_label = _safe_str(data.get("paidMethodLabel"), "") or _format_challan_payment_method_badge(
+            data.get("paymentMode") or (latest_hist["method"] if latest_hist else "")
+        )
+        paid_date_label = _safe_str(data.get("paidDateLabel"), "") or _fmt_date(
+            data.get("paidAt") or (latest_hist["date"] if latest_hist else ""), ""
+        )
+    paid_badge_text = " | ".join(p for p in (paid_method_label, paid_date_label) if p)
+    status_note = _get_challan_status_note(status_lower, data.get("statusNote"))
+    bank_info = _safe_str(data.get("bankInfo"), "")
+
+    raw_signed = data.get("signedBalance")
+    if raw_signed is not None and not isinstance(raw_signed, bool):
+        try:
+            signed_balance = round(float(raw_signed), 2)
+        except (TypeError, ValueError):
+            signed_balance = round(nums["received_amount"] - nums["total_payable"], 2)
+    else:
+        signed_balance = round(nums["received_amount"] - nums["total_payable"], 2)
+
+    abs_bal = abs(signed_balance)
+    if signed_balance > 0:
+        bal_display = f"+ {_fmt_money(abs_bal, currency)}"
+        bal_tag = "CREDIT"
+        bal_color = "#047857"
+        bal_bg = "#ECFDF5"
+    elif signed_balance < 0:
+        bal_display = f"- {_fmt_money(abs_bal, currency)}"
+        bal_tag = "DUE"
+        bal_color = "#BE123C"
+        bal_bg = "#FFF1F2"
+    else:
+        bal_display = _fmt_money(0, currency)
+        bal_tag = "SETTLED"
+        bal_color = "#047857"
+        bal_bg = "#F1F5F9"
 
     has_discount = nums["concession"] > 0 and nums["tuition_fee"] > 0
     total_helpers: List[str] = []
@@ -913,14 +1125,11 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         total_helpers.append(f"Incl. Late Fine: {_fmt_money(nums['applied_late'], currency)}")
     total_helper_str = " • ".join(total_helpers)
 
-    amount_words = _safe_str(data.get("amountInWords"), number_to_words(nums["total_payable"]))
-    payments = data.get("payments") if isinstance(data.get("payments"), list) else []
-
     # Fonts
     f_badge = _load_font(15, bold=True)
-    f_school = _load_font(20, bold=True)
-    f_sub = _load_font(11, bold=True)
-    f_label = _load_font(11, bold=True)
+    f_sub = _load_font(13, bold=True)
+    f_label = _load_font(12, bold=True)
+    f_pill_sm = _load_font(11, bold=True)
     f_idx = _load_font(13, bold=True)
     f_fld_lbl = _load_font(15, bold=True)
     f_fld_val = _load_font(15, bold=False)
@@ -930,14 +1139,24 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
     f_note = _load_font(11, bold=True)
     f_total_lbl = _load_font(17, bold=True)
     f_total_amt = _load_font(20, bold=True, mono=True)
-    f_words = _load_font(12, italic=True)
+    f_bal_amt = _load_font(19, bold=True, mono=True)
+    f_bal_after = _load_font(12, bold=True)
+    f_bal_note = _load_font(11, bold=True)
+    f_tag = _load_font(10, bold=True)
+    f_helpline_lbl = _load_font(12, bold=True)
+    f_helpline_num = _load_font(16, bold=True, mono=True)
+    f_ph_title = _load_font(12, bold=True)
+    f_ph_hdr = _load_font(11, bold=True)
+    f_ph_row = _load_font(12, bold=False)
+    f_ph_row_mono = _load_font(12, bold=True, mono=True)
+    f_ph_amt = _load_font(13, bold=True, mono=True)
     f_footer = _load_font(11, bold=False)
     f_footer_b = _load_font(11, bold=True)
 
     for idx, (copy_label, accent_hex, tint_hex) in enumerate(CHALLAN_COPIES):
         x0 = outer_pad + idx * (col_w + col_gap)
         x1 = x0 + col_w
-        pad = 22
+        pad = 20
         ix0 = x0 + pad
         ix1 = x1 - pad
         inner_w = ix1 - ix0
@@ -946,68 +1165,140 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         if idx > 0:
             cut_x = x0 - col_gap // 2
             _draw_dashed_vline(draw, cut_x, card_top + 10, card_bottom - 10, color=SLATE_400, dash=12, gap=9, width=2)
-            cut_font = _load_font(11, bold=True)
-            draw.text((cut_x - 24, card_top + 14), "CUT A5", fill=SLATE_500, font=cut_font)
+            cut_font = _load_font(10, bold=True)
+            cut_lbl = "CUT A5"
+            cw = _text_width(draw, cut_lbl, cut_font)
+            pill_hw = int(cw / 2) + 4
+            pill_y = card_top + 124
+            draw.rounded_rectangle(
+                [cut_x - pill_hw, pill_y, cut_x + pill_hw, pill_y + 18],
+                radius=4,
+                fill=WHITE,
+                outline=SLATE_300,
+                width=1,
+            )
+            draw.text((cut_x - cw / 2, pill_y + 3), cut_lbl, fill=SLATE_500, font=cut_font)
 
         # Outer card frame
         draw.rounded_rectangle(
             [x0, card_top, x1, card_bottom],
             radius=14,
             fill=WHITE,
-            outline=accent_hex,
-            width=3,
+            outline=SLATE_300,
+            width=2,
         )
 
-        # Top colored banner strip
-        banner_h = 46
+        # Top colored banner with crisp white-framed full-color BLS logo + LARGE BOLD school name
+        banner_h = 104
         draw.rounded_rectangle(
             [x0, card_top, x1, card_top + banner_h],
             radius=14,
             fill=accent_hex,
         )
-        draw.rectangle([x0, card_top + 22, x1, card_top + banner_h], fill=accent_hex)
+        draw.rectangle([x0, card_top + 28, x1, card_top + banner_h], fill=accent_hex)
 
-        draw.text((ix0, card_top + 13), copy_label, fill=WHITE, font=f_badge)
-        v_txt = f"VOUCHER: {voucher_no}"
-        vw = _text_width(draw, v_txt, f_mono)
-        draw.text((ix1 - vw, card_top + 14), v_txt, fill=WHITE, font=f_mono)
+        logo_size = 76
+        logo_y = card_top + (banner_h - logo_size) // 2
+        _paste_color_school_logo(
+            img,
+            draw,
+            ix0,
+            logo_y,
+            logo_size,
+            accent_hex,
+            logo_data_url=logo_data_url,
+            logo_path=logo_path,
+        )
 
-        y = card_top + banner_h + 14
-
-        # School branding header
-        _paste_school_logo(img, draw, ix0, y, 50, accent_hex, logo_path=logo_path)
-        title_x = ix0 + 62
+        title_x = ix0 + logo_size + 18
         title_max_w = ix1 - title_x
+        school_font_sz = 36
+        f_school = _load_font(school_font_sz, bold=True)
+        while school_font_sz > 20 and _text_width(draw, school_name, f_school) > title_max_w:
+            school_font_sz -= 2
+            f_school = _load_font(school_font_sz, bold=True)
         draw.text(
-            (title_x, y + 3),
+            (title_x, card_top + 18),
             _truncate_text(draw, school_name, f_school, title_max_w),
-            fill=SLATE_900,
+            fill=WHITE,
             font=f_school,
         )
         draw.text(
-            (title_x, y + 29),
-            _truncate_text(draw, f"{school_sub} ({cycle_label})".upper(), f_sub, title_max_w),
-            fill=SLATE_500,
+            (title_x, card_top + 66),
+            _truncate_text(draw, f"FEE CHALLAN  |  {cycle_label}".upper(), f_sub, title_max_w),
+            fill=WHITE,
             font=f_sub,
         )
-        y += 62
 
-        # Status & Due strip
-        draw.rounded_rectangle([ix0, y, ix1, y + 38], radius=8, fill=tint_hex, outline=accent_hex, width=1)
-        status_text = f"STATUS: {nums['status'].upper()}"
-        draw.text((ix0 + 12, y + 11), status_text, fill=accent_hex, font=f_label)
-        due_disp = _truncate_text(draw, f"DUE: {due_date}", f_label, inner_w * 0.55)
+        y = card_top + banner_h + 12
+
+        # Copy badge + color-matched Status pill row
+        status_text = nums["status"].upper() if nums["status"] else ""
+        badge_h = 36
+        if status_text:
+            pill_w = max(96, int(_text_width(draw, status_text, f_label) + 28))
+            badge_w = inner_w - pill_w - 10
+            draw.rounded_rectangle([ix1 - pill_w, y, ix1, y + badge_h], radius=7, fill=status_style["pill_bg"])
+            st_w = _text_width(draw, status_text, f_label)
+            draw.text((ix1 - pill_w + (pill_w - st_w) / 2, y + 10), status_text, fill=WHITE, font=f_label)
+        else:
+            badge_w = inner_w
+
+        draw.rounded_rectangle([ix0, y, ix0 + badge_w, y + badge_h], radius=7, fill=tint_hex, outline=accent_hex, width=1)
+        cb_w = _text_width(draw, copy_label, f_badge)
+        draw.text((ix0 + (badge_w - cb_w) / 2, y + 8), copy_label, fill=accent_hex, font=f_badge)
+        y += badge_h + 10
+
+        # Sub-meta strip (Challan #, Due Date, and status-specific compact pill)
+        draw.text((ix0 + 2, y), f"Challan #: {voucher_no}", fill=SLATE_700, font=f_label)
+        show_overdue_pill = status_lower == "overdue" and days_overdue > 0
+        show_paid_pill = is_status_paid and bool(paid_badge_text)
+        meta_pill_text = (
+            f"{days_overdue}d OVERDUE"
+            if show_overdue_pill
+            else paid_badge_text
+            if show_paid_pill
+            else ""
+        )
+        right_edge = ix1 - 2
+        if meta_pill_text:
+            mp_w = min(260, int(_text_width(draw, meta_pill_text, f_pill_sm) + 16))
+            mp_x0 = ix1 - mp_w
+            mp_bg = "#FFF1F2" if show_overdue_pill else "#ECFDF5"
+            mp_border = "#FECDD3" if show_overdue_pill else "#A7F3D0"
+            mp_fg = "#BE123C" if show_overdue_pill else "#047857"
+            draw.rounded_rectangle(
+                [mp_x0, y - 3, ix1, y + 20],
+                radius=5,
+                fill=mp_bg,
+                outline=mp_border,
+                width=1,
+            )
+            mp_drawn = _truncate_text(draw, meta_pill_text, f_pill_sm, mp_w - 10)
+            mp_tw = _text_width(draw, mp_drawn, f_pill_sm)
+            draw.text((mp_x0 + (mp_w - mp_tw) / 2, y + 2), mp_drawn, fill=mp_fg, font=f_pill_sm)
+            right_edge = mp_x0 - 8
+
+        max_due_w = max(120, right_edge - (ix0 + inner_w * 0.36))
+        due_disp = _truncate_text(draw, f"DUE: {due_date}", f_label, max_due_w)
         dw = _text_width(draw, due_disp, f_label)
-        draw.text((ix1 - dw - 12, y + 11), due_disp, fill="#B91C1C", font=f_label)
-        y += 50
+        draw.text((right_edge - dw, y), due_disp, fill="#B91C1C", font=f_label)
+        y += 28
 
-        # Exact 11-Field BLS Cash Record Table
+        show_after_due = (
+            not is_status_paid
+            and nums["balance"] > 0
+            and nums["applied_late"] == 0
+            and nums["standard_late"] > 0
+        )
+
+        # Exact 11-Field Table (Row 11 = signed Balance + / -, After Due & 1-line status note)
         rows_11: List[Dict[str, Any]] = [
             {
                 "idx": "1.",
                 "label": "Reg No",
                 "value": reg_no,
-                "h": 54,
+                "h": 44,
                 "bg": tint_hex,
                 "val_color": accent_hex,
                 "val_font": f_mono_b,
@@ -1017,7 +1308,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "2.",
                 "label": "Date",
                 "value": issue_date,
-                "h": 48,
+                "h": 42,
                 "val_color": SLATE_900,
                 "val_font": f_mono,
                 "align": "left",
@@ -1026,7 +1317,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "3.",
                 "label": "Name",
                 "value": student_name.upper(),
-                "h": 50,
+                "h": 44,
                 "val_color": SLATE_900,
                 "val_font": f_fld_val_b,
                 "align": "left",
@@ -1035,7 +1326,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "4.",
                 "label": "Father Name",
                 "value": father_name,
-                "h": 48,
+                "h": 42,
                 "val_color": SLATE_800,
                 "val_font": f_fld_val,
                 "align": "left",
@@ -1044,7 +1335,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "5.",
                 "label": "Class",
                 "value": class_name,
-                "h": 50,
+                "h": 44,
                 "val_color": SLATE_900,
                 "val_font": f_fld_val_b,
                 "align": "left",
@@ -1054,9 +1345,9 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "6.",
                 "label": "Tuition Fee",
                 "sub": f"(- {_fmt_money(nums['concession'], currency)} Discount: {concession_type})" if has_discount else "",
-                "sub_color": "#1B5E20",
+                "sub_color": "#047857",
                 "value": _fmt_money(nums["tuition_fee"], currency),
-                "h": 62 if has_discount else 50,
+                "h": 54 if has_discount else 43,
                 "val_color": SLATE_900,
                 "val_font": f_mono,
                 "align": "right",
@@ -1065,7 +1356,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "7.",
                 "label": "Annual Charges",
                 "value": _fmt_money(nums["annual_charges"], currency),
-                "h": 48,
+                "h": 42,
                 "val_color": SLATE_900,
                 "val_font": f_mono,
                 "align": "right",
@@ -1074,7 +1365,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "8.",
                 "label": "Other",
                 "value": _fmt_money(nums["other_charges"], currency),
-                "h": 48,
+                "h": 42,
                 "val_color": SLATE_900,
                 "val_font": f_mono,
                 "align": "right",
@@ -1085,7 +1376,7 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "sub": total_helper_str,
                 "sub_color": SLATE_700,
                 "value": _fmt_money(nums["total_payable"], currency),
-                "h": 68 if total_helper_str else 58,
+                "h": 62 if total_helper_str else 52,
                 "bg": tint_hex,
                 "border_top": accent_hex,
                 "border_bottom": accent_hex,
@@ -1099,20 +1390,25 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 "idx": "10.",
                 "label": "Received",
                 "value": _fmt_money(nums["received_amount"], currency),
-                "h": 52,
-                "bg": "#E8F5E9" if is_paid else WHITE,
-                "val_color": "#1B5E20" if is_paid else SLATE_500,
+                "h": 44,
+                "bg": "#ECFDF5" if is_paid else WHITE,
+                "val_color": "#047857" if is_paid else SLATE_500,
                 "val_font": f_mono_b if is_paid else f_mono,
                 "align": "right",
             },
             {
                 "idx": "11.",
-                "label": "Received By",
-                "value": received_by_display if (is_paid or has_receiver) and received_by_display else "______________________ (Pending)",
-                "h": 54,
-                "val_color": "#1B5E20" if ((is_paid or has_receiver) and received_by_display) else SLATE_400,
-                "val_font": f_fld_val_b if ((is_paid or has_receiver) and received_by_display) else f_fld_val,
-                "align": "left",
+                "label": "Balance",
+                "tag": bal_tag,
+                "value": bal_display,
+                "h": 90 if show_after_due else 72,
+                "bg": bal_bg,
+                "lbl_color": bal_color,
+                "lbl_font": f_fld_val_b,
+                "val_color": bal_color,
+                "val_font": f_bal_amt,
+                "align": "right",
+                "is_balance_row": True,
             },
         ]
 
@@ -1126,18 +1422,39 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
             width=2,
         )
 
-        idx_col_x = ix0 + 40
-        lbl_col_x = ix0 + 48
-        val_col_x = ix0 + int(inner_w * 0.48)
+        idx_col_x = ix0 + 38
+        lbl_col_x = ix0 + 46
+        val_col_x = ix0 + int(inner_w * 0.46)
         lbl_max_w = val_col_x - lbl_col_x - 8
         val_max_w = ix1 - val_col_x - 14
 
+        # Pass 1: Draw row background fills FIRST
+        bg_y = table_top
+        for row in rows_11:
+            rh = row["h"]
+            bg_fill = row.get("bg")
+            if bg_fill and bg_fill != WHITE:
+                draw.rectangle([ix0 + 2, bg_y + 1, ix1 - 2, bg_y + rh - 1], fill=bg_fill)
+            bg_y += rh
+
+        # Pass 2: Composite subtle diagonal RGBA watermark strictly BEHIND text & borders
+        if status_style["wm_text"]:
+            _composite_diagonal_watermark(
+                img,
+                ix0 + 2,
+                table_top + 2,
+                ix1 - 2,
+                table_top + total_table_h - 2,
+                status_style["wm_text"],
+                status_style["wm_rgba"],
+            )
+            # Re-bind draw after paste for consistent drawing state
+            draw = ImageDraw.Draw(img)
+
+        # Pass 3: Draw crisp borders, rules, labels, tags & amounts ON TOP of watermark
         ry = table_top
         for r_idx, row in enumerate(rows_11):
             rh = row["h"]
-            bg_fill = row.get("bg")
-            if bg_fill:
-                draw.rectangle([ix0 + 2, ry + 1, ix1 - 2, ry + rh - 1], fill=bg_fill)
             if row.get("border_top"):
                 draw.line([(ix0, ry), (ix1, ry)], fill=row["border_top"], width=3)
 
@@ -1148,30 +1465,79 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
             val_font = row.get("val_font", f_fld_val)
             val_color = row.get("val_color", SLATE_900)
 
-            ly = ry + (10 if sub_txt else (rh - 18) // 2)
-            idx_w = _text_width(draw, row["idx"], idx_font)
-            draw.text((idx_col_x - idx_w, ly + 1), row["idx"], fill=lbl_color if row.get("lbl_color") else SLATE_500, font=idx_font)
-            draw.text(
-                (lbl_col_x, ly),
-                _truncate_text(draw, row["label"], lbl_font, lbl_max_w),
-                fill=lbl_color,
-                font=lbl_font,
-            )
-            if sub_txt:
-                draw.text(
-                    (lbl_col_x, ry + rh - 22),
-                    _truncate_text(draw, sub_txt, f_note, inner_w - 220),
-                    fill=row.get("sub_color", SLATE_600),
-                    font=f_note,
-                )
+            if row.get("is_balance_row"):
+                ly = ry + 10
+                idx_w = _text_width(draw, row["idx"], idx_font)
+                draw.text((idx_col_x - idx_w, ly + 1), row["idx"], fill=lbl_color, font=idx_font)
+                lbl_drawn = _truncate_text(draw, row["label"], lbl_font, lbl_max_w)
+                draw.text((lbl_col_x, ly), lbl_drawn, fill=lbl_color, font=lbl_font)
 
-            val_text = _truncate_text(draw, row["value"], val_font, val_max_w)
-            vy = ry + (rh - (24 if val_font is f_total_amt else 18)) // 2
-            if row.get("align") == "right":
+                tag_txt = row.get("tag")
+                if tag_txt:
+                    lbl_w_px = _text_width(draw, lbl_drawn, lbl_font)
+                    tag_x = int(lbl_col_x + lbl_w_px + 10)
+                    tag_w = int(_text_width(draw, tag_txt, f_tag) + 14)
+                    tag_y = ry + 10
+                    draw.rounded_rectangle([tag_x, tag_y, tag_x + tag_w, tag_y + 20], radius=5, fill=WHITE, outline=lbl_color, width=1)
+                    draw.text((tag_x + 7, tag_y + 4), tag_txt, fill=lbl_color, font=f_tag)
+
+                val_text = _truncate_text(draw, row["value"], val_font, val_max_w)
                 vw_px = _text_width(draw, val_text, val_font)
-                draw.text((ix1 - vw_px - 14, vy), val_text, fill=val_color, font=val_font)
+                draw.text((ix1 - vw_px - 14, ry + 8), val_text, fill=val_color, font=val_font)
+
+                _draw_dashed_hline(draw, lbl_col_x, ix1 - 14, ry + 36, color=SLATE_300, dash=5, gap=4, width=1)
+                meta_max_w = ix1 - lbl_col_x - 14
+                if show_after_due:
+                    after_lbl = f"After Due (+{_fmt_money(nums['standard_late'], currency)} Fine):"
+                    after_val = _fmt_money(nums["payable_after_due"], currency)
+                    draw.text(
+                        (lbl_col_x, ry + 43),
+                        _truncate_text(draw, after_lbl, f_bal_after, meta_max_w - 130),
+                        fill="#BE123C",
+                        font=f_bal_after,
+                    )
+                    draw.text(
+                        (ix1 - _text_width(draw, after_val, f_bal_after) - 14, ry + 43),
+                        after_val,
+                        fill="#BE123C",
+                        font=f_bal_after,
+                    )
+                    note_drawn = _truncate_text(draw, status_note, f_bal_note, meta_max_w)
+                    draw.text((lbl_col_x, ry + 64), note_drawn, fill=status_style["note_color"], font=f_bal_note)
+                else:
+                    note_drawn = _truncate_text(draw, status_note, f_bal_note, meta_max_w)
+                    draw.text((lbl_col_x, ry + 46), note_drawn, fill=status_style["note_color"], font=f_bal_note)
             else:
-                draw.text((val_col_x, vy), val_text, fill=val_color, font=val_font)
+                ly = ry + (8 if sub_txt else (rh - 18) // 2)
+                idx_w = _text_width(draw, row["idx"], idx_font)
+                draw.text((idx_col_x - idx_w, ly + 1), row["idx"], fill=lbl_color if row.get("lbl_color") else SLATE_500, font=idx_font)
+                lbl_drawn = _truncate_text(draw, row["label"], lbl_font, lbl_max_w)
+                draw.text((lbl_col_x, ly), lbl_drawn, fill=lbl_color, font=lbl_font)
+
+                tag_txt = row.get("tag")
+                if tag_txt:
+                    lbl_w_px = _text_width(draw, lbl_drawn, lbl_font)
+                    tag_x = int(lbl_col_x + lbl_w_px + 10)
+                    tag_w = int(_text_width(draw, tag_txt, f_tag) + 14)
+                    tag_y = ry + (rh - 20) // 2
+                    draw.rounded_rectangle([tag_x, tag_y, tag_x + tag_w, tag_y + 20], radius=5, fill=WHITE, outline=lbl_color, width=1)
+                    draw.text((tag_x + 7, tag_y + 4), tag_txt, fill=lbl_color, font=f_tag)
+
+                if sub_txt:
+                    draw.text(
+                        (lbl_col_x, ry + rh - 20),
+                        _truncate_text(draw, sub_txt, f_note, inner_w - 220),
+                        fill=row.get("sub_color", SLATE_600),
+                        font=f_note,
+                    )
+
+                val_text = _truncate_text(draw, row["value"], val_font, val_max_w)
+                vy = ry + (rh - (24 if val_font in (f_total_amt, f_bal_amt) else 18)) // 2
+                if row.get("align") == "right":
+                    vw_px = _text_width(draw, val_text, val_font)
+                    draw.text((ix1 - vw_px - 14, vy), val_text, fill=val_color, font=val_font)
+                else:
+                    draw.text((val_col_x, vy), val_text, fill=val_color, font=val_font)
 
             ry += rh
             if row.get("border_bottom"):
@@ -1181,7 +1547,6 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
                 sep_w = 2 if row.get("sep_bottom") else 1
                 draw.line([(ix0 + 2, ry), (ix1 - 2, ry)], fill=sep_col, width=sep_w)
 
-        # Crisp outer border redraw
         draw.rounded_rectangle(
             [ix0, table_top, ix1, table_top + total_table_h],
             radius=10,
@@ -1189,61 +1554,87 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
             width=2,
         )
 
-        y = table_top + total_table_h + 14
+        y = table_top + total_table_h + 12
 
-        # Compact helper box (In Words, Balance Due if partial, After Due fine, Contact)
-        show_partial = nums["balance"] > 0 and nums["received_amount"] > 0
-        show_after_due = nums["balance"] > 0 and nums["applied_late"] == 0 and nums["standard_late"] > 0
-        word_lines = _wrap_text(draw, f"In Words: {amount_words}", f_words, inner_w - 28, max_lines=2)
-        helper_h = (
-            18
-            + len(word_lines) * 18
-            + (22 if show_partial else 0)
-            + (22 if show_after_due else 0)
-            + 20
+        # Compact Left-Aligned BLS Helpline Strip + optional bankInfo
+        hl_lbl = "BLS HELPLINE:"
+        hl_lbl_w = _text_width(draw, hl_lbl, f_helpline_lbl)
+        phone_x = ix0 + 18 + int(hl_lbl_w) + 8
+        phone_drawn = _truncate_text(draw, school_phone, f_helpline_num, inner_w * 0.48)
+        ph_w = _text_width(draw, phone_drawn, f_helpline_num)
+        right_avail = (ix1 - 14) - (phone_x + ph_w + 16)
+        bank_inline = (
+            bool(bank_info)
+            and right_avail >= 120
+            and _text_width(draw, bank_info, f_footer) <= right_avail
         )
-        draw.rounded_rectangle([ix0, y, ix1, y + helper_h], radius=8, fill=SLATE_50, outline=SLATE_200, width=1)
-        hy = y + 10
-        for wline in word_lines:
-            draw.text((ix0 + 14, hy), wline, fill=SLATE_700, font=f_words)
-            hy += 18
-        if show_partial:
-            draw.text((ix0 + 14, hy), "Balance Due:", fill=SLATE_800, font=f_footer_b)
-            b_str = _fmt_money(nums["balance"], currency)
-            draw.text((ix1 - _text_width(draw, b_str, f_footer_b) - 14, hy), b_str, fill=SLATE_900, font=f_footer_b)
-            hy += 22
-        if show_after_due:
-            after_lbl = f"After Due (+{_fmt_money(nums['standard_late'], currency)} Fine):"
-            after_val = _fmt_money(nums["payable_after_due"], currency)
-            draw.text((ix0 + 14, hy), after_lbl, fill="#B91C1C", font=f_footer_b)
-            draw.text((ix1 - _text_width(draw, after_val, f_footer_b) - 14, hy), after_val, fill="#B91C1C", font=f_footer_b)
-            hy += 22
-        draw.text((ix0 + 14, hy), f"Contact: {contact_str}", fill=SLATE_500, font=f_footer)
-        y += helper_h + 12
+        helpline_h = 42 if (not bank_info or bank_inline) else 60
 
-        # Optional compact payment installment log if room allows
-        audit_top = card_bottom - 122
-        if payments and (y + 72) <= audit_top:
-            hist_h = min(84, audit_top - y - 8)
-            draw.rounded_rectangle([ix0, y, ix1, y + hist_h], radius=8, fill=SLATE_50, outline=SLATE_200, width=1)
-            draw.text((ix0 + 12, y + 8), f"PAYMENT LOG ({len(payments)})", fill=SLATE_600, font=f_footer_b)
-            py_log = y + 26
-            for p_item in payments[-2:]:
-                if not isinstance(p_item, dict):
-                    continue
-                rec_no = _safe_str(p_item.get("receiptNo"), "REC")
-                p_date = _fmt_date(p_item.get("date"), "-")
-                p_mode = _safe_str(p_item.get("method"), "CASH").upper()
-                p_amt = _fmt_money(p_item.get("amount"), currency)
-                left_txt = _truncate_text(draw, f"{rec_no} | {p_date} | {p_mode}", f_footer, inner_w - 130)
-                draw.text((ix0 + 12, py_log), left_txt, fill=SLATE_700, font=f_footer)
-                draw.text((ix1 - _text_width(draw, p_amt, f_footer_b) - 12, py_log), p_amt, fill=SLATE_900, font=f_footer_b)
-                py_log += 19
+        draw.rounded_rectangle([ix0, y, ix1, y + helpline_h], radius=8, fill=SLATE_50, outline=SLATE_300, width=1)
+        draw.rectangle([ix0, y, ix0 + 7, y + helpline_h], fill=accent_hex)
+        draw.text((ix0 + 18, y + 14), hl_lbl, fill=SLATE_500, font=f_helpline_lbl)
+        draw.text((phone_x, y + 11), phone_drawn, fill=SLATE_900, font=f_helpline_num)
+        if bank_info:
+            if bank_inline:
+                bw = _text_width(draw, bank_info, f_footer)
+                draw.text((ix1 - bw - 14, y + 15), bank_info, fill=SLATE_700, font=f_footer)
+            else:
+                bank_drawn = _truncate_text(draw, bank_info, f_footer, inner_w - 34)
+                draw.text((ix0 + 18, y + 36), bank_drawn, fill=SLATE_700, font=f_footer)
+        y += helpline_h + 12
+
+        # Compact Payment History (Last 5) mini-table
+        audit_top = card_bottom - 108
+        ph_title_h = 28
+        ph_col_h = 24
+        ph_row_h = 27
+        ph_body_h = (len(payment_history) * ph_row_h) if payment_history else 36
+        desired_ph_h = ph_title_h + ph_col_h + ph_body_h
+        max_ph_h = max(84, audit_top - y - 10)
+        ph_h = min(desired_ph_h, max_ph_h)
+
+        draw.rounded_rectangle([ix0, y, ix1, y + ph_h], radius=8, fill=WHITE, outline=SLATE_300, width=1)
+        draw.rectangle([ix0 + 1, y + 1, ix1 - 1, y + ph_title_h], fill=SLATE_100)
+        draw.line([(ix0, y + ph_title_h), (ix1, y + ph_title_h)], fill=SLATE_300, width=1)
+        draw.text((ix0 + 14, y + 7), "PAYMENT HISTORY (LAST 5)", fill=SLATE_700, font=f_ph_title)
+
+        py_pos = y + ph_title_h
+        draw.rectangle([ix0 + 1, py_pos, ix1 - 1, py_pos + ph_col_h], fill=SLATE_50)
+        draw.line([(ix0, py_pos + ph_col_h), (ix1, py_pos + ph_col_h)], fill=SLATE_200, width=1)
+        c_date_x = ix0 + 14
+        c_method_x = ix0 + 150
+        draw.text((c_date_x, py_pos + 6), "DATE", fill=SLATE_500, font=f_ph_hdr)
+        draw.text((c_method_x, py_pos + 6), "METHOD / RECEIPT", fill=SLATE_500, font=f_ph_hdr)
+        amt_hdr_w = _text_width(draw, "AMOUNT", f_ph_hdr)
+        draw.text((ix1 - amt_hdr_w - 14, py_pos + 6), "AMOUNT", fill=SLATE_500, font=f_ph_hdr)
+        py_pos += ph_col_h
+
+        if not payment_history:
+            empty_txt = "No previous payments"
+            ew = _text_width(draw, empty_txt, f_ph_row)
+            draw.text((ix0 + (inner_w - ew) / 2, py_pos + 10), empty_txt, fill=SLATE_400, font=f_ph_row)
+        else:
+            for r_i, p_item in enumerate(payment_history):
+                if py_pos + ph_row_h > y + ph_h + 2:
+                    break
+                draw.text((c_date_x, py_pos + 6), p_item["date"], fill=SLATE_700, font=f_ph_row_mono)
+                m_txt = _truncate_text(
+                    draw,
+                    f"{p_item['method']}  {p_item['receiptNo']}",
+                    f_ph_row,
+                    inner_w - 300,
+                )
+                draw.text((c_method_x, py_pos + 6), m_txt, fill=SLATE_700, font=f_ph_row)
+                a_txt = _fmt_money(p_item["amount"], currency)
+                draw.text((ix1 - _text_width(draw, a_txt, f_ph_amt) - 14, py_pos + 6), a_txt, fill="#047857", font=f_ph_amt)
+                py_pos += ph_row_h
+                if r_i < len(payment_history) - 1:
+                    draw.line([(ix0 + 8, py_pos), (ix1 - 8, py_pos)], fill=SLATE_100, width=1)
 
         # Signatures & Tiny Printed By Audit Strip pinned at bottom
         _draw_dashed_hline(draw, ix0, ix1, audit_top - 6, color=SLATE_300)
         sig_w = (inner_w - 24) // 2
-        sig_y = audit_top + 38
+        sig_y = audit_top + 32
         draw.line([(ix0, sig_y), (ix0 + sig_w, sig_y)], fill=SLATE_400, width=2)
         draw.line([(ix1 - sig_w, sig_y), (ix1, sig_y)], fill=SLATE_400, width=2)
         s1 = "Accounts / Office Signature"
@@ -1251,13 +1642,13 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         draw.text((ix0 + (sig_w - _text_width(draw, s1, f_footer_b)) / 2, sig_y + 6), s1, fill=SLATE_600, font=f_footer_b)
         draw.text((ix1 - sig_w + (sig_w - _text_width(draw, s2, f_footer_b)) / 2, sig_y + 6), s2, fill=SLATE_600, font=f_footer_b)
 
-        stamp_y = sig_y + 32
-        stamp_h = card_bottom - 14 - stamp_y
+        stamp_y = sig_y + 30
+        stamp_h = card_bottom - 12 - stamp_y
         draw.rounded_rectangle([ix0, stamp_y, ix1, stamp_y + stamp_h], radius=6, fill=SLATE_100, outline=SLATE_300, width=1)
         printed_line = f"Printed By: {audit['printedStamp']}"
-        draw.text((ix0 + 10, stamp_y + 9), _truncate_text(draw, printed_line, f_footer_b, inner_w * 0.62), fill=SLATE_800, font=f_footer_b)
+        draw.text((ix0 + 10, stamp_y + 7), _truncate_text(draw, printed_line, f_footer_b, inner_w * 0.62), fill=SLATE_800, font=f_footer_b)
         at_str = f"Printed: {audit['printedAt']}"
-        draw.text((ix1 - _text_width(draw, at_str, f_footer) - 10, stamp_y + 10), at_str, fill=SLATE_500, font=f_footer)
+        draw.text((ix1 - _text_width(draw, at_str, f_footer) - 10, stamp_y + 8), at_str, fill=SLATE_500, font=f_footer)
 
     return img
 

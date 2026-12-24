@@ -1209,7 +1209,7 @@ export function StudentCardsPage() {
             )}
 
             {/* Class Filter Chips */}
-            <div className="flex items-center gap-2 overflow-x-auto scroll-touch pb-0.5">
+            <div className="flex items-center gap-2 overflow-x-auto overscroll-x-contain pb-0.5">
               {(
                 [
                   { id: 'all', label: `All Classes (${classes.length})` },
@@ -1638,7 +1638,7 @@ export function StudentCardsPage() {
               </div>
 
               {/* Honest Readiness Filter Chips */}
-              <div className="flex items-center gap-2 overflow-x-auto sm:flex-wrap no-scrollbar pb-0.5">
+              <div className="flex items-center gap-2 overflow-x-auto overscroll-x-contain sm:flex-wrap no-scrollbar pb-0.5">
                 {(
                   [
                     { id: 'all', label: `All (${classTelemetry.total})` },
@@ -1818,7 +1818,7 @@ export function StudentCardsPage() {
                 </div>
               ) : (
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
-                  <div className="overflow-x-auto">
+                  <div className="overflow-x-auto overscroll-x-contain">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">

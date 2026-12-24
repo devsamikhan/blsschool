@@ -259,7 +259,7 @@ export function TeacherAttendance() {
     if (!date) return;
     try {
       const records = await getAttendanceByDate(date);
-      setDateRecords(records);
+      setDateRecords(records.filter((r) => r.classId !== '__TEACHER_ATTENDANCE__'));
     } catch (error) {
       console.error('Failed to fetch attendance records for date', error);
     }
@@ -930,7 +930,7 @@ export function TeacherAttendance() {
     }
     try {
       const todayRecords = await getAttendanceByDate(today);
-      setDateRecords(todayRecords);
+      setDateRecords(todayRecords.filter((r) => r.classId !== '__TEACHER_ATTENDANCE__'));
     } catch {
       // Non-blocking: modal triggers its own refresh on scan
     }
@@ -969,7 +969,7 @@ export function TeacherAttendance() {
               Daily Class Attendance
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-              Select a classroom to take roll call or scan Student ID QR cards for instant attendance.
+              Pick a class or scan a Student QR card.
             </p>
             <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
               <Clock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -1258,7 +1258,7 @@ export function TeacherAttendance() {
       </div>
 
       {/* Mobile Compact 1-Line Stat Pill Bar (<640px) */}
-      <div className="sm:hidden flex items-center justify-between gap-1 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm text-[11px] font-bold print:hidden">
+      <div className="sm:hidden flex items-center justify-between gap-1 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm text-[11px] font-bold tabular-nums print:hidden">
         <span className="text-slate-700 dark:text-slate-200">Total: {currentClassStudents.length}</span>
         <span className="text-slate-300 dark:text-slate-700">&middot;</span>
         <span className="text-emerald-600 dark:text-emerald-400">P: {presentCount}</span>
@@ -1274,23 +1274,23 @@ export function TeacherAttendance() {
       <div className="hidden sm:grid sm:grid-cols-5 gap-3 sm:gap-4 print:hidden">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Students</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{currentClassStudents.length}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">{currentClassStudents.length}</h3>
         </div>
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Present (P)</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{presentCount}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">{presentCount}</h3>
         </div>
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Absent (A)</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">{absentCount}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">{absentCount}</h3>
         </div>
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 uppercase tracking-wider">Late (L)</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{lateCount}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums">{lateCount}</h3>
         </div>
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 uppercase tracking-wider">Leave (LV)</p>
-          <h3 className="text-xl sm:text-2xl font-bold text-sky-600 dark:text-sky-400 mt-1">{leaveCount}</h3>
+          <h3 className="text-xl sm:text-2xl font-bold text-sky-600 dark:text-sky-400 mt-1 tabular-nums">{leaveCount}</h3>
         </div>
       </div>
 
@@ -1719,7 +1719,7 @@ export function TeacherAttendance() {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto overscroll-x-contain">
               <table className="w-full text-xs text-left">
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500 uppercase text-[10px]">
@@ -1857,7 +1857,7 @@ export function TeacherAttendance() {
                   Tap to quick-fix
                 </span>
               </div>
-              <ul className="max-h-56 overflow-y-auto divide-y divide-rose-200/70 dark:divide-rose-900/60 text-xs">
+              <ul className="divide-y divide-rose-200/70 dark:divide-rose-900/60 text-xs">
                 {absentStudentsList.map((student) => (
                   <li key={student.studentId} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">

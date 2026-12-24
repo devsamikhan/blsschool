@@ -21,7 +21,7 @@ import {
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { getAllAttendance, getAllUsers } from '@/lib/api';
-import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { formatRs, roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
 import {
   FREE_LEAVES_PER_MONTH,
   computeTeacherPaySlip,
@@ -55,7 +55,7 @@ import type { AttendanceRecord, User } from '@/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -153,13 +153,17 @@ function getPayrollRowTotals(row: PayrollDraftRow) {
   const totalDeductions = roundMoney(
     totalPolicyAndOtherDeductions + sanitizeMoney(row.advanceRecovery)
   );
-  const net = roundMoney(Math.max(0, gross - totalDeductions));
+  const rawNet = roundMoney(gross - totalDeductions);
+  const net = roundMoney(Math.max(0, rawNet));
+  const isOverDeducted = rawNet < 0;
   return {
     totalAllowances,
     totalPolicyAndOtherDeductions,
     gross,
     totalDeductions,
+    rawNet,
     net,
+    isOverDeducted,
   };
 }
 
@@ -173,13 +177,19 @@ interface BudgetDraftLine {
 const STAFF_ROLES = new Set(['teacher', 'principal', 'accountant', 'admin']);
 
 function formatAmount(amount: number, currency: string): string {
-  const safe = roundMoney(sanitizeMoney(amount));
-  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
-  const displayCurrency = currency === 'PKR' ? 'Rs.' : currency;
-  return `${displayCurrency} ${safe.toLocaleString('en-US', {
+  if (!currency || currency.toUpperCase() === 'PKR') {
+    return formatRs(amount);
+  }
+  const num = Number(amount);
+  const safe = Number.isFinite(num) ? roundMoney(num) : 0;
+  const isNeg = safe < 0;
+  const abs = Math.abs(safe);
+  const isWhole = Math.abs(abs - Math.round(abs)) < 0.005;
+  const formatted = abs.toLocaleString('en-US', {
     minimumFractionDigits: isWhole ? 0 : 2,
     maximumFractionDigits: isWhole ? 0 : 2,
-  })}`;
+  });
+  return isNeg ? `-${currency} ${formatted}` : `${currency} ${formatted}`;
 }
 
 function formatAuditDetails(values: Record<string, unknown> | null): string {
@@ -191,12 +201,19 @@ function formatAuditDetails(values: Record<string, unknown> | null): string {
       const label = key
         .replace(/_/g, ' ')
         .replace(/\b\w/g, (ch) => ch.toUpperCase());
-      const formattedVal =
-        typeof val === 'number'
-          ? val.toLocaleString()
-          : typeof val === 'object'
-            ? JSON.stringify(val)
-            : String(val);
+      const formattedVal = (() => {
+        if (typeof val === 'number') {
+          return Number.isFinite(val) ? val.toLocaleString() : String(val);
+        }
+        if (typeof val === 'object') {
+          try {
+            return JSON.stringify(val);
+          } catch {
+            return '[Object]';
+          }
+        }
+        return String(val);
+      })();
       return `${label}: ${formattedVal}`;
     })
     .join(' • ');
@@ -218,10 +235,9 @@ export function PayrollAssetsPeriodsPanel({
 
   const tenantId = erp.tenantId || activeTenant?.id || user?.tenantId || 'bls-esakhel-main';
   const currency = bundle?.settings?.base_currency || 'PKR';
-  const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
-  const canManageSettings = ['admin', 'superadmin', 'principal'].includes(
-    (user?.role || '').toLowerCase()
-  );
+  const normalizedRole = (user?.role || '').toLowerCase();
+  const isAdmin = normalizedRole === 'admin' || normalizedRole === 'superadmin';
+  const canManageSettings = ['admin', 'superadmin', 'principal'].includes(normalizedRole);
   const canDisbursePayroll = hasUserPermission(user, 'salary.disburse');
 
   const safeAccounts = useMemo(() => (bundle?.accounts ?? []).filter((a) => Boolean(a?.id)), [bundle?.accounts]);
@@ -267,6 +283,7 @@ export function PayrollAssetsPeriodsPanel({
   const [staffRows, setStaffRows] = useState<PayrollDraftRow[]>([]);
   const [staffUserMap, setStaffUserMap] = useState<Record<string, User>>({});
   const [teacherAttendanceRecords, setTeacherAttendanceRecords] = useState<AttendanceRecord[]>([]);
+  const [attendanceLoadFailed, setAttendanceLoadFailed] = useState(false);
   const [loadingStaff, setLoadingStaff] = useState(false);
   const [payrollMonth, setPayrollMonth] = useState(() => todayLocalYmd().slice(0, 7));
   const payrollMonthRef = React.useRef(payrollMonth);
@@ -280,13 +297,31 @@ export function PayrollAssetsPeriodsPanel({
   const [slipRun, setSlipRun] = useState<PayrollRun | null>(null);
   const [activePaySlip, setActivePaySlip] = useState<TeacherPaySlipBreakdown | null>(null);
 
+  const openPayDialog = useCallback(
+    (run: PayrollRun) => {
+      setPayMethod(safeBankAccounts.length > 0 ? 'bank' : 'cash');
+      setPayDialogRun(run);
+    },
+    [safeBankAccounts.length]
+  );
+
   const loadStaff = useCallback(async () => {
     try {
       setLoadingStaff(true);
+      setAttendanceLoadFailed(false);
+      let attFailed = false;
       const [allUsersRaw, allAttendanceRaw] = await Promise.all([
         getAllUsers(),
-        getAllAttendance().catch(() => [] as AttendanceRecord[]),
+        getAllAttendance().catch((err) => {
+          attFailed = true;
+          console.warn('[Payroll] Failed to load attendance records:', err);
+          return [] as AttendanceRecord[];
+        }),
       ]);
+      if (attFailed) {
+        setAttendanceLoadFailed(true);
+        toast.warning('Attendance records could not be loaded. Verify teacher leaves manually before running payroll.');
+      }
       const allUsers = allUsersRaw ?? [];
       const teacherAtt = (allAttendanceRaw ?? []).filter(
         (rec: AttendanceRecord) =>
@@ -498,22 +533,84 @@ export function PayrollAssetsPeriodsPanel({
     setActivePaySlip(reconciled);
   };
 
+  const closedFiscalYearIds = useMemo(
+    () => new Set(safeFiscalYears.filter((fy) => fy.status === 'closed').map((fy) => fy.id)),
+    [safeFiscalYears]
+  );
+
+  const findClosedPeriodForDate = useCallback(
+    (ymd: string) => {
+      if (!ymd) return null;
+      return (
+        safePeriods.find(
+          (p) =>
+            (p.status === 'closed' || closedFiscalYearIds.has(p.fiscal_year_id)) &&
+            p.start_date <= ymd &&
+            ymd <= p.end_date
+        ) || null
+      );
+    },
+    [safePeriods, closedFiscalYearIds]
+  );
+
+  const findClosedPeriodForMonth = useCallback(
+    (yyyyMm: string) => {
+      if (!yyyyMm || yyyyMm.length < 7) return null;
+      const monthStart = `${yyyyMm.slice(0, 7)}-01`;
+      return (
+        safePeriods.find(
+          (p) =>
+            (p.status === 'closed' || closedFiscalYearIds.has(p.fiscal_year_id)) &&
+            p.start_date.slice(0, 7) <= yyyyMm.slice(0, 7) &&
+            p.end_date.slice(0, 7) >= yyyyMm.slice(0, 7) &&
+            (p.start_date <= monthStart || p.end_date >= monthStart)
+        ) || null
+      );
+    },
+    [safePeriods, closedFiscalYearIds]
+  );
+
+  const payrollRunPeriodLocked = useMemo(
+    () => findClosedPeriodForDate(payrollRunDate) || findClosedPeriodForMonth(payrollMonth),
+    [findClosedPeriodForDate, findClosedPeriodForMonth, payrollRunDate, payrollMonth]
+  );
+
   const payrollTotals = useMemo(() => {
     let gross = 0;
     let deductions = 0;
     let net = 0;
     let count = 0;
+    let overDeductedCount = 0;
     for (const r of staffRows) {
       if (!r.selected) continue;
       const totals = getPayrollRowTotals(r);
+      if (totals.isOverDeducted) {
+        overDeductedCount += 1;
+        continue;
+      }
       if (totals.net <= 0) continue;
       count += 1;
       gross = roundMoney(gross + totals.gross);
       deductions = roundMoney(deductions + totals.totalDeductions);
       net = roundMoney(net + totals.net);
     }
-    return { count, gross, deductions, net };
+    return { count, gross, deductions, net, overDeductedCount };
   }, [staffRows]);
+
+  const payrollHistorySummary = useMemo(() => {
+    let paidCount = 0;
+    let unpaidCount = 0;
+    let unpaidAmount = 0;
+    for (const run of safePayrollRuns) {
+      if (run.status === 'paid') {
+        paidCount += 1;
+      } else {
+        unpaidCount += 1;
+        unpaidAmount = roundMoney(unpaidAmount + sanitizeMoney(run.total_net));
+      }
+    }
+    return { totalRuns: safePayrollRuns.length, paidCount, unpaidCount, unpaidAmount };
+  }, [safePayrollRuns]);
 
   const existingRunForMonth = useMemo(
     () => safePayrollRuns.find((r) => r.payroll_month === payrollMonth) || null,
@@ -521,8 +618,19 @@ export function PayrollAssetsPeriodsPanel({
   );
 
   const executeRunPayroll = async (forceAllowDuplicate: boolean = false) => {
+    if (isSubmitting) return;
     if (!canDisbursePayroll) {
       toast.error('Permission denied: "salary.disburse" permission is required to run payroll.');
+      return;
+    }
+    if (payrollRunPeriodLocked) {
+      toast.error(`Cannot post payroll: accounting period "${payrollRunPeriodLocked.name}" is closed.`);
+      return;
+    }
+    if (payrollTotals.overDeductedCount > 0) {
+      toast.error(
+        `${payrollTotals.overDeductedCount} selected staff ${payrollTotals.overDeductedCount === 1 ? 'member has' : 'members have'} deductions exceeding gross pay. Adjust before posting.`
+      );
       return;
     }
     const items = staffRows
@@ -572,9 +680,13 @@ export function PayrollAssetsPeriodsPanel({
   const handleRunPayroll = () => executeRunPayroll(false);
 
   const handleConfirmPayRun = async () => {
-    if (!payDialogRun) return;
+    if (!payDialogRun || isSubmitting) return;
     if (!canDisbursePayroll) {
       toast.error('Permission denied: "salary.disburse" permission is required to disburse payroll.');
+      return;
+    }
+    if (payMethod === 'bank' && !payBankId) {
+      toast.error('Select a bank account or switch payment method to Cash Box.');
       return;
     }
     try {
@@ -583,7 +695,7 @@ export function PayrollAssetsPeriodsPanel({
         tenantId,
         payDialogRun.id,
         payMethod,
-        payMethod === 'bank' ? payBankId || null : null,
+        payMethod === 'bank' ? payBankId : null,
         user?.id || 'system'
       );
       await refresh();
@@ -613,16 +725,76 @@ export function PayrollAssetsPeriodsPanel({
   const [assetLifeMonths, setAssetLifeMonths] = useState('36');
   const [depPeriodMonth, setDepPeriodMonth] = useState(() => todayLocalYmd().slice(0, 7));
 
+  const depPeriodLocked = useMemo(
+    () => findClosedPeriodForMonth(depPeriodMonth),
+    [findClosedPeriodForMonth, depPeriodMonth]
+  );
+
+  const assetStats = useMemo(() => {
+    let totalCost = 0;
+    let totalAccumDep = 0;
+    let totalNbv = 0;
+    let totalMonthlyDep = 0;
+    for (const asset of safeAssets) {
+      const cost = Number.isFinite(Number(asset.purchase_cost)) ? Number(asset.purchase_cost) : 0;
+      const accum = Number.isFinite(Number(asset.accumulated_depreciation))
+        ? Number(asset.accumulated_depreciation)
+        : 0;
+      totalCost = roundMoney(totalCost + cost);
+      totalAccumDep = roundMoney(totalAccumDep + accum);
+      totalNbv = roundMoney(totalNbv + (cost - accum));
+      totalMonthlyDep = roundMoney(totalMonthlyDep + computeMonthlyDepreciation(asset));
+    }
+    return {
+      count: safeAssets.length,
+      totalCost,
+      totalAccumDep,
+      totalNbv,
+      totalMonthlyDep,
+    };
+  }, [safeAssets]);
+
+  const assetMonthlyDepPreview = useMemo(() => {
+    const cost = Number(assetCost);
+    const salvage = assetSalvage.trim() === '' ? 0 : Number(assetSalvage);
+    const life = Number(assetLifeMonths);
+    if (!Number.isFinite(cost) || cost <= 0) return null;
+    if (!Number.isFinite(salvage) || salvage < 0 || salvage > cost) return null;
+    if (!Number.isFinite(life) || life < 1) return null;
+    const depBase = Math.max(0, roundMoney(cost - salvage));
+    return roundMoney(depBase / Math.round(life));
+  }, [assetCost, assetSalvage, assetLifeMonths]);
+
   const handleRegisterAsset = async (e: React.FormEvent) => {
     e.preventDefault();
-    const costNum = sanitizeMoney(Number(assetCost));
-    const salvageNum = sanitizeMoney(Number(assetSalvage || 0));
-    const lifeNum = Math.max(1, Math.round(Number(assetLifeMonths || 12)));
+    if (isSubmitting) return;
+    const rawCost = Number(assetCost);
+    const rawSalvage = assetSalvage.trim() === '' ? 0 : Number(assetSalvage);
+    const rawLife = Number(assetLifeMonths);
 
-    if (!assetName.trim() || costNum <= 0) {
-      toast.error('Asset name and positive purchase cost are required.');
+    if (!assetName.trim()) {
+      toast.error('Asset name is required.');
       return;
     }
+    if (!Number.isFinite(rawCost) || rawCost <= 0) {
+      toast.error('Purchase cost must be a positive number.');
+      return;
+    }
+    if (!Number.isFinite(rawSalvage) || rawSalvage < 0) {
+      toast.error('Salvage value must be 0 or greater.');
+      return;
+    }
+    if (rawSalvage > rawCost) {
+      toast.error('Salvage value cannot exceed purchase cost.');
+      return;
+    }
+    if (!Number.isFinite(rawLife) || rawLife < 1) {
+      toast.error('Useful life must be at least 1 month.');
+      return;
+    }
+    const costNum = roundMoney(rawCost);
+    const salvageNum = roundMoney(rawSalvage);
+    const lifeNum = Math.round(rawLife);
 
     try {
       setIsSubmitting(true);
@@ -649,6 +821,11 @@ export function PayrollAssetsPeriodsPanel({
   };
 
   const handlePostDepreciation = async (assetId: string) => {
+    if (isSubmitting) return;
+    if (depPeriodLocked) {
+      toast.error(`Cannot post depreciation: accounting period "${depPeriodLocked.name}" is closed.`);
+      return;
+    }
     try {
       setIsSubmitting(true);
       await postAssetDepreciation(tenantId, assetId, depPeriodMonth, user?.id || 'system');
@@ -738,18 +915,37 @@ export function PayrollAssetsPeriodsPanel({
 
   const handleSaveBudget = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!budgetFiscalYearId || !budgetName.trim()) {
       toast.error('Fiscal year and budget name are required.');
       return;
     }
 
-    const validLines = budgetDraftLines
-      .filter((l) => l.accountId && sanitizeMoney(Number(l.plannedAmount)) > 0)
-      .map((l) => ({
+    const seenAccounts = new Set<string>();
+    const validLines: Array<{ accountId: string; plannedAmount: number; notes: string }> = [];
+    for (let i = 0; i < budgetDraftLines.length; i++) {
+      const l = budgetDraftLines[i];
+      if (!l.accountId) continue;
+      const rawAmt = Number(l.plannedAmount);
+      if (!Number.isFinite(rawAmt) || rawAmt < 0) {
+        toast.error(`Line ${i + 1}: Planned amount cannot be negative or invalid.`);
+        return;
+      }
+      if (rawAmt === 0) continue;
+      if (seenAccounts.has(l.accountId)) {
+        const dupAcc = safeAccounts.find((a) => a.id === l.accountId);
+        toast.error(
+          `Duplicate account "${dupAcc ? `${dupAcc.code} ${dupAcc.name}` : l.accountId}" in budget lines. Combine into one line.`
+        );
+        return;
+      }
+      seenAccounts.add(l.accountId);
+      validLines.push({
         accountId: l.accountId,
-        plannedAmount: sanitizeMoney(Number(l.plannedAmount)),
+        plannedAmount: roundMoney(rawAmt),
         notes: l.notes.trim(),
-      }));
+      });
+    }
 
     if (validLines.length === 0) {
       toast.error('Add at least one budget line with a positive planned amount.');
@@ -812,6 +1008,37 @@ export function PayrollAssetsPeriodsPanel({
     ]
   );
 
+  const varianceStats = useMemo(() => {
+    let totalPlanned = 0;
+    let totalActual = 0;
+    let netVariance = 0;
+    let favorableCount = 0;
+    let unfavorableCount = 0;
+    for (const row of varianceRows) {
+      totalPlanned = roundMoney(totalPlanned + (Number.isFinite(row.planned_amount) ? row.planned_amount : 0));
+      totalActual = roundMoney(totalActual + (Number.isFinite(row.actual_amount) ? row.actual_amount : 0));
+      netVariance = roundMoney(netVariance + (Number.isFinite(row.variance) ? row.variance : 0));
+      if (row.status === 'favorable') favorableCount += 1;
+      else if (row.status === 'unfavorable') unfavorableCount += 1;
+    }
+    return { totalPlanned, totalActual, netVariance, favorableCount, unfavorableCount };
+  }, [varianceRows]);
+
+  const periodStats = useMemo(() => {
+    let openCount = 0;
+    let closedCount = 0;
+    for (const p of safePeriods) {
+      if (p.status === 'open') openCount += 1;
+      else closedCount += 1;
+    }
+    return {
+      openCount,
+      closedCount,
+      fiscalYearCount: safeFiscalYears.length,
+      auditCount: safeAuditLogs.length,
+    };
+  }, [safePeriods, safeFiscalYears.length, safeAuditLogs.length]);
+
   // -------------------------------------------------------------------------
   // 4. Fiscal Years, Period Closing & Accounting Settings State
   // -------------------------------------------------------------------------
@@ -822,6 +1049,13 @@ export function PayrollAssetsPeriodsPanel({
   const [settingsThreshold, setSettingsThreshold] = useState(
     String(bundle?.settings?.expense_approval_threshold ?? 25000)
   );
+  const [periodConfirmTarget, setPeriodConfirmTarget] = useState<{
+    id: string;
+    name: string;
+    startDate: string;
+    endDate: string;
+    currentStatus: 'open' | 'closed';
+  } | null>(null);
 
   useEffect(() => {
     if (bundle?.settings) {
@@ -831,20 +1065,22 @@ export function PayrollAssetsPeriodsPanel({
     }
   }, [bundle?.settings]);
 
-  const handleTogglePeriod = async (periodId: string, currentStatus: 'open' | 'closed') => {
+  const handleConfirmTogglePeriod = async () => {
+    if (!periodConfirmTarget || isSubmitting) return;
     if (!isAdmin) {
       toast.error('Only Admin can open or close accounting periods.');
       return;
     }
-    const nextStatus = currentStatus === 'open' ? 'closed' : 'open';
+    const nextStatus = periodConfirmTarget.currentStatus === 'open' ? 'closed' : 'open';
     try {
       setIsSubmitting(true);
       const updated = await toggleAccountingPeriodStatus(
         tenantId,
-        periodId,
+        periodConfirmTarget.id,
         nextStatus,
         user?.id || 'system'
       );
+      setPeriodConfirmTarget(null);
       await refresh();
       toast.success(`Period ${updated.name} is now ${updated.status.toUpperCase()}.`);
     } catch (err) {
@@ -856,8 +1092,14 @@ export function PayrollAssetsPeriodsPanel({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!canManageSettings) {
       toast.error('Permission denied: Only Admin, SuperAdmin, or Principal can update accounting settings.');
+      return;
+    }
+    const rawThreshold = settingsThreshold.trim() === '' ? 0 : Number(settingsThreshold);
+    if (!Number.isFinite(rawThreshold) || rawThreshold < 0) {
+      toast.error('Expense approval threshold must be a valid amount of 0 or greater.');
       return;
     }
     try {
@@ -865,7 +1107,7 @@ export function PayrollAssetsPeriodsPanel({
       await updateAccountingSettings(tenantId, {
         base_currency: settingsCurrency.trim().toUpperCase() || 'PKR',
         accounting_basis: settingsBasis,
-        expense_approval_threshold: sanitizeMoney(Number(settingsThreshold || 0)),
+        expense_approval_threshold: roundMoney(rawThreshold),
       });
       await refresh();
       toast.success('Accounting settings updated.');
@@ -889,7 +1131,7 @@ export function PayrollAssetsPeriodsPanel({
       <div
         role="tablist"
         aria-label="Payroll, assets, budgets and periods sections"
-        className="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 w-full sm:w-auto print:hidden"
+        className="grid grid-cols-2 sm:inline-flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 w-full sm:w-auto print:hidden"
       >
         {subTabs.map((tab) => {
           const Icon = tab.icon;
@@ -919,18 +1161,63 @@ export function PayrollAssetsPeriodsPanel({
       {/* SUB-TAB 1: PAYROLL ACCOUNTING                                         */}
       {/* ===================================================================== */}
       {subTab === 'payroll' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
+          {/* Payroll KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Selected Staff
+              </p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">
+                {payrollTotals.count}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {payrollHistorySummary.unpaidCount > 0
+                  ? `${payrollHistorySummary.unpaidCount} unpaid run(s)`
+                  : `${payrollHistorySummary.paidCount} paid run(s)`}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Gross Payroll
+              </p>
+              <p className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 break-words">
+                {formatAmount(payrollTotals.gross, currency)}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Basic + allowances
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Deductions
+              </p>
+              <p className="text-lg sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 break-words">
+                {formatAmount(payrollTotals.deductions, currency)}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Leaves, ins., other &amp; adv.
+              </p>
+            </div>
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                Net Payable
+              </p>
+              <p className="text-lg sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 break-words">
+                {formatAmount(payrollTotals.net, currency)}
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                For {payrollMonth}
+              </p>
+            </div>
+          </div>
+
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div>
-                <CardTitle className="text-base font-bold flex items-center gap-2">
-                  <Users className="h-4 w-4 text-emerald-600" />
-                  Monthly Payroll
-                </CardTitle>
-                <CardDescription>
-                  Prepare staff salaries and post monthly payroll.
-                </CardDescription>
-              </div>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <Users className="h-4 w-4 text-emerald-600" />
+                Monthly Payroll
+              </CardTitle>
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <div className="flex items-center gap-1.5 w-full sm:w-auto">
                   <Label htmlFor="payroll-month" className="text-xs shrink-0">Month</Label>
@@ -965,8 +1252,43 @@ export function PayrollAssetsPeriodsPanel({
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
+              {payrollRunPeriodLocked && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                  <Lock className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Period Locked:</strong> Accounting period{' '}
+                    <span className="font-semibold">{payrollRunPeriodLocked.name}</span> is closed. Posting payroll for{' '}
+                    <strong>{payrollMonth}</strong> / <strong>{payrollRunDate}</strong> is blocked until an Admin reopens the period.
+                  </span>
+                </div>
+              )}
+
+              {attendanceLoadFailed && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Attendance records failed to load — verify teacher leave counts manually before posting payroll.
+                    </span>
+                  </span>
+                  <Button type="button" size="sm" variant="outline" className="min-h-[32px] h-8 text-xs" onClick={loadStaff}>
+                    Retry
+                  </Button>
+                </div>
+              )}
+
+              {payrollTotals.overDeductedCount > 0 && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Negative Net Pay Blocked:</strong> {payrollTotals.overDeductedCount} selected staff{' '}
+                    {payrollTotals.overDeductedCount === 1 ? 'member has' : 'members have'} deductions exceeding gross pay. Adjust deductions or uncheck them before posting.
+                  </span>
+                </div>
+              )}
+
               {existingRunForMonth && (
-                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
                   <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
                     <strong>Duplicate Month Warning:</strong> Payroll{' '}
@@ -977,19 +1299,31 @@ export function PayrollAssetsPeriodsPanel({
               )}
 
               {staffRows.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-6 text-center">
-                  {loadingStaff ? 'Loading staff directory...' : 'No active staff (teacher, principal, accountant, admin) found.'}
-                </p>
+                <div className="py-8 flex flex-col items-center justify-center gap-3 text-center">
+                  <Users className="h-8 w-8 text-slate-400" />
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {loadingStaff ? 'Loading staff directory...' : 'No active staff (teacher, principal, accountant, admin) found.'}
+                  </p>
+                  {!loadingStaff && (
+                    <Button type="button" size="sm" variant="outline" onClick={loadStaff} className="min-h-[40px] text-xs">
+                      <RefreshCw className="h-3.5 w-3.5 mr-1.5" /> Reload Staff Directory
+                    </Button>
+                  )}
+                </div>
               ) : (
                 <>
                 {/* Mobile Staff Payroll Cards */}
                 <div className="md:hidden space-y-2.5">
                   {staffRows.map((row) => {
-                    const { net } = getPayrollRowTotals(row);
+                    const { rawNet, isOverDeducted } = getPayrollRowTotals(row);
                     return (
                       <div
                         key={row.employeeId}
-                        className={cn('rounded-xl border p-3 space-y-2.5 text-xs', !row.selected && 'opacity-50')}
+                        className={cn(
+                          'rounded-xl border p-3 space-y-2.5 text-xs',
+                          isOverDeducted && row.selected && 'border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20',
+                          !row.selected && 'opacity-50'
+                        )}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <label className="flex items-center gap-2.5 min-h-[44px] font-semibold cursor-pointer min-w-0">
@@ -1003,8 +1337,15 @@ export function PayrollAssetsPeriodsPanel({
                             />
                             <span className="truncate">{row.employeeName}</span>
                           </label>
-                          <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
-                            {formatAmount(net, currency)}
+                          <span
+                            className={cn(
+                              'font-mono font-bold tabular-nums whitespace-nowrap shrink-0',
+                              isOverDeducted
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            )}
+                          >
+                            {formatAmount(rawNet, currency)}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
@@ -1133,10 +1474,10 @@ export function PayrollAssetsPeriodsPanel({
                   })}
                 </div>
 
-                <div className="hidden md:block overflow-x-auto border rounded-xl">
+                <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
-                      <tr className="text-left text-slate-500">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
+                      <tr className="text-left text-slate-600 dark:text-slate-400">
                         <th className="p-2.5 w-10">Incl.</th>
                         <th className="p-2.5">Staff Member</th>
                         <th className="p-2.5">Role</th>
@@ -1151,11 +1492,17 @@ export function PayrollAssetsPeriodsPanel({
                         <th className="p-2.5 text-right">Slip</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       {staffRows.map((row) => {
-                        const { net } = getPayrollRowTotals(row);
+                        const { rawNet, isOverDeducted } = getPayrollRowTotals(row);
                         return (
-                          <tr key={row.employeeId} className={cn(!row.selected && 'opacity-50')}>
+                          <tr
+                            key={row.employeeId}
+                            className={cn(
+                              isOverDeducted && row.selected && 'bg-rose-50/50 dark:bg-rose-950/20',
+                              !row.selected && 'opacity-50'
+                            )}
+                          >
                             <td className="p-2.5">
                               <input
                                 type="checkbox"
@@ -1267,8 +1614,18 @@ export function PayrollAssetsPeriodsPanel({
                                 className="h-8 w-20 ml-auto text-right text-xs tabular-nums"
                               />
                             </td>
-                            <td className="p-2.5 text-right font-semibold tabular-nums whitespace-nowrap text-emerald-600 dark:text-emerald-400">
-                              {formatAmount(net, currency)}
+                            <td
+                              className={cn(
+                                'p-2.5 text-right font-semibold tabular-nums whitespace-nowrap',
+                                isOverDeducted
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              )}
+                            >
+                              {formatAmount(rawNet, currency)}
+                              {isOverDeducted && (
+                                <span className="block text-[10px] font-medium">Over-deducted</span>
+                              )}
                             </td>
                             <td className="p-2.5 text-right">
                               <Button
@@ -1292,7 +1649,7 @@ export function PayrollAssetsPeriodsPanel({
               )}
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
+                <div className="flex flex-wrap gap-4 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                   <span>Staff Included: <strong className="text-foreground">{payrollTotals.count}</strong></span>
                   <span>Gross: <strong className="text-foreground">{formatAmount(payrollTotals.gross, currency)}</strong></span>
                   <span>Deductions: <strong className="text-foreground">{formatAmount(payrollTotals.deductions, currency)}</strong></span>
@@ -1300,11 +1657,16 @@ export function PayrollAssetsPeriodsPanel({
                 </div>
                 <Button
                   onClick={handleRunPayroll}
-                  disabled={isSubmitting || payrollTotals.net <= 0}
+                  disabled={
+                    isSubmitting ||
+                    payrollTotals.net <= 0 ||
+                    payrollTotals.overDeductedCount > 0 ||
+                    Boolean(payrollRunPeriodLocked)
+                  }
                   className="min-h-[44px] md:min-h-[36px] w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white"
                 >
                   <DollarSign className="h-4 w-4 mr-1.5" />
-                  Run & Post Monthly Payroll
+                  {payrollRunPeriodLocked ? 'Period Locked' : 'Run & Post Monthly Payroll'}
                 </Button>
               </div>
             </CardContent>
@@ -1312,11 +1674,8 @@ export function PayrollAssetsPeriodsPanel({
 
           {/* Payroll Runs History */}
           <Card>
-            <CardHeader>
+            <CardHeader className="pb-3">
               <CardTitle className="text-base font-bold">Payroll History</CardTitle>
-              <CardDescription>
-                Pay posted payroll runs and print salary slips.
-              </CardDescription>
             </CardHeader>
             <CardContent>
               {safePayrollRuns.length === 0 ? (
@@ -1346,18 +1705,18 @@ export function PayrollAssetsPeriodsPanel({
                           {run.status}{run.payment_method ? ` (${run.payment_method})` : ''}
                         </Badge>
                       </div>
-                      <div className="grid grid-cols-3 gap-2 pt-1.5 border-t text-[11px] tabular-nums">
-                        <div>
-                          <span className="text-muted-foreground block">Gross</span>
-                          <span className="whitespace-nowrap">{formatAmount(run.total_gross, currency)}</span>
+                      <div className="grid grid-cols-1 min-[440px]:grid-cols-3 gap-1.5 min-[440px]:gap-2 pt-1.5 border-t text-[11px] tabular-nums">
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block">
+                          <span className="text-muted-foreground min-[440px]:block">Gross</span>
+                          <span>{formatAmount(run.total_gross, currency)}</span>
                         </div>
-                        <div className="text-center">
-                          <span className="text-muted-foreground block">Ded.</span>
-                          <span className="whitespace-nowrap">{formatAmount(run.total_deductions, currency)}</span>
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-center">
+                          <span className="text-muted-foreground min-[440px]:block">Ded.</span>
+                          <span>{formatAmount(run.total_deductions, currency)}</span>
                         </div>
-                        <div className="text-right">
-                          <span className="text-muted-foreground block">Net</span>
-                          <span className="font-bold whitespace-nowrap">{formatAmount(run.total_net, currency)}</span>
+                        <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-right">
+                          <span className="text-muted-foreground min-[440px]:block">Net</span>
+                          <span className="font-bold">{formatAmount(run.total_net, currency)}</span>
                         </div>
                       </div>
                       <div className="grid grid-cols-2 gap-2 pt-1">
@@ -1374,7 +1733,7 @@ export function PayrollAssetsPeriodsPanel({
                           <Button
                             size="sm"
                             className="min-h-[44px] text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-                            onClick={() => setPayDialogRun(run)}
+                            onClick={() => openPayDialog(run)}
                           >
                             <CreditCard className="h-3.5 w-3.5 mr-1" />
                             Pay Run
@@ -1385,10 +1744,10 @@ export function PayrollAssetsPeriodsPanel({
                   ))}
                 </div>
 
-                <div className="hidden md:block overflow-x-auto border rounded-xl">
+                <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
-                      <tr className="text-left text-slate-500">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
+                      <tr className="text-left text-slate-600 dark:text-slate-400">
                         <th className="p-2.5">Run No</th>
                         <th className="p-2.5">Month</th>
                         <th className="p-2.5">Run Date</th>
@@ -1436,7 +1795,7 @@ export function PayrollAssetsPeriodsPanel({
                                 <Button
                                   size="sm"
                                   className="min-h-[32px] h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-                                  onClick={() => setPayDialogRun(run)}
+                                  onClick={() => openPayDialog(run)}
                                 >
                                   <CreditCard className="h-3.5 w-3.5 mr-1" />
                                   Pay Run
@@ -1460,16 +1819,61 @@ export function PayrollAssetsPeriodsPanel({
       {/* SUB-TAB 2: FIXED ASSETS & DEPRECIATION                                */}
       {/* ===================================================================== */}
       {subTab === 'assets' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
+          {/* Fixed Assets KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Registered Assets
+              </p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">
+                {assetStats.count}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {formatAmount(assetStats.totalMonthlyDep, currency)}/mo dep.
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Gross Cost
+              </p>
+              <p className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 break-words">
+                {formatAmount(assetStats.totalCost, currency)}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Original purchase value
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Accum. Dep.
+              </p>
+              <p className="text-lg sm:text-2xl font-bold text-amber-700 dark:text-amber-400 mt-1 break-words">
+                {formatAmount(assetStats.totalAccumDep, currency)}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Contra-asset (1219)
+              </p>
+            </div>
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                Net Book Value
+              </p>
+              <p className={cn('text-lg sm:text-2xl font-bold mt-1 break-words', assetStats.totalNbv < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400')}>
+                {formatAmount(assetStats.totalNbv, currency)}
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                Cost minus accum. dep.
+              </p>
+            </div>
+          </div>
+
           <Card>
-            <CardHeader>
+            <CardHeader className="pb-3">
               <CardTitle className="text-base font-bold flex items-center gap-2">
                 <Plus className="h-4 w-4 text-emerald-600" />
                 Add Fixed Asset
               </CardTitle>
-              <CardDescription>
-                Track equipment, furniture &amp; depreciation.
-              </CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleRegisterAsset} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1555,7 +1959,15 @@ export function PayrollAssetsPeriodsPanel({
                     className="min-h-[44px] md:min-h-[36px]"
                   />
                 </div>
-                <div className="flex items-end">
+                <div className="flex flex-col justify-end gap-1">
+                  {assetMonthlyDepPreview !== null && (
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                      Est. straight-line:{' '}
+                      <strong className="text-emerald-600 dark:text-emerald-400">
+                        {formatAmount(assetMonthlyDepPreview, currency)}/mo
+                      </strong>
+                    </span>
+                  )}
                   <Button
                     type="submit"
                     disabled={isSubmitting}
@@ -1571,12 +1983,7 @@ export function PayrollAssetsPeriodsPanel({
 
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <CardTitle className="text-base font-bold">Fixed Assets &amp; Depreciation</CardTitle>
-                <CardDescription>
-                  Asset book values &amp; monthly depreciation.
-                </CardDescription>
-              </div>
+              <CardTitle className="text-base font-bold">Fixed Assets &amp; Depreciation</CardTitle>
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <Label htmlFor="dep-month" className="text-xs whitespace-nowrap">Depreciation Month</Label>
                 <Input
@@ -1589,14 +1996,31 @@ export function PayrollAssetsPeriodsPanel({
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
+              {depPeriodLocked && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                  <Lock className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Period Locked:</strong> Period{' '}
+                    <span className="font-semibold">{depPeriodLocked.name}</span> is closed. Depreciation posting for{' '}
+                    <strong>{depPeriodMonth}</strong> is blocked until reopened by an Admin.
+                  </span>
+                </div>
+              )}
+
               {safeAssets.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-6 text-center">No fixed assets registered yet.</p>
+                <div className="py-8 flex flex-col items-center justify-center gap-2 text-center">
+                  <Building2 className="h-8 w-8 text-slate-400" />
+                  <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No fixed assets registered yet.</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Add computers, furniture, or equipment above to automate monthly depreciation.</p>
+                </div>
               ) : (
                 <>
                 <div className="md:hidden space-y-2.5">
                   {safeAssets.map((asset) => {
                     const monthlyDep = computeMonthlyDepreciation(asset);
-                    const nbv = roundMoney(Math.max(0, asset.purchase_cost - asset.accumulated_depreciation));
+                    const cost = Number.isFinite(Number(asset.purchase_cost)) ? Number(asset.purchase_cost) : 0;
+                    const accum = Number.isFinite(Number(asset.accumulated_depreciation)) ? Number(asset.accumulated_depreciation) : 0;
+                    const nbv = roundMoney(cost - accum);
                     const alreadyPosted = safeDepreciationEntries.some(
                       (d) => d.asset_id === asset.id && d.period_month === depPeriodMonth
                     );
@@ -1610,11 +2034,13 @@ export function PayrollAssetsPeriodsPanel({
                           </div>
                           <div className="text-right shrink-0">
                             <span className="text-xs text-muted-foreground block">NBV</span>
-                            <span className="font-bold tabular-nums whitespace-nowrap">{formatAmount(nbv, currency)}</span>
+                            <span className={cn('font-bold tabular-nums whitespace-nowrap', nbv < 0 && 'text-rose-600 dark:text-rose-400')}>
+                              {formatAmount(nbv, currency)}
+                            </span>
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-1.5 border-t text-[11px] tabular-nums">
-                          <span>Cost: {formatAmount(asset.purchase_cost, currency)}</span>
+                          <span>Cost: {formatAmount(cost, currency)}</span>
                           <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Dep/mo: {formatAmount(monthlyDep, currency)}</span>
                         </div>
                         <Button
@@ -1622,21 +2048,27 @@ export function PayrollAssetsPeriodsPanel({
                           variant={alreadyPosted ? 'outline' : 'default'}
                           className={cn(
                             'w-full min-h-[44px] text-xs',
-                            !alreadyPosted && 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            !alreadyPosted && !depPeriodLocked && 'bg-emerald-600 hover:bg-emerald-700 text-white'
                           )}
-                          disabled={isSubmitting || monthlyDep <= 0 || alreadyPosted}
+                          disabled={isSubmitting || monthlyDep <= 0 || alreadyPosted || Boolean(depPeriodLocked)}
                           onClick={() => handlePostDepreciation(asset.id)}
                         >
-                          {alreadyPosted ? 'Posted' : monthlyDep <= 0 ? 'Fully Depreciated' : 'Post Dep.'}
+                          {alreadyPosted
+                            ? 'Posted'
+                            : depPeriodLocked
+                              ? 'Period Locked'
+                              : monthlyDep <= 0
+                                ? 'Fully Depreciated'
+                                : 'Post Dep.'}
                         </Button>
                       </div>
                     );
                   })}
                 </div>
-                <div className="hidden md:block overflow-x-auto border rounded-xl">
+                <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
-                      <tr className="text-left text-slate-500">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
+                      <tr className="text-left text-slate-600 dark:text-slate-400">
                         <th className="p-2.5">Code</th>
                         <th className="p-2.5">Asset</th>
                         <th className="p-2.5">Category</th>
@@ -1647,12 +2079,12 @@ export function PayrollAssetsPeriodsPanel({
                         <th className="p-2.5 text-right">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       {safeAssets.map((asset) => {
                         const monthlyDep = computeMonthlyDepreciation(asset);
-                        const nbv = roundMoney(
-                          Math.max(0, asset.purchase_cost - asset.accumulated_depreciation)
-                        );
+                        const cost = Number.isFinite(Number(asset.purchase_cost)) ? Number(asset.purchase_cost) : 0;
+                        const accum = Number.isFinite(Number(asset.accumulated_depreciation)) ? Number(asset.accumulated_depreciation) : 0;
+                        const nbv = roundMoney(cost - accum);
                         const alreadyPosted = safeDepreciationEntries.some(
                           (d) => d.asset_id === asset.id && d.period_month === depPeriodMonth
                         );
@@ -1661,9 +2093,11 @@ export function PayrollAssetsPeriodsPanel({
                             <td className="p-2.5 font-mono font-semibold">{asset.asset_code}</td>
                             <td className="p-2.5 font-medium">{asset.name}</td>
                             <td className="p-2.5 text-muted-foreground">{asset.category}</td>
-                            <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(asset.purchase_cost, currency)}</td>
-                            <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(asset.accumulated_depreciation, currency)}</td>
-                            <td className="p-2.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatAmount(nbv, currency)}</td>
+                            <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(cost, currency)}</td>
+                            <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(accum, currency)}</td>
+                            <td className={cn('p-2.5 text-right font-semibold tabular-nums whitespace-nowrap', nbv < 0 && 'text-rose-600 dark:text-rose-400')}>
+                              {formatAmount(nbv, currency)}
+                            </td>
                             <td className="p-2.5 text-right text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums whitespace-nowrap">
                               {formatAmount(monthlyDep, currency)}
                             </td>
@@ -1673,16 +2107,18 @@ export function PayrollAssetsPeriodsPanel({
                                 variant={alreadyPosted ? 'outline' : 'default'}
                                 className={cn(
                                   'min-h-[32px] h-8 text-xs',
-                                  !alreadyPosted && 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  !alreadyPosted && !depPeriodLocked && 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                 )}
-                                disabled={isSubmitting || monthlyDep <= 0 || alreadyPosted}
+                                disabled={isSubmitting || monthlyDep <= 0 || alreadyPosted || Boolean(depPeriodLocked)}
                                 onClick={() => handlePostDepreciation(asset.id)}
                               >
                                 {alreadyPosted
                                   ? 'Posted'
-                                  : monthlyDep <= 0
-                                    ? 'Fully Depreciated'
-                                    : 'Post Dep.'}
+                                  : depPeriodLocked
+                                    ? 'Period Locked'
+                                    : monthlyDep <= 0
+                                      ? 'Fully Depreciated'
+                                      : 'Post Dep.'}
                               </Button>
                             </td>
                           </tr>
@@ -1719,10 +2155,10 @@ export function PayrollAssetsPeriodsPanel({
                       );
                     })}
                   </div>
-                  <div className="hidden md:block overflow-x-auto border rounded-xl">
+                  <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl">
                     <table className="w-full text-xs">
-                      <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
-                        <tr className="text-left text-slate-500">
+                      <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
+                        <tr className="text-left text-slate-600 dark:text-slate-400">
                           <th className="p-2">Period</th>
                           <th className="p-2">Asset</th>
                           <th className="p-2 text-right">Amount</th>
@@ -1753,18 +2189,73 @@ export function PayrollAssetsPeriodsPanel({
       {/* SUB-TAB 3: BUDGETS & VARIANCE                                         */}
       {/* ===================================================================== */}
       {subTab === 'budgets' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
+          {/* Budgets KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Total Planned
+              </p>
+              <p className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 break-words">
+                {formatAmount(varianceStats.totalPlanned, currency)}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {varianceRows.length} budget line(s)
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Total Actual
+              </p>
+              <p className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 break-words">
+                {formatAmount(varianceStats.totalActual, currency)}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {varianceFromDate} to {varianceToDate}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Net Variance
+              </p>
+              <p
+                className={cn(
+                  'text-lg sm:text-2xl font-bold mt-1 break-words',
+                  varianceStats.netVariance > 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : varianceStats.netVariance < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-900 dark:text-white'
+                )}
+              >
+                {varianceStats.netVariance > 0 ? '+' : ''}
+                {formatAmount(varianceStats.netVariance, currency)}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Signed favorable / unfavorable
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Line Health
+              </p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">
+                <span className="text-emerald-600 dark:text-emerald-400">{varianceStats.favorableCount}</span>
+                <span className="text-slate-400 mx-1">/</span>
+                <span className="text-rose-600 dark:text-rose-400">{varianceStats.unfavorableCount}</span>
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Favorable / unfavorable
+              </p>
+            </div>
+          </div>
+
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <CardTitle className="text-base font-bold flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-emerald-600" />
-                  Budget Planner
-                </CardTitle>
-                <CardDescription>
-                  Set income &amp; expense targets.
-                </CardDescription>
-              </div>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-emerald-600" />
+                Budget Planner
+              </CardTitle>
               <div className="w-full sm:w-64">
                 <Select value={selectedBudgetId} onValueChange={setSelectedBudgetId}>
                   <SelectTrigger className="min-h-[44px] md:min-h-[36px]">
@@ -1929,12 +2420,7 @@ export function PayrollAssetsPeriodsPanel({
 
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <CardTitle className="text-base font-bold">Budget vs Actual</CardTitle>
-                <CardDescription>
-                  Compare planned targets with actual totals.
-                </CardDescription>
-              </div>
+              <CardTitle className="text-base font-bold">Budget vs Actual</CardTitle>
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   type="date"
@@ -1953,14 +2439,26 @@ export function PayrollAssetsPeriodsPanel({
             </CardHeader>
             <CardContent>
               {varianceRows.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-6 text-center">
-                  Add or select a budget with planned lines to view variance analysis.
-                </p>
+                <div className="py-8 flex flex-col items-center justify-center gap-3 text-center">
+                  <TrendingUp className="h-8 w-8 text-slate-400" />
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    Add or select a budget with planned lines to view variance analysis.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={addBudgetDraftLine}
+                    className="min-h-[40px] text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5 mr-1.5" /> Add Budget Line
+                  </Button>
+                </div>
               ) : (
                 <>
                 <div className="md:hidden space-y-2.5">
-                  {varianceRows.map((row) => (
-                    <div key={row.account_id} className="rounded-xl border p-3 space-y-2 text-xs">
+                  {varianceRows.map((row, idx) => (
+                    <div key={`${row.account_id}-${idx}`} className="rounded-xl border p-3 space-y-2 text-xs">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <span className="font-mono text-[11px] text-muted-foreground block">
@@ -1992,17 +2490,29 @@ export function PayrollAssetsPeriodsPanel({
                           <span className="font-mono">{formatAmount(row.actual_amount, currency)}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2 min-[440px]:block min-[440px]:text-right">
-                          <span className="text-muted-foreground">Var ({row.variance_pct.toFixed(1)}%)</span>
-                          <span className="font-mono font-semibold">{formatAmount(row.variance, currency)}</span>
+                          <span className="text-muted-foreground">Var ({(Number.isFinite(row.variance_pct) ? row.variance_pct : 0).toFixed(1)}%)</span>
+                          <span
+                            className={cn(
+                              'font-mono font-semibold',
+                              row.variance > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : row.variance < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : ''
+                            )}
+                          >
+                            {row.variance > 0 ? '+' : ''}
+                            {formatAmount(row.variance, currency)}
+                          </span>
                         </div>
                       </div>
                     </div>
                   ))}
                 </div>
-                <div className="hidden md:block overflow-x-auto border rounded-xl">
+                <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b">
-                      <tr className="text-left text-slate-500">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
+                      <tr className="text-left text-slate-600 dark:text-slate-400">
                         <th className="p-2.5">Account</th>
                         <th className="p-2.5">Type</th>
                         <th className="p-2.5 text-right">Planned</th>
@@ -2012,9 +2522,9 @@ export function PayrollAssetsPeriodsPanel({
                         <th className="p-2.5">Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y">
-                      {varianceRows.map((row) => (
-                        <tr key={row.account_id}>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {varianceRows.map((row, idx) => (
+                        <tr key={`${row.account_id}-${idx}`}>
                           <td className="p-2.5 font-medium">
                             <span className="font-mono text-muted-foreground mr-1.5">{row.account_code}</span>
                             {row.account_name}
@@ -2022,8 +2532,31 @@ export function PayrollAssetsPeriodsPanel({
                           <td className="p-2.5 capitalize text-muted-foreground">{row.account_type}</td>
                           <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(row.planned_amount, currency)}</td>
                           <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{formatAmount(row.actual_amount, currency)}</td>
-                          <td className="p-2.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatAmount(row.variance, currency)}</td>
-                          <td className="p-2.5 text-right tabular-nums whitespace-nowrap">{row.variance_pct.toFixed(1)}%</td>
+                          <td
+                            className={cn(
+                              'p-2.5 text-right font-semibold tabular-nums whitespace-nowrap',
+                              row.variance > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : row.variance < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : ''
+                            )}
+                          >
+                            {row.variance > 0 ? '+' : ''}
+                            {formatAmount(row.variance, currency)}
+                          </td>
+                          <td
+                            className={cn(
+                              'p-2.5 text-right tabular-nums whitespace-nowrap',
+                              row.variance_pct > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : row.variance_pct < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : ''
+                            )}
+                          >
+                            {(Number.isFinite(row.variance_pct) ? row.variance_pct : 0).toFixed(1)}%
+                          </td>
                           <td className="p-2.5">
                             <Badge
                               variant="outline"
@@ -2042,6 +2575,35 @@ export function PayrollAssetsPeriodsPanel({
                         </tr>
                       ))}
                     </tbody>
+                    <tfoot className="bg-slate-50/80 dark:bg-slate-900/60 border-t border-slate-200 dark:border-slate-800 font-bold tabular-nums">
+                      <tr>
+                        <td colSpan={2} className="p-2.5 text-right text-slate-700 dark:text-slate-300">
+                          Totals
+                        </td>
+                        <td className="p-2.5 text-right whitespace-nowrap">
+                          {formatAmount(varianceStats.totalPlanned, currency)}
+                        </td>
+                        <td className="p-2.5 text-right whitespace-nowrap">
+                          {formatAmount(varianceStats.totalActual, currency)}
+                        </td>
+                        <td
+                          className={cn(
+                            'p-2.5 text-right whitespace-nowrap',
+                            varianceStats.netVariance > 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : varianceStats.netVariance < 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : ''
+                          )}
+                        >
+                          {varianceStats.netVariance > 0 ? '+' : ''}
+                          {formatAmount(varianceStats.netVariance, currency)}
+                        </td>
+                        <td colSpan={2} className="p-2.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+                          {varianceStats.favorableCount} fav / {varianceStats.unfavorableCount} unfav
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
                 </>
@@ -2055,19 +2617,62 @@ export function PayrollAssetsPeriodsPanel({
       {/* SUB-TAB 4: FISCAL YEARS, PERIOD CLOSING, SETTINGS & AUDIT LOGS        */}
       {/* ===================================================================== */}
       {subTab === 'periods' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
+          {/* Periods KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Open Periods
+              </p>
+              <p className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                {periodStats.openCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Accepting postings
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Closed / Locked
+              </p>
+              <p className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+                {periodStats.closedCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Protected from edits
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Fiscal Years
+              </p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">
+                {periodStats.fiscalYearCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Basis: <span className="capitalize">{settingsBasis}</span>
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Audit Events
+              </p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">
+                {periodStats.auditCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Immutable trail
+              </p>
+            </div>
+          </div>
+
           {/* Accounting Settings */}
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <CardTitle className="text-base font-bold flex items-center gap-2">
-                  <Settings className="h-4 w-4 text-emerald-600" />
-                  Settings
-                </CardTitle>
-                <CardDescription>
-                  Currency, accounting basis &amp; approval limit.
-                </CardDescription>
-              </div>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <Settings className="h-4 w-4 text-emerald-600" />
+                Settings
+              </CardTitle>
               {!canManageSettings && (
                 <Badge variant="outline" className="text-[11px] border-amber-500/40 text-amber-700 dark:text-amber-300">
                   <ShieldCheck className="h-3.5 w-3.5 mr-1" />
@@ -2139,15 +2744,10 @@ export function PayrollAssetsPeriodsPanel({
           {/* Fiscal Years & 12 Accounting Periods */}
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <CardTitle className="text-base font-bold flex items-center gap-2">
-                  <Calendar className="h-4 w-4 text-emerald-600" />
-                  Fiscal Years &amp; Periods
-                </CardTitle>
-                <CardDescription>
-                  Lock closed months to prevent backdated entries.
-                </CardDescription>
-              </div>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-emerald-600" />
+                Fiscal Years &amp; Periods
+              </CardTitle>
               {!isAdmin && (
                 <Badge variant="outline" className="text-[11px] border-amber-500/40 text-amber-700 dark:text-amber-300">
                   <ShieldCheck className="h-3.5 w-3.5 mr-1" />
@@ -2204,13 +2804,26 @@ export function PayrollAssetsPeriodsPanel({
                             size="sm"
                             variant="outline"
                             className="min-h-[44px] text-xs shrink-0"
-                            disabled={!isAdmin || isSubmitting}
-                            onClick={() => handleTogglePeriod(period.id, period.status)}
+                            disabled={!isAdmin || isSubmitting || (fy.status === 'closed' && period.status === 'closed')}
+                            onClick={() =>
+                              setPeriodConfirmTarget({
+                                id: period.id,
+                                name: period.name,
+                                startDate: period.start_date,
+                                endDate: period.end_date,
+                                currentStatus: period.status,
+                              })
+                            }
                           >
                             {period.status === 'open' ? (
                               <>
                                 <Lock className="h-3.5 w-3.5 mr-1" />
                                 Close
+                              </>
+                            ) : fy.status === 'closed' ? (
+                              <>
+                                <Lock className="h-3.5 w-3.5 mr-1" />
+                                FY Closed
                               </>
                             ) : (
                               <>
@@ -2223,10 +2836,10 @@ export function PayrollAssetsPeriodsPanel({
                       ))}
                     </div>
 
-                    <div className="hidden md:block overflow-x-auto border rounded-xl">
+                    <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl">
                       <table className="w-full text-xs">
-                        <thead className="bg-slate-50 dark:bg-slate-900/40 border-b">
-                          <tr className="text-left text-slate-500">
+                        <thead className="bg-slate-50 dark:bg-slate-900/40 border-b border-slate-200 dark:border-slate-800">
+                          <tr className="text-left text-slate-600 dark:text-slate-400">
                             <th className="p-2.5">#</th>
                             <th className="p-2.5">Period</th>
                             <th className="p-2.5">Start Date</th>
@@ -2235,7 +2848,7 @@ export function PayrollAssetsPeriodsPanel({
                             <th className="p-2.5 text-right">Action</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y">
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                           {fyPeriods.map((period) => (
                             <tr key={period.id}>
                               <td className="p-2.5 font-mono text-muted-foreground">{period.period_number}</td>
@@ -2260,13 +2873,26 @@ export function PayrollAssetsPeriodsPanel({
                                   size="sm"
                                   variant="outline"
                                   className="min-h-[32px] h-8 text-xs"
-                                  disabled={!isAdmin || isSubmitting}
-                                  onClick={() => handleTogglePeriod(period.id, period.status)}
+                                  disabled={!isAdmin || isSubmitting || (fy.status === 'closed' && period.status === 'closed')}
+                                  onClick={() =>
+                                    setPeriodConfirmTarget({
+                                      id: period.id,
+                                      name: period.name,
+                                      startDate: period.start_date,
+                                      endDate: period.end_date,
+                                      currentStatus: period.status,
+                                    })
+                                  }
                                 >
                                   {period.status === 'open' ? (
                                     <>
                                       <Lock className="h-3 w-3 mr-1" />
                                       Close Period
+                                    </>
+                                  ) : fy.status === 'closed' ? (
+                                    <>
+                                      <Lock className="h-3 w-3 mr-1" />
+                                      FY Closed
                                     </>
                                   ) : (
                                     <>
@@ -2290,14 +2916,11 @@ export function PayrollAssetsPeriodsPanel({
 
           {/* Immutable Audit Logs */}
           <Card>
-            <CardHeader>
+            <CardHeader className="pb-3">
               <CardTitle className="text-base font-bold flex items-center gap-2">
                 <FileText className="h-4 w-4 text-emerald-600" />
                 Audit Log
               </CardTitle>
-              <CardDescription>
-                History of entries, approvals &amp; period locks.
-              </CardDescription>
             </CardHeader>
             <CardContent>
               {safeAuditLogs.length === 0 ? (
@@ -2327,10 +2950,10 @@ export function PayrollAssetsPeriodsPanel({
                     </div>
                   ))}
                 </div>
-                <div className="hidden md:block overflow-x-auto border rounded-xl max-h-96 overflow-y-auto">
+                <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl max-h-96 overflow-y-auto">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b sticky top-0">
-                      <tr className="text-left text-slate-500">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 sticky top-0">
+                      <tr className="text-left text-slate-600 dark:text-slate-400">
                         <th className="p-2.5">Timestamp</th>
                         <th className="p-2.5">Actor</th>
                         <th className="p-2.5">Action</th>
@@ -2387,8 +3010,8 @@ export function PayrollAssetsPeriodsPanel({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="bank">Bank Transfer / Cheque</SelectItem>
-                  <SelectItem value="cash">Cash</SelectItem>
+                  <SelectItem value="bank">Bank Deposit</SelectItem>
+                  <SelectItem value="cash">Cash Box</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -2407,12 +3030,18 @@ export function PayrollAssetsPeriodsPanel({
                     ))}
                   </SelectContent>
                 </Select>
+                {safeBankAccounts.length === 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    No bank account is configured. Add one in Cash &amp; Bank or switch payment method to Cash Box.
+                  </p>
+                )}
               </div>
             )}
           </div>
           <DialogFooter className="gap-2">
             <Button
               variant="outline"
+              disabled={isSubmitting}
               onClick={() => setPayDialogRun(null)}
               className="w-full sm:w-auto min-h-[44px] md:min-h-[36px]"
             >
@@ -2420,7 +3049,7 @@ export function PayrollAssetsPeriodsPanel({
             </Button>
             <Button
               onClick={handleConfirmPayRun}
-              disabled={isSubmitting}
+              disabled={isSubmitting || (payMethod === 'bank' && !payBankId)}
               className="w-full sm:w-auto min-h-[44px] md:min-h-[36px] bg-emerald-600 hover:bg-emerald-700 text-white"
             >
               <CheckCircle2 className="h-4 w-4 mr-1.5" />
@@ -2434,12 +3063,9 @@ export function PayrollAssetsPeriodsPanel({
       {/* PRINTABLE SALARY SLIPS DIALOG                                         */}
       {/* ===================================================================== */}
       <Dialog open={Boolean(slipRun)} onOpenChange={(open) => !open && setSlipRun(null)}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+        <DialogContent aria-describedby={undefined} className="max-w-3xl max-h-[85dvh]">
           <DialogHeader className="print:hidden">
             <DialogTitle>Salary Slips — {slipRun?.run_no} ({slipRun?.payroll_month})</DialogTitle>
-            <DialogDescription>
-              Printable employee salary slips for {activeTenant?.schoolName || 'BLS School'}.
-            </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             {slipItems.length === 0 ? (
@@ -2452,9 +3078,9 @@ export function PayrollAssetsPeriodsPanel({
                   key={item.id}
                   className="border rounded-xl p-4 space-y-2 bg-white dark:bg-slate-950 break-inside-avoid"
                 >
-                  <div className="flex items-center justify-between border-b pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
                     <div>
-                      <p className="font-bold text-sm">{activeTenant?.schoolName || 'BLS School LMS'}</p>
+                      <p className="font-bold text-sm">{activeTenant?.schoolName || 'BLS School'}</p>
                       <p className="text-xs text-muted-foreground">
                         Salary Slip • {slipRun?.payroll_month} ({slipRun?.run_no})
                       </p>
@@ -2474,11 +3100,15 @@ export function PayrollAssetsPeriodsPanel({
                     </div>
                     <div>
                       <span className="text-muted-foreground block">Basic + Allowances</span>
-                      <strong>{formatAmount(item.basic_salary + item.allowances, currency)}</strong>
+                      <strong className="tabular-nums">
+                        {formatAmount(roundMoney(sanitizeMoney(item.basic_salary) + sanitizeMoney(item.allowances)), currency)}
+                      </strong>
                     </div>
                     <div>
                       <span className="text-muted-foreground block">Deductions + Adv.</span>
-                      <strong>{formatAmount(item.deductions + item.advance_recovery, currency)}</strong>
+                      <strong className="tabular-nums">
+                        {formatAmount(roundMoney(sanitizeMoney(item.deductions) + sanitizeMoney(item.advance_recovery)), currency)}
+                      </strong>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs">
@@ -2521,7 +3151,7 @@ export function PayrollAssetsPeriodsPanel({
       {/* ===================================================================== */}
       {/* DUPLICATE PAYROLL MONTH CONFIRMATION DIALOG                           */}
       {/* ===================================================================== */}
-      <Dialog open={duplicatePayrollOpen} onOpenChange={setDuplicatePayrollOpen}>
+      <Dialog open={duplicatePayrollOpen} onOpenChange={(open) => !isSubmitting && setDuplicatePayrollOpen(open)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -2529,8 +3159,9 @@ export function PayrollAssetsPeriodsPanel({
               Duplicate Payroll Month Detected
             </DialogTitle>
             <DialogDescription>
-              Payroll run <span className="font-mono font-semibold">{existingRunForMonth?.run_no}</span> has already been posted for{' '}
-              <strong>{payrollMonth}</strong>. Posting again will create a separate supplementary payroll run.
+              Payroll run <span className="font-mono font-semibold">{existingRunForMonth?.run_no}</span> (
+              {existingRunForMonth?.status}, {existingRunForMonth ? formatAmount(existingRunForMonth.total_net, currency) : ''}, dated{' '}
+              {existingRunForMonth?.run_date}) has already been posted for <strong>{payrollMonth}</strong>. Posting again will create a separate supplementary payroll run.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
@@ -2543,6 +3174,69 @@ export function PayrollAssetsPeriodsPanel({
               className="min-h-[44px] md:min-h-[36px] bg-amber-600 hover:bg-amber-700 text-white"
             >
               {isSubmitting ? 'Posting...' : 'Confirm Supplementary Run'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ===================================================================== */}
+      {/* PERIOD CLOSE / REOPEN CONFIRMATION DIALOG                             */}
+      {/* ===================================================================== */}
+      <Dialog
+        open={Boolean(periodConfirmTarget)}
+        onOpenChange={(open) => !open && !isSubmitting && setPeriodConfirmTarget(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {periodConfirmTarget?.currentStatus === 'open' ? (
+                <>
+                  <Lock className="h-5 w-5 text-rose-500" />
+                  Close &amp; Lock Period: {periodConfirmTarget.name}
+                </>
+              ) : (
+                <>
+                  <Unlock className="h-5 w-5 text-amber-500" />
+                  Reopen Period: {periodConfirmTarget?.name}
+                </>
+              )}
+            </DialogTitle>
+            <DialogDescription>
+              {periodConfirmTarget?.currentStatus === 'open' ? (
+                <>
+                  Locking <strong>{periodConfirmTarget.name}</strong> ({periodConfirmTarget.startDate} to {periodConfirmTarget.endDate}) prevents any new journal entries, payroll runs, depreciation, or edits dated inside this month until an Admin reopens it.
+                </>
+              ) : (
+                <>
+                  Reopening <strong>{periodConfirmTarget?.name}</strong> ({periodConfirmTarget?.startDate} to {periodConfirmTarget?.endDate}) allows posting and modifying historical entries in this previously closed month. Ensure audit review is complete.
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              disabled={isSubmitting}
+              onClick={() => setPeriodConfirmTarget(null)}
+              className="min-h-[44px] md:min-h-[36px]"
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={isSubmitting}
+              onClick={() => void handleConfirmTogglePeriod()}
+              className={cn(
+                'min-h-[44px] md:min-h-[36px] text-white',
+                periodConfirmTarget?.currentStatus === 'open'
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : 'bg-amber-600 hover:bg-amber-700'
+              )}
+            >
+              {isSubmitting
+                ? 'Updating...'
+                : periodConfirmTarget?.currentStatus === 'open'
+                  ? 'Confirm Close & Lock'
+                  : 'Confirm Reopen'}
             </Button>
           </DialogFooter>
         </DialogContent>

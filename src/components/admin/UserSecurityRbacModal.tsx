@@ -863,7 +863,7 @@ export function UserSecurityRbacModal({
                 No tracked device sessions recorded yet for this account.
               </div>
             ) : (
-              <div className="space-y-2 max-h-64 overflow-y-auto overscroll-contain pr-1">
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                 {sessions.map((session) => (
                   <div
                     key={session.sessionId}

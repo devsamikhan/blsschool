@@ -41,6 +41,22 @@ interface ProfileSettingsProps {
   embedded?: boolean;
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  superadmin: 'Super Admin',
+  principal: 'Principal',
+  vice_principal: 'Vice Principal',
+  admin: 'Admin',
+  accountant: 'Accountant',
+  teacher: 'Teacher',
+  parent: 'Parent',
+  student: 'Student',
+};
+
+function formatRoleLabel(role?: string): string {
+  if (!role) return 'User';
+  return ROLE_LABELS[role] || role.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {}) {
   const { user } = useAuth();
   const { theme, resolvedTheme, setTheme } = useTheme();
@@ -337,7 +353,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
               Account Settings
             </h1>
             <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm mt-1">
-              Manage your personal profile, security credentials, and interface theme.
+              Update your profile, password, and theme.
             </p>
           </div>
 
@@ -409,9 +425,9 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
               <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-3">
                 <Info className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1 leading-relaxed">
-                  <p className="font-bold">Child-Pass Guardian Session (Read-Only Credentials)</p>
+                  <p className="font-bold">Read-Only Guardian Session</p>
                   <p>
-                    You signed in using your child&apos;s Registration No or Mobile PIN, so there is no separate guardian record in the school directory. Please contact your school office to update contact info or reset the portal PIN.
+                    Signed in with your child&apos;s Registration No or PIN. Contact the school office to update contact details or reset your PIN.
                   </p>
                 </div>
               </div>
@@ -437,7 +453,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                     <h3 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2 min-w-0">
                       <span className="truncate">{user?.name}</span>
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
-                        {user?.role?.toUpperCase()}
+                        {formatRoleLabel(user?.role)}
                       </span>
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 min-w-0 max-w-full break-all">
@@ -738,7 +754,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    Software Updates &amp; Platform Info
+                    App Updates
                   </h2>
                   <span
                     className={cn(
@@ -751,7 +767,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Manage OTA app updates, release channel preference, and build diagnostics.
+                  Check for updates and pick a release channel.
                 </p>
               </div>
 
@@ -770,7 +786,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   App Version
                 </p>
-                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1 truncate">
+                <p className="text-sm font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1 truncate">
                   v{CURRENT_APP_VERSION}
                 </p>
               </div>
@@ -779,7 +795,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Build Number
                 </p>
-                <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-white mt-1 truncate">
+                <p className="text-sm font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1 truncate">
                   #{CURRENT_BUILD_NUMBER}
                 </p>
               </div>

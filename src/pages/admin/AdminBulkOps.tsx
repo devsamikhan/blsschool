@@ -318,19 +318,11 @@ export function AdminBulkOps() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
         <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                BLS Cash Record 2×A5 Standard
-              </span>
-              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                Landscape A4 • School &amp; Parent (2 × A5)
-              </span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-1">
-              Bulk Operations Hub
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Bulk Operations
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-0.5">
-              Print 2-Part A5 Fee Challans (School &amp; Parent Copy on 1 A4 sheet) across classes or dispatch parent WhatsApp broadcasts from one place.
+              Print 2-part A5 fee challans or send WhatsApp broadcasts.
             </p>
           </div>
 
@@ -341,7 +333,7 @@ export function AdminBulkOps() {
                 variant="outline"
                 disabled={allSchoolItems.length === 0}
                 onClick={() => void handleDownloadPythonClassChallans('All School Classes', allSchoolItems)}
-                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center tabular-nums"
               >
                 <FileDown className="h-4 w-4 shrink-0" />
                 <span>A4 PDF ({allSchoolItems.length})</span>
@@ -350,10 +342,10 @@ export function AdminBulkOps() {
                 type="button"
                 disabled={allSchoolItems.length === 0}
                 onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
-                className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center whitespace-normal text-center leading-snug"
+                className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center tabular-nums"
               >
                 <Printer className="h-4 w-4 shrink-0" />
-                <span>Print All School Challans ({allSchoolItems.length} Students)</span>
+                <span>Print All ({allSchoolItems.length})</span>
               </Button>
             </div>
           )}
@@ -373,7 +365,7 @@ export function AdminBulkOps() {
               )}
             >
               <Printer className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>2-Part A5 Fee Challans</span>
+              <span>Fee Challans</span>
             </button>
             <button
               type="button"
@@ -386,17 +378,17 @@ export function AdminBulkOps() {
               )}
             >
               <MessageSquare className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-              <span>WhatsApp Parent Broadcast</span>
+              <span>WhatsApp Broadcast</span>
             </button>
           </div>
 
           {activeTab === 'challans' && (
             <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
               <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 font-bold">
-                Ready Students: {allSchoolItems.length}
+                Ready: {allSchoolItems.length}
               </span>
               <span className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 text-indigo-800 dark:text-indigo-300 font-bold">
-                Estimated Total: Rs. {totalEstimatedPayable.toLocaleString()}
+                Est. Total: Rs. {totalEstimatedPayable.toLocaleString()}
               </span>
               <span className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold">
                 Classes: {classCards.length}
@@ -561,7 +553,7 @@ export function AdminBulkOps() {
                   </h2>
                 </div>
                 <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold flex items-center gap-1 shrink-0">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" /> Ready for 3-Part Print
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" /> Ready to Print
                 </span>
               </div>
 
@@ -600,7 +592,7 @@ export function AdminBulkOps() {
                             </span>
                             <span className="hidden sm:inline">&bull;</span>
                             <span>
-                              Est. Payable (incl. Arrears &amp; Discounts):{' '}
+                              Est. Payable:{' '}
                               <strong className="text-slate-800 dark:text-slate-200">
                                 Rs. {estimatedTotal.toLocaleString()}
                               </strong>
@@ -625,7 +617,7 @@ export function AdminBulkOps() {
                           onClick={() => handlePrintClassChallans(`Class ${clsName}`, challanItems, cls)}
                           className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center whitespace-normal text-center leading-snug"
                         >
-                          <Printer className="h-4 w-4 shrink-0" /> <span>Print Class Challans ({studentCount})</span>
+                          <Printer className="h-4 w-4 shrink-0" /> <span>Print ({studentCount})</span>
                         </Button>
                       </div>
                     </div>

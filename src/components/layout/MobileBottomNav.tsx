@@ -160,7 +160,7 @@ export function MobileBottomNav({ onOpenSidebar }: MobileBottomNavProps) {
   return (
     <nav
       aria-label="Mobile Bottom Navigation"
-      className="lg:hidden fixed inset-x-0 bottom-0 z-30 pb-safe pl-safe pr-safe print:hidden bg-white/95 dark:bg-slate-950/95 backdrop-blur-lg border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.35)]"
+      className="lg:hidden fixed inset-x-0 bottom-0 z-30 pb-safe pl-safe pr-safe print:hidden bg-white/[0.97] dark:bg-slate-950/[0.97] backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.35)]"
     >
       <div className="flex items-stretch justify-around px-0.5 sm:px-1 py-1 gap-0.5">
         {visibleTabs.map((item) => (

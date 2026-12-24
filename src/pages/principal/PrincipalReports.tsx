@@ -10,8 +10,12 @@ import { Button } from '@/components/ui/button';
 import { ReportTemplate } from '@/components/reports/ReportTemplate';
 import {
   Printer, BarChart3, Users, BookOpen,
-  GraduationCap, Download, RefreshCw, ShieldCheck, Sparkles, FileDown, Calendar, Award, FileText,
+  GraduationCap, Download, RefreshCw, ShieldCheck, FileDown, Calendar, Award, FileText,
 } from 'lucide-react';
+import {
+  isActiveTeacherUser,
+  isTeacherAttendanceRecord,
+} from '@/lib/attendance/teacherAttendanceEngine';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -58,12 +62,12 @@ export function PrincipalReports() {
         getAllUsers(),
       ]);
       setReport(data);
-      setAttendanceRecords(att);
+      setAttendanceRecords(att.filter((rec) => !isTeacherAttendanceRecord(rec)));
       setExamResults(exams);
       setClasses(cls);
       setUsers(usrs);
     } catch {
-      toast.error('Failed to compute academic report from Rust core.');
+      toast.error('Failed to load academic reports.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -110,12 +114,11 @@ export function PrincipalReports() {
     [users]
   );
 
-  const activeTeachers = useMemo(
-    () =>
-      users.filter(
-        (u) => u.role === 'teacher' && !u.isArchived && u.status !== 'inactive'
-      ),
-    [users]
+  const activeTeachers = useMemo(() => users.filter(isActiveTeacherUser), [users]);
+
+  const activeStudentIds = useMemo(
+    () => new Set(activeStudents.map((s) => s.id)),
+    [activeStudents]
   );
 
   const alignedStats = useMemo(() => {
@@ -150,15 +153,18 @@ export function PrincipalReports() {
   }, [examResults]);
 
   const termFilteredExamResults = useMemo(() => {
-    if (selectedTerm === 'ALL') return examResults;
+    const activeOnly = examResults.filter((r) => activeStudentIds.has(r.studentId));
+    if (selectedTerm === 'ALL') return activeOnly;
     const norm = selectedTerm.trim().toLowerCase();
-    return examResults.filter((r) => (r.session || '').trim().toLowerCase() === norm);
-  }, [examResults, selectedTerm]);
+    return activeOnly.filter((r) => (r.session || '').trim().toLowerCase() === norm);
+  }, [examResults, selectedTerm, activeStudentIds]);
 
   // Class-wise Attendance Compliance (today + overall)
   const attendanceSummaryRows = useMemo(() => {
     return classes.map((cls) => {
-      const clsRecords = attendanceRecords.filter((a) => a.classId === cls.id);
+      const clsRecords = attendanceRecords.filter(
+        (a) => !isTeacherAttendanceRecord(a) && a.classId === cls.id
+      );
       const todayRec = clsRecords.find((a) => a.date === todayDate);
       let presentOrLate = 0;
       let total = 0;
@@ -384,24 +390,11 @@ export function PrincipalReports() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4 print:hidden">
         <div className="min-w-0 w-full">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Academic Leadership
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Institutional Analytics
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Executive Academic Report
-            </h1>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center gap-1 shrink-0">
-              <Sparkles className="h-3 w-3" /> Rust Core Computed
-            </span>
-          </div>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Real-time analytics across enrollment, homework loads, attendance compliance, and exam standings.
+          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Academic Reports
+          </h1>
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Enrollment, attendance compliance, and exam standings.
           </p>
         </div>
 
@@ -462,54 +455,48 @@ export function PrincipalReports() {
       {/* 4 Academic KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 print:hidden">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Total Enrolled</span>
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Students</span>
             <Users className="h-4 w-4 text-indigo-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {alignedStats.totalStudents}
           </h3>
-          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums mt-0.5 truncate">
-            {alignedStats.activeStudents} Active Scholars
-          </p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Faculty Members</span>
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Teachers</span>
             <GraduationCap className="h-4 w-4 text-emerald-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {alignedStats.totalTeachers}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned Teachers</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Active Classrooms</span>
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Classes</span>
             <BookOpen className="h-4 w-4 text-blue-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {alignedStats.totalClasses}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Academic Sections</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <div className="flex items-center justify-between text-slate-500">
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
             <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Avg Class Size</span>
             <BarChart3 className="h-4 w-4 text-amber-600 shrink-0" />
           </div>
           <h3 className="text-xl sm:text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white mt-2">
             {alignedStats.averageClassSize}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Pupils per classroom</p>
         </div>
       </div>
 
       {/* Section Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto scroll-touch pb-1 print:hidden">
+      <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-1 print:hidden">
         {[
           { id: 'enrollment' as const, label: 'Enrollment & Homework', icon: BookOpen },
           { id: 'attendance' as const, label: 'Attendance Compliance', icon: Calendar },
@@ -587,7 +574,7 @@ export function PrincipalReports() {
             )}
           </div>
 
-          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="hidden md:block overflow-x-auto overscroll-x-contain rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
@@ -686,7 +673,7 @@ export function PrincipalReports() {
             )}
           </div>
 
-          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="hidden md:block overflow-x-auto overscroll-x-contain rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
@@ -767,7 +754,7 @@ export function PrincipalReports() {
             )}
           </div>
 
-          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="hidden md:block overflow-x-auto overscroll-x-contain rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider">
@@ -830,7 +817,7 @@ export function PrincipalReports() {
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 1. Classroom Breakdown &amp; Homework Load
               </h3>
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <div className="overflow-x-auto overscroll-x-contain border border-slate-200 rounded-xl">
                 <table className="min-w-full text-xs text-left border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-600">
                     <tr>
@@ -859,7 +846,7 @@ export function PrincipalReports() {
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 2. Attendance Compliance ({todayDate})
               </h3>
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <div className="overflow-x-auto overscroll-x-contain border border-slate-200 rounded-xl">
                 <table className="min-w-full text-xs text-left border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-600">
                     <tr>
@@ -888,7 +875,7 @@ export function PrincipalReports() {
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 3. Examination Standings Summary
               </h3>
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <div className="overflow-x-auto overscroll-x-contain border border-slate-200 rounded-xl">
                 <table className="min-w-full text-xs text-left border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-600">
                     <tr>
@@ -915,15 +902,13 @@ export function PrincipalReports() {
         </ReportTemplate>
       </div>
 
-      {/* Official Institutional Verification Seal (Screen Only) */}
-      <div className="p-4 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 print:hidden">
+      {/* Audit Footer (Screen Only) */}
+      <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 print:hidden">
         <div className="flex items-center gap-2 min-w-0">
           <ShieldCheck className="h-4 w-4 text-indigo-600 shrink-0" />
-          <span>BLS Institutional Academic Verification • Local SQLite WAL Database</span>
+          <span>Prepared by {printActor.label}</span>
         </div>
-        <span className="font-mono text-[11px] shrink-0">
-          Printed By: {printActor.label} • {printedTimestamp} • Audit Certified
-        </span>
+        <span className="font-mono text-[11px] shrink-0">{printedTimestamp}</span>
       </div>
     </div>
   );

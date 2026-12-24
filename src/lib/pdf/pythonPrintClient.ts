@@ -304,35 +304,52 @@ function buildEnrichedPayload(payload: Record<string, unknown>): Record<string, 
   };
 }
 
+async function resolvePayloadLogoDataUrl(payload: Record<string, unknown>): Promise<string | undefined> {
+  const explicit =
+    typeof payload.logoDataUrl === 'string' && payload.logoDataUrl.trim()
+      ? payload.logoDataUrl.trim()
+      : typeof payload.schoolLogoDataUrl === 'string' && payload.schoolLogoDataUrl.trim()
+        ? payload.schoolLogoDataUrl.trim()
+        : undefined;
+  if (explicit) return explicit;
+
+  const logoCandidates = [
+    typeof payload.schoolLogoUrl === 'string' ? payload.schoolLogoUrl : undefined,
+    BUNDLED_DEFAULT_LOGO_PATH,
+  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+  for (const candidate of logoCandidates) {
+    const rasterized = await rasterizeImageToDataUrlAsync(candidate, {
+      size: 128,
+      mime: 'image/png',
+      cover: false,
+    });
+    if (rasterized) {
+      return rasterized;
+    }
+  }
+  return undefined;
+}
+
 async function resolveIdCardPayloadAssetsIfNeeded(
   endpoint: PythonPdfEndpoint,
   payload: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
+  if (endpoint === 'challan' || endpoint === 'challans') {
+    const logoDataUrl = await resolvePayloadLogoDataUrl(payload);
+    return {
+      ...payload,
+      schoolName:
+        typeof payload.schoolName === 'string' && payload.schoolName.trim()
+          ? payload.schoolName
+          : DEFAULT_SCHOOL_NAME,
+      ...(logoDataUrl ? { logoDataUrl, schoolLogoDataUrl: logoDataUrl } : {}),
+    };
+  }
+
   if (endpoint !== 'id-cards') return payload;
 
-  let logoDataUrl =
-    typeof payload.logoDataUrl === 'string' && payload.logoDataUrl.trim()
-      ? payload.logoDataUrl.trim()
-      : undefined;
-
-  if (!logoDataUrl) {
-    const logoCandidates = [
-      typeof payload.schoolLogoUrl === 'string' ? payload.schoolLogoUrl : undefined,
-      BUNDLED_DEFAULT_LOGO_PATH,
-    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
-
-    for (const candidate of logoCandidates) {
-      const rasterized = await rasterizeImageToDataUrlAsync(candidate, {
-        size: 128,
-        mime: 'image/png',
-        cover: false,
-      });
-      if (rasterized) {
-        logoDataUrl = rasterized;
-        break;
-      }
-    }
-  }
+  const logoDataUrl = await resolvePayloadLogoDataUrl(payload);
 
   let cards = payload.cards;
   if (Array.isArray(cards) && cards.length > 0) {

@@ -718,7 +718,7 @@ export function QuickAccountGeneratorModal({
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Formatted Access Instructions
             </label>
-            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-all max-h-56 overflow-y-auto overscroll-contain">
+            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-all max-h-56 overflow-y-auto">
               {shareMessage}
             </pre>
           </div>

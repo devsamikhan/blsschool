@@ -265,9 +265,10 @@ export function PrincipalTeachers() {
     setIsDeleting(true);
     try {
       await archiveUserRecord(deleteTarget.id, {
-        archivedBy: authUser?.name || 'Principal',
+        archivedBy:
+          authUser?.name || (authUser?.role === 'vice_principal' ? 'Vice Principal' : 'Principal'),
         archivedByRole: authUser?.role || 'principal',
-        reason: 'Archived via Principal Faculty Directory',
+        reason: 'Archived via Faculty Directory',
       });
       toast.success('Teacher record archived safely (historical records preserved).');
       setDeleteTarget(null);
@@ -287,6 +288,16 @@ export function PrincipalTeachers() {
         : [...prev.subjects, sub],
     }));
   };
+
+  const activeAssignmentsCount = useMemo(() => {
+    const teacherIds = new Set(teachers.map((t) => t.id));
+    const classIds = new Set(classes.map((c) => c.id));
+    return assignments.filter(
+      (a) =>
+        teacherIds.has(unwrapTeacherClassId(a.teacherId, 'teacherId')) &&
+        classIds.has(unwrapTeacherClassId(a.classId, 'classId'))
+    ).length;
+  }, [assignments, teachers, classes]);
 
   const availableSubjects = useMemo(() => {
     const set = new Set<string>(SUBJECT_LIST);
@@ -414,7 +425,7 @@ export function PrincipalTeachers() {
         <span
           className={cn(
             'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
-            row.status === 'active'
+            row.status.toLowerCase() === 'active'
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
               : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
           )}
@@ -477,19 +488,11 @@ export function PrincipalTeachers() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Academic Leadership
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Faculty Governance
-            </span>
-          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Academic Faculty &amp; Teachers
+            Teachers
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Manage teaching staff, subject specializations, and classroom allocations.
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Manage faculty, subjects, and class assignments.
           </p>
         </div>
 
@@ -504,29 +507,25 @@ export function PrincipalTeachers() {
       {/* Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Faculty Teachers</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Teachers</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{teachers.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Teaching personnel</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Staff</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Active</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-            {teachers.filter((t) => t.status === 'active').length}
+            {teachers.filter((t) => (t.status || '').toLowerCase() === 'active').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">In service</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Class Allocations</p>
-          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{assignments.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active subject assignments</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Allocations</p>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{activeAssignmentsCount}</h3>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Classrooms</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Classes</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Covered sections</p>
         </div>
       </div>
 

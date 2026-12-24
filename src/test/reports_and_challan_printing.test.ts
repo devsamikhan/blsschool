@@ -126,12 +126,13 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       expect(pdf).toContain('STUDENT / PARENT COPY (A5)');
       expect(pdf).not.toContain('BANK COPY');
       expect(pdf).not.toContain('ACCOUNTS COPY');
-      expect(pdf).toContain('+923001234567');
-      expect(pdf).toContain('Three Thousand Rupees Only');
+      expect(pdf).not.toContain('BLS Cash Record');
+      expect(pdf).not.toContain('In Words');
+      expect(pdf).toContain('BLS HELPLINE');
+      expect(pdf).toContain('PAYMENT HISTORY (LAST 5)');
       expect(pdf).toContain('Printed By: Bilal Ahmad (Accountant)');
-      expect(pdf).toContain('Sanaullah (Accountant)');
 
-      // Verify exact 1-to-11 BLS Cash Record field order inside the first A5 copy
+      // Verify exact 1-to-11 field order inside the first A5 copy
       const orderedLabels = [
         'Reg No',
         'Date',
@@ -143,7 +144,7 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
         'Other',
         'TOTAL',
         'Received',
-        'Received By',
+        'Balance',
       ];
       let cursor = -1;
       for (const lbl of orderedLabels) {
@@ -163,6 +164,7 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
         monthYear: 'November 2026',
         dueDayOfMonth: 8,
         lateFine: 300,
+        schoolPhone: '+923007778899',
         printedByName: 'Tariq Aziz',
         printedByRole: 'Principal',
         receivedByName: 'Kashif Raza',
@@ -173,10 +175,12 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       const pdf = decodePdfBytes(bytes);
       expect(pdf.startsWith('%PDF-1.4\n')).toBe(true);
       expect(pdf).toContain('/Count 12');
-      expect(pdf).toContain('+923121234501');
-      expect(pdf).toContain('+923121234512');
+      expect(pdf).toContain('BLS HELPLINE');
+      expect(pdf).toContain('+923007778899');
+      expect(pdf).toContain('BLS-26-0001');
+      expect(pdf).toContain('BLS-26-0012');
       expect(pdf).toContain('Printed By: Tariq Aziz (Principal)');
-      expect(pdf).toContain('Kashif Raza (Accountant)');
+      expect(pdf).not.toContain('In Words');
     });
 
     it('generates Portrait A4 Official Fee Payment Receipt PDF with Amount Received, In Words & audit stamps', () => {
@@ -727,7 +731,10 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
       expect(html).toContain('STUDENT / PARENT COPY (A5)');
       expect(html).not.toContain('BANK COPY');
       expect(html).not.toContain('ACCOUNTS COPY');
-      expect(html).toContain('+923007778899');
+      expect(html).not.toContain('BLS Cash Record');
+      expect(html).not.toContain('In Words:');
+      expect(html).toContain('BLS Helpline');
+      expect(html).toContain('Payment History (Last 5)');
 
       // Verify exact 1-to-11 field order in HTML
       const htmlLabels = [
@@ -741,7 +748,7 @@ describe('Client-Side Zero-Dependency A4 PDF Engine & Safe Print Bridge', () => 
         'Other',
         'Total',
         'Received',
-        'Received By',
+        'Balance',
       ];
       let htmlCursor = -1;
       for (const lbl of htmlLabels) {

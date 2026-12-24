@@ -75,7 +75,10 @@ export function TeacherDashboard() {
 
       const assignedIdSet = new Set(resolvedClasses.map((c) => c.classId));
       const todayClassAtt = allAtt.filter(
-        (a) => a.date === todayStr && assignedIdSet.has(a.classId)
+        (a) =>
+          a.classId !== '__TEACHER_ATTENDANCE__' &&
+          a.date === todayStr &&
+          assignedIdSet.has(a.classId)
       );
       const lockedToday = new Set(
         todayClassAtt.filter((a) => a.isLocked !== false).map((a) => a.classId)
@@ -202,25 +205,19 @@ export function TeacherDashboard() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-400 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
-                Faculty Portal
-              </span>
-              <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                {uniqueClasses.length} Assigned {uniqueClasses.length === 1 ? 'Class' : 'Classes'}
-              </span>
-              {rejectedCount > 0 && (
+            {rejectedCount > 0 && (
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="px-2.5 py-0.5 bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 text-xs font-semibold rounded-md border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   {rejectedCount} Needs Revision
                 </span>
-              )}
-            </div>
+              </div>
+            )}
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
-              Teacher Classroom Hub
+              Teacher Dashboard
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm break-words">
-              Welcome back, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Mark daily class attendance and submit Class Diary entries to the Principal.
+            <p className="text-slate-600 dark:text-slate-400 font-medium text-xs sm:text-sm break-words">
+              Welcome back, <span className="font-semibold text-slate-800 dark:text-slate-200">{user?.name}</span>.
             </p>
           </div>
 
@@ -259,11 +256,11 @@ export function TeacherDashboard() {
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-extrabold uppercase tracking-wider text-rose-800 dark:text-rose-200">
-                    Action Required &bull; {rejectedCount} {rejectedCount === 1 ? 'Diary Returned' : 'Diaries Returned'}
+                    {rejectedCount} {rejectedCount === 1 ? 'Diary Returned' : 'Diaries Returned'}
                   </span>
                 </div>
                 <p className="text-xs text-rose-700 dark:text-rose-300 break-words">
-                  Principal requested revisions before publishing to Parents. Review the note below and resubmit.
+                  Please revise and resubmit before parents can view.
                 </p>
               </div>
             </div>
@@ -331,8 +328,7 @@ export function TeacherDashboard() {
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">My Classes</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{uniqueClasses.length}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Assigned classroom sections</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">{uniqueClasses.length}</h3>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold shrink-0">
             <Users className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -341,17 +337,17 @@ export function TeacherDashboard() {
 
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Today Attendance</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Attendance Today</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
               {todayAttendanceIds.size} / {uniqueClasses.length}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-              {liveQrTodayIds.size > 0
-                ? `${liveQrTodayIds.size} Live QR session active`
-                : unlockedTodayIds.size > 0
-                ? `${unlockedTodayIds.size} register unlocked`
-                : 'Classes marked today'}
-            </p>
+            {(liveQrTodayIds.size > 0 || unlockedTodayIds.size > 0) && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug tabular-nums">
+                {liveQrTodayIds.size > 0
+                  ? `${liveQrTodayIds.size} Live QR`
+                  : `${unlockedTodayIds.size} unlocked`}
+              </p>
+            )}
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
             <Calendar className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -360,9 +356,8 @@ export function TeacherDashboard() {
 
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Pending Principal</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{pendingPrincipalCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Awaiting Principal approval</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Pending Review</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums">{pendingPrincipalCount}</h3>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
             <Clock className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -371,9 +366,8 @@ export function TeacherDashboard() {
 
         <div className="p-3 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Published Diaries</p>
-            <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{approvedCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">Approved &amp; sent to Parents</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider leading-tight">Published</p>
+            <h3 className="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">{approvedCount}</h3>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
             <CheckCircle2 className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -386,7 +380,6 @@ export function TeacherDashboard() {
         <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">My Classes</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Quick Attendance &amp; Class Diary per class</p>
           </div>
 
           <div className="space-y-2.5">
@@ -463,8 +456,7 @@ export function TeacherDashboard() {
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Submitted Class Diaries</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Daily subject entries sent to Principal for Parent release</p>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Diaries</h2>
             </div>
             <Button
               type="button"
@@ -480,7 +472,7 @@ export function TeacherDashboard() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {recentDiaries.length === 0 ? (
               <div className="col-span-full py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-                No Class Diary entries submitted yet. Click &quot;Write Class Diary&quot; to begin.
+                No diary entries yet.
               </div>
             ) : (
               recentDiaries.map((hw) => {
@@ -543,7 +535,7 @@ export function TeacherDashboard() {
                     </div>
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="truncate">{formattedClassLabel}</span>
-                      <span className="font-mono shrink-0">{getDiaryEntryDate(hw) || '—'}</span>
+                      <span className="font-mono tabular-nums shrink-0">{getDiaryEntryDate(hw) || '—'}</span>
                     </div>
                   </div>
                 );
@@ -557,8 +549,8 @@ export function TeacherDashboard() {
       <AppModal
         isOpen={isDiaryPopupOpen}
         onClose={() => setIsDiaryPopupOpen(false)}
-        title="Select Class for Class Diary"
-        subtitle="Click a class to enter Subject, Title, Details, File & Picture (Gemini AI Summary)"
+        title="Select Class"
+        subtitle="Choose a class to add today's diary."
         maxWidth="lg"
       >
         <div className="space-y-3">

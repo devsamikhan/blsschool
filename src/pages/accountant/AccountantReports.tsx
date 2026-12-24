@@ -15,6 +15,7 @@ import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   buildWhatsAppReminderMessage,
   computeDualWalletStats,
+  formatRs,
   isAdvanceFeeRecord,
   roundMoney,
   sanitizeMoney,
@@ -38,7 +39,6 @@ import {
   Download,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Receipt,
   Users,
   AlertTriangle,
@@ -79,6 +79,7 @@ export function AccountantReports() {
   const [mobileDefaulterPage, setMobileDefaulterPage] = useState(1);
   const [selectedDefaulterIds, setSelectedDefaulterIds] = useState<string[]>([]);
   const [isSendingBatchPush, setIsSendingBatchPush] = useState(false);
+  const [isDefaultersOpen, setIsDefaultersOpen] = useState(false);
 
   const printActor = useMemo(() => resolveCurrentPrintActor(), []);
   const printedTimestamp = new Date().toLocaleString('en-GB');
@@ -151,7 +152,10 @@ export function AccountantReports() {
   useEventListener(EVENTS.CLASS_CHANGE, scheduleSilentRefresh);
 
   const dualWallet = useMemo(() => computeDualWalletStats(fees, expenses), [fees, expenses]);
-  const billableFees = useMemo(() => fees.filter((f) => !isAdvanceFeeRecord(f)), [fees]);
+  const billableFees = useMemo(
+    () => fees.filter((f) => !f.isDeleted && !isAdvanceFeeRecord(f)),
+    [fees]
+  );
   const scopedBillableFees = useMemo(() => {
     if (selectedClassId === '__ALL__') return billableFees;
     return billableFees.filter((f) => f.classId === selectedClassId);
@@ -226,7 +230,7 @@ export function AccountantReports() {
     const totalSettled = roundMoney(cashBankCollected + rAdvanceSettled);
     const cashBankRatePct =
       totalInvoiced > 0
-        ? Math.min(100, Number(((cashBankCollected / totalInvoiced) * 100).toFixed(1)))
+        ? Math.max(0, Math.min(100, Number(((cashBankCollected / totalInvoiced) * 100).toFixed(1))))
         : 0;
     return {
       totalInvoiced,
@@ -244,7 +248,7 @@ export function AccountantReports() {
       const billed = clsFees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0);
       const collected = computeDualWalletStats(clsFees, []).totalIncome;
       const pending = clsFees.reduce((s, f) => s + sanitizeMoney(f.balance), 0);
-      const rate = billed > 0 ? Math.min(100, Math.round((collected / billed) * 100)) : 0;
+      const rate = billed > 0 ? Math.max(0, Math.min(100, Math.round((collected / billed) * 100))) : 0;
       return {
         classId: cls.id,
         className: `${cls.name}${cls.section ? ` (${cls.section})` : ''}`,
@@ -313,6 +317,11 @@ export function AccountantReports() {
     if (selectedClassId === '__ALL__') return defaultersList;
     return defaultersList.filter((d) => d.classId === selectedClassId);
   }, [defaultersList, selectedClassId]);
+
+  const classFilteredDefaultersDueTotal = useMemo(
+    () => classFilteredDefaulters.reduce((sum, d) => sum + d.dueAmount, 0),
+    [classFilteredDefaulters]
+  );
 
   const filteredDefaulters = useMemo(() => {
     return classFilteredDefaulters.filter((d) => {
@@ -650,16 +659,11 @@ export function AccountantReports() {
     <div className="space-y-6 pb-16 print:space-y-4 print:pb-0 print:bg-white print:text-slate-900">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4 print:hidden">
         <div className="min-w-0 w-full">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Institutional Financial Audit &amp; Recovery Report
-            </h1>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 shrink-0">
-              <Sparkles className="h-3 w-3" /> Live Reconciled
-            </span>
-          </div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Financial Audit &amp; Recovery
+          </h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-            Class-wise fee recovery %, defaulters master list, dual-wallet balances, and audit breakdown.
+            Class recovery, defaulters &amp; fee breakdown.
           </p>
         </div>
 
@@ -726,7 +730,7 @@ export function AccountantReports() {
             className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-bold border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
             <FileDown className="h-3.5 w-3.5 shrink-0" />
-            <span>{isDownloadingPdf ? 'Generating...' : 'Download A4 PDF'}</span>
+            <span>{isDownloadingPdf ? 'Generating...' : 'A4 PDF'}</span>
           </Button>
 
           <Button
@@ -734,7 +738,7 @@ export function AccountantReports() {
             onClick={() => window.print()}
             className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
           >
-            <Printer className="h-3.5 w-3.5 shrink-0" /> <span>Print Official Report</span>
+            <Printer className="h-3.5 w-3.5 shrink-0" /> <span>Print</span>
           </Button>
         </div>
       </div>
@@ -764,58 +768,60 @@ export function AccountantReports() {
 
       {/* 4 Financial KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 print:grid-cols-4 print:gap-3">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">Total Invoiced</span>
             <Receipt className="h-4 w-4 text-indigo-600 dark:text-indigo-400 print:text-indigo-700 shrink-0" />
           </div>
-          <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2 tabular-nums">
-            Rs. {revenueSummary.totalInvoiced.toLocaleString()}
+          <h3 className="text-lg sm:text-xl xl:text-2xl print:text-base font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2 tabular-nums truncate">
+            {formatRs(revenueSummary.totalInvoiced)}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5">Total Billed Fees</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 tabular-nums">
+            {scopedBillableFees.length} invoices
+          </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">Recovered Fees</span>
             <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400 print:text-emerald-700 shrink-0" />
           </div>
-          <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-emerald-600 dark:text-emerald-400 print:text-emerald-700 mt-2 tabular-nums">
-            Rs. {revenueSummary.cashBankCollected.toLocaleString()}
+          <h3 className="text-lg sm:text-xl xl:text-2xl print:text-base font-extrabold text-emerald-600 dark:text-emerald-400 print:text-emerald-700 mt-2 tabular-nums truncate">
+            {formatRs(revenueSummary.cashBankCollected)}
           </h3>
           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold mt-0.5 tabular-nums">
-            {revenueSummary.cashBankRatePct}% Cash/Bank Recovery
+            {revenueSummary.cashBankRatePct}% recovered
             {revenueSummary.advanceSettled > 0
-              ? ` • +Rs. ${revenueSummary.advanceSettled.toLocaleString()} Advance`
+              ? ` • +${formatRs(revenueSummary.advanceSettled)} adv.`
               : ''}
           </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">Outstanding Dues</span>
             <TrendingDown className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700 shrink-0" />
           </div>
-          <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 mt-2 tabular-nums">
-            Rs. {revenueSummary.totalPending.toLocaleString()}
+          <h3 className="text-lg sm:text-xl xl:text-2xl print:text-base font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 mt-2 tabular-nums truncate">
+            {formatRs(revenueSummary.totalPending)}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 tabular-nums">{classFilteredDefaulters.length} Pending Students</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 tabular-nums">{classFilteredDefaulters.length} pending</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden print:bg-white print:border-slate-300 print:shadow-none print:break-inside-avoid">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 print:text-slate-600">
             <span className="text-xs font-bold uppercase tracking-wider">
               {selectedClassId === '__ALL__' ? 'Cash + Bank Net' : 'Class Cash + Bank'}
             </span>
             <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400 print:text-blue-700 shrink-0" />
           </div>
-          <h3 className="text-xl xl:text-2xl print:text-base font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2 tabular-nums">
-            Rs. {scopedWallet.netBalance.toLocaleString()}
+          <h3 className="text-lg sm:text-xl xl:text-2xl print:text-base font-extrabold text-slate-900 dark:text-white print:text-slate-900 mt-2 tabular-nums truncate">
+            {formatRs(scopedWallet.netBalance)}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 print:text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-            <span className="whitespace-nowrap">Cash: {scopedWallet.cashBalance.toLocaleString()}</span>
+            <span className="whitespace-nowrap">Cash: {formatRs(scopedWallet.cashBalance)}</span>
             <span className="text-slate-300 dark:text-slate-600 print:text-slate-400" aria-hidden="true">|</span>
-            <span className="whitespace-nowrap">Bank: {scopedWallet.bankBalance.toLocaleString()}</span>
+            <span className="whitespace-nowrap">Bank: {formatRs(scopedWallet.bankBalance)}</span>
           </p>
         </div>
       </div>
@@ -851,19 +857,19 @@ export function AccountantReports() {
                   <div className="flex items-center justify-between min-[420px]:block gap-2">
                     <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Billed</span>
                     <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums whitespace-nowrap">
-                      Rs {row.billed.toLocaleString()}
+                      {formatRs(row.billed)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between min-[420px]:block gap-2">
                     <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Recovered</span>
                     <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                      Rs {row.collected.toLocaleString()}
+                      {formatRs(row.collected)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between min-[420px]:block min-[420px]:text-right gap-2">
                     <span className="text-[10px] uppercase text-slate-500 dark:text-slate-400 block">Pending</span>
                     <span className="font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
-                      Rs {row.pending.toLocaleString()}
+                      {formatRs(row.pending)}
                     </span>
                   </div>
                 </div>
@@ -914,31 +920,72 @@ export function AccountantReports() {
         </div>
       </div>
 
-      {/* Defaulters Master List */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4 print:bg-white print:border-slate-300 print:shadow-none">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 print:text-slate-800 flex items-center gap-2 tabular-nums">
-            <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700 shrink-0" /> Defaulters Master List (
-            {defaulterSearch.trim()
-              ? `${filteredDefaulters.length} / ${classFilteredDefaulters.length}`
-              : classFilteredDefaulters.length})
-          </h2>
+      {/* Defaulters Master List (Collapsible Dropdown — auto-expanded on print) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden print:bg-white print:border-slate-300 print:shadow-none print:overflow-visible">
+        <button
+          type="button"
+          onClick={() => setIsDefaultersOpen((prev) => !prev)}
+          aria-expanded={isDefaultersOpen}
+          aria-controls="defaulters-master-list-panel"
+          className="w-full p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 print:pointer-events-none"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 print:text-rose-700 shrink-0" />
+            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 print:text-slate-800 tabular-nums">
+              Defaulters Master List (
+              {defaulterSearch.trim()
+                ? `${filteredDefaulters.length} / ${classFilteredDefaulters.length}`
+                : classFilteredDefaulters.length})
+            </h2>
+            {classFilteredDefaulters.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 tabular-nums whitespace-nowrap">
+                Due: {formatRs(classFilteredDefaultersDueTotal)}
+              </span>
+            )}
+            {!isDefaultersOpen && selectedDefaulters.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 tabular-nums whitespace-nowrap print:hidden">
+                {selectedDefaulters.length} Selected
+              </span>
+            )}
+          </div>
 
-          <SearchBar
-            value={defaulterSearch}
-            onChange={(val) => {
-              setDefaulterSearch(val);
-              setMobileDefaulterPage(1);
-            }}
-            placeholder="Search student, father, RegNo, class, phone..."
-            ariaLabel="Search defaulters"
-            accentColor="emerald"
-            showResultCount
-            resultCount={filteredDefaulters.length}
-            totalCount={classFilteredDefaulters.length}
-            className="w-full sm:w-80 print:hidden"
-          />
-        </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0 print:hidden">
+            <span>{isDefaultersOpen ? 'Hide List' : 'Show List'}</span>
+            <ChevronDown
+              className={cn(
+                'h-4 w-4 transition-transform duration-200',
+                isDefaultersOpen && 'rotate-180'
+              )}
+            />
+          </span>
+        </button>
+
+        <div
+          id="defaulters-master-list-panel"
+          className={cn(
+            'border-t border-slate-200 dark:border-slate-800 p-4 sm:p-6 pt-4 space-y-4 print:block print:border-slate-300',
+            !isDefaultersOpen && 'hidden'
+          )}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Select students to send batch App Push reminders or copy summary.
+            </p>
+            <SearchBar
+              value={defaulterSearch}
+              onChange={(val) => {
+                setDefaulterSearch(val);
+                setMobileDefaulterPage(1);
+              }}
+              placeholder="Search student, father, RegNo, class, phone..."
+              ariaLabel="Search defaulters"
+              accentColor="emerald"
+              showResultCount
+              resultCount={filteredDefaulters.length}
+              totalCount={classFilteredDefaulters.length}
+              className="w-full sm:w-80 print:hidden"
+            />
+          </div>
 
         {/* Batch Defaulter Action Bar */}
         {selectedDefaulters.length > 0 && (
@@ -948,7 +995,7 @@ export function AccountantReports() {
                 {selectedDefaulters.length} Selected
               </span>
               <span className="text-slate-200 font-medium tabular-nums">
-                Total Due: <strong>Rs. {selectedDefaultersTotal.toLocaleString()}</strong>
+                Total Due: <strong>{formatRs(selectedDefaultersTotal)}</strong>
               </span>
               <button
                 type="button"
@@ -968,7 +1015,7 @@ export function AccountantReports() {
                 className="min-h-[44px] md:min-h-[34px] px-3 rounded-lg border-slate-600 bg-slate-800/80 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <Copy className="h-3.5 w-3.5 shrink-0" />
-                <span>Copy Selected Defaulters Summary</span>
+                <span>Copy Summary</span>
               </Button>
               <Button
                 type="button"
@@ -1016,7 +1063,7 @@ export function AccountantReports() {
           {classFilteredDefaulters.length === 0 ? (
             <div className="p-6 text-center text-emerald-600 dark:text-emerald-400 font-semibold text-xs rounded-xl border border-dashed border-emerald-200 dark:border-emerald-800 flex flex-col items-center justify-center gap-1.5">
               <CheckCircle2 className="h-6 w-6" />
-              <span>Zero defaulters — 100% fee clearance!</span>
+              <span>No defaulters.</span>
             </div>
           ) : filteredDefaulters.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
@@ -1053,7 +1100,7 @@ export function AccountantReports() {
                       </div>
                     </label>
                     <span className="font-extrabold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
-                      Rs {d.dueAmount.toLocaleString()}
+                      {formatRs(d.dueAmount)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
@@ -1182,7 +1229,7 @@ export function AccountantReports() {
                     {d.unpaidCount}
                   </td>
                   <td className="p-3.5 text-right font-extrabold text-rose-600 dark:text-rose-400 print:text-rose-700 tabular-nums whitespace-nowrap">
-                    Rs {d.dueAmount.toLocaleString()}
+                    {formatRs(d.dueAmount)}
                   </td>
                   <td className="p-3.5 text-right print:hidden">
                     <div className="inline-flex items-center gap-1.5">
@@ -1230,7 +1277,7 @@ export function AccountantReports() {
                   <td colSpan={8} className="p-8 text-center text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-semibold">
                     <div className="flex flex-col items-center justify-center gap-1.5">
                       <CheckCircle2 className="h-6 w-6" />
-                      <span>Zero defaulters — 100% fee clearance!</span>
+                      <span>No defaulters.</span>
                     </div>
                   </td>
                 </tr>
@@ -1243,6 +1290,7 @@ export function AccountantReports() {
               ) : null}
             </tbody>
           </table>
+        </div>
         </div>
       </div>
 
@@ -1262,19 +1310,19 @@ export function AccountantReports() {
           <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 flex flex-col items-start gap-0.5 min-w-0">
             <span className="font-semibold text-emerald-800 dark:text-emerald-300">Cash/Bank Collected</span>
             <span className="font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums text-sm">
-              Rs. {revenueSummary.cashBankCollected.toLocaleString()}
+              {formatRs(revenueSummary.cashBankCollected)}
             </span>
           </div>
           <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-900/50 flex flex-col items-start gap-0.5 min-w-0">
             <span className="font-semibold text-indigo-800 dark:text-indigo-300">Advance-Settled Revenue</span>
             <span className="font-extrabold text-indigo-700 dark:text-indigo-300 tabular-nums text-sm">
-              Rs. {revenueSummary.advanceSettled.toLocaleString()}
+              {formatRs(revenueSummary.advanceSettled)}
             </span>
           </div>
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col items-start gap-0.5 min-w-0">
             <span className="font-semibold text-slate-700 dark:text-slate-200">Total Settled (Cash/Bank + Adv.)</span>
             <span className="font-extrabold text-slate-900 dark:text-white tabular-nums text-sm">
-              Rs. {revenueSummary.totalSettled.toLocaleString()}
+              {formatRs(revenueSummary.totalSettled)}
             </span>
           </div>
         </div>
@@ -1302,7 +1350,7 @@ export function AccountantReports() {
                   </p>
                 </div>
                 <span className="font-extrabold text-slate-900 dark:text-white shrink-0 tabular-nums whitespace-nowrap">
-                  Rs. {row.total_amount.toLocaleString()}
+                  {formatRs(row.total_amount)}
                 </span>
               </div>
             ))
@@ -1342,7 +1390,7 @@ export function AccountantReports() {
                       {row.count} Invoices
                     </td>
                     <td className="p-3.5 text-right font-extrabold text-slate-900 dark:text-white print:text-slate-900 tabular-nums whitespace-nowrap">
-                      Rs. {row.total_amount.toLocaleString()}
+                      {formatRs(row.total_amount)}
                     </td>
                   </tr>
                 ))

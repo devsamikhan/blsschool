@@ -600,7 +600,7 @@ export function TeacherCardsPage() {
     <div
       className={cn(
         'w-full max-w-full overflow-x-clip space-y-4',
-        selectedTeachers.length > 0 ? 'pb-28 sm:pb-24' : 'pb-8'
+        selectedTeachers.length > 0 ? 'pb-40 lg:pb-24' : 'pb-8'
       )}
     >
       {/* Compact Header Strip */}
@@ -889,7 +889,7 @@ export function TeacherCardsPage() {
           {/* Desktop Table View */}
           {viewMode === 'table' && (
             <div className="hidden md:block rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto overscroll-x-contain">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/60 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -1161,9 +1161,9 @@ export function TeacherCardsPage() {
         <div
           role="region"
           aria-label="Selected teachers batch actions"
-          className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 w-max max-w-[calc(100vw-1rem)] animate-in fade-in slide-in-from-bottom-4 duration-200"
+          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-1/2 -translate-x-1/2 z-40 w-max max-w-[calc(100vw-1rem)] animate-in fade-in slide-in-from-bottom-4 duration-200"
         >
-          <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-slate-900/95 dark:bg-slate-950/95 px-3 py-2 text-white shadow-2xl shadow-slate-950/50 backdrop-blur-md">
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-slate-900 dark:bg-slate-950 px-3 py-2 text-white shadow-2xl shadow-slate-950/50">
             <span className="inline-flex items-center gap-1.5 pr-2 sm:border-r sm:border-white/15 text-xs font-bold text-slate-100 whitespace-nowrap tabular-nums">
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[11px] font-black text-slate-950">
                 {selectedTeachers.length}

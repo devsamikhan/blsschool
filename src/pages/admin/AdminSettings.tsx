@@ -995,15 +995,15 @@ export function AdminSettings() {
         <div className="relative z-10 space-y-3">
           <div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Admin &amp; Institutional Settings
+              Settings
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Manage administrator credentials, campus identity &amp; SaaS plan limits, cloud backups, and factory reset.
+              Manage profile, school identity, plan limits, and backups.
             </p>
           </div>
 
           <div className="relative">
-            <div className="flex flex-nowrap overflow-x-auto scroll-touch no-scrollbar gap-2 pt-1 pr-8">
+            <div className="flex flex-nowrap overflow-x-auto overscroll-x-contain no-scrollbar gap-2 pt-1 pr-8">
               <button
                 type="button"
                 className={cn(
@@ -1014,7 +1014,7 @@ export function AdminSettings() {
                 )}
                 onClick={() => handleTabChange('profile')}
               >
-                Admin Profile
+                Profile
               </button>
               <button
                 type="button"
@@ -1026,7 +1026,7 @@ export function AdminSettings() {
                 )}
                 onClick={() => handleTabChange('school')}
               >
-                School Identity &amp; SaaS Plan
+                School &amp; Plan
               </button>
               <button
                 type="button"
@@ -1038,7 +1038,7 @@ export function AdminSettings() {
                 )}
                 onClick={() => handleTabChange('backup')}
               >
-                Database &amp; Backups
+                Backups
               </button>
             </div>
             <div className="pointer-events-none absolute right-0 top-2 bottom-0 w-8 bg-gradient-to-l from-white dark:from-slate-900 to-transparent sm:hidden" />
@@ -1057,8 +1057,8 @@ export function AdminSettings() {
                   <Globe className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Official School Profile</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">This information syncs with your SaaS campus tenant and appears on passes, slips, and fee vouchers.</p>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">School Profile</h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Appears on ID cards, reports, and fee vouchers.</p>
                 </div>
               </div>
 
@@ -1206,11 +1206,8 @@ export function AdminSettings() {
                   </div>
                   <div className="min-w-0">
                     <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                      SaaS Subscription &amp; Module Entitlements
+                      Subscription &amp; Modules
                     </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Read-only campus plan limits, quota utilization, and active feature flags.
-                    </p>
                   </div>
                 </div>
                 <span
@@ -1243,7 +1240,7 @@ export function AdminSettings() {
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Student Quota
                     </span>
-                    <span className="font-bold text-slate-900 dark:text-white">
+                    <span className="font-bold text-slate-900 dark:text-white tabular-nums">
                       {usageMetrics.activeStudents} / {usageMetrics.tier.maxStudents}
                     </span>
                   </div>
@@ -1266,7 +1263,7 @@ export function AdminSettings() {
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       AI Monthly Quota
                     </span>
-                    <span className="font-bold text-slate-900 dark:text-white">
+                    <span className="font-bold text-slate-900 dark:text-white tabular-nums">
                       {usageMetrics.aiCallsUsed} / {usageMetrics.aiMonthlyQuota}
                     </span>
                   </div>
@@ -1390,8 +1387,7 @@ export function AdminSettings() {
                   <Database className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Database Backup &amp; Disaster Recovery</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Download a complete snapshot of all school records or restore from a previous backup file.</p>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Backup &amp; Restore</h2>
                 </div>
               </div>
 
@@ -1443,10 +1439,10 @@ export function AdminSettings() {
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-base font-bold text-rose-700 dark:text-rose-400">
-                    Factory Reset &amp; Production Clean-Up
+                    Factory Reset
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Removes all test students, sample classes, and dummy fee records. The Root Admin (<span className="font-mono font-bold">ADM001</span>) is preserved.
+                    Removes test records while keeping Root Admin (<span className="font-mono font-bold">ADM001</span>).
                   </p>
                 </div>
               </div>

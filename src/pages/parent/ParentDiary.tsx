@@ -162,7 +162,7 @@ export function ParentDiary() {
         statusByChild[k.id] = 'unmarked';
       });
       allAttendance.forEach((record: AttendanceRecord) => {
-        if (record.date !== todayYmd) return;
+        if (record.classId === '__TEACHER_ATTENDANCE__' || record.date !== todayYmd) return;
         record.records?.forEach((r) => {
           if (activeKidIds.has(r.studentId)) {
             statusByChild[r.studentId] = r.status;
@@ -524,10 +524,10 @@ export function ParentDiary() {
           </div>
           <div className="space-y-2">
             <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-              No Linked Student for Diary Hub
+              No Student Linked
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
-              Your guardian account does not have an active linked student record yet. Please contact the school office or sign in using your child&apos;s App Registration ID (e.g. <span className="font-mono font-semibold">BLS-25-0001</span>) and PIN.
+              No active student is linked to this account yet. Contact the school office or sign in with your child&apos;s Registration ID (e.g. <span className="font-mono font-semibold">BLS-25-0001</span>) and PIN.
             </p>
           </div>
           <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
@@ -573,7 +573,7 @@ export function ParentDiary() {
               Tap to switch child
             </span>
           </div>
-          <div className="flex items-stretch gap-2 overflow-x-auto pb-1 scroll-touch snap-x">
+          <div className="flex items-stretch gap-2 overflow-x-auto overscroll-x-contain pb-1 snap-x">
             {children.map((childItem) => {
               const isActive = childItem.id === selectedChild?.id;
               const childCls = classes.find((c) => c.id === childItem.classId);
@@ -674,24 +674,21 @@ export function ParentDiary() {
         <div className="flex items-start sm:items-center gap-4 min-w-0 w-full">
           <ModuleSpotSvg topic="diary" className="hidden sm:block shrink-0" />
           <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800 shrink-0">
-                Principal-Verified Diary Hub
-              </span>
-              {selectedChild && (
+            {selectedChild && (
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="inline-flex items-center gap-1.5 max-w-full truncate px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
                   <GraduationCap className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">
                     {selectedChild.name} &bull; Class {activeClassLabel}
                   </span>
                 </span>
-              )}
-            </div>
+              </div>
+            )}
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Classroom Daily Home Diary
+              Daily Home Diary
             </h1>
             <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm">
-              Review daily subject-wise homework approved by the Principal and download as a formatted PDF.
+              Principal-approved homework and notes.
             </p>
           </div>
         </div>
@@ -705,7 +702,7 @@ export function ParentDiary() {
               className="w-full sm:w-auto min-h-[44px] h-11 px-4 rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-bold gap-2 shrink-0"
             >
               <Copy className="h-4 w-4" />
-              Copy / WhatsApp Text
+              Copy for WhatsApp
             </Button>
             <Button
               type="button"
@@ -714,7 +711,7 @@ export function ParentDiary() {
               className="w-full sm:w-auto min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-2 shrink-0"
             >
               <Printer className="h-4 w-4" />
-              {isDownloadingPdf ? 'Generating PDF...' : 'Download Subject-Wise PDF'}
+              {isDownloadingPdf ? 'Generating PDF...' : 'Download PDF'}
             </Button>
           </div>
         )}
@@ -795,7 +792,7 @@ export function ParentDiary() {
             <div
               role="tablist"
               aria-label="Filter diary by subject"
-              className="flex items-center gap-2 overflow-x-auto pb-1 scroll-touch border-t border-slate-100 dark:border-slate-800 pt-3"
+              className="flex items-center gap-2 overflow-x-auto overscroll-x-contain pb-1 border-t border-slate-100 dark:border-slate-800 pt-3"
             >
               <button
                 type="button"
@@ -846,8 +843,8 @@ export function ParentDiary() {
                 Home Study Checklist
               </span>
             </div>
-            <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
-              {completionStats.completed} of {completionStats.total} {completionStats.total === 1 ? 'subject' : 'subjects'} completed
+            <span className="text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+              {completionStats.completed} / {completionStats.total} done
             </span>
           </div>
           <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">

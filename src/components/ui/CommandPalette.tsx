@@ -1183,7 +1183,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
-      className="fixed inset-0 z-[95] flex items-start justify-center pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-[calc(4.25rem+env(safe-area-inset-top,0px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] px-3 sm:px-4 pl-safe pr-safe bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-[95] flex items-start justify-center pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-[calc(4.25rem+env(safe-area-inset-top,0px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] px-3 sm:px-4 pl-safe pr-safe bg-slate-950/65 animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -1255,7 +1255,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           ref={listRef}
           role="listbox"
           aria-label="Matching pages and records"
-          className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2 scroll-touch"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-2 space-y-2 scroll-touch"
         >
           {groupedSections.length > 0 ? (
             groupedSections.map((section) => (

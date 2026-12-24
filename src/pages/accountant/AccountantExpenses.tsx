@@ -14,8 +14,10 @@ import {
 import {
   EXPENSE_CATEGORIES,
   convertNumberToWords,
+  formatRs,
   generateAtomicVoucherNo,
   isContraTransfer,
+  sanitizeMoney,
   todayLocalYmd,
 } from '@/lib/financeEngine';
 import {
@@ -244,8 +246,8 @@ export function AccountantExpenses() {
 
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmount = Number(formData.amount);
-    if (!formData.amount || isNaN(numericAmount) || numericAmount <= 0 || !formData.description) {
+    const numericAmount = sanitizeMoney(formData.amount);
+    if (!formData.amount || !Number.isFinite(numericAmount) || numericAmount <= 0 || !formData.description.trim()) {
       toast.error('Please provide a valid amount and description.');
       return;
     }
@@ -576,25 +578,40 @@ export function AccountantExpenses() {
     });
   }, [expenses, dateFrom, dateTo, hasDateFilter]);
 
+  const isRejectedExpense = (e: Expense) =>
+    String(e.approvedBy || '').trim().toLowerCase() === 'rejected';
+
   const totalExpenditure = useMemo(
     () =>
       dateFilteredExpenses
-        .filter((e) => !e.isContra && !isContraTransfer(e.category))
-        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+        .filter((e) => !e.isContra && !isContraTransfer(e.category) && !isRejectedExpense(e))
+        .reduce((sum, e) => sum + sanitizeMoney(e.amount), 0),
     [dateFilteredExpenses]
   );
   const salaryExpenditure = useMemo(
     () =>
       dateFilteredExpenses
-        .filter((e) => e.category === 'salary' || e.category === 'teachers_pay')
-        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+        .filter(
+          (e) =>
+            !e.isContra &&
+            !isContraTransfer(e.category) &&
+            !isRejectedExpense(e) &&
+            (e.category === 'salary' || e.category === 'teachers_pay')
+        )
+        .reduce((sum, e) => sum + sanitizeMoney(e.amount), 0),
     [dateFilteredExpenses]
   );
   const utilityExpenditure = useMemo(
     () =>
       dateFilteredExpenses
-        .filter((e) => ['electricity', 'water', 'maintenance', 'building_rent'].includes(e.category))
-        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+        .filter(
+          (e) =>
+            !e.isContra &&
+            !isContraTransfer(e.category) &&
+            !isRejectedExpense(e) &&
+            ['electricity', 'water', 'maintenance', 'building_rent'].includes(e.category)
+        )
+        .reduce((sum, e) => sum + sanitizeMoney(e.amount), 0),
     [dateFilteredExpenses]
   );
 
@@ -749,7 +766,7 @@ export function AccountantExpenses() {
               isContra ? 'text-indigo-600 dark:text-indigo-400' : 'text-rose-600 dark:text-rose-400'
             )}
           >
-            Rs {Number(row.amount || 0).toLocaleString()}
+            {formatRs(row.amount)}
           </span>
         );
       },
@@ -841,10 +858,10 @@ export function AccountantExpenses() {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Expense Registry &amp; Teacher Payroll
+              Expenses &amp; Payroll
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-              Track operational expenses, utility bills, building rent, and teacher salary disbursements.
+              Operational expenses, bills &amp; salary vouchers.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -852,14 +869,14 @@ export function AccountantExpenses() {
               to="/accountant/erp?tab=cash_bank"
               className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
             >
-              <span>Open ERP Cash/Vendors</span>
+              <span>Cash &amp; Vendors</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
             <Link
               to="/accountant/erp?tab=payroll"
               className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/70 transition-colors whitespace-nowrap"
             >
-              <span>Monthly Batch Payroll</span>
+              <span>Batch Payroll</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           </div>
@@ -918,7 +935,7 @@ export function AccountantExpenses() {
             onClick={openNewExpenseModal}
             className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
           >
-            <Plus className="h-4 w-4 shrink-0" /> <span>Single Salary Voucher / Expense</span>
+            <Plus className="h-4 w-4 shrink-0" /> <span>New Expense / Salary</span>
           </Button>
         </div>
       </div>
@@ -949,35 +966,35 @@ export function AccountantExpenses() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenditures</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">
-              Rs {totalExpenditure.toLocaleString()}
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Gross Expenses</p>
+            <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums truncate">
+              {formatRs(totalExpenditure)}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Excludes contra transfers</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Excl. contra &amp; rejected</p>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Payroll &amp; Salaries</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-              Rs {salaryExpenditure.toLocaleString()}
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Payroll</p>
+            <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums truncate">
+              {formatRs(salaryExpenditure)}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Staff &amp; teacher disbursements</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Staff &amp; teachers</p>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Rent &amp; Utilities</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums">
-              Rs {utilityExpenditure.toLocaleString()}
+            <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums truncate">
+              {formatRs(utilityExpenditure)}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Building &amp; facility bills</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Facility bills</p>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Vouchers Logged</p>
-            <h3 className="text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">{dateFilteredExpenses.length}</h3>
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Vouchers</p>
+            <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums truncate">{dateFilteredExpenses.length}</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {hasDateFilter ? 'Matching date range' : 'Active ledger entries'}
+              {hasDateFilter ? 'In range' : 'Active'}
             </p>
           </div>
         </div>
@@ -994,7 +1011,7 @@ export function AccountantExpenses() {
               <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
                 {isAdminOrPrincipal
                   ? 'Click Approve on any row to authorize and post.'
-                  : 'Admin or Principal authorization is required for these vouchers.'}
+                  : 'Requires Admin or Principal approval.'}
               </p>
             </div>
           </div>
@@ -1019,9 +1036,9 @@ export function AccountantExpenses() {
           <div className="flex items-center gap-3 text-xs text-rose-900 dark:text-rose-200">
             <Trash2 className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0" />
             <div>
-              <p className="font-bold">Trash Audit View Active ({deletedExpenses.length} soft-deleted vouchers)</p>
+              <p className="font-bold">Trash ({deletedExpenses.length})</p>
               <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
-                Soft-deleted expenditures are excluded from wallet balances. Click Restore on any row to reinstate it.
+                Excluded from balances. Restore anytime.
               </p>
             </div>
           </div>
@@ -1229,7 +1246,7 @@ export function AccountantExpenses() {
                         isContra ? 'text-indigo-600 dark:text-indigo-400' : 'text-rose-600 dark:text-rose-400'
                       )}
                     >
-                      Rs {Number(row.amount || 0).toLocaleString()}
+                      {formatRs(row.amount)}
                     </span>
                   </div>
 
@@ -1316,7 +1333,7 @@ export function AccountantExpenses() {
             >
               Previous
             </Button>
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
               Page {safeMobilePage} of {mobileTotalPages}
             </span>
             <Button
@@ -1371,8 +1388,8 @@ export function AccountantExpenses() {
           setIsModalOpen(false);
           setEditingExpense(null);
         }}
-        title={editingExpense ? `Edit Expense (${editingExpense.receiptNo || editingExpense.id})` : 'Single Salary Voucher / Expense'}
-        subtitle={editingExpense ? 'Update expenditure details and audit trail.' : 'Record one expense or a Single Salary Voucher. For all staff at once, use Monthly Batch Payroll in ERP.'}
+        title={editingExpense ? `Edit Expense (${editingExpense.receiptNo || editingExpense.id})` : 'New Expense / Salary Voucher'}
+        subtitle={editingExpense ? 'Update voucher details.' : 'Single entry. Use Batch Payroll for all staff.'}
         maxWidth="lg"
       >
         <form onSubmit={handleSaveExpense} className="space-y-4">
@@ -1387,7 +1404,7 @@ export function AccountantExpenses() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="exp-form-date" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                Expense Date *
+                Date *
               </label>
               <input
                 id="exp-form-date"
@@ -1401,7 +1418,7 @@ export function AccountantExpenses() {
 
             <div>
               <label htmlFor="exp-form-category" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                Expense Category *
+                Category *
               </label>
               <select
                 id="exp-form-category"
@@ -1435,7 +1452,7 @@ export function AccountantExpenses() {
 
             <div>
               <label htmlFor="exp-form-method" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                Payment Wallet *
+                Wallet *
               </label>
               <select
                 id="exp-form-method"
@@ -1443,10 +1460,14 @@ export function AccountantExpenses() {
                 onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value as Expense['paymentMethod'] })}
                 className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
               >
-                <option value="cash">Cash in Hand (Cash Wallet)</option>
-                <option value="bank">Bank Transfer (Bank Wallet)</option>
-                <option value="cheque">Bank Cheque (Bank Wallet)</option>
-                <option value="online">Online Payment (Bank Wallet)</option>
+                <option value="cash">Cash Box</option>
+                <option value="bank">Bank Deposit</option>
+                {editingExpense && editingExpense.paymentMethod === 'cheque' && (
+                  <option value="cheque">Cheque (Legacy)</option>
+                )}
+                {editingExpense && editingExpense.paymentMethod === 'online' && (
+                  <option value="online">Online (Legacy)</option>
+                )}
               </select>
             </div>
 
@@ -1473,7 +1494,7 @@ export function AccountantExpenses() {
 
             <div>
               <label htmlFor="exp-form-paid-to" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                Paid To / Payee Name *
+                Payee *
               </label>
               <input
                 id="exp-form-paid-to"
@@ -1488,7 +1509,7 @@ export function AccountantExpenses() {
 
             <div>
               <label htmlFor="exp-form-invoice" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                Vendor Invoice / Bill #
+                Bill / Invoice #
               </label>
               <input
                 id="exp-form-invoice"
@@ -1502,7 +1523,7 @@ export function AccountantExpenses() {
 
             <div className="sm:col-span-2">
               <label htmlFor="exp-form-description" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5">
-                Description &amp; Details *
+                Description *
               </label>
               <textarea
                 id="exp-form-description"
@@ -1542,7 +1563,7 @@ export function AccountantExpenses() {
         isOpen={!!trashTargetExpense}
         onClose={() => setTrashTargetExpense(null)}
         title="Move Expense to Trash?"
-        subtitle="Soft-deleted entries are archived in the audit log and can be restored anytime"
+        subtitle="Archived in trash. Can be restored anytime."
         maxWidth="sm"
       >
         {trashTargetExpense && (
@@ -1563,7 +1584,7 @@ export function AccountantExpenses() {
               <div className="flex flex-wrap justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">Amount:</span>
                 <span className="font-extrabold text-rose-600 dark:text-rose-400 text-right tabular-nums whitespace-nowrap">
-                  Rs {Number(trashTargetExpense.amount || 0).toLocaleString()}
+                  {formatRs(trashTargetExpense.amount)}
                 </span>
               </div>
               <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 break-words">

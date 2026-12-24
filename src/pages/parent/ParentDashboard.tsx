@@ -50,7 +50,6 @@ import {
   ChevronRight,
   GraduationCap,
   MessageSquare,
-  Sparkles,
   XCircle,
   Megaphone,
   ExternalLink,
@@ -192,10 +191,25 @@ function getAttendanceTimestampMs(record: AttendanceRecord & { updatedAt?: strin
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function formatRoleLabel(role?: string): string {
+  if (!role) return 'Staff';
+  const labels: Record<string, string> = {
+    superadmin: 'Super Admin',
+    principal: 'Principal',
+    vice_principal: 'Vice Principal',
+    admin: 'Admin',
+    accountant: 'Accountant',
+    teacher: 'Teacher',
+    parent: 'Parent',
+    student: 'Student',
+  };
+  return labels[role] || role.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 function dedupeAttendanceByDateAndClass(records: AttendanceRecord[]): AttendanceRecord[] {
   const byKey = new Map<string, AttendanceRecord>();
   for (const rec of records) {
-    if (!rec?.date || !rec?.classId) continue;
+    if (!rec?.date || !rec?.classId || rec.classId === '__TEACHER_ATTENDANCE__') continue;
     const key = `${rec.date}::${rec.classId}`;
     const prev = byKey.get(key);
     if (!prev) {
@@ -550,6 +564,9 @@ export function ParentDashboard() {
         }
       } catch (error) {
         console.error('Failed to load parent dashboard', error);
+        if (!options?.silent) {
+          toast.error('Failed to load dashboard. Please try again.');
+        }
       } finally {
         if (reqId === requestSeqRef.current) {
           if (!options?.silent) {
@@ -1406,7 +1423,7 @@ export function ParentDashboard() {
               Tap to switch child
             </span>
           </div>
-          <div className="flex items-stretch gap-2 overflow-x-auto pb-1 scroll-touch snap-x">
+          <div className="flex items-stretch gap-2 overflow-x-auto overscroll-x-contain pb-1 snap-x">
             {linkedChildren.map((childItem) => {
               const isActive = childItem.id === selectedStudentId;
               const childCls = allClassesList.find((c) => c.id === childItem.classId);
@@ -1566,10 +1583,7 @@ export function ParentDashboard() {
                 </span>
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold shrink-0">
-                  <Sparkles className="h-3 w-3 shrink-0" /> Guardian Desk
-                </span>
-                <span className="inline-flex items-center max-w-full truncate px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono text-[11px] font-bold border border-slate-200/80 dark:border-slate-700">
+                <span className="inline-flex items-center max-w-full truncate px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono tabular-nums text-[11px] font-bold border border-slate-200/80 dark:border-slate-700">
                   RegNo: {childRegNo}
                 </span>
               </div>
@@ -1658,11 +1672,8 @@ export function ParentDashboard() {
               </div>
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  School Announcements &amp; Circulars ({parentAnnouncements.length})
+                  School Notices ({parentAnnouncements.length})
                 </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Latest notices from Principal &amp; School Office
-                </p>
               </div>
             </div>
             {parentAnnouncements.length > 2 && (
@@ -1785,9 +1796,9 @@ export function ParentDashboard() {
                 size="sm"
                 variant="outline"
                 onClick={handlePrintStudentAttendanceReport}
-                className="min-h-[36px] flex-1 px-2.5 rounded-lg text-[11px] font-semibold gap-1 bg-white dark:bg-slate-900"
+                className="min-h-[44px] flex-1 px-2.5 rounded-lg text-[11px] font-semibold gap-1 bg-white dark:bg-slate-900"
               >
-                <Printer className="h-3 w-3 shrink-0" /> Print Report
+                <Printer className="h-3.5 w-3.5 shrink-0" /> Print Report
               </Button>
               <Button
                 type="button"
@@ -1795,10 +1806,10 @@ export function ParentDashboard() {
                 variant="outline"
                 disabled={isDownloadingAttendancePdf}
                 onClick={handleDownloadStudentAttendancePdf}
-                className="min-h-[36px] flex-1 px-2.5 rounded-lg text-[11px] font-semibold gap-1 bg-white dark:bg-slate-900 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
+                className="min-h-[44px] flex-1 px-2.5 rounded-lg text-[11px] font-semibold gap-1 bg-white dark:bg-slate-900 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
               >
-                <FileDown className="h-3 w-3 shrink-0" />{' '}
-                {isDownloadingAttendancePdf ? 'Generating...' : 'Download A4 PDF'}
+                <FileDown className="h-3.5 w-3.5 shrink-0" />{' '}
+                {isDownloadingAttendancePdf ? 'Generating...' : 'Download PDF'}
               </Button>
             </div>
           </div>
@@ -1871,7 +1882,7 @@ export function ParentDashboard() {
             <ModuleSpotSvg topic="attendance" className="w-14 h-11 shrink-0" />
             <span
               className={cn(
-                'shrink-0 max-w-[165px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold border',
+                'shrink-0 max-w-[165px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums border',
                 attendanceStats.percent === null
                   ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                   : attendanceStats.percent >= 75
@@ -1879,7 +1890,7 @@ export function ParentDashboard() {
                   : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
               )}
             >
-              {attendanceStats.percent === null ? 'No Logs Yet (—%)' : `${attendanceStats.percent}% Rate`}
+              {attendanceStats.percent === null ? 'No Logs Yet' : `${attendanceStats.percent}% Rate`}
             </span>
           </div>
           <div className="min-w-0 space-y-1.5">
@@ -1938,7 +1949,7 @@ export function ParentDashboard() {
           </div>
           <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
-              <span className="truncate">Alerts &amp; Absent Notices</span>
+              <span className="truncate">Alerts &amp; Absences</span>
               <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 group-hover:translate-x-0.5 group-hover:text-rose-500 transition-all" />
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
@@ -1966,7 +1977,7 @@ export function ParentDashboard() {
             <ModuleSpotSvg topic="fees" className="w-14 h-11 shrink-0" />
             <span
               className={cn(
-                'shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold border',
+                'shrink-0 max-w-[160px] truncate px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums border',
                 feeStats.totalPending > 0
                   ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                   : 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -2097,7 +2108,7 @@ export function ParentDashboard() {
                 size="sm"
                 variant="outline"
                 onClick={handlePrintStudentAttendanceReport}
-                className="min-h-[40px] flex-1 sm:flex-initial px-3 rounded-xl text-xs font-semibold gap-1.5 bg-white dark:bg-slate-900"
+                className="min-h-[44px] flex-1 sm:flex-initial px-3 rounded-xl text-xs font-semibold gap-1.5 bg-white dark:bg-slate-900"
               >
                 <Printer className="h-3.5 w-3.5 shrink-0" /> Print Report
               </Button>
@@ -2106,10 +2117,10 @@ export function ParentDashboard() {
                 size="sm"
                 disabled={isDownloadingAttendancePdf}
                 onClick={handleDownloadStudentAttendancePdf}
-                className="min-h-[40px] flex-1 sm:flex-initial px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1.5"
+                className="min-h-[44px] flex-1 sm:flex-initial px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1.5"
               >
                 <FileDown className="h-3.5 w-3.5 shrink-0" />
-                {isDownloadingAttendancePdf ? 'Generating...' : 'Download A4 PDF'}
+                {isDownloadingAttendancePdf ? 'Generating...' : 'Download PDF'}
               </Button>
             </div>
           </div>
@@ -2181,7 +2192,7 @@ export function ParentDashboard() {
                 No attendance records logged yet.
               </div>
             ) : (
-              <div className="space-y-2 sm:max-h-72 sm:overflow-y-auto sm:pr-1">
+              <div className="space-y-2">
                 {attendanceLogs.map((log) => {
                   const checkInText = formatCheckInBadgeText(log);
                   return (
@@ -2313,7 +2324,7 @@ export function ParentDashboard() {
                               {cfg.label}
                             </span>
                             <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 min-w-0 break-words">
-                              {notif.senderName} ({notif.senderRole})
+                              {notif.senderName} ({formatRoleLabel(notif.senderRole)})
                             </span>
                           </div>
                           <h5 className="text-sm font-bold text-slate-900 dark:text-white break-words">
@@ -2464,7 +2475,7 @@ export function ParentDashboard() {
               <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
                 Total Paid
               </p>
-              <p className="text-xl font-extrabold text-emerald-800 dark:text-emerald-200 mt-1 flex items-center gap-1.5">
+              <p className="text-xl font-extrabold tabular-nums text-emerald-800 dark:text-emerald-200 mt-1 flex items-center gap-1.5">
                 <Wallet className="h-4 w-4" />
                 Rs {feeStats.totalPaid.toLocaleString()}
               </p>
@@ -2473,7 +2484,7 @@ export function ParentDashboard() {
               <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
                 Pending Balance
               </p>
-              <p className="text-xl font-extrabold text-amber-800 dark:text-amber-200 mt-1 flex items-center gap-1.5">
+              <p className="text-xl font-extrabold tabular-nums text-amber-800 dark:text-amber-200 mt-1 flex items-center gap-1.5">
                 <Wallet className="h-4 w-4" />
                 Rs {feeStats.totalPending.toLocaleString()}
               </p>
@@ -2487,10 +2498,10 @@ export function ParentDashboard() {
                   Advance Wallet Credit
                 </p>
                 <p className="text-[11px] text-indigo-600/90 dark:text-indigo-300/90">
-                  Available credit balance (excluded from paid tuition total)
+                  Credit on file
                 </p>
               </div>
-              <span className="text-base font-extrabold text-indigo-800 dark:text-indigo-200 shrink-0">
+              <span className="text-base font-extrabold tabular-nums text-indigo-800 dark:text-indigo-200 shrink-0">
                 Rs {feeStats.advanceBalance.toLocaleString()}
               </span>
             </div>
@@ -2568,8 +2579,8 @@ export function ParentDashboard() {
       <AppModal
         isOpen={activePopup === 'diary'}
         onClose={() => setActivePopup(null)}
-        title="Home Diary & Class Homework"
-        subtitle={`Class ${classLabel} • ${childHomeworks.length} Principal-approved subject tasks`}
+        title="Home Diary"
+        subtitle={`Class ${classLabel} • ${childHomeworks.length} approved entries`}
         maxWidth="lg"
       >
         <div className="space-y-4">
@@ -2900,7 +2911,7 @@ export function ParentDashboard() {
                     </div>
 
                     {/* Desktop / Tablet Subject Table */}
-                    <div className="hidden sm:block overflow-x-auto rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
+                    <div className="hidden sm:block overflow-x-auto overscroll-x-contain rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
                       <table className="hidden sm:table w-full text-xs text-left">
                         <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase text-slate-600 dark:text-slate-300">
                           <tr>
@@ -3013,11 +3024,11 @@ export function ParentDashboard() {
       <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            {schoolDisplayName} — Parent Helpline
+            {schoolDisplayName} — Helpline
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Need help with fee vouchers, attendance, or homework? Reach the school office directly at{' '}
-            <span className="font-mono font-semibold">{helplineFormatted}</span>.
+            Questions? Call or message the office at{' '}
+            <span className="font-mono tabular-nums font-semibold">{helplineFormatted}</span>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">

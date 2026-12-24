@@ -24,10 +24,12 @@ import { getAllClasses, getAllFeeRecordsWithDeleted, getAllUsers } from '@/lib/a
 import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '@/lib/events';
 import {
   buildWhatsAppReminderMessage,
+  calculateStudentAdvanceWallet,
   formatRs,
   isAdvanceFeeRecord,
   isFeeOverdue,
   resolveReceivedAmount,
+  sanitizeMoney,
 } from '@/lib/financeEngine';
 import { downloadSmartA4Pdf, resolveCurrentPrintActor } from '@/lib/pdf/pythonPrintClient';
 import { formatPkPhone } from '@/lib/phoneUtils';
@@ -80,10 +82,23 @@ export function AccountantStudentLedger() {
   const { studentId = '' } = useParams<{ studentId: string }>();
   const navigate = useNavigate();
   const { user: authUser, activeTenant } = useAuth();
+  const roleLower = (authUser?.role || '').toLowerCase();
   const roleBasePath =
-    (authUser?.role || '').toLowerCase() === 'vice_principal'
+    roleLower === 'vice_principal'
       ? 'vice_principal'
-      : 'accountant';
+      : roleLower === 'admin'
+        ? 'admin'
+        : 'accountant';
+  const feeHubPath =
+    roleLower === 'admin' ? '/admin/accounting-erp?tab=student_fees' : `/${roleBasePath}/fees`;
+  const buildCollectUrl = (feeId: string) =>
+    roleLower === 'admin'
+      ? `/admin/accounting-erp?tab=student_fees&student=${encodeURIComponent(studentId)}`
+      : `/${roleBasePath}/fees?collect=${encodeURIComponent(feeId)}`;
+  const buildStudentFeesUrl = (id: string) =>
+    roleLower === 'admin'
+      ? `/admin/accounting-erp?tab=student_fees&student=${encodeURIComponent(id)}`
+      : `/${roleBasePath}/fees?student=${encodeURIComponent(id)}`;
 
   const targetTenantId = useMemo(
     () => normalizeTenantId(activeTenant?.id || authUser?.tenantId),
@@ -277,7 +292,7 @@ export function AccountantStudentLedger() {
     let overdueCount = 0;
 
     for (const f of billableFees) {
-      const total = Number(f.totalFee) || 0;
+      const total = sanitizeMoney(f.totalFee);
       const received = resolveReceivedAmount(f);
       const balance = Math.max(0, total - received);
       totalBilled += total;
@@ -288,11 +303,7 @@ export function AccountantStudentLedger() {
       }
     }
 
-    const advanceCredit = advanceRecords.reduce((sum, rec) => {
-      const credit = resolveReceivedAmount(rec) || Number(rec.totalFee) || 0;
-      const applied = String(rec.description || '').toLowerCase().includes('[applied to');
-      return applied ? sum : sum + credit;
-    }, 0);
+    const advanceCredit = calculateStudentAdvanceWallet(studentFees).advanceBalance;
 
     return {
       totalBilled,
@@ -302,7 +313,7 @@ export function AccountantStudentLedger() {
       advanceCredit,
       challanCount: billableFees.length,
     };
-  }, [advanceRecords, billableFees]);
+  }, [billableFees, studentFees]);
 
   const firstUnpaidFee = useMemo(() => {
     return [...billableFees]
@@ -474,7 +485,9 @@ export function AccountantStudentLedger() {
             <ArrowLeft className="h-4 w-4" /> Go Back
           </Button>
           <Button asChild className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white">
-            <Link to={`/${roleBasePath}/fees`}>Open Fee Collection</Link>
+            <Link to={feeHubPath}>
+              {roleLower === 'admin' ? 'Back to Student Fee History' : 'Open Fee Collection'}
+            </Link>
           </Button>
         </div>
       </div>
@@ -483,8 +496,8 @@ export function AccountantStudentLedger() {
 
   const regDisplay = student.regNo || student.schoolId || student.id;
   const collectTarget = firstUnpaidFee
-    ? `/${roleBasePath}/fees?collect=${encodeURIComponent(firstUnpaidFee.id)}`
-    : `/${roleBasePath}/fees?student=${encodeURIComponent(student.id)}`;
+    ? buildCollectUrl(firstUnpaidFee.id)
+    : buildStudentFeesUrl(student.id);
 
   return (
     <div className="space-y-5 pb-16 min-w-0">
@@ -502,7 +515,7 @@ export function AccountantStudentLedger() {
           </Button>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            Student Fee Ledger Only
+            Student Ledger
           </span>
         </div>
 
@@ -618,7 +631,7 @@ export function AccountantStudentLedger() {
                 onClick={() => setVoucherFee(billableFees[0])}
                 className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold"
               >
-                <Printer className="h-4 w-4 shrink-0" /> 2×A5 Challan
+                <Printer className="h-4 w-4 shrink-0" /> Challan
               </Button>
             )}
             <Button
@@ -696,7 +709,7 @@ export function AccountantStudentLedger() {
             {formatRs(stats.totalDue)}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {stats.overdueCount > 0 ? `${stats.overdueCount} overdue` : 'No overdue challans'}
+            {stats.overdueCount > 0 ? `${stats.overdueCount} overdue` : 'None overdue'}
           </p>
         </div>
 
@@ -710,8 +723,8 @@ export function AccountantStudentLedger() {
           >
             {formatRs(stats.advanceCredit)}
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {advanceRecords.length} credit record{advanceRecords.length === 1 ? '' : 's'}
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            {advanceRecords.length} credit{advanceRecords.length === 1 ? '' : 's'}
           </p>
         </div>
       </div>
@@ -719,14 +732,9 @@ export function AccountantStudentLedger() {
       {/* Challan & Fee History */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-              Challan &amp; Fee History
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              All monthly, annual, and other fee challans issued for {student.name}.
-            </p>
-          </div>
+          <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+            Challan &amp; Fee History
+          </h2>
           <Badge variant="outline" className="text-xs">
             {billableFees.length} Records
           </Badge>
@@ -734,7 +742,7 @@ export function AccountantStudentLedger() {
 
         {billableFees.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-            No fee challans have been generated for {student.name} yet.
+            No fee challans yet.
           </div>
         ) : (
           <>
@@ -790,8 +798,8 @@ export function AccountantStudentLedger() {
                           size="sm"
                           className="flex-1 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
                         >
-                          <Link to={`/${roleBasePath}/fees?collect=${encodeURIComponent(f.id)}`}>
-                            Collect
+                          <Link to={buildCollectUrl(f.id)}>
+                            {roleLower === 'admin' ? 'Open in ERP' : 'Collect'}
                           </Link>
                         </Button>
                       )}
@@ -802,7 +810,7 @@ export function AccountantStudentLedger() {
                         onClick={() => setVoucherFee(f)}
                         className="flex-1 min-h-[40px] rounded-xl text-xs font-semibold"
                       >
-                        <Printer className="h-3.5 w-3.5" /> 2×A5 Challan
+                        <Printer className="h-3.5 w-3.5" /> Challan
                       </Button>
                     </div>
                   </div>
@@ -871,8 +879,8 @@ export function AccountantStudentLedger() {
                                 size="sm"
                                 className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
                               >
-                                <Link to={`/${roleBasePath}/fees?collect=${encodeURIComponent(f.id)}`}>
-                                  Collect
+                                <Link to={buildCollectUrl(f.id)}>
+                                  {roleLower === 'admin' ? 'Open in ERP' : 'Collect'}
                                 </Link>
                               </Button>
                             )}
@@ -903,14 +911,9 @@ export function AccountantStudentLedger() {
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Receipt className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                Payment Receipt History
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Every fee payment received for {student.name}, newest first.
-              </p>
-            </div>
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+              Payment Receipt History
+            </h2>
           </div>
           <Badge variant="outline" className="text-xs">
             {paymentHistory.length} Receipts
@@ -919,7 +922,7 @@ export function AccountantStudentLedger() {
 
         {paymentHistory.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-            No payments recorded yet for {student.name}.
+            No payments recorded yet.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -948,7 +951,7 @@ export function AccountantStudentLedger() {
                         </Badge>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                    <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap tabular-nums">
                       {formatDateShort(p.date)}
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">

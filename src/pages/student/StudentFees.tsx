@@ -3,7 +3,8 @@ import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { FeeRecord, User } from '@/types';
 import { getFeeRecordsByStudent } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
-import { isAdvanceFeeRecord } from '@/lib/financeEngine';
+import { calculateStudentAdvanceWallet, isAdvanceFeeRecord } from '@/lib/financeEngine';
+import { toast } from 'sonner';
 import { 
   Receipt, Printer, Calendar, CheckCircle2, 
   Clock, AlertTriangle, LayoutGrid, Table as TableIcon, 
@@ -42,9 +43,13 @@ export function StudentFees() {
     setIsLoading(true);
     try {
       const records = await getFeeRecordsByStudent(user.id);
-      setFeeRecords(records.sort((a, b) => new Date(b.dueDate).getTime() - new Date(a.dueDate).getTime()));
+      setFeeRecords(
+        records
+          .filter((f) => !f.isDeleted)
+          .sort((a, b) => new Date(b.dueDate).getTime() - new Date(a.dueDate).getTime())
+      );
     } catch {
-      // Ignore
+      toast.error('Failed to load fee vouchers.');
     } finally {
       setIsLoading(false);
     }
@@ -61,23 +66,38 @@ export function StudentFees() {
     setVoucherModalOpen(true);
   };
 
-  // Metrics (exclude synthetic Advance Wallet holding records so totals aren't double-counted)
-  const billableFeeRecords = useMemo(() => feeRecords.filter((f) => !isAdvanceFeeRecord(f)), [feeRecords]);
+  // Metrics (exclude soft-deleted & synthetic Advance Wallet holding records so totals aren't double-counted)
+  const billableFeeRecords = useMemo(
+    () => feeRecords.filter((f) => !f.isDeleted && !isAdvanceFeeRecord(f)),
+    [feeRecords]
+  );
+  const advanceBalance = useMemo(
+    () => calculateStudentAdvanceWallet(feeRecords).advanceBalance,
+    [feeRecords]
+  );
   const totalAssessed = useMemo(() => billableFeeRecords.reduce((sum, f) => sum + (f.totalFee || 0), 0), [billableFeeRecords]);
   const totalPaid = useMemo(() => billableFeeRecords.reduce((sum, f) => sum + (f.paid || 0), 0), [billableFeeRecords]);
-  const totalPending = useMemo(() => billableFeeRecords.reduce((sum, f) => sum + (f.balance || 0), 0), [billableFeeRecords]);
+  const totalPending = useMemo(
+    () =>
+      billableFeeRecords.reduce(
+        (sum, f) => sum + (f.balance ?? Math.max(0, (f.totalFee || 0) - (f.paid || 0))),
+        0
+      ),
+    [billableFeeRecords]
+  );
   const paidCount = useMemo(() => billableFeeRecords.filter((f) => f.status === 'paid').length, [billableFeeRecords]);
 
-  // Table Data Mapping
+  // Table Data Mapping (billable vouchers only — exclude advance wallet holding records)
   const tableData: FeeTableRow[] = useMemo(() => {
-    return feeRecords.map((f) => {
-      const isOverdue = f.status !== 'paid' && new Date(f.dueDate).getTime() < new Date().setHours(0, 0, 0, 0);
+    const startOfToday = new Date().setHours(0, 0, 0, 0);
+    return billableFeeRecords.map((f) => {
+      const isOverdue = f.status !== 'paid' && new Date(f.dueDate).getTime() < startOfToday;
       return {
         ...f,
         isOverdue,
       };
     });
-  }, [feeRecords]);
+  }, [billableFeeRecords]);
 
   const filteredTableData: FeeTableRow[] = useMemo(() => {
     if (!searchQuery.trim()) return tableData;
@@ -126,22 +146,25 @@ export function StudentFees() {
       sortable: true,
       cell: (row) => (
         <div>
-          <div className="text-xs font-bold text-slate-900 dark:text-white font-mono">
+          <div className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">
             Rs {(row.totalFee || 0).toLocaleString()}
           </div>
-          <div className="text-[11px] text-emerald-600 font-mono">Paid: Rs {(row.paid || 0).toLocaleString()}</div>
+          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 tabular-nums">Paid: Rs {(row.paid || 0).toLocaleString()}</div>
         </div>
       ),
     },
     {
-      header: 'Outstanding Balance',
+      header: 'Balance Due',
       accessorKey: 'balance',
       sortable: true,
-      cell: (row) => (
-        <span className={cn('text-xs font-bold font-mono', (row.balance || 0) > 0 ? 'text-rose-600' : 'text-emerald-600')}>
-          {(row.balance || 0) > 0 ? `Rs ${(row.balance || 0).toLocaleString()}` : 'Rs 0 (Cleared)'}
-        </span>
-      ),
+      cell: (row) => {
+        const bal = row.balance ?? Math.max(0, (row.totalFee || 0) - (row.paid || 0));
+        return (
+          <span className={cn('text-xs font-bold tabular-nums', bal > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400')}>
+            {bal > 0 ? `Rs ${bal.toLocaleString()}` : 'Cleared'}
+          </span>
+        );
+      },
     },
     {
       header: 'Status',
@@ -170,9 +193,9 @@ export function StudentFees() {
         <Button
           size="sm"
           onClick={() => handleOpenVoucher(row)}
-          className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1.5 ml-auto"
+          className="min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center gap-1.5 ml-auto"
         >
-          <Printer className="h-3.5 w-3.5" /> View Voucher
+          <Printer className="h-3.5 w-3.5" /> Voucher
         </Button>
       ),
     },
@@ -194,41 +217,45 @@ export function StudentFees() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Page Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div className="flex items-center gap-4">
-          <ModuleSpotSvg topic="fees" className="hidden sm:block" />
-          <div>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <ModuleSpotSvg topic="fees" className="hidden sm:block shrink-0" />
+          <div className="min-w-0">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Fee Vouchers & Payment History
+              My Fees
             </h1>
-            <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-              Review tuition fee charges, track outstanding balances, and print official payment receipts.
+            <p className="text-slate-600 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+              View vouchers, balances, and print receipts.
             </p>
           </div>
         </div>
 
         {/* View Mode Switcher */}
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
           <button
+            type="button"
             onClick={() => setViewMode('grid')}
             className={cn(
-              'p-1.5 rounded-lg transition-all',
+              'min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-all',
               viewMode === 'grid'
                 ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                : 'text-slate-400 hover:text-slate-600'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
             )}
+            aria-label="Grid View"
             title="Grid View"
           >
             <LayoutGrid className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={() => setViewMode('table')}
             className={cn(
-              'p-1.5 rounded-lg transition-all',
+              'min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-all',
               viewMode === 'table'
                 ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                : 'text-slate-400 hover:text-slate-600'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
             )}
+            aria-label="Table View"
             title="Table View"
           >
             <TableIcon className="h-4 w-4" />
@@ -237,41 +264,46 @@ export function StudentFees() {
       </div>
 
       {/* 4 Financial KPI Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Assessed</p>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1 font-mono">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Fee</p>
+          <h3 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums truncate">
             Rs {(totalAssessed || 0).toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Total tuition fees</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Total Cleared</p>
-          <h3 className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Paid</p>
+          <h3 className="text-lg sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums truncate">
             Rs {(totalPaid || 0).toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Verified payments</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Outstanding Due</p>
-          <h3 className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 font-mono">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Balance Due</p>
+          <h3 className="text-lg sm:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums truncate">
             Rs {(totalPending || 0).toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            {totalPending === 0 ? 'All vouchers paid' : 'Pending voucher amount'}
-          </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">Voucher Status</p>
-          <h3 className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 font-mono">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <p className="text-[11px] sm:text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">Paid Vouchers</p>
+          <h3 className="text-lg sm:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
             {paidCount} / {billableFeeRecords.length}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Paid installments</p>
         </div>
       </div>
+
+      {advanceBalance > 0 && (
+        <div className="p-3.5 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 flex items-center justify-between gap-3">
+          <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+            Advance Credit on File
+          </span>
+          <span className="text-sm font-extrabold tabular-nums text-indigo-800 dark:text-indigo-200">
+            Rs {advanceBalance.toLocaleString()}
+          </span>
+        </div>
+      )}
 
       {/* Search Bar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm">
@@ -349,18 +381,18 @@ export function StudentFees() {
                       Due: {new Date(fee.dueDate).toLocaleDateString()}
                     </p>
 
-                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs font-mono">
-                      <div className="flex justify-between items-center text-slate-500">
-                        <span>Total Charge:</span>
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs tabular-nums">
+                      <div className="flex justify-between items-center text-slate-600 dark:text-slate-400">
+                        <span>Total:</span>
                         <span className="font-bold text-slate-900 dark:text-white">Rs {(fee.totalFee || 0).toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between items-center text-emerald-600">
-                        <span>Paid Amount:</span>
+                      <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400">
+                        <span>Paid:</span>
                         <span className="font-bold">Rs {(fee.paid || 0).toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between items-center text-rose-600">
-                        <span>Balance Due:</span>
-                        <span className="font-bold">Rs {(fee.balance || 0).toLocaleString()}</span>
+                      <div className="flex justify-between items-center text-rose-600 dark:text-rose-400">
+                        <span>Balance:</span>
+                        <span className="font-bold">Rs {(fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0))).toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
@@ -369,7 +401,7 @@ export function StudentFees() {
                     <Button
                       size="sm"
                       onClick={() => handleOpenVoucher(fee)}
-                      className="w-full h-9 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5"
+                      className="w-full min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5"
                     >
                       <Printer className="h-3.5 w-3.5" /> View / Print Voucher
                     </Button>
@@ -393,12 +425,11 @@ export function StudentFees() {
         />
       )}
 
-      {/* Institutional Fee Note Banner */}
-      <div className="p-5 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-start gap-3">
-        <ShieldCheck className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
-        <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-          <span className="font-bold text-slate-900 dark:text-white">Notice:</span> All tuition fees are payable at designated partner bank branches or the institutional accounts office. Once paid, please retain your stamped receipt copy for audit verification.
-        </div>
+      <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-start gap-3">
+        <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          Pay at the school office or partner bank branch, and keep your stamped receipt.
+        </p>
       </div>
 
       {/* Fee Voucher / Receipt Modal */}

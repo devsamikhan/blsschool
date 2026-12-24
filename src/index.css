@@ -5,10 +5,8 @@
 @layer base {
   html {
     color-scheme: light;
-    scroll-behavior: smooth;
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
-    -webkit-overflow-scrolling: touch;
     overflow-x: clip;
   }
 
@@ -18,7 +16,6 @@
 
   body {
     font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
     overflow-x: clip;
   }
@@ -27,6 +24,10 @@
   .overflow-x-auto,
   .overflow-auto {
     -webkit-overflow-scrolling: touch;
+  }
+
+  .overflow-x-auto {
+    overscroll-behavior-x: contain;
   }
 
   h1, h2, h3, h4, h5, h6, .font-heading {
@@ -85,19 +86,19 @@
 
 /* Glassmorphism & Modern UI Utility Classes */
 .glass-card {
-  background: rgba(255, 255, 255, 0.85);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(226, 232, 240, 0.8);
-  box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.05);
+  box-shadow: 0 8px 28px 0 rgba(31, 38, 135, 0.05);
 }
 
 .dark .glass-card {
-  background: rgba(15, 23, 42, 0.8);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+  box-shadow: 0 8px 28px 0 rgba(0, 0, 0, 0.34);
 }
 
 .gradient-text {
@@ -124,6 +125,11 @@
 }
 
 /* Smooth Modern Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -134,12 +140,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(156, 163, 175, 0.4);
+  background: rgba(148, 163, 184, 0.45);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(156, 163, 175, 0.7);
+  background: rgba(100, 116, 139, 0.72);
 }
 
 @layer base {
@@ -255,10 +261,17 @@
     min-width: 44px;
   }
 
-  /* Smooth inertial scrolling utility for mobile webviews */
+  /* Smooth inertial scrolling utility for mobile webviews (does not trap vertical wheel/touch chaining) */
   .scroll-touch {
     -webkit-overflow-scrolling: touch;
-    overscroll-behavior: contain;
+  }
+
+  .scroll-y-contain {
+    overscroll-behavior-y: contain;
+  }
+
+  .scroll-x-contain {
+    overscroll-behavior-x: contain;
   }
 
   /* Hide scrollbars cleanly for horizontal chip and tab rails */

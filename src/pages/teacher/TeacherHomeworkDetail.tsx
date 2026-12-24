@@ -434,7 +434,7 @@ export function TeacherHomeworkDetail() {
         </div>
 
         {/* Desktop Table (md and up) */}
-        <div className="hidden md:block overflow-x-auto">
+        <div className="hidden md:block overflow-x-auto overscroll-x-contain">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
@@ -630,7 +630,7 @@ export function TeacherHomeworkDetail() {
               <label className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">
                 Quick Feedback Presets:
               </label>
-              <div className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto sm:overflow-visible pb-1.5 sm:pb-0">
+              <div className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto overscroll-x-contain sm:overflow-visible pb-1.5 sm:pb-0">
                 {QUICK_FEEDBACK_PRESETS.map((preset, idx) => (
                   <button
                     key={idx}

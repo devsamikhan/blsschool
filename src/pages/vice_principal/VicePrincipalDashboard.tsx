@@ -334,9 +334,6 @@ export function VicePrincipalDashboard() {
             <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Daily Operations Hub
             </h1>
-            <p className="text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400">
-              Live oversight for teacher attendance, student attendance, and fee collection.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -357,7 +354,7 @@ export function VicePrincipalDashboard() {
               size="sm"
               disabled={isRefreshing}
               onClick={() => void fetchData(true)}
-              className="min-h-[40px] px-3.5 rounded-xl text-xs font-bold gap-1.5"
+              className="min-h-[44px] sm:min-h-[40px] px-3.5 rounded-xl text-xs font-bold gap-1.5"
             >
               <RefreshCw className={cn('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
               <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
@@ -683,41 +680,6 @@ export function VicePrincipalDashboard() {
           )}
         </article>
       </div>
-
-      {/* Focused Quick Links Bar (Strictly 3 Permitted Modules) */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Quick Links
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {attendanceEnabled && (
-              <>
-                <Button asChild variant="outline" size="sm" className="min-h-[40px] rounded-xl text-xs font-semibold gap-1.5">
-                  <Link to="/vice_principal/teacher-attendance">
-                    <ScanLine className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-                    Teacher Attendance
-                  </Link>
-                </Button>
-                <Button asChild variant="outline" size="sm" className="min-h-[40px] rounded-xl text-xs font-semibold gap-1.5">
-                  <Link to="/vice_principal/attendance">
-                    <CalendarCheck2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                    Student Attendance
-                  </Link>
-                </Button>
-              </>
-            )}
-            {feesEnabled && (
-              <Button asChild variant="outline" size="sm" className="min-h-[40px] rounded-xl text-xs font-semibold gap-1.5">
-                <Link to="/vice_principal/fees">
-                  <CreditCard className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                  Fee Collection
-                </Link>
-              </Button>
-            )}
-          </div>
-        </div>
-      </section>
     </div>
   );
 }

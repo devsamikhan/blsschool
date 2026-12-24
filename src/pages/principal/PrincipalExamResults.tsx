@@ -996,6 +996,8 @@ export function PrincipalExamResults() {
           const stu = students.find((s) => s.id === res.studentId);
           if (stu) {
             const cls = classes.find((c) => c.id === res.classId);
+            const actorLabel = user?.role === 'vice_principal' ? 'Vice Principal' : 'Principal';
+            const actorRole = user?.role === 'vice_principal' ? 'vice_principal' : 'principal';
             updates.push(
               createParentNotification({
                 studentId: stu.id,
@@ -1004,10 +1006,10 @@ export function PrincipalExamResults() {
                 classId: res.classId,
                 className: cls ? `${cls.name} (${cls.section})` : undefined,
                 title: `${cleanSession} Result Published`,
-                message: `Official ${cleanSession} transcript published by Principal ${user?.name || ''}. Percentage: ${pct.toFixed(1)}% • Class Rank: ${rank} • Standing: ${standing === 'PROBATION' ? 'REVIEW' : standing}.`,
+                message: `Official ${cleanSession} transcript published by ${actorLabel} ${user?.name || ''}. Percentage: ${pct.toFixed(1)}% • Class Rank: ${rank} • Standing: ${standing === 'PROBATION' ? 'REVIEW' : standing}.`,
                 type: 'result',
-                senderName: user?.name || 'Principal',
-                senderRole: 'principal',
+                senderName: user?.name || actorLabel,
+                senderRole: actorRole,
                 channel: 'push',
                 isRead: false,
                 createdAt: new Date().toISOString(),
@@ -1277,17 +1279,9 @@ export function PrincipalExamResults() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4 print:hidden">
         <div className="min-w-0 w-full">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Academic Leadership
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Examination Control
-            </span>
-          </div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Examination Standings &amp; Transcripts
+              Exam Results
             </h1>
             {currentTermLocked && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
@@ -1295,8 +1289,8 @@ export function PrincipalExamResults() {
               </span>
             )}
           </div>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Enter or review subject marks, use Class Marks Matrix for bulk entry, compute ranks, and export A4 PDF transcripts.
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Enter marks, compute ranks, and export A4 PDF transcripts.
           </p>
         </div>
 
@@ -1555,7 +1549,7 @@ export function PrincipalExamResults() {
                   </Button>
                 </div>
               ) : (
-                <div className="overflow-x-auto scroll-touch border border-slate-200 dark:border-slate-800 rounded-2xl">
+                <div className="overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-2xl">
                   <table className="min-w-full border-collapse text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800/90 border-b border-slate-200 dark:border-slate-700">
                       <tr>
@@ -2089,7 +2083,7 @@ export function PrincipalExamResults() {
                         </div>
 
                         {/* Subject-Wise Table */}
-                        <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                        <div className="overflow-x-auto overscroll-x-contain border border-slate-200 rounded-xl bg-white">
                           <table className="min-w-full divide-y divide-slate-200 text-xs text-left text-slate-900">
                             <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
                               <tr>

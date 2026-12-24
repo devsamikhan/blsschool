@@ -17,8 +17,11 @@ import {
 import { reactiveStore } from '../../lib/reactiveStore';
 import { resolveStudentFatherName } from '../../lib/studentIdentity';
 import {
+  buildOfficialFeeMessage,
   downloadSmartBulk3PartChallanPdf,
+  formatPdfShareFeedback,
   printBulk3PartChallanSafely,
+  resolveChallanSchoolPhone,
 } from '../../lib/pdf/bulkChallanPrinter';
 import {
   calculateDiscountedFee,
@@ -35,6 +38,7 @@ import {
   getDueDateForMonth,
   groupStudentsByFamily,
   buildWhatsAppReminderMessage,
+  formatRs,
   generateAtomicVoucherNo,
   isAdvanceFeeRecord,
   isFeeOverdue,
@@ -460,7 +464,7 @@ export function AccountantFees() {
   } | null>(null);
   const originFeeRef = useRef<FeeRecord | null>(null);
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bank' | 'online' | 'cheque'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bank'>('cash');
   const [selectedDiscountPolicy, setSelectedDiscountPolicy] = useState<string>('None');
   const [lateFineInput, setLateFineInput] = useState<number>(0);
   const [isFineSuggested, setIsFineSuggested] = useState(false);
@@ -2419,7 +2423,29 @@ export function AccountantFees() {
       const safeSlug = (info.fee.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_');
       const safeVoucher = (info.receiptNo || info.fee.id.slice(0, 8)).replace(/[^a-zA-Z0-9_-]+/g, '');
       const filename = `BLS_receipt_${safeSlug}_${safeVoucher}.pdf`;
-      const caption = `Assalam-o-Alaikum, Fee Receipt ${info.receiptNo}: Received Rs. ${info.amountCollected.toLocaleString()} for ${info.fee.studentName} (${info.fee.month} ${info.fee.year}). Remaining Balance: Rs. ${info.fee.balance.toLocaleString()}.`;
+      const resolvedFather = resolveStudentFatherName({
+        student: stu,
+        fee: info.fee,
+        allUsers: reactiveStore.getCollection<User>('users', user?.tenantId || undefined),
+        fallback: '—',
+      });
+      const resolvedSchoolPhone = resolveChallanSchoolPhone({
+        tenantId: user?.tenantId,
+      });
+      const caption = buildOfficialFeeMessage({
+        kind: 'receipt',
+        schoolName,
+        studentName: info.fee.studentName,
+        regNo: regNoLabel,
+        className: info.fee.className,
+        fatherName: resolvedFather,
+        periodLabel: `${info.fee.month} ${info.fee.year}`,
+        referenceNo: info.receiptNo,
+        status: info.fee.status,
+        totalFee: info.fee.totalFee || 0,
+        paidAmount: info.fee.paid || info.amountCollected,
+        schoolPhone: resolvedSchoolPhone,
+      });
       const payload = {
         schoolName,
         mode: 'a4receipt',
@@ -2428,12 +2454,7 @@ export function AccountantFees() {
         receiptNo: info.receiptNo,
         studentId: info.fee.studentId,
         studentName: info.fee.studentName,
-        fatherName: resolveStudentFatherName({
-          student: stu,
-          fee: info.fee,
-          allUsers: reactiveStore.getCollection<User>('users', user?.tenantId || undefined),
-          fallback: '—',
-        }),
+        fatherName: resolvedFather,
         regNo: regNoLabel,
         contact: contactFormatted || 'N/A',
         className: info.fee.className,
@@ -2468,7 +2489,16 @@ export function AccountantFees() {
         phone: contactFormatted || undefined,
       });
       if (res.ok) {
-        toast.success('PDF receipt prepared for sharing!');
+        const feedback = formatPdfShareFeedback(
+          res.nativeResult?.method,
+          res.filename,
+          Boolean(contactFormatted)
+        );
+        if (feedback.tone === 'info') {
+          toast.info(feedback.message, { duration: 7000 });
+        } else {
+          toast.success(feedback.message);
+        }
       } else {
         toast.error('Unable to generate PDF receipt for sharing.');
       }
@@ -2496,7 +2526,8 @@ export function AccountantFees() {
   const totalInvoiced = useMemo(() => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.totalFee), 0), [billableFees]);
   const totalCollected = useMemo(() => computeDualWalletStats(billableFees, []).totalIncome, [billableFees]);
   const totalPending = useMemo(() => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0), [billableFees]);
-  const recoveryRate = totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : 0;
+  const recoveryRate =
+    totalInvoiced > 0 ? Math.max(0, Math.min(100, Math.round((totalCollected / totalInvoiced) * 100))) : 0;
 
   const tableData: FeeTableRow[] = useMemo(() => {
     const todayYmd = todayLocalYmd();
@@ -2960,7 +2991,7 @@ export function AccountantFees() {
               Student Fee Collection &amp; Ledger
             </h1>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-              Collect tuition, sibling bundles, all-classes challans, 08th cutoff late fines, advance credits &amp; exit settlements.
+              Tuition, sibling bundles, bulk challans, late fines &amp; advance credits.
             </p>
           </div>
           {!isVicePrincipal && (
@@ -3049,28 +3080,28 @@ export function AccountantFees() {
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Invoiced</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">Rs {totalInvoiced.toLocaleString()}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Active fee assessment</p>
+          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums truncate">{formatRs(totalInvoiced)}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">{billableFees.length} challans</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Collected Revenue</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">Rs {totalCollected.toLocaleString()}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Realized payments</p>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Collected</p>
+          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums truncate">{formatRs(totalCollected)}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Cash &amp; bank received</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Arrears</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">Rs {totalPending.toLocaleString()}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Uncollected balances</p>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Dues</p>
+          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums truncate">{formatRs(totalPending)}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Outstanding balance</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Recovery Rate</p>
-          <h3 className="text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">{recoveryRate}%</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Overall collection efficiency</p>
+          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums truncate">{recoveryRate}%</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Of invoiced total</p>
         </div>
       </div>
 
@@ -3080,9 +3111,9 @@ export function AccountantFees() {
           <div className="flex items-center gap-3 text-xs text-rose-900 dark:text-rose-200">
             <Trash2 className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0" />
             <div>
-              <p className="font-bold">Trash Audit View Active ({deletedFees.length} soft-deleted fee records)</p>
+              <p className="font-bold">Trash ({deletedFees.length})</p>
               <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
-                Soft-deleted challans are excluded from collection totals and dual-wallet balances. Click Restore on any record to recover it.
+                Excluded from totals and balances. Restore anytime.
               </p>
             </div>
           </div>
@@ -3870,8 +3901,6 @@ export function AccountantFees() {
                             [
                               { value: 'cash', label: 'Cash Box', sub: 'Cash Wallet' },
                               { value: 'bank', label: 'Bank Deposit', sub: 'Bank Wallet' },
-                              { value: 'online', label: 'Online Pay', sub: 'Bank Wallet' },
-                              { value: 'cheque', label: 'Cheque', sub: 'Bank Wallet' },
                             ] as const
                           ).map((opt) => {
                             const active = paymentMethod === opt.value;
@@ -4279,7 +4308,7 @@ export function AccountantFees() {
               </div>
             </div>
 
-            <div className="space-y-2.5 max-h-[45dvh] sm:max-h-72 overflow-y-auto pr-1">
+            <div className="space-y-2.5">
               {activeFamilyBundle.rows.map((r, idx) => {
                 const priorFine = Math.max(0, Number(r.fee.lateFine) || 0);
                 const baseDueExclFine = Math.max(0, (r.fee.totalFee || 0) - priorFine - resolveReceivedAmount(r.fee));
@@ -4420,7 +4449,7 @@ export function AccountantFees() {
               </Button>
             </div>
 
-            <div className="max-h-[45dvh] sm:max-h-96 overflow-y-auto space-y-2.5 pe-1">
+            <div className="space-y-2.5">
               {familyRows.length === 0 ? (
                 <div className="py-10 flex flex-col items-center justify-center text-center gap-2 text-slate-500 dark:text-slate-400">
                   <Users className="h-8 w-8 text-slate-300 dark:text-slate-600" />

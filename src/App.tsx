@@ -260,6 +260,14 @@ function AppContent() {
               </RequireAnyModule>
             }
           />
+          <Route
+            path="student-ledger/:studentId"
+            element={
+              <RequireModule module="fees">
+                <AccountantStudentLedger />
+              </RequireModule>
+            }
+          />
         </Route>
 
         {/* Teacher Routes (Attendance & Class Diary only) */}

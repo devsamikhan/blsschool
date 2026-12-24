@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { Announcement, Class, UserRole } from '../../types';
+import { Announcement, Class } from '../../types';
+import { todayLocalYmd } from '@/lib/teacher/teacherScope';
 import {
   getAllAnnouncements, createAnnouncement, updateAnnouncement, deleteAnnouncement, getAllClasses,
 } from '../../lib/api';
@@ -73,8 +74,10 @@ export function PrincipalAnnouncements() {
   }, [fetchData]);
 
   useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, fetchData);
+  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
 
-  const defaultExpiryDate = () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const defaultExpiryDate = () =>
+    todayLocalYmd(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000));
 
   const openCreateModal = () => {
     setEditingAnnouncement(null);
@@ -221,49 +224,55 @@ export function PrincipalAnnouncements() {
     });
   }, [announcements, search, filterType]);
 
-  const activeBulletinsCount = useMemo(() => {
+  const activeAnnouncements = useMemo(() => {
     const now = Date.now();
     return announcements.filter((a) => {
       if (a.isActive === false) return false;
       if (!a.expiresAt) return true;
       const exp = Date.parse(a.expiresAt);
       return Number.isNaN(exp) || exp >= now;
-    }).length;
+    });
   }, [announcements]);
 
-  const urgentCount = useMemo(() => announcements.filter((a) => a.type === 'urgent').length, [announcements]);
+  const activeBulletinsCount = activeAnnouncements.length;
+  const urgentCount = useMemo(
+    () => activeAnnouncements.filter((a) => a.type === 'urgent').length,
+    [activeAnnouncements]
+  );
+  const eventsCount = useMemo(
+    () => activeAnnouncements.filter((a) => a.type === 'event').length,
+    [activeAnnouncements]
+  );
+  const examsCount = useMemo(
+    () => activeAnnouncements.filter((a) => a.type === 'exam').length,
+    [activeAnnouncements]
+  );
+  const defaultOfficeLabel =
+    user?.role === 'vice_principal' ? 'Vice Principal Office' : 'Principal Office';
 
   return (
     <div className="space-y-6 pb-12 min-w-0">
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Academic Leadership
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Internal Communications
-            </span>
-          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Institutional Announcements
+            Announcements
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Broadcast official school circulars, examination alerts, and event updates.
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Publish circulars, exam notices, and alerts.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
           <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
-            <span className="flex-1 sm:flex-initial min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
-              <Megaphone className="h-3.5 w-3.5 shrink-0" /> Notices &amp; Circulars
+            <span className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
+              <Megaphone className="h-3.5 w-3.5 shrink-0" /> Notices
             </span>
             <Link
               to="/principal/news-manage"
-              className="flex-1 sm:flex-initial min-h-[38px] px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Newspaper className="h-3.5 w-3.5 shrink-0" /> Public News &amp; Media
+              <Newspaper className="h-3.5 w-3.5 shrink-0" /> School News
             </Link>
           </div>
 
@@ -279,31 +288,23 @@ export function PrincipalAnnouncements() {
       {/* Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Bulletins</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Active</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{activeBulletinsCount}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Live non-expired notices</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Urgent Alerts</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Urgent</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-1">{urgentCount}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">High priority notices</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Events Scheduled</p>
-          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-            {announcements.filter((a) => a.type === 'event').length}
-          </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">School activities</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Events</p>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">{eventsCount}</h3>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Academic Exams</p>
-          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
-            {announcements.filter((a) => a.type === 'exam').length}
-          </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Exam schedules</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Exams</p>
+          <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">{examsCount}</h3>
         </div>
       </div>
 
@@ -322,7 +323,7 @@ export function PrincipalAnnouncements() {
           />
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible scroll-touch pb-1 sm:pb-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain sm:flex-wrap sm:overflow-visible pb-1 sm:pb-0">
           {[
             { label: 'All Notices', value: 'all' },
             { label: 'General', value: 'general' },
@@ -432,7 +433,7 @@ export function PrincipalAnnouncements() {
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                         <span className="font-medium text-slate-600 dark:text-slate-300">
-                          {ann.createdByName || 'Principal Office'}
+                          {ann.createdByName || defaultOfficeLabel}
                         </span>
                         <span>•</span>
                         <span className="flex items-center gap-1">
@@ -604,7 +605,7 @@ export function PrincipalAnnouncements() {
               <label className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Target Specific Classes (Optional)
               </label>
-              <div className="flex flex-wrap gap-1.5 pt-1.5 max-h-44 overflow-y-auto scroll-touch pb-1">
+              <div className="flex flex-wrap gap-1.5 pt-1.5 max-h-44 overflow-y-auto pb-1">
                 {classes.map((cls) => {
                   const selected = targetClasses.includes(cls.id);
                   return (

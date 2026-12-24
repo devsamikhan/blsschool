@@ -183,7 +183,10 @@ class TestPdfDocumentsAndRoleStamps(unittest.TestCase):
         self.assertFalse(any("BANK COPY" in t.upper() for t in challan_texts))
         self.assertFalse(any("ACCOUNTS COPY" in t.upper() for t in challan_texts))
         self.assertTrue(any("Printed By: Zainab Bibi (Accountant)" in t for t in challan_texts))
-        self.assertTrue(any("Bilal Ahmed (Cashier)" in t for t in challan_texts))
+        self.assertFalse(any("BLS CASH RECORD" in t.upper() for t in challan_texts))
+        self.assertFalse(any("IN WORDS" in t.upper() for t in challan_texts))
+        self.assertTrue(any("BLS HELPLINE" in t.upper() for t in challan_texts))
+        self.assertTrue(any("PAYMENT HISTORY (LAST 5)" in t.upper() for t in challan_texts))
 
         # Verify exact 1-to-11 field order inside the first A5 copy
         expected_order = [
@@ -197,7 +200,7 @@ class TestPdfDocumentsAndRoleStamps(unittest.TestCase):
             "Other",
             "Total",
             "Received",
-            "Received By",
+            "Balance",
         ]
         cursor = -1
         for field_label in expected_order:
@@ -469,7 +472,6 @@ class TestPdfHttpServerAndBenchmark(unittest.TestCase):
 
         self.assertTrue(id_pdf.startswith(b"%PDF-1."))
         self.assertTrue(challan_pdf.startswith(b"%PDF-1."))
-        self.assertGreater(engine._get_cached_white_logo.cache_info().hits, 0)
         self.assertGreater(engine._get_rounded_avatar_mask.cache_info().hits, 0)
         print(f"\n[Benchmark] 8-card ID sheet + 3-part Challan rendered in {elapsed_ms:.1f} ms")
 

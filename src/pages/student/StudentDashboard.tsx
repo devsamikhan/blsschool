@@ -6,6 +6,7 @@ import {
   getAllAnnouncements, getAttendanceByClass, getFeeRecordsByStudent 
 } from '../../lib/api';
 import { EVENTS, useEventListener } from '../../lib/events';
+import { isAdvanceFeeRecord } from '../../lib/financeEngine';
 import { 
   BookOpen, CheckCircle2, Clock, Calendar, 
   AlertTriangle, FileText, ArrowRight, ShieldCheck, 
@@ -79,6 +80,7 @@ export function StudentDashboard() {
       let totalDays = 0;
       let presentDays = 0;
       att.forEach((record) => {
+        if (record.classId === '__TEACHER_ATTENDANCE__') return;
         const myRecord = record.records.find((r) => r.studentId === user.id);
         if (myRecord) {
           totalDays++;
@@ -89,11 +91,13 @@ export function StudentDashboard() {
       });
       setAttendancePercent(totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : 100);
 
-      const pdFees = f.filter(
-        (fee) => fee.status !== 'paid' && ((fee.totalFee || 0) - (fee.paid || 0)) > 0
-      );
+      const pdFees = f.filter((fee) => {
+        if (fee.isDeleted || isAdvanceFeeRecord(fee)) return false;
+        const bal = fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0));
+        return fee.status !== 'paid' && bal > 0;
+      });
       const totalPending = pdFees.reduce(
-        (sum, fee) => sum + Math.max(0, (fee.totalFee || 0) - (fee.paid || 0)),
+        (sum, fee) => sum + (fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0))),
         0
       );
       setPendingFees(totalPending);
@@ -144,22 +148,19 @@ export function StudentDashboard() {
   return (
     <div className="space-y-6 pb-16">
       {/* Clean Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 md:p-8 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 text-xs font-semibold rounded-md border border-indigo-200 dark:border-indigo-800">
-              Student Portal
-            </span>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 md:p-8 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4 sm:gap-6">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Grade {cls?.name || 'Class'} ({cls?.section || 'A'})
+              Class {cls?.name || '—'}{cls?.section ? ` (${cls.section})` : ''}
             </span>
           </div>
 
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Student Academic Learning Desk
+            Student Dashboard
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm">
-            Welcome, <span className="font-bold text-slate-800 dark:text-slate-200">{user?.name}</span> ({user?.schoolId || 'STU-ID'}). Track daily homework, check grades, and monitor attendance.
+          <p className="text-slate-600 dark:text-slate-400 font-medium text-xs sm:text-sm break-words">
+            Welcome, <span className="font-bold text-slate-800 dark:text-slate-200">{user?.name}</span> ({user?.schoolId || 'STU-ID'}).
           </p>
         </div>
 
@@ -167,25 +168,25 @@ export function StudentDashboard() {
         <div className="flex flex-wrap gap-2 w-full md:w-auto">
           <Button
             asChild
-            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm"
+            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm"
           >
             <Link to="/student/homework">
-              <BookOpen className="h-4 w-4 mr-1.5" /> My Homework
+              <BookOpen className="h-4 w-4 mr-1.5" /> Homework
             </Link>
           </Button>
           <Button
             asChild
             variant="outline"
-            className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-800"
+            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-800"
           >
             <Link to="/student/fees">
-              <Receipt className="h-4 w-4 mr-1.5" /> Fee Records
+              <Receipt className="h-4 w-4 mr-1.5" /> Fees
             </Link>
           </Button>
           <Button
             asChild
             variant="outline"
-            className="h-10 px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-800"
+            className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-800"
           >
             <Link to="/student/announcements">
               <Bell className="h-4 w-4 mr-1.5" /> Notices
@@ -195,56 +196,48 @@ export function StudentDashboard() {
       </div>
 
       {/* 4 Summary Student Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className={cn(
-          'p-5 rounded-2xl border shadow-sm transition-all',
+          'p-3.5 sm:p-5 rounded-2xl border shadow-sm transition-all min-w-0',
           pendingHomeworks.length > 0
             ? 'bg-rose-50/30 border-rose-200 dark:bg-rose-950/20 dark:border-rose-900/40'
             : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
         )}>
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pending Tasks</span>
-            <BookOpen className={cn('h-4 w-4', pendingHomeworks.length > 0 ? 'text-rose-600' : 'text-slate-400')} />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending</span>
+            <BookOpen className={cn('h-4 w-4 shrink-0', pendingHomeworks.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400')} />
           </div>
-          <h3 className={cn('text-2xl font-bold mt-2', pendingHomeworks.length > 0 ? 'text-rose-600' : 'text-slate-900 dark:text-white')}>
+          <h3 className={cn('text-xl sm:text-2xl font-bold mt-2 tabular-nums', pendingHomeworks.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white')}>
             {pendingHomeworks.length}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Assignments awaiting submit</p>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Submitted Tasks</span>
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Submitted</span>
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           </div>
-          <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-2">{submissions.length}</h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">Turned in assignments</p>
+          <h3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-2 tabular-nums">{submissions.length}</h3>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Attendance Standing</span>
-            <Calendar className="h-4 w-4 text-indigo-600" />
+        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Attendance</span>
+            <Calendar className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
           </div>
-          <h3 className={cn('text-2xl font-bold mt-2', attendancePercent >= 75 ? 'text-emerald-600' : 'text-rose-600')}>
+          <h3 className={cn('text-xl sm:text-2xl font-bold mt-2 tabular-nums', attendancePercent >= 75 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
             {attendancePercent}%
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            {attendancePercent >= 75 ? 'Regular student presence' : 'Below recommended 75%'}
-          </p>
         </div>
 
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Fee Balance</span>
-            <Receipt className={cn('h-4 w-4', pendingFees > 0 ? 'text-amber-600' : 'text-emerald-600')} />
+        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Fee Due</span>
+            <Receipt className={cn('h-4 w-4 shrink-0', pendingFees > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400')} />
           </div>
-          <h3 className={cn('text-2xl font-bold mt-2', pendingFees > 0 ? 'text-amber-600' : 'text-slate-900 dark:text-white')}>
+          <h3 className={cn('text-lg sm:text-2xl font-bold mt-2 tabular-nums truncate', pendingFees > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-white')}>
             Rs {pendingFees.toLocaleString()}
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            {pendingFees === 0 ? 'All tuition dues cleared' : 'Outstanding fee voucher'}
-          </p>
         </div>
       </div>
 
@@ -262,7 +255,7 @@ export function StudentDashboard() {
             </Button>
           </div>
 
-          <div className="p-5 space-y-3 flex-1 overflow-y-auto max-h-[460px]">
+          <div className="p-5 space-y-3 flex-1 lg:overflow-y-auto lg:max-h-[460px]">
             {pendingHomeworks.length === 0 ? (
               <div className="py-16 text-center">
                 <Check className="h-10 w-10 text-emerald-500 mx-auto mb-2 bg-emerald-50 dark:bg-emerald-950/40 p-2 rounded-full" />
@@ -313,9 +306,9 @@ export function StudentDashboard() {
                       <Button
                         size="sm"
                         onClick={() => navigate(`/student/homework/${hw.id}`)}
-                        className="h-7 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs"
+                        className="min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs"
                       >
-                        Submit Assignment
+                        Submit
                       </Button>
                     </div>
                   </div>
@@ -380,7 +373,7 @@ export function StudentDashboard() {
               </Button>
             </div>
 
-            <div className="p-5 space-y-3 max-h-64 overflow-y-auto">
+            <div className="p-5 space-y-3">
               {announcements.length === 0 ? (
                 <p className="text-xs text-slate-400 text-center py-6">No active circulars at this moment.</p>
               ) : (

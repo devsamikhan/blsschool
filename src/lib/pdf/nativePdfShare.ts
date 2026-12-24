@@ -264,13 +264,17 @@ export async function saveOrSharePdfNative(
         openFolder: options.openFolder ?? isShare,
       });
 
-      if (options.shareToWhatsApp && waDigits) {
-        await openWhatsApp({
-          phone: waDigits,
-          message: caption,
-          platformOverride: 'desktop-tauri',
-          silent: true,
-        });
+      if (options.shareToWhatsApp) {
+        if (waDigits) {
+          await openWhatsApp({
+            phone: waDigits,
+            message: caption,
+            platformOverride: 'desktop-tauri',
+            silent: true,
+          });
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(caption).catch(() => {});
+        }
       }
 
       const method = isShare
@@ -389,6 +393,8 @@ export async function saveOrSharePdfNative(
         message: caption,
         silent: true,
       });
+    } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(caption).catch(() => {});
     }
     return {
       handled: downloaded,

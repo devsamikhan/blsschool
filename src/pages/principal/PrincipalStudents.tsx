@@ -474,14 +474,17 @@ export function PrincipalStudents() {
     }
   };
 
+  const actorLabel = currentUser?.role === 'vice_principal' ? 'Vice Principal' : 'Principal';
+  const actorRole = currentUser?.role || 'principal';
+
   const handleConfirmArchiveStudent = async (alsoOpenSlc: boolean) => {
     if (!archiveTarget) return;
     setIsArchiving(true);
     try {
       const updated = await archiveUserRecord(archiveTarget.id, {
-        archivedBy: currentUser?.name || 'Principal',
-        archivedByRole: 'principal',
-        reason: archiveReason.trim() || `Marked ${archiveLifecycle} by Principal`,
+        archivedBy: currentUser?.name || actorLabel,
+        archivedByRole: actorRole,
+        reason: archiveReason.trim() || `Marked ${archiveLifecycle} by ${actorLabel}`,
         lifecycleStatus: archiveLifecycle,
       });
       toast.success(`${archiveTarget.name} archived (${archiveLifecycle}). Fee & exam history preserved.`);
@@ -505,9 +508,9 @@ export function PrincipalStudents() {
     try {
       if (mode === 'archive' && canArchiveStudents) {
         await archiveUserRecord(deleteTarget.id, {
-          archivedBy: currentUser?.name || 'Principal',
-          archivedByRole: 'principal',
-          reason: 'Struck off / soft-archived from Principal Student Registry',
+          archivedBy: currentUser?.name || actorLabel,
+          archivedByRole: actorRole,
+          reason: `Struck off / soft-archived from Student Registry`,
           lifecycleStatus: 'Struck Off',
         });
         toast.success(`${deleteTarget.name} struck off & archived. Historical ledgers preserved.`);
@@ -517,10 +520,10 @@ export function PrincipalStudents() {
           actionType: 'student_strike_off',
           targetUserId: deleteTarget.id,
           targetUserName: deleteTarget.name,
-          requestedBy: currentUser?.name || 'Principal',
+          requestedBy: currentUser?.name || actorLabel,
           requestedById: currentUser?.id,
-          requestedByRole: currentUser?.role || 'principal',
-          reason: 'Requested student strike-off from Principal Student Registry',
+          requestedByRole: actorRole,
+          reason: 'Requested student strike-off from Student Registry',
           payload: { lifecycleStatus: 'Struck Off' },
           tenantId: activeTenant?.id ?? currentUser?.tenantId,
         });
@@ -776,19 +779,11 @@ export function PrincipalStudents() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4">
         <div className="min-w-0 w-full">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Academic Leadership
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Student Registry
-            </span>
-          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Student Academic Registry
+            Students
           </h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-            Manage active student profiles, guardian +923 contacts, SLC certificates, and lifecycle archiving.
+            Profiles, guardians, SLC certificates, and archiving.
           </p>
         </div>
 
@@ -843,29 +838,25 @@ export function PrincipalStudents() {
       {/* Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Enrolled</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Enrolled</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{students.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active registry</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Status</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Active</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-            {students.filter((s) => s.status === 'active').length}
+            {students.filter((s) => (s.status || '').toLowerCase() === 'active').length}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">In regular attendance</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Linked Guardians</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Guardians</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{parents.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Verified parent profiles</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Active Classes</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Classes</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned sections</p>
         </div>
       </div>
 
@@ -884,7 +875,7 @@ export function PrincipalStudents() {
               aria-label="Switch class filter"
               value={filterClass}
               onChange={(e) => setFilterClass(e.target.value)}
-              className="min-h-[38px] rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 px-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200"
+              className="min-h-[44px] sm:min-h-[38px] rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 px-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200"
             >
               <option value="all">All Classes</option>
               {classes.map((c) => (
@@ -1176,7 +1167,7 @@ export function PrincipalStudents() {
                   <span>Generated on: {new Date().toLocaleDateString()}</span>
                 </div>
 
-                <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                <div className="overflow-x-auto overscroll-x-contain border border-slate-200 rounded-xl bg-white">
                   <table className="min-w-full text-xs text-left text-slate-900">
                     <thead className="bg-slate-50">
                       <tr className="border-b border-slate-200 text-slate-600 uppercase text-[10px]">

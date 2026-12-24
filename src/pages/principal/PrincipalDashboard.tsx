@@ -36,6 +36,10 @@ import {
   handleWhatsAppLinkClick,
 } from '@/lib/whatsapp';
 import { todayLocalYmd } from '@/lib/teacher/teacherScope';
+import {
+  isActiveTeacherUser,
+  isTeacherAttendanceRecord,
+} from '@/lib/attendance/teacherAttendanceEngine';
 
 function AcademicChartTooltip({
   active,
@@ -85,6 +89,8 @@ export function PrincipalDashboard() {
   const [todayDate, setTodayDate] = useState(() => todayLocalYmd());
   const [approvalTick, setApprovalTick] = useState(0);
 
+  const actorLabel = user?.role === 'vice_principal' ? 'Vice Principal' : 'Principal';
+
   const fetchData = useCallback(async (silent = false) => {
     try {
       if (!silent) setIsLoading(true);
@@ -100,7 +106,7 @@ export function PrincipalDashboard() {
       setUsers(u);
       setClasses(c);
       setExamResults(r);
-      setAttendanceRecords(att);
+      setAttendanceRecords(att.filter((rec) => !isTeacherAttendanceRecord(rec)));
       setHomeworks(hw);
       setFeeRecords(fees);
       setTeacherClasses(tcs);
@@ -115,7 +121,7 @@ export function PrincipalDashboard() {
   const fetchAttendanceOnly = useCallback(async () => {
     try {
       const att = await getAllAttendance();
-      setAttendanceRecords(att);
+      setAttendanceRecords(att.filter((rec) => !isTeacherAttendanceRecord(rec)));
     } catch (error) {
       console.error(error);
     }
@@ -172,17 +178,32 @@ export function PrincipalDashboard() {
     [users]
   );
 
-  const activeTeachers = useMemo(
-    () => users.filter((u) => u.role === 'teacher' && !u.isArchived && u.status !== 'inactive'),
-    [users]
-  );
+  const activeTeachers = useMemo(() => users.filter(isActiveTeacherUser), [users]);
 
   const todayAttendanceSummary = useMemo(() => {
-    const todayRecords = attendanceRecords.filter((a) => a.date === todayDate);
+    const todayRecords = attendanceRecords.filter(
+      (a) => !isTeacherAttendanceRecord(a) && a.date === todayDate
+    );
     const byClass = new Map<string, AttendanceRecord>();
     todayRecords.forEach((rec) => {
-      if (!byClass.has(rec.classId)) {
+      if (!rec.classId) return;
+      const existing = byClass.get(rec.classId);
+      if (!existing) {
         byClass.set(rec.classId, rec);
+        return;
+      }
+      const existingLocked = existing.isLocked !== false;
+      const recLocked = rec.isLocked !== false;
+      if (!existingLocked && recLocked) {
+        byClass.set(rec.classId, rec);
+        return;
+      }
+      if (existingLocked === recLocked) {
+        const existingTs = Date.parse(existing.submittedAt || existing.createdAt || '') || 0;
+        const recTs = Date.parse(rec.submittedAt || rec.createdAt || '') || 0;
+        if (recTs >= existingTs) {
+          byClass.set(rec.classId, rec);
+        }
       }
     });
 
@@ -366,6 +387,7 @@ export function PrincipalDashboard() {
     const cutoffYmd = todayLocalYmd(new Date(y, m - 1, d - 29));
     const absentDatesByStudent = new Map<string, Set<string>>();
     attendanceRecords.forEach((rec) => {
+      if (isTeacherAttendanceRecord(rec)) return;
       if (!rec.date || rec.date < cutoffYmd || rec.date > todayDate) return;
       (rec.records || []).forEach((st) => {
         if (st.status === 'absent' && activeStudentIds.has(st.studentId)) {
@@ -516,19 +538,11 @@ export function PrincipalDashboard() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col gap-4">
           <div className="space-y-1 min-w-0 w-full">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-                Academic Leadership
-              </span>
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" /> Principal Portal
-              </span>
-            </div>
             <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Principal Executive Desk
+              {actorLabel} Desk
             </h1>
-            <p className="text-slate-500 font-medium text-xs sm:text-sm">
-              Welcome, Principal <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>. Academic oversight, examination standings, and daily campus pulse.
+            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm">
+              Welcome, <span className="font-semibold text-slate-700 dark:text-slate-200">{user?.name}</span>
             </p>
           </div>
 
@@ -585,9 +599,8 @@ export function PrincipalDashboard() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Enrollment</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Students</p>
             <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{studentsCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active scholars</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
             <GraduationCap className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -596,9 +609,8 @@ export function PrincipalDashboard() {
 
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Teaching Faculty</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Teachers</p>
             <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{teachersCount}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active teachers</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
             <Users className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -607,9 +619,8 @@ export function PrincipalDashboard() {
 
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Active Classrooms</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Classes</p>
             <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">{classes.length}</h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Class sections</p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
             <BookOpen className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -618,13 +629,10 @@ export function PrincipalDashboard() {
 
         <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">School Exam Avg</p>
+            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Exam Avg</p>
             <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
               {schoolAverage !== null ? `${schoolAverage}%` : '—'}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              {schoolAverage !== null ? 'Evaluated average' : 'No exam data yet'}
-            </p>
           </div>
           <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
             <Award className="h-4 w-4 sm:h-5 sm:w-5" />
@@ -818,7 +826,7 @@ export function PrincipalDashboard() {
               ) : (
                 <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1 custom-scrollbar">
                   {attentionFlags.unsubmittedClasses.slice(0, 4).map(({ cls, teacherName, waDigits }) => {
-                    const nudgeMsg = `Assalam-o-Alaikum ${teacherName}, please submit today's (${todayDate}) attendance register for Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''} on the BLS portal. — Principal Office`;
+                    const nudgeMsg = `Assalam-o-Alaikum ${teacherName}, please submit today's (${todayDate}) attendance register for Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''} on the BLS portal. — ${actorLabel} Office`;
                     return (
                       <div
                         key={cls.id}
@@ -887,8 +895,8 @@ export function PrincipalDashboard() {
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                   {attentionFlags.pendingDiaryClasses === 0
-                    ? 'All class diaries approved & published to parents today.'
-                    : `${diariesSummary.pendingReviewClasses} class(es) awaiting Principal approval and ${diariesSummary.missingDiaryClasses} class(es) with no submissions yet.`}
+                    ? 'All class diaries approved & published today.'
+                    : `${diariesSummary.pendingReviewClasses} in review, ${diariesSummary.missingDiaryClasses} missing submissions.`}
                 </p>
               </div>
               <Button
@@ -953,10 +961,7 @@ export function PrincipalDashboard() {
       <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class-wise Academic Performance Index</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Average examination results score for classes with recorded marks
-            </p>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Class Exam Averages</h2>
           </div>
           <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
             {availableTerms.length > 0 && (
@@ -1002,7 +1007,7 @@ export function PrincipalDashboard() {
           />
         ) : (
           <>
-            <div className={cn('w-full', performanceData.length > 6 && 'overflow-x-auto scroll-touch pb-2')}>
+            <div className={cn('w-full', performanceData.length > 6 && 'overflow-x-auto overscroll-x-contain pb-2')}>
               <div
                 className="h-64 sm:h-72 w-full"
                 style={
@@ -1087,8 +1092,7 @@ export function PrincipalDashboard() {
         <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Classroom Standing Roster</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Academic breakdown by classroom section</p>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Classes</h2>
             </div>
             <Button asChild variant="ghost" size="sm" className="min-h-[44px] px-3 text-xs text-emerald-600 dark:text-emerald-400 shrink-0">
               <Link to="/principal/classes">View All</Link>
@@ -1134,11 +1138,10 @@ export function PrincipalDashboard() {
           </div>
         </div>
 
-        {/* Quick Principal Administrative Oversight */}
+        {/* Quick Access */}
         <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 min-w-0">
           <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Principal Administrative Oversight</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Direct shortcuts to key leadership modules</p>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Quick Access</h2>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

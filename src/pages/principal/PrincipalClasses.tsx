@@ -5,9 +5,10 @@ import { getAllClasses, getAllUsers, getAllTeacherClasses, createClass, updateCl
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
   Users, BookOpen, Plus, LayoutGrid, Table as TableIcon,
-  GraduationCap, ArrowRight, Trash2, AlertTriangle, Edit2,
+  ArrowRight, Trash2, AlertTriangle, Edit2,
   Calendar, BookCheck,
 } from 'lucide-react';
+import { isActiveTeacherUser } from '@/lib/attendance/teacherAttendanceEngine';
 import { Button } from '../../components/ui/button';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -251,7 +252,7 @@ export function PrincipalClasses() {
       set.add(name);
     };
     users.forEach((u) => {
-      if (u.role === 'teacher' && !u.isArchived && u.classId) {
+      if (isActiveTeacherUser(u) && u.classId) {
         addName(u.classId, u.name);
       }
     });
@@ -263,7 +264,7 @@ export function PrincipalClasses() {
         ? String((tc.classId as Record<string, unknown>).id ?? '')
         : String(tc.classId || '');
       const teacher = userById.get(tId);
-      if (teacher && !teacher.isArchived) {
+      if (teacher && isActiveTeacherUser(teacher)) {
         addName(cId, teacher.name);
       }
     });
@@ -431,19 +432,11 @@ export function PrincipalClasses() {
       {/* Clean Page Header Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 text-xs font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
-              Academic Leadership
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Class Governance
-            </span>
-          </div>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Academic Class Roster &amp; Capacity
+            Classes
           </h1>
-          <p className="text-slate-500 font-medium text-xs sm:text-sm mt-1">
-            Manage classroom sections, student capacities, and class enrollment rosters.
+          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
+            Manage sections, capacity, and student rosters.
           </p>
         </div>
 
@@ -458,29 +451,25 @@ export function PrincipalClasses() {
       {/* Capacity Overview Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Classrooms</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Classes</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{classes.length}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Active sections</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Enrolled Students</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Enrolled</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">{totalEnrolled}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Assigned to classes</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Capacity</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Total Seats</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-1">{totalSeats}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Max student capacity</p>
         </div>
 
         <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 uppercase tracking-normal sm:tracking-wider">Occupancy Rate</p>
+          <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-normal sm:tracking-wider">Occupancy</p>
           <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
             {totalSeats > 0 ? Math.round((totalEnrolled / totalSeats) * 100) : 0}%
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">Overall utilization</p>
         </div>
       </div>
 
@@ -676,7 +665,7 @@ export function PrincipalClasses() {
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-2">
                     <Link
                       to={`/principal/attendance?classId=${encodeURIComponent(cls.id)}`}
-                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
+                      className="min-h-[44px] sm:min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
                       title="Open Class Attendance"
                     >
                       <Calendar className="h-3 w-3 shrink-0" />
@@ -684,7 +673,7 @@ export function PrincipalClasses() {
                     </Link>
                     <Link
                       to={`/principal/students?classId=${encodeURIComponent(cls.id)}`}
-                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-300 flex items-center justify-center gap-1 transition-colors"
+                      className="min-h-[44px] sm:min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-300 flex items-center justify-center gap-1 transition-colors"
                       title="Open Class Students"
                     >
                       <Users className="h-3 w-3 shrink-0" />
@@ -692,7 +681,7 @@ export function PrincipalClasses() {
                     </Link>
                     <Link
                       to={`/principal/diaries?classId=${encodeURIComponent(cls.id)}`}
-                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center justify-center gap-1 transition-colors"
+                      className="min-h-[44px] sm:min-h-[38px] px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center justify-center gap-1 transition-colors"
                       title="Open Class Diaries"
                     >
                       <BookCheck className="h-3 w-3 shrink-0" />
@@ -700,7 +689,7 @@ export function PrincipalClasses() {
                     </Link>
                     <Link
                       to={`/principal/student-cards?classId=${encodeURIComponent(cls.id)}`}
-                      className="min-h-[38px] px-2 py-1.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
+                      className="min-h-[44px] sm:min-h-[38px] px-2 py-1.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
                       title="Open Class Student ID Cards"
                     >
                       <span className="truncate">ID Cards</span>
